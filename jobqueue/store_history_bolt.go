@@ -52,7 +52,6 @@ import (
 	"path/filepath"
 	"slices"
 	"strconv"
-	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -64,28 +63,6 @@ import (
 const (
 	// historyBoltFile names history.bolt in the store directory.
 	historyBoltFile = "history.bolt"
-
-	// foldTxBytes is about how many bytes of pages of its own records (its
-	// freelist aside) one transaction of a fold that keeps up may write before
-	// it commits them and makes the rest in another (see historyBolt.fold,
-	// foldTxSize, foldTxLimit): 2MB, which committed in about 40ms on NFS.
-	foldTxBytes = 2 << 20
-
-	// foldLookupBatch is how many rglookups a fold puts between its looks at
-	// its transaction's estimated size (see foldTxSize).
-	foldLookupBatch = 64
-
-	// completeKeysPut and completeSeqsPut are about how many copies of a
-	// completion's key, and of an 8-byte seq or time, putComplete puts: its
-	// key in jobscomplete, endTimeToKey and completeSeq, plus its rep group
-	// end time's; and the seq and end times beside them.
-	completeKeysPut = 4
-	completeSeqsPut = 3
-
-	// foldTxMinCompletions is the fewest completions a fold transaction
-	// records, if it has that many, however big its estimated size, so that
-	// no estimate can make a fold commit for each record.
-	foldTxMinCompletions = 16
 
 	// historyPosLen is the length of the folded position meta holds: its wal
 	// file and offset.
@@ -103,10 +80,8 @@ var (
 	// record's seq.
 	bucketCompleteSeq = []byte("completeSeq") //nolint:gochecknoglobals
 
-	// bucketKeyRGs is repgroupToKey's reverse, key then rep group, so that a
-	// fold of a modify finds every rglookup of its old key to delete; the
-	// reverse entries of the rglookups folded since its last merge are in
-	// bucketKeyRGsPending instead (see store_history_reverse.go).
+	// bucketKeyRGs is repgroupToKey's reverse, key then rep group, which a
+	// conversion writes and Phase 1's folds of modifies read.
 	bucketKeyRGs = []byte("keyRepgroups") //nolint:gochecknoglobals
 
 	// historyMetaFolded is meta's key of the folded position, and
@@ -118,16 +93,13 @@ var (
 	historyBoltBuckets = [][]byte{ //nolint:gochecknoglobals
 		bucketJobsComplete, bucketRTK, bucketRGs, bucketDTK, bucketRDTK, bucketDepGroups,
 		bucketEndTimeToKey, bucketRGEndTime, bucketJobRAM, bucketJobDisk, bucketJobSecs,
-		bucketHistoryMeta, bucketCompleteSeq, bucketKeyRGs, bucketKeyRGsPending,
+		bucketHistoryMeta, bucketCompleteSeq, bucketKeyRGs,
 	}
-
-	// logFoldTxBytes, if above 0, replaces foldTxBytes.
-	logFoldTxBytes atomic.Int64 //nolint:gochecknoglobals // a test seam
 )
 
-// foldApplyBatch is how many of a fold's records foldHistory drops from the
-// in-memory state per hold of the store's lock, so that a fold of one large
-// block, which no chunk splits (see foldNow), never holds it for long.
+// foldApplyBatch is how many of a fold's records it drops from the in-memory
+// state per hold of the store's lock (see dropFolded), so that a fold of one
+// large block, which no chunk splits, never holds it for long.
 const foldApplyBatch = 1024
 
 // historyPos is a position in the log: a wal file and an offset in it. The
@@ -176,221 +148,42 @@ type historyLookup struct {
 	dropped  bool
 }
 
-// historyLookupChanges is the net effect on history.bolt of a fold's rglookup
-// and modify records (see netHistoryLookups): the keys whose rglookups and
-// reverse dep group postings to drop, before the puts; the rglookups to put,
-// in repgroupToKey's key order; and the rep groups to note as ever added.
-// dropSeqs is the seq of each key's last modify record in the fold, so that
-// a completion it folds before that modify puts no reverse dep group
-// postings, which the modify dropped.
-type historyLookupChanges struct {
-	drops     []logKey
-	dropSeqs  map[logKey]uint64
-	puts      []historyLookupPut
-	repGroups [][]byte
-
-	// complete is the fold's complete records, in key order, which its
-	// transactions record after its rglookups (see historyBolt.fold).
-	complete []historyFolded
+// historyRemovedDeps is a removed deps record a fold reads: its key and seq,
+// and the dep groups the removed spec depended on.
+type historyRemovedDeps struct {
+	key     logKey
+	seq     uint64
+	depDeps []string
 }
 
-// historyLookupPut is one rglookup's keys in repgroupToKey and, with the seq
-// of its latest rglookup record before them, in keyRepgroupsPending.
-type historyLookupPut struct {
-	lookup, pending []byte
-}
-
-// newHistoryLookupChanges returns the net effect of lookups.
-func newHistoryLookupChanges(lookups []historyLookup) historyLookupChanges {
-	puts, drops := netHistoryLookups(lookups)
-
-	c := historyLookupChanges{drops: drops, dropSeqs: make(map[logKey]uint64, len(drops)),
-		puts: make([]historyLookupPut, len(puts)), repGroups: lookupRepGroups(lookups)}
-
-	for _, l := range lookups {
-		if l.dropped {
-			c.dropSeqs[l.key] = max(c.dropSeqs[l.key], l.seq)
-		}
-	}
-
-	for i, l := range puts {
-		key := l.key.String()
-		c.puts[i] = historyLookupPut{
-			lookup:  []byte(l.repGroup + dbDelimiter + key),
-			pending: pendingReverseKey(l.seq, key, l.repGroup),
-		}
-	}
-
-	slices.SortFunc(c.puts, func(a, b historyLookupPut) int { return bytes.Compare(a.lookup, b.lookup) })
-
-	return c
-}
-
-// netHistoryLookups returns what lookups, in order, leave: the rglookups put
-// and not dropped after, each with the highest seq of its records, and the
-// keys dropped, whose rglookups history.bolt already holds go, in key order.
-func netHistoryLookups(lookups []historyLookup) ([]historyLookup, []logKey) {
-	put := make(map[logKey]map[string]uint64)
-	dropped := make(map[logKey]bool)
-
-	for _, l := range lookups {
-		if l.dropped {
-			delete(put, l.key)
-			dropped[l.key] = true
-
-			continue
-		}
-
-		if put[l.key] == nil {
-			put[l.key] = make(map[string]uint64)
-		}
-
-		put[l.key][l.repGroup] = max(put[l.key][l.repGroup], l.seq)
-	}
-
-	var puts []historyLookup
-
-	for k, rgs := range put {
-		for rg, seq := range rgs {
-			puts = append(puts, historyLookup{repGroup: rg, key: k, seq: seq})
-		}
-	}
-
-	return puts, slices.SortedFunc(maps.Keys(dropped), func(a, b logKey) int { return bytes.Compare(a[:], b[:]) })
-}
-
-// lookupRepGroups returns the rep group of each of lookups' rglookups, once
-// each, whether or not a later one dropped it.
-func lookupRepGroups(lookups []historyLookup) [][]byte {
-	seen := make(map[string]bool)
-
-	var repGroups [][]byte
-
-	for _, l := range lookups {
-		if !l.dropped && !seen[l.repGroup] {
-			seen[l.repGroup] = true
-			repGroups = append(repGroups, []byte(l.repGroup))
-		}
-	}
-
-	return repGroups
-}
-
-// historyFold is what one fold commits to history.bolt: complete records,
-// each with the job of its history entry, rglookup and modify records in log
-// order, the learned-requirement samples of exitstat records, and the folded
-// position they bring history.bolt to.
+// historyFold is what one fold writes into the open history segment:
+// complete records, each with the job of its history entry, rglookup and
+// modify records in log order, the learned-requirement samples of exitstat
+// records, the postings of removed deps records, and the position in the log
+// it reaches.
 type historyFold struct {
-	complete []historyFolded
-	lookups  []historyLookup
-	samples  []jobExitData
-	to       historyPos
+	complete    []historyFolded
+	lookups     []historyLookup
+	samples     []jobExitData
+	removedDeps []historyRemovedDeps
+	to          historyPos
 }
 
 // items returns how many records f folds.
 func (f *historyFold) items() int {
-	return len(f.complete) + len(f.lookups) + len(f.samples)
+	return len(f.complete) + len(f.lookups) + len(f.samples) + len(f.removedDeps)
 }
 
-// foldHistory commits f to history.bolt, then drops from the overlay what it
-// folded and moves the state's folded position to f's, so that a record f
-// folded before its done func applied it is applied as folded too. The folder
-// calls it for each fold, contiguously from the folded position.
-//
-// It changes the in-memory state in batches, each under the store's lock,
-// in an order that keeps every query's answer whole between them, as each
-// batch drops only what history.bolt now holds: first the folded position
-// and the history index, together, as a done func f overtook then applies to
-// the live plane only, leaving the index to this fold; then the keys a modify
-// dropped the folded rglookups of, which history.bolt no longer holds, before
-// any rglookup they would hide once their own is dropped; then the overlay's
-// completions and rglookups. Each of history.bolt's transactions of f writes
-// about foldTxMaxBytes (see historyBolt.fold).
-func (s *logStore) foldHistory(f *historyFold) error {
-	return s.foldHistoryUpTo(f, foldTxMaxBytes())
+// empty reports whether f folds no record.
+func (f *historyFold) empty() bool {
+	return f.items() == 0
 }
 
-// foldHistoryUpTo is foldHistory with each of history.bolt's transactions of
-// f writing about maxBytes, after a transaction of the merge of pending reverse
-// rglookups if one is due (see mergeSomeReverse).
-func (s *logStore) foldHistoryUpTo(f *historyFold, maxBytes int) error {
-	if err := s.history.mergeSomeReverse(maxBytes); err != nil {
-		return err
-	}
-
-	if err := s.history.fold(f, s.reqStats, &s.foldStats, maxBytes); err != nil {
-		return err
-	}
-
-	callHook(&logFoldCommittedHook)
-
-	s.moveFolded(f)
-	s.dropFolded(f)
-
-	s.mu.Lock()
-	if f.to.after(s.state.dropped) {
-		s.state.dropped = f.to
-	}
-	s.mu.Unlock()
-
-	return nil
-}
-
-// moveFolded moves the state's folded position to f's, and raises the history
-// index to f's complete records, for foldHistory.
-func (s *logStore) moveFolded(f *historyFold) {
-	s.mu.Lock()
-
-	if f.to.after(s.state.folded) {
-		s.state.folded = f.to
-	}
-
-	for i := range f.complete {
-		c := &f.complete[i]
-		s.state.history[c.key] = max(s.state.history[c.key], c.seq)
-	}
-
-	s.mu.Unlock()
-	callHook(&logFoldBatchHook)
-}
-
-// dropFolded drops from the in-memory state what f folded, for foldHistory, in
-// batches: the keys a modify dropped first, then completions and rglookups.
-func (s *logStore) dropFolded(f *historyFold) {
-	s.inFoldBatches(len(f.lookups), func(i int) {
-		if l := f.lookups[i]; l.dropped {
-			s.state.relook(l.key, l.seq)
-		}
-	})
-
-	s.inFoldBatches(len(f.complete), func(i int) {
-		c := &f.complete[i]
-		s.state.unfold(c.key, c.seq)
-		s.state.unfoldEnd(c.job.RepGroup, c.job.EndTime)
-	})
-
-	s.inFoldBatches(len(f.lookups), func(i int) {
-		if l := f.lookups[i]; !l.dropped {
-			s.state.unlookUp(l.repGroup, l.key, l.seq)
-			s.state.unlookUpRG(l.repGroup)
-		}
-	})
-}
-
-// historyBolt is history.bolt.
+// historyBolt is history.bolt: Phase 1's history, as a conversion writes it,
+// which Phase 2 reads but never changes, as the folder writes segments.
 type historyBolt struct {
 	bolt *bolt.DB
 	ch   codec.Handle
-
-	// writeScale is the bytes of pages the last fold transaction wrote, but
-	// for its freelist, per byte its foldTxSize estimated, 0 before any; the
-	// folder, one fold at a time, alone reads and sets it, as it does
-	// reverse.
-	writeScale float64
-
-	// reverse is the folder's note of keyRepgroupsPending (see
-	// store_history_reverse.go).
-	reverse pendingReverse
 }
 
 // openHistoryBolt opens, creating if need be, history.bolt in dir, with every
@@ -424,7 +217,7 @@ func openHistoryBolt(dir string, ch codec.Handle) (*historyBolt, error) {
 		return nil, errors.Join(err, bdb.Close())
 	}
 
-	return &historyBolt{bolt: bdb, ch: ch, reverse: pendingReverse{pending: -1}}, nil
+	return &historyBolt{bolt: bdb, ch: ch}, nil
 }
 
 // load returns the folded position and the highest folded complete record's
@@ -473,296 +266,6 @@ func loadCompleteSeqs(tx *bolt.Tx, index map[logKey]uint64) error {
 	})
 }
 
-// fold commits f to history.bolt: each rglookup into repgroupToKey, repgroups
-// and keyRepgroups, and each modify's dropping of its old key's
-// rglookups, in log order; each complete record whose seq is above its key's
-// completeSeq as today's archive records a completion (jobscomplete,
-// endTimeToKey, repgroupEndTime); the learned-requirement samples of each
-// complete record it records (as putJobStats) and exitstat record (as
-// updateFailStat), through stats, which invalidates a ReqGroup given a new
-// sample once the transaction commits; and the folded position and highest
-// folded seq into meta. A complete record at or below its key's completeSeq is already folded,
-// so folding it again changes nothing and adds no sample, and samples are kept
-// per distinct value, so an exitstat sample folded again adds none. Each
-// transaction is observed in writer, with the records it folded, once it
-// commits, unless it folds no record and only moves the folded position, as
-// the first fold after an open does, so an idle store logs no "db writer" line
-// (spec A3); a failed one is not, as the fold that retries it is.
-//
-// It commits f in one transaction unless its rglookups, then its completions,
-// would write more than maxBytes of history.bolt's pages of their own, as
-// foldTxSize estimates, or more than its freelist if that is bigger (see
-// putSome): then it commits the drops and what it has put and recorded so far
-// as soon as the estimate reaches it, and makes the rest in further
-// transactions, the last of which commits the rest of f and moves the folded
-// position. The folder passes foldTxLimit of its lag as maxBytes, so a fold
-// that falls behind makes bigger transactions, cheaper per record. Each rglookup and completion puts keys in
-// random places in history.bolt's trees: in a 1.3-2.3GB history.bolt, a chunk
-// of 2,000-4,000 rglookups (an add of many jobs is one block, which a chunk
-// never splits) wrote 7-15MB in 1,500-2,600 runs of pages, and a chunk of
-// several hundred completions took 1-4s, and on NFS such a commit held the
-// log's syncs, and so reservations, 60-350ms behind it
-// (.docs/bugfixes/261111-reserve-tail-nfs-4766eb70.md). A small
-// history.bolt's folds write far fewer pages, so are seldom split. Each
-// transaction before the last is idempotent (completeSeq makes a completion
-// recorded again a no-op, but for its reverse dep group postings, which it
-// puts again after the first transaction's drops took them, see
-// recordCompletion) and only adds to or takes from history.bolt what
-// the overlay still holds of the same records, so a crash before the last
-// leaves every history query's answer as it was, but for learned-requirement
-// samples, which go with their completions, and the fold made again after it
-// makes the rest; recovery clears a live job's std for a complete record
-// history.bolt already holds past the folded position as for one before it
-// (logState.applyComplete).
-func (h *historyBolt) fold(f *historyFold, stats *reqStatCache, writer *writerStats, maxBytes int) error {
-	c := newHistoryLookupChanges(f.lookups)
-	c.complete = slices.Clone(f.complete)
-	slices.SortStableFunc(c.complete, func(a, b historyFolded) int { return bytes.Compare(a.key[:], b.key[:]) })
-
-	items := f.items()
-
-	for {
-		asked := time.Now()
-
-		put, recorded, begun, err := h.foldSomeTx(f, c, maxBytes, stats)
-		if err != nil {
-			return err
-		}
-
-		if put == len(c.puts) && recorded == len(c.complete) {
-			if items > 0 {
-				writer.observe(items, asked, begun)
-			}
-
-			return nil
-		}
-
-		writer.observe(put+recorded, asked, begun)
-
-		c.drops, c.puts, c.complete, items = nil, c.puts[put:], c.complete[recorded:], items-put-recorded
-	}
-}
-
-// foldSomeTx makes one of fold's transactions: c's drops, its puts and then
-// its completions, until the transaction's estimated size reaches maxBytes
-// (see putSome), then, if that was all of them, the
-// rest of f. It returns how many puts and completions it made and when its
-// body began.
-func (h *historyBolt) foldSomeTx(f *historyFold, c historyLookupChanges, maxBytes int,
-	stats *reqStatCache,
-) (int, int, time.Time, error) {
-	var (
-		begun         time.Time
-		put, recorded int
-	)
-
-	err := h.bolt.Update(func(tx *bolt.Tx) error {
-		begun = time.Now()
-
-		var err error
-
-		put, recorded, err = h.putSome(tx, c, maxBytes, stats)
-		switch {
-		case err != nil:
-			return err
-		case put < len(c.puts) || recorded < len(c.complete):
-			return callTxHook()
-		default:
-			return h.foldTx(tx, f, c.repGroups, stats)
-		}
-	})
-	if err == nil {
-		h.reverse.pending += put
-	}
-
-	return put, recorded, begun, err
-}
-
-// putSome makes, in tx, c's drops and its puts (see putHistoryLookups) and,
-// if it made all of them, its completions (see recordCompletions), until tx's
-// foldTxSize reaches maxBytes, or the bytes every commit writes for
-// history.bolt's freelist if more, returning how many puts and completions it
-// made. Once tx commits, the bytes it wrote but for its freelist set the next
-// one's scale. A transaction writing less of its own than its freelist would
-// cost more in the freelist than it saves the log's syncs.
-func (h *historyBolt) putSome(tx *bolt.Tx, c historyLookupChanges, maxBytes int,
-	stats *reqStatCache,
-) (int, int, error) {
-	pageSize := tx.DB().Info().PageSize
-	size := &foldTxSize{tx: tx, pageSize: pageSize, max: max(maxBytes, h.freelistWrite(pageSize)),
-		scale: h.writeScale}
-
-	tx.OnCommit(func() { h.noteWrite(tx, size) })
-
-	put, err := putHistoryLookups(tx, c, size)
-	if err != nil || put < len(c.puts) {
-		return put, 0, err
-	}
-
-	recorded, err := h.recordCompletions(tx, c, size, stats)
-
-	return put, recorded, err
-}
-
-// foldTxMaxBytes returns foldTxBytes, or logFoldTxBytes if a test set it.
-func foldTxMaxBytes() int {
-	if n := logFoldTxBytes.Load(); n > 0 {
-		return int(n)
-	}
-
-	return foldTxBytes
-}
-
-// callTxHook returns what logFoldTxHook returns, or nil if it is not set.
-func callTxHook() error {
-	if hook := logFoldTxHook.Load(); hook != nil {
-		return (*hook)()
-	}
-
-	return nil
-}
-
-// putHistoryLookups deletes every rglookup of each of c's drops, then puts c's
-// rglookups in key order, since bbolt inserts into a node it has not yet split
-// by moving every later entry: so putting in random order costs time quadratic
-// in the number put. Once size is full, it stops, at a multiple of
-// foldLookupBatch, and returns how many it put.
-func putHistoryLookups(tx *bolt.Tx, c historyLookupChanges, size *foldTxSize) (int, error) {
-	if err := dropAllLookups(tx, c.drops); err != nil {
-		return 0, err
-	}
-
-	keys := make([][]byte, 0, foldLookupBatch)
-
-	for i := 0; i < len(c.puts); i += foldLookupBatch {
-		if i > 0 && size.full() {
-			return i, nil
-		}
-
-		written, err := putHistoryLookupBatch(tx, c.puts[i:min(i+foldLookupBatch, len(c.puts))], keys)
-		if err != nil {
-			return i, err
-		}
-
-		size.written += written
-	}
-
-	return len(c.puts), nil
-}
-
-// putHistoryLookupBatch puts batch's rglookups in tx, in repgroupToKey in
-// their order and in keyRepgroupsPending in key order, using keys' space, and
-// returns the bytes of keys it put. Its pending keys start with their seqs, so
-// they go near the end of keyRepgroupsPending, in a few pages, where reverse
-// keys put straight into keyRepgroups each changed a page of its own: in a
-// 12GB history.bolt that was 3 of the 4 pages each rglookup's fold wrote.
-func putHistoryLookupBatch(tx *bolt.Tx, batch []historyLookupPut, keys [][]byte) (int, error) {
-	lookups := tx.Bucket(bucketRTK)
-	keys = keys[:0]
-	written := 0
-
-	for _, p := range batch {
-		if err := lookups.Put(p.lookup, nil); err != nil {
-			return written, err
-		}
-
-		keys = append(keys, p.pending)
-		written += len(p.lookup) + len(p.pending)
-	}
-
-	return written, putSortedKeys(tx.Bucket(bucketKeyRGsPending), keys)
-}
-
-// foldTxSize estimates how many bytes of its own one of a fold's
-// transactions will write when it commits, its freelist aside: a page for
-// each node it has changed (bbolt's node count), plus the bytes of the keys
-// and values it has put, which a page count misses, scaled by how many bytes
-// fold transactions wrote, but for their freelists, per byte so estimated
-// (see noteWrite). The scale covers what neither term sees: a node holding
-// values larger than a page is written as a run of pages, existing values
-// with it, and a node grown past a page splits into several.
-type foldTxSize struct {
-	tx       *bolt.Tx
-	pageSize int
-	max      int
-	written  int
-	scale    float64
-}
-
-// estimate returns the transaction's unscaled estimated size.
-func (z *foldTxSize) estimate() int {
-	stats := z.tx.Stats()
-
-	return int(stats.GetNodeCount())*z.pageSize + z.written
-}
-
-// full reports whether the transaction's estimated size, scaled, has reached
-// its max.
-func (z *foldTxSize) full() bool {
-	scale := z.scale
-	if scale == 0 {
-		scale = 1
-	}
-
-	return float64(z.estimate())*scale >= float64(z.max)
-}
-
-// noteWrite sets writeScale to the bytes of pages tx, a fold transaction
-// estimated by size, wrote as it committed, but for its freelist (see
-// freelistWrite), per byte estimated. The freelist is left out because its
-// size has nothing to do with the records a transaction holds: counted, a
-// large freelist would scale every estimate up until each transaction folded
-// a few records.
-func (h *historyBolt) noteWrite(tx *bolt.Tx, size *foldTxSize) {
-	estimate := size.estimate()
-	stats := tx.Stats()
-	written := stats.GetPageAlloc() - int64(h.freelistWrite(size.pageSize))
-
-	if estimate <= 0 || written <= 0 {
-		return
-	}
-
-	h.writeScale = float64(written) / float64(estimate)
-}
-
-// foldTx makes the rest of fold's changes of f in tx, once its rglookups are
-// put and its completions recorded: the rep groups ever added, repGroups; its
-// samples; and the folded position, with the highest seq of f's complete
-// records.
-func (h *historyBolt) foldTx(tx *bolt.Tx, f *historyFold, repGroups [][]byte, stats *reqStatCache) error {
-	if err := putSortedKeys(tx.Bucket(bucketRGs), repGroups); err != nil {
-		return err
-	}
-
-	err := putFailStats(tx, f.samples, stats)
-	if err == nil {
-		err = callTxHook()
-	}
-
-	if err != nil {
-		return err
-	}
-
-	maxSeq := historyMaxSeq(tx)
-	for i := range f.complete {
-		maxSeq = max(maxSeq, f.complete[i].seq)
-	}
-
-	return putHistoryMeta(tx, f.to, maxSeq)
-}
-
-// putFailStats records the learned-requirement sample of each of samples, an
-// exitstat record's, as the bbolt store's exits do (updateFailStat).
-func putFailStats(tx *bolt.Tx, samples []jobExitData, stats *reqStatCache) error {
-	for i := range samples {
-		if err := samples[i].updateFailStat(tx, stats); err != nil {
-			return err
-		}
-	}
-
-	return nil
-}
-
 // putHistoryMeta records the folded position, unless meta holds a later one,
 // which a fold never moves it back from (only rewind does), and the highest
 // folded seq in meta.
@@ -777,146 +280,6 @@ func putHistoryMeta(tx *bolt.Tx, to historyPos, maxSeq uint64) error {
 	}
 
 	return meta.Put(historyMetaMaxSeq, binary.BigEndian.AppendUint64(nil, maxSeq))
-}
-
-// rewind durably moves the folded position back to to, which recovery does
-// when damage has left the log ending before it (see logStore.rewindFoldedTo).
-func (h *historyBolt) rewind(to historyPos) error {
-	return h.bolt.Update(func(tx *bolt.Tx) error {
-		pos := binary.BigEndian.AppendUint64(binary.BigEndian.AppendUint32(nil, to.file), to.off)
-
-		return tx.Bucket(bucketHistoryMeta).Put(historyMetaFolded, pos)
-	})
-}
-
-// recordCompletions records each of c's complete jobs, in their order (key
-// order, for the reason putHistoryLookups puts in key order; the completeSeq
-// rule makes the order of one key's records not matter), as putComplete, and
-// the learned-requirement samples and reverse dep group postings of each it
-// records (as putJobStats and putReverseDeps), until size is full, once it has
-// taken foldTxMinCompletions, and returns how many it took. Recording one is
-// idempotent, by completeSeq, so a fold made again records only those its
-// earlier attempt did not commit, but for their postings (see
-// recordCompletion).
-func (h *historyBolt) recordCompletions(tx *bolt.Tx, c historyLookupChanges, size *foldTxSize,
-	stats *reqStatCache,
-) (int, error) {
-	complete := c.complete
-
-	for i := range complete {
-		if i >= foldTxMinCompletions && size.full() {
-			return i, nil
-		}
-
-		written, err := h.recordCompletion(tx, &complete[i], c.dropSeqs[complete[i].key], stats)
-		if err != nil {
-			return i, err
-		}
-
-		size.written += written
-	}
-
-	return len(complete), nil
-}
-
-// freelistWrite returns about how many bytes of pages each commit of
-// history.bolt writes for its freelist, as of the last commit: bbolt writes
-// the whole freelist, in pageSize pages, unless NoFreelistSync is set.
-func (h *historyBolt) freelistWrite(pageSize int) int {
-	if h.bolt.NoFreelistSync {
-		return 0
-	}
-
-	stats := h.bolt.Stats()
-
-	return (stats.FreelistInuse/pageSize + 1) * pageSize
-}
-
-// recordCompletion records c's job as putComplete does and, if it was not
-// already folded, its learned-requirement samples through stats, and, unless
-// a modify of its key in the fold after it, of seq droppedAt, dropped them,
-// its reverse dep group postings, returning about how many bytes of keys and
-// values it put. It puts the postings even if c was already folded: every
-// attempt at a fold drops the postings of each key a modify in it dropped, in
-// its first transaction, so a completion of such a key after the modify,
-// recorded by a transaction of an earlier attempt that committed, must put
-// them again (putting one is idempotent).
-func (h *historyBolt) recordCompletion(tx *bolt.Tx, c *historyFolded, droppedAt uint64,
-	stats *reqStatCache) (int, error) {
-	written, err := h.putComplete(tx, c)
-	if err != nil {
-		return written, err
-	}
-
-	if written > 0 {
-		if err = putJobStats(tx, stats, c.job); err != nil {
-			return written, err
-		}
-	}
-
-	if droppedAt > c.seq {
-		return written, nil
-	}
-
-	deps, err := putReverseDeps(tx, c)
-
-	return written + deps, err
-}
-
-// putReverseDeps puts in reverseDepgroupToKey a posting of c's key under each
-// dep group its job depends on, as the bbolt store's add does, so that an add
-// of a member of one finds the key once the log records of its spec are gone
-// (see logStore.reverseDepKeys). It returns about how many bytes of keys it
-// put.
-func putReverseDeps(tx *bolt.Tx, c *historyFolded) (int, error) {
-	postings := tx.Bucket(bucketRDTK)
-	key := c.key.String()
-	written := 0
-
-	for _, dg := range c.job.Dependencies.DepGroups() {
-		posting := []byte(dg + dbDelimiter + key)
-		if err := postings.Put(posting, nil); err != nil {
-			return written, err
-		}
-
-		written += len(posting)
-	}
-
-	return written, nil
-}
-
-// putComplete records c's job as its key's history entry and returns about
-// how many bytes of keys and values that put: its encoded job under its key in
-// jobscomplete, its key in endTimeToKey, its rep group's end time and its seq
-// in completeSeq. It returns 0 if completeSeq shows it is already folded.
-func (h *historyBolt) putComplete(tx *bolt.Tx, c *historyFolded) (int, error) {
-	key := []byte(c.key.String())
-	seqs := tx.Bucket(bucketCompleteSeq)
-
-	if v := seqs.Get(key); len(v) == historySeqLen && binary.BigEndian.Uint64(v) >= c.seq {
-		return 0, nil
-	}
-
-	var encoded []byte
-	if err := codec.NewEncoderBytes(&encoded, h.ch).Encode(c.job); err != nil {
-		return 0, err
-	}
-
-	if err := updateEndTimeIndex(tx, key, c.job, h.ch); err != nil {
-		return 0, err
-	}
-
-	if err := tx.Bucket(bucketJobsComplete).Put(key, encoded); err != nil {
-		return 0, err
-	}
-
-	if err := updateRGEndTime(tx.Bucket(bucketRGEndTime), c.job); err != nil {
-		return 0, err
-	}
-
-	written := len(encoded) + completeKeysPut*len(key) + completeSeqsPut*historySeqLen
-
-	return written, seqs.Put(key, binary.BigEndian.AppendUint64(nil, c.seq))
 }
 
 // close closes history.bolt.
@@ -945,24 +308,19 @@ func (h *historyBolt) backup(tw *tar.Writer) (historyPos, error) {
 }
 
 // copyTo writes history.bolt to w, under a read transaction that also reads
-// its folded position, which it returns with the bytes written.
-func (h *historyBolt) copyTo(w io.Writer) (historyPos, int64, error) {
-	var (
-		folded historyPos
-		size   int64
-	)
+// its folded position, which it returns.
+func (h *historyBolt) copyTo(w io.Writer) (historyPos, error) {
+	var folded historyPos
 
 	err := h.bolt.View(func(tx *bolt.Tx) error {
 		folded = historyFoldedPos(tx.Bucket(bucketHistoryMeta))
 
-		var err error
-
-		size, err = tx.WriteTo(w)
+		_, err := tx.WriteTo(w)
 
 		return err
 	})
 
-	return folded, size, err
+	return folded, err
 }
 
 // foldedPos returns the folded position history.bolt holds.
@@ -1020,17 +378,18 @@ func (s *logStore) retrieveCompleteJobsRecent(cutoff time.Time) ([]*Job, error) 
 	return jobs, err
 }
 
-// historyRead is one history query's view: a copy of the overlay, of the
+// historyRead is one history query's view: a copy of the overlay (of its
+// entries' pointers, as entries are replaced, never changed), of the
 // overlay's rglookups of repGroup, and of the keys whose rglookups in
 // history.bolt a modify dropped (unlooked), taken before segs, the store's
-// index of its sealed history segments, and tx, its history.bolt read
-// transaction. Segments are published before the overlay drops what they
-// hold, as history.bolt commits are, so a completion is in the copy, segs or
-// both.
+// index of its history segments, and tx, its history.bolt read transaction.
+// A fold commits into the open segment, which segs holds, before the overlay
+// drops what it folded, and a seal publishes its segment in place of the open
+// one, so a completion is in the copy, segs or both.
 type historyRead struct {
 	s        *logStore
 	segs     *histIndex
-	overlay  map[logKey]logHistory
+	overlay  map[logKey]*logHistory
 	repGroup string
 	lookups  map[logKey]uint64
 	unlooked map[logKey]uint64
@@ -1448,7 +807,7 @@ func (r *historyRead) archivedBytes(k logKey) (int, error) {
 
 // overlayJob returns the job made of overlay entry h's spec and complete
 // records.
-func (r *historyRead) overlayJob(h logHistory) (*Job, error) {
+func (r *historyRead) overlayJob(h *logHistory) (*Job, error) {
 	spec, err := r.overlayRecord(h.spec)
 	if err != nil {
 		return nil, err
@@ -1624,72 +983,6 @@ func (s *logStore) historyJobs(keys []logKey) (map[logKey]*Job, error) {
 	return jobs, err
 }
 
-// dropAllLookups deletes every rglookup of each of keys, those keyRepgroups
-// indexes and those keyRepgroupsPending does, and every reverse dep group
-// posting of them, as the bbolt store's modify does
-// (deleteLookupEntriesForJobKey).
-func dropAllLookups(tx *bolt.Tx, keys []logKey) error {
-	for _, k := range keys {
-		if err := dropHistoryLookups(tx, k); err != nil {
-			return err
-		}
-	}
-
-	if err := dropPendingLookups(tx, keys); err != nil {
-		return err
-	}
-
-	return dropReverseDeps(tx, keys)
-}
-
-// dropReverseDeps deletes every reverseDepgroupToKey posting of each of keys.
-// Nothing indexes a key's postings by key, so it reads them all: a cost per
-// fold holding a modify, which are far fewer than completions, where a reverse
-// index would cost a put per completion. The postings are those folded
-// completions put (putReverseDeps) and those a conversion copied, which may
-// be of any spec its key had in the bbolt store.
-func dropReverseDeps(tx *bolt.Tx, keys []logKey) error {
-	if len(keys) == 0 {
-		return nil
-	}
-
-	postings := tx.Bucket(bucketRDTK)
-
-	found, err := reverseDepsOf(postings, keys)
-	if err != nil {
-		return err
-	}
-
-	for _, posting := range found {
-		if err = postings.Delete(posting); err != nil {
-			return err
-		}
-	}
-
-	return nil
-}
-
-// reverseDepsOf returns the postings in reverseDepgroupToKey bucket postings
-// of each of keys.
-func reverseDepsOf(postings *bolt.Bucket, keys []logKey) ([][]byte, error) {
-	of := make(map[string]bool, len(keys))
-	for _, k := range keys {
-		of[k.String()] = true
-	}
-
-	var found [][]byte
-
-	err := postings.ForEach(func(posting, _ []byte) error {
-		if key := lookupEntryJobKey(posting); key != nil && of[string(key)] {
-			found = append(found, slices.Clone(posting))
-		}
-
-		return nil
-	})
-
-	return found, err
-}
-
 // segSamplesNotInBolt returns how many of segs' samples history.bolt does not
 // hold in tx.
 func segSamplesNotInBolt(tx *bolt.Tx, segs *histIndex) int {
@@ -1725,7 +1018,7 @@ func boltHasSample(tx *bolt.Tx, kind histSampleKind, reqGroup string, value int)
 }
 
 // foldedReverseDeps calls fn with the key of each reverse dep group posting
-// under depGroup that the sealed segments' index or history.bolt's
+// under depGroup that the segments' index, sealed or open, or history.bolt's
 // reverseDepgroupToKey holds and no modify a segment holds has dropped since
 // (see histIndex.reverseDeps). A posting whose key is not a job's is skipped,
 // as the bbolt store finds no job of it.
@@ -1790,13 +1083,13 @@ func (s *logStore) retrieveCompleteJobsByKeys(keys []string) ([]*Job, error) {
 // viewHistoryKeys calls fn with a historyRead of the overlay entries, and
 // unlooked keys, of keys alone.
 func (s *logStore) viewHistoryKeys(keys []logKey, fn func(r *historyRead) error) error {
-	r := &historyRead{s: s, overlay: make(map[logKey]logHistory), unlooked: make(map[logKey]uint64)}
+	r := &historyRead{s: s, overlay: make(map[logKey]*logHistory), unlooked: make(map[logKey]uint64)}
 
 	s.mu.RLock()
 
 	for _, k := range keys {
 		if h := s.state.overlay[k]; h != nil {
-			r.overlay[k] = *h
+			r.overlay[k] = h
 		}
 
 		if seq, ok := s.state.unlooked[k]; ok {
@@ -1808,6 +1101,8 @@ func (s *logStore) viewHistoryKeys(keys []logKey, fn func(r *historyRead) error)
 	s.mu.RUnlock()
 
 	defer s.releaseRefs(gen)
+
+	callHook(&logViewHistoryHook)
 
 	r.segs = s.segs()
 
@@ -1906,11 +1201,7 @@ func (s *logStore) viewHistory(repGroup string, fn func(r *historyRead) error) e
 	r := &historyRead{s: s, repGroup: repGroup}
 
 	s.mu.RLock()
-	r.overlay = make(map[logKey]logHistory, len(s.state.overlay))
-
-	for k, h := range s.state.overlay {
-		r.overlay[k] = *h
-	}
+	r.overlay = maps.Clone(s.state.overlay)
 
 	r.lookups = maps.Clone(s.state.repGroupKeys[repGroup])
 	r.unlooked = maps.Clone(s.state.unlooked)
@@ -1918,6 +1209,8 @@ func (s *logStore) viewHistory(repGroup string, fn func(r *historyRead) error) e
 	s.mu.RUnlock()
 
 	defer s.releaseRefs(gen)
+
+	callHook(&logViewHistoryHook)
 
 	r.segs = s.segs()
 
@@ -1946,50 +1239,6 @@ func openBoltWithHeadroom(path string, opts bolt.Options) (*bolt.DB, error) {
 	return bolt.Open(path, dbFilePermission, &opts)
 }
 
-// putSortedKeys puts each of keys in b with no value, in key order.
-func putSortedKeys(b *bolt.Bucket, keys [][]byte) error {
-	slices.SortFunc(keys, bytes.Compare)
-
-	for _, k := range keys {
-		if err := b.Put(k, nil); err != nil {
-			return err
-		}
-	}
-
-	return nil
-}
-
-// dropHistoryLookups deletes every rglookup of k that keyRepgroups indexes, as
-// the bbolt store's modify deletes its old key's (deleteLookupEntriesForJobKey);
-// dropPendingLookups deletes the rest. repgroups keeps the rep groups, which
-// are ever added.
-func dropHistoryLookups(tx *bolt.Tx, k logKey) error {
-	key := k.String()
-	prefix := []byte(key + dbDelimiter)
-	reverse := tx.Bucket(bucketKeyRGs)
-
-	var found [][]byte //nolint:prealloc // how many there are is not known before the walk
-
-	cursor := reverse.Cursor()
-	for rk, _ := cursor.Seek(prefix); bytes.HasPrefix(rk, prefix); rk, _ = cursor.Next() {
-		found = append(found, slices.Clone(rk))
-	}
-
-	lookups := tx.Bucket(bucketRTK)
-
-	for _, rk := range found {
-		if err := lookups.Delete([]byte(string(rk[len(prefix):]) + dbDelimiter + key)); err != nil {
-			return err
-		}
-
-		if err := reverse.Delete(rk); err != nil {
-			return err
-		}
-	}
-
-	return nil
-}
-
 // inFoldBatches calls fn with each index below n, foldApplyBatch at a time
 // under the store's lock.
 func (s *logStore) inFoldBatches(n int, fn func(i int)) {
@@ -2006,9 +1255,11 @@ func (s *logStore) inFoldBatches(n int, fn func(i int)) {
 }
 
 // sampleCount returns how many distinct learned-requirement samples history
-// holds: history.bolt's, and those of the sealed segments it does not hold.
+// holds: history.bolt's, those of the sealed segments it does not hold, and
+// those of the open segment neither holds.
 func (s *logStore) sampleCount() (int, error) {
 	segs := s.segs()
+	open := s.openSampled()
 	n := 0
 
 	err := s.history.bolt.View(func(tx *bolt.Tx) error {
@@ -2017,6 +1268,16 @@ func (s *logStore) sampleCount() (int, error) {
 		}
 
 		n += segSamplesNotInBolt(tx, segs)
+
+		for reqGroup, samples := range open {
+			for kind := range histSampleKinds {
+				n += valuesNotInBolt(tx, kind, reqGroup, slices.DeleteFunc(slices.Clone(samples[kind]), func(v int) bool {
+					_, sealed := slices.BinarySearch(segs.sampleValues(reqGroup, kind), v)
+
+					return sealed
+				}))
+			}
+		}
 
 		return nil
 	})
@@ -2082,7 +1343,7 @@ func (s *logStore) retrieveLastCompletionTimeByRepGroup(repGroups []string) (map
 	segs := s.segs()
 
 	for _, rg := range repGroups {
-		if end, ok := segs.groupEnds[rg]; ok {
+		if end, ok := segs.groupEnd(rg); ok {
 			noteLatest(latest, rg, end)
 		}
 	}
@@ -2130,7 +1391,7 @@ func (s *logStore) repGroupHasHistory(repGroup string) bool {
 	_, inOverlay := s.state.overlayEnds[repGroup]
 	s.mu.RUnlock()
 
-	if _, inSegments := s.segs().groupEnds[repGroup]; inOverlay || inSegments {
+	if _, inSegments := s.segs().groupEnd(repGroup); inOverlay || inSegments {
 		return true
 	}
 
@@ -2152,7 +1413,12 @@ func (s *logStore) retrieveRepGroups() ([]string, error) {
 	rgs := slices.Collect(maps.Keys(s.state.lookedUpRGs))
 	s.mu.RUnlock()
 
-	rgs = slices.AppendSeq(rgs, maps.Keys(s.segs().repGroups))
+	segs := s.segs()
+	rgs = slices.AppendSeq(rgs, maps.Keys(segs.repGroups))
+
+	if segs.open != nil {
+		rgs = append(rgs, segs.open.repGroups()...)
+	}
 
 	err := s.history.bolt.View(func(tx *bolt.Tx) error {
 		return tx.Bucket(bucketRGs).ForEach(func(k, _ []byte) error {

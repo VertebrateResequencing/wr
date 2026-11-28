@@ -628,6 +628,28 @@ func soStd(ctx context.Context, st *logStore, key, wantOut, wantErr string) {
 // does, up to the durable end of the log.
 func foldOverlay(s *logStore) {
 	So(s.foldNow(), ShouldBeNil)
+	So(s.sealNow(), ShouldBeNil)
+}
+
+// foldHistory writes f into s's open history segment and seals it, as the
+// folder would, for a test that makes a fold itself. f's position, if zero, is
+// where the folder has read the log to, so that the seal never moves the
+// folded position back.
+func (s *logStore) foldHistory(f *historyFold) error {
+	s.foldMu.Lock()
+
+	if !f.to.after(s.foldTo) {
+		f.to = s.foldTo
+	}
+
+	err := s.foldIntoSegment(f)
+	s.foldMu.Unlock()
+
+	if err != nil {
+		return err
+	}
+
+	return s.sealNow()
 }
 
 // appendedHold is a logAppendedHook that holds the first write to append after
@@ -1793,7 +1815,7 @@ func TestStoreModifyDropsRepGroupLookups(t *testing.T) {
 			// that the modify must drop folded rglookups.
 			beforeModify := func() {
 				if c.foldFirst {
-					So(ls.foldNow(), ShouldBeNil)
+					foldOverlay(ls)
 				}
 			}
 
@@ -1806,7 +1828,7 @@ func TestStoreModifyDropsRepGroupLookups(t *testing.T) {
 					return
 				}
 
-				So(ls.foldNow(), ShouldBeNil)
+				foldOverlay(ls)
 				check(ls)
 				check(reopenLogStore(ctx, ls))
 			}
@@ -1897,7 +1919,7 @@ type archivedDependentsRestart struct {
 // restartLogStore restarts s as r says, returning the reopened store.
 func (r archivedDependentsRestart) restartLogStore(ctx context.Context, s *logStore) *logStore {
 	if r.foldBefore {
-		So(s.foldNow(), ShouldBeNil)
+		foldOverlay(s)
 	}
 
 	if r.checkpoint {
@@ -1911,7 +1933,7 @@ func (r archivedDependentsRestart) restartLogStore(ctx context.Context, s *logSt
 	}
 
 	if r.foldReopened {
-		So(s.foldNow(), ShouldBeNil)
+		foldOverlay(s)
 	}
 
 	return s
@@ -1989,7 +2011,7 @@ func archivedDependentsScenarios(t *testing.T, restarts []archivedDependentsRest
 					addAndArchive(ctx, st, j.m, j.d)
 
 					if ls, ok := st.(*logStore); ok && foldFirst {
-						So(ls.foldNow(), ShouldBeNil)
+						foldOverlay(ls)
 					}
 
 					So(st.storeLiveForRerun([]*Job{j.d}), ShouldBeNil)
@@ -2204,7 +2226,7 @@ func TestStoreFoldRetryKeepsReverseDeps(t *testing.T) {
 	ctx := context.Background()
 
 	Convey("Given a dependent of grow modified keeping its key, then archived with 40 more jobs, whose fold "+
-		"records the dependent's completion in its first transaction and fails in its second", t, func() {
+		"writes its first chunk into the open segment and fails at its second", t, func() {
 		const fillers = 40
 
 		// steps adds a member of grow, the dependent and the fillers to st,
@@ -2231,9 +2253,9 @@ func TestStoreFoldRetryKeepsReverseDeps(t *testing.T) {
 
 		pauseLogFolder()
 
-		Reset(func() { logFoldTxBytes.Store(0) })
+		Reset(func() { logFoldChunkRecords.Store(0) })
 
-		logFoldTxBytes.Store(1)
+		logFoldChunkRecords.Store(1)
 
 		s, _ := openTestLogStore(t, ctx)
 		steps(s)
@@ -2248,17 +2270,17 @@ func TestStoreFoldRetryKeepsReverseDeps(t *testing.T) {
 			return nil
 		}
 
-		Reset(func() { logFoldTxHook.Store(nil) })
+		Reset(func() { logFoldWrittenHook.Store(nil) })
 
-		logFoldTxHook.Store(&failSecond)
+		logFoldWrittenHook.Store(&failSecond)
 
 		So(s.foldNow(), ShouldWrap, errIncTestCrash)
 
-		logFoldTxHook.Store(nil)
+		logFoldWrittenHook.Store(nil)
 
 		Convey("the fold made again keeps the dependent's reverse dep group postings: after a checkpoint and "+
 			"restart an add of a new member of grow puts it back, as on bbolt", func() {
-			So(s.foldNow(), ShouldBeNil)
+			foldOverlay(s)
 			So(s.checkpoint(), ShouldBeNil)
 
 			s = reopenLogStore(ctx, s)
@@ -2433,19 +2455,49 @@ func TestLogStoreReverseDepsAfterSpecChange(t *testing.T) {
 			soLive(s, job.Key(), false)
 		})
 
-		Convey("deleted while not complete and re-added depending on g2 instead, only g2 finds it, also after "+
-			"reopen", func() {
-			So(s.deleteLiveJobs(ctx, []string{job.Key()}), ShouldBeNil)
+		Convey("deleted while not complete and re-added depending on g2 instead, g1 and g2 both find it, also "+
+			"after reopen, as bbolt keeps the postings of a job it removes, so that an add of a member of g1 "+
+			"updates it as on bbolt", func() {
+			// removeReadd removes job from st and adds it again depending on
+			// g2.
+			removeReadd := func(st store) {
+				So(st.deleteLiveJobs(ctx, []string{job.Key()}), ShouldBeNil)
 
-			again := testDBJob(job.Cmd, job.RepGroup)
-			again.Dependencies = Dependencies{NewDepGroupDependency("g2")}
-			_, err = s.storeNewJobsGuarded(ctx, []*Job{again}, false, nil)
+				again := testDBJob(job.Cmd, job.RepGroup)
+				again.Dependencies = Dependencies{NewDepGroupDependency("g2")}
+				_, errr := st.storeNewJobsGuarded(ctx, []*Job{again}, false, nil)
+				So(errr, ShouldBeNil)
+			}
+
+			// updatedByMember returns the keys of the live dependents an add
+			// of a new member of g1 to st updates.
+			updatedByMember := func(st store) []string {
+				member := testDBJob("echo c4 reverse deps removed member", "c4deps")
+				member.DepGroups = []string{"g1"}
+				stored, errr := st.storeNewJobsGuarded(ctx, []*Job{member}, false, nil)
+				So(errr, ShouldBeNil)
+
+				return jobKeys(stored.dependents.jobs)
+			}
+
+			bdb, _ := openTestStore(t, ctx, storeKindBolt)
+			first := testDBJob(job.Cmd, job.RepGroup)
+			first.Dependencies = Dependencies{NewDepGroupDependency("g1")}
+			_, err = bdb.storeNewJobsGuarded(ctx, []*Job{first}, false, nil)
 			So(err, ShouldBeNil)
+			removeReadd(bdb)
+
+			fromBolt := updatedByMember(bdb)
+			So(fromBolt, ShouldResemble, []string{job.Key()})
+
+			removeReadd(s)
 
 			eachReopen(ctx, &s, func(st *logStore) {
-				So(dependents(st, "g1"), ShouldBeEmpty)
+				So(dependents(st, "g1"), ShouldResemble, []string{job.Key()})
 				So(dependents(st, "g2"), ShouldResemble, []string{job.Key()})
 			})
+
+			So(updatedByMember(s), ShouldResemble, fromBolt)
 		})
 
 		Convey("deleted while complete, it is still put back by an add of a member of g1", func() {
@@ -2466,4 +2518,125 @@ func TestLogStoreReverseDepsAfterSpecChange(t *testing.T) {
 			soLive(s, job.Key(), true)
 		})
 	})
+}
+
+// TestStoreRemovedDependentPostings checks that the log store keeps a removed
+// live job's reverse dep group postings as the bbolt store does, which keeps
+// every posting an add writes until a modify of its key, through folds, seals,
+// checkpoints and restarts: a new member of a dep group the removed spec
+// depended on puts the job back once it is complete.
+func TestStoreRemovedDependentPostings(t *testing.T) {
+	if runnermode || servermode {
+		return
+	}
+
+	ctx := context.Background()
+
+	// readd returns a job of d's command, so of its key, depending on dep
+	// group grox instead of grow.
+	readd := func(d *Job) *Job {
+		again := testDBJob(d.Cmd, d.RepGroup)
+		again.Dependencies = Dependencies{NewDepGroupDependency(removedDepsOtherGroup)}
+
+		return again
+	}
+
+	scenarios := []struct {
+		name  string
+		steps func(st store)
+	}{
+		{"a live dependent of grow removed, added again depending on grox instead and archived", func(st store) {
+			d := newArchivedDependentsJobs().d
+
+			_, err := st.storeNewJobsGuarded(ctx, []*Job{d}, true, nil)
+			So(err, ShouldBeNil)
+			So(st.deleteLiveJobs(ctx, []string{d.Key()}), ShouldBeNil)
+			addAndArchive(ctx, st, readd(d))
+		}},
+		{"a dependent of grow archived, added again depending on grox instead and removed", func(st store) {
+			d := newArchivedDependentsJobs().d
+			addAndArchive(ctx, st, d)
+
+			_, err := st.storeNewJobsGuarded(ctx, []*Job{readd(d)}, false, nil)
+			So(err, ShouldBeNil)
+			So(st.deleteLiveJobs(ctx, []string{d.Key()}), ShouldBeNil)
+		}},
+	}
+
+	for _, scenario := range scenarios {
+		Convey("Given "+scenario.name+", in bbolt and in the log store", t, func() {
+			bdb, _ := openTestStore(t, ctx, storeKindBolt)
+			scenario.steps(bdb)
+			fromBolt := removedDepsPlans(ctx, bdb)
+
+			for _, plan := range fromBolt {
+				So(slices.Concat(plan.queued, plan.updated), ShouldContain, newArchivedDependentsJobs().d.Cmd)
+			}
+
+			pauseLogFolder()
+
+			s, _ := openTestLogStore(t, ctx)
+			scenario.steps(s)
+
+			for _, c := range []struct {
+				name  string
+				after func()
+			}{
+				{"with nothing folded", func() {}},
+				{"folded and sealed", func() { foldOverlay(s) }},
+				{"folded into the open segment, not sealed, and checkpointed, then reopened", func() {
+					So(s.foldNow(), ShouldBeNil)
+					So(s.checkpoint(), ShouldBeNil)
+
+					s = reopenLogStore(ctx, s)
+				}},
+				{"folded, sealed and checkpointed, then reopened", func() {
+					foldOverlay(s)
+					So(s.checkpoint(), ShouldBeNil)
+
+					s = reopenLogStore(ctx, s)
+				}},
+				{"checkpointed with nothing folded, then reopened", func() {
+					So(s.checkpoint(), ShouldBeNil)
+
+					s = reopenLogStore(ctx, s)
+				}},
+				{"checkpointed with nothing folded, then reopened, folded and sealed, checkpointed and reopened",
+					func() {
+						So(s.checkpoint(), ShouldBeNil)
+
+						s = reopenLogStore(ctx, s)
+						foldOverlay(s)
+						So(s.checkpoint(), ShouldBeNil)
+
+						s = reopenLogStore(ctx, s)
+					}},
+			} {
+				Convey(c.name+", new members of grow and of grox put back what they do on bbolt", func() {
+					c.after()
+					So(removedDepsPlans(ctx, s), ShouldResemble, fromBolt)
+				})
+			}
+		})
+	}
+}
+
+// removedDepsOtherGroup is the dep group TestStoreRemovedDependentPostings's
+// dependent depends on once added again.
+const removedDepsOtherGroup = "grox"
+
+// removedDepsPlans returns what adds of a new member of grow and then of grox
+// queue and update in st.
+func removedDepsPlans(ctx context.Context, st store) []newMemberPlan {
+	plans := make([]newMemberPlan, 0, 2)
+	plans = append(plans, planOfNewMember(ctx, st))
+
+	member := testDBJob("echo removed deps new member of grox", "adm")
+	member.DepGroups = []string{removedDepsOtherGroup}
+
+	stored, err := st.storeNewJobsGuarded(ctx, []*Job{member}, true, nil)
+	So(err, ShouldBeNil)
+
+	return append(plans, newMemberPlan{queued: sortedCmds(stored.jobsToQueue),
+		updated: sortedCmds(stored.dependents.jobs)})
 }

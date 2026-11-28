@@ -80,6 +80,10 @@ const (
 	logRecDepGroup logRecordType = 10 // dep group name
 	logRecExitStat logRecordType = 11 // key, jobExitData's sample fields
 	logRecBacklog  logRecordType = 12 // a checkpoint's backlog header (see backlogHeader)
+
+	// logRecRemovedDeps is a removed live job's reverse dep group postings:
+	// key, the dep groups its spec depended on.
+	logRecRemovedDeps logRecordType = 13
 )
 
 // logRecord is a parsed record. Its byte slices and strings alias the record
@@ -91,11 +95,12 @@ type logRecord struct {
 	body []byte // what follows the key, or the header if the type has no key
 
 	// set by parseLogRecord for the types that have them.
-	stream  uint8  // std
-	newKey  logKey // modify
-	name    string // env key, limit group, rep group, dep group name
-	limit   int64  // limit
-	removed bool   // limit
+	stream  uint8    // std
+	newKey  logKey   // modify
+	name    string   // env key, limit group, rep group, dep group name
+	limit   int64    // limit
+	removed bool     // limit
+	names   []string // removed deps
 }
 
 // logRecordParsers parse the body of each type of record the log store reads.
@@ -114,6 +119,8 @@ var logRecordParsers = [...]func(r *logRecord, body []byte) error{
 	logRecDepGroup: (*logRecord).parseDepGroup,
 	logRecExitStat: (*logRecord).takeKey,
 	logRecBacklog:  (*logRecord).keepBody,
+
+	logRecRemovedDeps: (*logRecord).parseRemovedDeps,
 }
 
 // logOp is one record as the reducer applies it: its type, seq and Ref, and
@@ -157,9 +164,9 @@ type logState struct {
 
 	// history is the history key index: every key with a history entry in
 	// history.bolt or the overlay to its last applied complete record's seq;
-	// segments, if not nil, is the store's index of its sealed history
-	// segments, whose key index the reducer reads too (see hasHistoryEntry and
-	// historyOutranks).
+	// segments, if not nil, is the store's index of its history segments,
+	// sealed and open, whose key indexes the reducer reads too (see
+	// hasHistoryEntry and historyOutranks).
 	history  map[logKey]uint64
 	segments *atomic.Pointer[histIndex]
 
@@ -224,6 +231,8 @@ var logReducers = [...]func(st *logState, op *logOp){
 	logRecRGLookup: (*logState).applyRGLookup,
 	logRecComplete: (*logState).applyComplete,
 	logRecDepGroup: (*logState).applyDepGroup,
+
+	logRecRemovedDeps: (*logState).applyRemovedDeps,
 }
 
 // parseExitStat returns the sample fields of an exitstat record from its body
@@ -318,6 +327,15 @@ func appendExitStatRecord(dst []byte, seq uint64, key logKey, exit *jobExitData)
 	return dst
 }
 
+// appendRemovedDepsRecord appends key's removed deps record, of the dep groups
+// depDeps of its removed spec, to dst.
+func appendRemovedDepsRecord(dst []byte, seq uint64, key logKey, depDeps []string) []byte {
+	dst = appendRecordHeader(dst, logRecRemovedDeps, seq)
+	dst = append(dst, key[:]...)
+
+	return appendFlatStringSlice(dst, depDeps)
+}
+
 // parseModify sets r's key to a modify record's old key and its newKey to its
 // new key.
 func (r *logRecord) parseModify(body []byte) error {
@@ -361,7 +379,7 @@ func (r *logRecord) parseRGLookup(body []byte) error {
 }
 
 // hasHistoryEntry reports whether k has a history entry, in the history key
-// index or the sealed segments' key index.
+// index or a segment's key index, sealed or open.
 func (st *logState) hasHistoryEntry(k logKey) bool {
 	if _, complete := st.history[k]; complete || st.segments == nil {
 		return complete
@@ -521,6 +539,14 @@ func (st *logState) unfold(k logKey, seq uint64) {
 	delete(st.overlay, k)
 }
 
+// unhistory drops k from the history key index if it holds k at seq or
+// lower, now that a segment holds k's complete record of seq.
+func (st *logState) unhistory(k logKey, seq uint64) {
+	if held, ok := st.history[k]; ok && held <= seq {
+		delete(st.history, k)
+	}
+}
+
 // index adds key to the reverse dep group index entries of index.
 func (st *logState) index(key logKey, index logSpecIndex) {
 	for _, dg := range index.depDeps {
@@ -530,7 +556,7 @@ func (st *logState) index(key logKey, index logSpecIndex) {
 }
 
 // historyOutranks reports whether k's last applied complete record is of seq
-// or higher: by the history key index, or the seq of the record the sealed
+// or higher: by the history key index, or the seq of the record the
 // segments' key index maps k to (spec "In-memory state of logStore").
 func (st *logState) historyOutranks(k logKey, seq uint64) bool {
 	if held, complete := st.history[k]; complete && held >= seq {
@@ -553,6 +579,18 @@ func parseLogRecord(rec []byte) (logRecord, error) {
 	}
 
 	return r, logRecordParsers[r.typ](&r, rec[logRecordHeader:])
+}
+
+// parseRemovedDeps sets r's key and names from a removed deps record's body.
+func (r *logRecord) parseRemovedDeps(body []byte) error {
+	if err := r.takeKey(body); err != nil {
+		return err
+	}
+
+	fr := flatReader{b: r.body}
+	r.names = fr.stringSlice(nil)
+
+	return fr.end()
 }
 
 func (r *logRecord) parseDepGroup(body []byte) error {
@@ -807,6 +845,19 @@ func (st *logState) applyComplete(op *logOp) {
 	}
 
 	st.history[op.key] = op.seq
+}
+
+// applyRemovedDeps puts a removed live job's key in the reverse dep group
+// index under each dep group its spec depended on, which its delete record
+// may have taken it out of, as the bbolt store keeps the postings of a job it
+// removes: were the same command added again with other dependencies and
+// completed, an add of a member of one of these dep groups puts it back too.
+// A record before the folded position changes nothing, as a segment
+// holds its postings.
+func (st *logState) applyRemovedDeps(op *logOp) {
+	if !st.folded.covers(op.ref) {
+		st.index(op.key, op.index)
+	}
 }
 
 // applyLimit sets or removes a limit group's limit.

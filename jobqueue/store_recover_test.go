@@ -420,7 +420,7 @@ func TestLogStoreRecoverFailedBatch(t *testing.T) {
 			So(errl, ShouldBeNil)
 			So(live, ShouldBeTrue)
 
-			So(s.foldNow(), ShouldBeNil)
+			foldOverlay(s)
 			assertUnchanged(s)
 
 			reopened := reopenLogStore(ctx, s)
@@ -430,7 +430,7 @@ func TestLogStoreRecoverFailedBatch(t *testing.T) {
 			So(live, ShouldBeTrue)
 			assertUnchanged(reopened)
 
-			So(reopened.foldNow(), ShouldBeNil)
+			foldOverlay(reopened)
 			assertUnchanged(reopened)
 			assertUnchanged(reopenLogStore(ctx, reopened))
 		})
@@ -503,6 +503,58 @@ func TestLogStoreWALFromCutMidFileThenMissing(t *testing.T) {
 			}
 
 			So(erro, ShouldWrap, errStoreCorrupt)
+		})
+	})
+}
+
+// TestLogStoreRecoverKeepsLiveAtItsCompletion checks that recovery keeps live a
+// job whose complete record the log still holds with nothing after it, as an
+// archive whose delete record a crash lost leaves, though history holds the
+// completion: the complete record recovery applies clears the job's std at its
+// seq, so the job's latest record is of the completion's seq, not before it,
+// as is the case only for a job whose complete record damage cut too (see
+// dropFoldedLive).
+func TestLogStoreRecoverKeepsLiveAtItsCompletion(t *testing.T) {
+	if runnermode || servermode {
+		return
+	}
+
+	ctx := context.Background()
+
+	Convey("Given a live job whose complete record, with no delete record after it, is folded into a sealed "+
+		"segment", t, func() {
+		pauseLogFolder()
+
+		s, _ := openTestLogStore(t, ctx)
+		job := testDBJob("echo kept live at its completion", "keptlive")
+
+		_, err := s.storeNewJobsGuarded(ctx, []*Job{job}, false, nil)
+		So(err, ShouldBeNil)
+
+		job.State, job.Exited, job.StartTime, job.EndTime = JobStateComplete, true, segTestEnd, segTestEnd
+		rs := newLogRunState(job)
+
+		var f logFrames
+
+		s.addState(&f, logRecComplete, mustLogKey(job), &rs)
+		So(s.writeAndWait(&f), ShouldBeNil)
+		foldOverlay(s)
+
+		soLiveAndComplete := func(st *logStore) {
+			live, errl := st.checkIfLive(job.Key())
+			So(errl, ShouldBeNil)
+			So(live, ShouldBeTrue)
+
+			complete, errc := st.checkIfComplete(job.Key())
+			So(errc, ShouldBeNil)
+			So(complete, ShouldBeTrue)
+		}
+
+		Convey("a reopen keeps it live and complete, also after a checkpoint", func() {
+			eachReopen(ctx, &s, soLiveAndComplete)
+
+			So(s.checkpoint(), ShouldBeNil)
+			eachReopen(ctx, &s, soLiveAndComplete)
 		})
 	})
 }
@@ -590,88 +642,148 @@ func TestLogStoreRecoverWALCutBeforeFolded(t *testing.T) {
 
 	ctx := context.Background()
 
-	Convey("Given a closed log store whose history has folded the completion, in wal file 2, of a job added in "+
-		"file 1", t, func() {
-		logPath, logCtx := managerLogContext(t, ctx)
-		s, dir := openTestLogStore(t, logCtx)
+	for _, history := range []struct {
+		name string
+		fold func(s *logStore) error
+	}{
+		{"a sealed segment", (*logStore).flush},
+		{"the unsealed open segment", (*logStore).foldNow},
+	} {
+		for which := range 3 {
+			Convey(fmt.Sprintf("Given a closed log store whose history has folded into %s the completion, in "+
+				"wal file 2, of job %d of 3 added in file 1", history.name, which+1), t, func() {
+				logPath, logCtx := managerLogContext(t, ctx)
+				s, dir := openTestLogStore(t, logCtx)
 
-		jobs := testLogJobs("cut before folded", "cut", 3)
-		_, err := s.storeNewJobsGuarded(ctx, jobs, false, nil)
-		So(err, ShouldBeNil)
+				jobs := testLogJobs("cut before folded", "cut", 3)
+				_, err := s.storeNewJobsGuarded(ctx, jobs, false, nil)
+				So(err, ShouldBeNil)
 
-		// the add stays in file 1 when damage cuts the file the completion is
-		// in, so only history says the job completed.
-		_, err = s.w.Rotate()
-		So(err, ShouldBeNil)
+				// the add stays in file 1 when damage cuts the file the completion is
+				// in, so only history says the job completed.
+				_, err = s.w.Rotate()
+				So(err, ShouldBeNil)
 
-		start := time.Now()
-		archiveTestJob(s, jobs[0], start, start.Add(time.Second))
-		So(s.flush(), ShouldBeNil)
+				start := time.Now()
+				archiveTestJob(s, jobs[which], start, start.Add(time.Second))
+				So(history.fold(s), ShouldBeNil)
 
-		s.mu.RLock()
-		folded := s.state.folded
-		s.mu.RUnlock()
+				s.mu.RLock()
+				folded := s.state.folded
+				s.mu.RUnlock()
 
-		So(folded.off, ShouldBeGreaterThan, wal.FrameHeader+walHeaderLen)
-		So(s.close(ctx), ShouldBeNil)
+				So(folded.off, ShouldBeGreaterThan, wal.FrameHeader+walHeaderLen)
+				So(s.close(ctx), ShouldBeNil)
 
-		path := walFilePath(dir, folded.file)
+				path := walFilePath(dir, folded.file)
 
-		soFoldedComplete := func(reopened *logStore, job *Job) {
-			_, live, errl := reopened.liveJob(job.Key())
-			So(errl, ShouldBeNil)
-			So(live, ShouldBeFalse)
+				soFoldedComplete := func(reopened *logStore, job *Job) {
+					_, live, errl := reopened.liveJob(job.Key())
+					So(errl, ShouldBeNil)
+					So(live, ShouldBeFalse)
 
-			_, complete, errc := reopened.completeJob(job.Key())
-			So(errc, ShouldBeNil)
-			So(complete, ShouldBeTrue)
+					_, complete, errc := reopened.completeJob(job.Key())
+					So(errc, ShouldBeNil)
+					So(complete, ShouldBeTrue)
+				}
+
+				Convey("with its wal cut after the header of the folded position's file, it reopens with that job "+
+					"complete and not live, moving the folded position back to the cut", func() {
+					So(os.Truncate(path, wal.FrameHeader+walHeaderLen), ShouldBeNil)
+
+					reopened := openLogStoreIn(logCtx, dir)
+
+					Reset(func() { So(reopened.close(ctx), ShouldBeNil) })
+
+					soFoldedComplete(reopened, jobs[which])
+
+					reopened.mu.RLock()
+					rewound := reopened.state.folded
+					reopened.mu.RUnlock()
+
+					So(rewound, ShouldResemble, historyPos{file: folded.file, off: wal.FrameHeader + walHeaderLen})
+					So(logLinesContaining(readLogFile(t, logPath), walFoldedRewoundLogMsg), ShouldHaveLength, 1)
+				})
+
+				Convey("with the folded position's file cut inside its header, so removed as torn, it reopens with that "+
+					"job complete and not live", func() {
+					So(os.Truncate(path, walLenFlagsLen), ShouldBeNil)
+
+					reopened := openLogStoreIn(logCtx, dir)
+					soFoldedComplete(reopened, jobs[which])
+
+					Convey("and the folded position it moved back is kept, so a reopen finds nothing to move back", func() {
+						reopenLogStore(ctx, reopened)
+						So(logLinesContaining(readLogFile(t, logPath), walFoldedRewoundLogMsg), ShouldHaveLength, 1)
+					})
+
+					Convey("and a job completed after it, in a file of that number again, is folded and complete after "+
+						"another reopen", func() {
+						later := testDBJob("echo cut before folded later", "cut")
+						_, err = reopened.storeNewJobsGuarded(ctx, []*Job{later}, false, nil)
+						So(err, ShouldBeNil)
+
+						archiveTestJob(reopened, later, start, start.Add(time.Second))
+						So(history.fold(reopened), ShouldBeNil)
+
+						again := reopenLogStore(ctx, reopened)
+						soFoldedComplete(again, jobs[which])
+						soFoldedComplete(again, later)
+					})
+				})
+			})
 		}
 
-		Convey("with its wal cut after the header of the folded position's file, it reopens with that job "+
-			"complete and not live, moving the folded position back to the cut", func() {
-			So(os.Truncate(path, wal.FrameHeader+walHeaderLen), ShouldBeNil)
+		Convey(fmt.Sprintf("Given a closed log store whose history has folded into %s the completions, in wal "+
+			"file 2, of all 3 jobs added in file 1, the first job's last, then that file cut after its header",
+			history.name), t, func() {
+			s, dir := openTestLogStore(t, ctx)
 
-			reopened := openLogStoreIn(logCtx, dir)
+			jobs := testLogJobs("cut before folded rerun", "cut", 3)
+			_, err := s.storeNewJobsGuarded(ctx, jobs, false, nil)
+			So(err, ShouldBeNil)
+
+			_, err = s.w.Rotate()
+			So(err, ShouldBeNil)
+
+			first := time.Now().Add(-time.Hour)
+			for _, job := range []*Job{jobs[1], jobs[2], jobs[0]} {
+				archiveTestJob(s, job, first, first.Add(time.Second))
+			}
+
+			So(history.fold(s), ShouldBeNil)
+
+			s.mu.RLock()
+			folded := s.state.folded
+			s.mu.RUnlock()
+
+			So(s.close(ctx), ShouldBeNil)
+			So(os.Truncate(walFilePath(dir, folded.file), wal.FrameHeader+walHeaderLen), ShouldBeNil)
+
+			reopened := openLogStoreIn(ctx, dir)
 
 			Reset(func() { So(reopened.close(ctx), ShouldBeNil) })
 
-			soFoldedComplete(reopened, jobs[0])
+			Convey("the first job put back and completed again has its second run as its history entry, "+
+				"before and after that run is folded", func() {
+				So(reopened.storeLiveForRerun([]*Job{jobs[0]}), ShouldBeNil)
 
-			reopened.mu.RLock()
-			rewound := reopened.state.folded
-			reopened.mu.RUnlock()
+				second := first.Add(30 * time.Minute)
+				archiveTestJob(reopened, jobs[0], second.Add(-time.Minute), second)
 
-			So(rewound, ShouldResemble, historyPos{file: folded.file, off: wal.FrameHeader + walHeaderLen})
-			So(logLinesContaining(readLogFile(t, logPath), walFoldedRewoundLogMsg), ShouldHaveLength, 1)
-		})
+				soSecondRun := func() {
+					got, errr := reopened.retrieveCompleteJobsByKeys([]string{jobs[0].Key()})
+					So(errr, ShouldBeNil)
+					So(got, ShouldHaveLength, 1)
+					So(got[0].EndTime, ShouldEqual, second)
+				}
 
-		Convey("with the folded position's file cut inside its header, so removed as torn, it reopens with that "+
-			"job complete and not live", func() {
-			So(os.Truncate(path, walLenFlagsLen), ShouldBeNil)
-
-			reopened := openLogStoreIn(logCtx, dir)
-			soFoldedComplete(reopened, jobs[0])
-
-			Convey("and the folded position it moved back is kept, so a reopen finds nothing to move back", func() {
-				reopenLogStore(ctx, reopened)
-				So(logLinesContaining(readLogFile(t, logPath), walFoldedRewoundLogMsg), ShouldHaveLength, 1)
-			})
-
-			Convey("and a job completed after it, in a file of that number again, is folded and complete after "+
-				"another reopen", func() {
-				later := testDBJob("echo cut before folded later", "cut")
-				_, err = reopened.storeNewJobsGuarded(ctx, []*Job{later}, false, nil)
-				So(err, ShouldBeNil)
-
-				archiveTestJob(reopened, later, start, start.Add(time.Second))
-				So(reopened.flush(), ShouldBeNil)
-
-				again := reopenLogStore(ctx, reopened)
-				soFoldedComplete(again, jobs[0])
-				soFoldedComplete(again, later)
+				soSecondRun()
+				So(history.fold(reopened), ShouldBeNil)
+				soSecondRun()
 			})
 		})
-	})
+	}
 }
 
 func TestLogStoreRecoverTornWalFromHeader(t *testing.T) {
@@ -693,7 +805,7 @@ func TestLogStoreRecoverTornWalFromHeader(t *testing.T) {
 		archiveTestJob(s, jobs[0], start, start.Add(time.Second))
 		So(s.flush(), ShouldBeNil)
 		So(s.checkpoint(), ShouldBeNil)
-		So(s.foldNow(), ShouldBeNil)
+		foldOverlay(s)
 
 		s.mu.RLock()
 		walFrom, folded := s.ckptFrom, s.state.folded
@@ -704,7 +816,7 @@ func TestLogStoreRecoverTornWalFromHeader(t *testing.T) {
 		files, err := walFileNumbers(dir)
 		So(err, ShouldBeNil)
 		So(files[len(files)-1], ShouldEqual, walFrom)
-		So(folded, ShouldResemble, historyPos{file: walFrom, off: wal.FrameHeader + walHeaderLen})
+		So(folded.file, ShouldEqual, walFrom-1)
 
 		Convey("with that file cut inside its header, it reopens with the completion and the live jobs kept, "+
 			"again with no writes between, and a job completed after it is complete after another reopen", func() {
@@ -759,59 +871,67 @@ func TestLogStoreRecoverTornWalFromHeader(t *testing.T) {
 		})
 	})
 
-	Convey("Given a closed log store checkpointed before 2 completions, so its folded position is past the "+
-		"header of the checkpoint's walFrom file, its last", t, func() {
-		s, dir := openTestLogStore(t, ctx)
+	for _, history := range []struct {
+		name string
+		fold func(s *logStore) error
+	}{
+		{"a sealed segment", (*logStore).flush},
+		{"the unsealed open segment", (*logStore).foldNow},
+	} {
+		Convey("Given a closed log store checkpointed before 2 completions, folded into "+history.name+", so its "+
+			"folded position is past the header of the checkpoint's walFrom file, its last", t, func() {
+			s, dir := openTestLogStore(t, ctx)
 
-		jobs := testLogJobs("torn walFrom past header", "torn", 4)
-		_, err := s.storeNewJobsGuarded(ctx, jobs, false, nil)
-		So(err, ShouldBeNil)
-		So(s.checkpoint(), ShouldBeNil)
-
-		start := time.Now()
-		archiveTestJob(s, jobs[0], start, start.Add(time.Second))
-		archiveTestJob(s, jobs[1], start, start.Add(time.Second))
-		So(s.flush(), ShouldBeNil)
-
-		s.mu.RLock()
-		walFrom, folded := s.ckptFrom, s.state.folded
-		s.mu.RUnlock()
-
-		So(s.close(ctx), ShouldBeNil)
-
-		files, err := walFileNumbers(dir)
-		So(err, ShouldBeNil)
-		So(files[len(files)-1], ShouldEqual, walFrom)
-		So(folded.file, ShouldEqual, walFrom)
-		So(folded.off, ShouldBeGreaterThan, wal.FrameHeader+walHeaderLen)
-
-		Convey("with that file cut inside its header, a job completed after a reopen, in a file of that "+
-			"number again, is complete after another reopen", func() {
-			So(os.Truncate(walFilePath(dir, walFrom), walLenFlagsLen), ShouldBeNil)
-
-			reopened := openLogStoreIn(ctx, dir)
-
-			Reset(func() { So(reopened.close(ctx), ShouldBeNil) })
-
-			later := testDBJob("echo torn walFrom past header later", "torn")
-			_, err = reopened.storeNewJobsGuarded(ctx, []*Job{later}, false, nil)
+			jobs := testLogJobs("torn walFrom past header", "torn", 4)
+			_, err := s.storeNewJobsGuarded(ctx, jobs, false, nil)
 			So(err, ShouldBeNil)
+			So(s.checkpoint(), ShouldBeNil)
 
-			archiveTestJob(reopened, later, start, start.Add(time.Second))
-			So(reopened.flush(), ShouldBeNil)
+			start := time.Now()
+			archiveTestJob(s, jobs[0], start, start.Add(time.Second))
+			archiveTestJob(s, jobs[1], start, start.Add(time.Second))
+			So(history.fold(s), ShouldBeNil)
 
-			again := reopenLogStore(ctx, reopened)
+			s.mu.RLock()
+			walFrom, folded := s.ckptFrom, s.state.folded
+			s.mu.RUnlock()
 
-			_, complete, err := again.completeJob(later.Key())
+			So(s.close(ctx), ShouldBeNil)
+
+			files, err := walFileNumbers(dir)
 			So(err, ShouldBeNil)
-			So(complete, ShouldBeTrue)
+			So(files[len(files)-1], ShouldEqual, walFrom)
+			So(folded.file, ShouldEqual, walFrom)
+			So(folded.off, ShouldBeGreaterThan, wal.FrameHeader+walHeaderLen)
 
-			_, live, err := again.liveJob(later.Key())
-			So(err, ShouldBeNil)
-			So(live, ShouldBeFalse)
-			So(again.close(ctx), ShouldBeNil)
+			Convey("with that file cut inside its header, a job completed after a reopen, in a file of that "+
+				"number again, is complete after another reopen", func() {
+				So(os.Truncate(walFilePath(dir, walFrom), walLenFlagsLen), ShouldBeNil)
+
+				reopened := openLogStoreIn(ctx, dir)
+
+				Reset(func() { So(reopened.close(ctx), ShouldBeNil) })
+
+				later := testDBJob("echo torn walFrom past header later", "torn")
+				_, err = reopened.storeNewJobsGuarded(ctx, []*Job{later}, false, nil)
+				So(err, ShouldBeNil)
+
+				archiveTestJob(reopened, later, start, start.Add(time.Second))
+				So(history.fold(reopened), ShouldBeNil)
+
+				again := reopenLogStore(ctx, reopened)
+
+				_, complete, err := again.completeJob(later.Key())
+				So(err, ShouldBeNil)
+				So(complete, ShouldBeTrue)
+
+				_, live, err := again.liveJob(later.Key())
+				So(err, ShouldBeNil)
+				So(live, ShouldBeFalse)
+				So(again.close(ctx), ShouldBeNil)
+			})
 		})
-	})
+	}
 }
 
 func TestLogStoreRecoverRemovesTmpFiles(t *testing.T) {

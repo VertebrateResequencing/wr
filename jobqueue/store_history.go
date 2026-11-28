@@ -26,7 +26,8 @@
 package jobqueue
 
 // This file is what the log store holds in memory of its sealed history
-// segments (spec D2): the key index, a packed sorted slice of 32-byte entries
+// segments, and through histOpen of the folder's open one (spec D2): the key
+// index, a packed sorted slice of 32-byte entries
 // per segment rather than a Go map of keys; rep group, dep group and reverse
 // dep group to the segments holding them; each segment's end-time range; each
 // rep group's latest end time; the keys a modify dropped the rglookups and
@@ -56,6 +57,20 @@ import (
 
 	"github.com/VertebrateResequencing/wr/jobqueue/wal"
 	"github.com/ugorji/go/codec"
+)
+
+// Test seams, nil outside tests, atomic as the stores a test is not looking
+// at read them too.
+var (
+	// logViewHistoryHook is called by each history query once it has copied
+	// what it reads of the overlay, before it takes the segment index.
+	logViewHistoryHook atomic.Pointer[func()] //nolint:gochecknoglobals // a test seam
+
+	// logSamplesPublishedHook is called by addSegment once it has published
+	// the new segment index, and by each fold once it has published the open
+	// segment's samples, before either makes stale the learned requirements
+	// the samples change.
+	logSamplesPublishedHook atomic.Pointer[func()] //nolint:gochecknoglobals // a test seam
 )
 
 // histFooterCacheBytes is the most memory the footers the history index caches
@@ -117,7 +132,8 @@ func clonedHistPostings(postings []histPosting) ([]histPosting, int) {
 // histSegment is what the history index holds of one sealed segment: its
 // number, block offsets, the offset of its footer, its key index, sorted by
 // key, its highest complete seq, and the range of its completions' end times,
-// as UnixNano.
+// as UnixNano. The folder's open segment is one too, whose open holds what
+// its others would (see histOpen).
 type histSegment struct {
 	n              uint32
 	blocks         []uint64
@@ -125,6 +141,16 @@ type histSegment struct {
 	keys           []histKeyEntry
 	maxSeq         uint64
 	endMin, endMax int64
+	open           *histOpen
+}
+
+// blockOff returns the offset of seg's block i.
+func (seg *histSegment) blockOff(i uint32) uint64 {
+	if seg.open != nil {
+		return seg.open.blockOff(i)
+	}
+
+	return seg.blocks[i]
 }
 
 // entry returns k's entry in seg's key index, if it has one.
@@ -257,11 +283,11 @@ func (r *historyRead) jobs(keys []logKey) (map[logKey]*Job, error) {
 	return jobs, r.segJobs(refs, jobs)
 }
 
-// segRef returns where k's history entry is in r's segments, if r finds it
-// there: k is not in r's overlay copy, which is newer, and history.bolt holds
-// no complete record of k of a higher seq. Phase 2 folds into segments alone,
-// so history.bolt then holds only what a store held before; until it does,
-// segments are only written by tests.
+// segRef returns where k's history entry is in r's segments, the open one
+// too, if r finds it there: k is not in r's overlay copy, which is newer, and
+// history.bolt holds no complete record of k of a higher seq. Phase 2 folds
+// into segments alone, so history.bolt then holds only what a conversion
+// wrote.
 func (r *historyRead) segRef(k logKey) (histRef, bool) {
 	if _, ok := r.overlay[k]; ok {
 		return histRef{}, false
@@ -390,12 +416,15 @@ func (c *histFooterCache) put(key histSectionKey, footer *histFooter, size int64
 	}
 }
 
-// histIndex is the in-memory index of a store's sealed history segments. Once
-// published it is never changed (see withSegment); its footer cache and block
-// read count are shared by every index of the store.
+// histIndex is the in-memory index of a store's sealed history segments, and
+// of the folder's open one, if any. Once published it is never changed (see
+// withSegment), but for its open segment's histOpen, which the folder adds to
+// under its own lock until the segment seals; its footer cache and block read
+// count are shared by every index of the store.
 type histIndex struct {
 	dir  string
 	segs []*histSegment // ascending by number
+	open *histOpen      // numbered after every one of segs
 
 	// repGroups, depGroups and revDeps are each rep group, dep group and
 	// reverse dep group (from the footers' rep group, dep group and reverse
@@ -417,9 +446,10 @@ type histIndex struct {
 
 	samples map[string]*histSamples
 
-	// maxSeq is the highest complete seq in any segment, and folded the
-	// folded position the last sealed segment covers, which is the folded
-	// position durable across a crash (spec "Folder and history").
+	// maxSeq is the highest complete seq in any sealed segment, and folded
+	// the folded position the last sealed segment covers, which is the folded
+	// position durable across a crash while there is no open segment (spec
+	// "Folder and history"); open holds its own.
 	maxSeq uint64
 	folded historyPos
 
@@ -481,6 +511,11 @@ func (x *histIndex) withSegment(n uint32) (*histIndex, []histSample, error) {
 
 	c := *x
 	c.segs = slices.Clip(x.segs)
+
+	if x.open != nil && x.open.seg.n == n {
+		c.open = nil
+	}
+
 	c.repGroups, c.depGroups, c.revDeps = clippedHistGroups(x.repGroups), clippedHistGroups(x.depGroups),
 		clippedHistGroups(x.revDeps)
 	c.groupEnds, c.dropped = maps.Clone(x.groupEnds), maps.Clone(x.dropped)
@@ -600,10 +635,16 @@ func (x *histIndex) sampleValues(reqGroup string, kind histSampleKind) []int {
 }
 
 // lookup returns where k's history entry is, from the newest segment holding
-// k: segments are folded in log order, and a fold records a complete record
-// only above the seq of its key's last, so a newer segment's record of a key
-// outranks an older one's.
+// k, the open one first: segments are folded in log order, and a fold records
+// a complete record only above the seq of its key's last, so a newer
+// segment's record of a key outranks an older one's.
 func (x *histIndex) lookup(k logKey) (histRef, bool) {
+	if x.open != nil {
+		if entry, found := x.open.entry(k); found {
+			return histRef{seg: x.open.seg, entry: entry}, true
+		}
+	}
+
 	for _, seg := range slices.Backward(x.segs) {
 		if entry, found := seg.entry(k); found {
 			return histRef{seg: seg, entry: entry}, true
@@ -613,11 +654,15 @@ func (x *histIndex) lookup(k logKey) (histRef, bool) {
 	return histRef{}, false
 }
 
-// holdsSince reports whether a segment of x holds a complete record of k of
-// seq or higher. It searches only the key indexes of segments whose highest
-// seq is that high, so a recent seq, as replay mostly asks about, searches
-// few.
+// holdsSince reports whether a segment of x, sealed or open, holds a complete
+// record of k of seq or higher. It searches only the key indexes of sealed
+// segments whose highest seq is that high, so a recent seq, as replay mostly
+// asks about, searches few.
 func (x *histIndex) holdsSince(k logKey, seq uint64) bool {
+	if x.open != nil && x.open.holdsSince(k, seq) {
+		return true
+	}
+
 	for _, seg := range slices.Backward(x.segs) {
 		if seg.maxSeq < seq {
 			continue
@@ -629,6 +674,35 @@ func (x *histIndex) holdsSince(k logKey, seq uint64) bool {
 	}
 
 	return false
+}
+
+// groupEnd returns repGroup's latest completion end time in x's segments,
+// sealed or open, as a unix time in seconds, if it has one.
+func (x *histIndex) groupEnd(repGroup string) (int64, bool) {
+	end, ok := x.groupEnds[repGroup]
+
+	if x.open != nil {
+		if open, inOpen := x.open.groupEnd(repGroup); inOpen && (!ok || open > end) {
+			end, ok = open, true
+		}
+	}
+
+	return end, ok
+}
+
+// highestSeq returns the highest complete seq in x's segments, sealed or open.
+func (x *histIndex) highestSeq() uint64 {
+	if x.open != nil {
+		return max(x.maxSeq, x.open.maxSeq())
+	}
+
+	return x.maxSeq
+}
+
+// empty reports whether x has no segment holding a completed-job record, so no
+// history entry.
+func (x *histIndex) empty() bool {
+	return len(x.segs) == 0 && (x.open == nil || !x.open.hasJobs())
 }
 
 // job returns the job of k's history entry and its complete record's seq, or
@@ -677,14 +751,14 @@ func parseHistJobRecordOf(rec []byte, ref histRef) (histJobRecord, error) {
 
 // record returns the record ref names, counting the block it reads.
 func (x *histIndex) record(ref histRef) ([]byte, error) {
-	f, err := os.Open(histSegmentPath(x.dir, ref.seg.n))
+	f, err := historyOpenFile(x.dir, ref.seg)
 	if err != nil {
 		return nil, err
 	}
 
 	x.blockReads.Add(1)
 
-	rec, err := wal.ReadAt(f, wal.Ref{Off: ref.seg.blocks[ref.entry.block], Idx: ref.entry.idx})
+	rec, err := wal.ReadAt(f, wal.Ref{Off: ref.seg.blockOff(ref.entry.block), Idx: ref.entry.idx})
 	if errors.Is(err, wal.ErrBadRef) {
 		err = fmt.Errorf("%w: history segment %08x: %w", errStoreCorrupt, ref.seg.n, err)
 	}
@@ -737,11 +811,22 @@ func (x *histIndex) posting(n uint32, section histSection, name string) ([]logKe
 }
 
 // lookedUp calls fn with the key of each rglookup under repGroup in x's
-// segments that no modify has dropped since, as history.bolt's repgroupToKey
-// would hold it: whichever segment holds its key's record, if any. A key
-// looked up in more than one segment is given more than once.
+// segments, sealed or open, that no modify has dropped since, as
+// history.bolt's repgroupToKey would hold it: whichever segment holds its
+// key's record, if any. A key looked up in more than one segment is given more
+// than once.
 func (x *histIndex) lookedUp(repGroup string, fn func(k logKey)) error {
-	return x.validPostings(x.repGroups[repGroup], histSectionRepGroups, repGroup, fn)
+	if err := x.validPostings(x.repGroups[repGroup], histSectionRepGroups, repGroup, fn); err != nil {
+		return err
+	}
+
+	if x.open != nil {
+		for _, k := range x.open.lookedUp(repGroup) {
+			fn(k)
+		}
+	}
+
+	return nil
 }
 
 // reverseDeps calls fn with the key of each reverse dep group posting under
@@ -750,7 +835,17 @@ func (x *histIndex) lookedUp(repGroup string, fn func(k logKey)) error {
 // whichever segment holds its key's record. A key with postings in more than
 // one segment is given more than once.
 func (x *histIndex) reverseDeps(depGroup string, fn func(k logKey)) error {
-	return x.validPostings(x.revDeps[depGroup], histSectionRevDeps, depGroup, fn)
+	if err := x.validPostings(x.revDeps[depGroup], histSectionRevDeps, depGroup, fn); err != nil {
+		return err
+	}
+
+	if x.open != nil {
+		for _, k := range x.open.reverseDeps(depGroup) {
+			fn(k)
+		}
+	}
+
+	return nil
 }
 
 // validPostings calls fn with each key under name in section of each of x's
@@ -772,22 +867,28 @@ func (x *histIndex) validPostings(numbered []uint32, section histSection, name s
 	return nil
 }
 
-// droppedSince reports whether a modify in a segment after n dropped k's
-// rglookups and reverse dep group postings. One in segment n itself dropped
-// only those before it, which the segment does not hold.
+// droppedSince reports whether a modify in a segment after sealed segment n,
+// sealed or open, dropped k's rglookups and reverse dep group postings. One in
+// segment n itself dropped only those before it, which the segment does not
+// hold.
 func (x *histIndex) droppedSince(k logKey, n uint32) bool {
-	d, ok := x.dropped[k]
+	if d, ok := x.dropped[k]; ok && d > n {
+		return true
+	}
 
-	return ok && d > n
+	return x.open != nil && x.open.dropped(k)
 }
 
-// droppedAny reports whether a modify in any of x's segments dropped k's
-// rglookups and reverse dep group postings, so those history.bolt holds, as
-// Phase 2's history.bolt, a conversion's, is older than every segment.
+// droppedAny reports whether a modify in any of x's segments, sealed or open,
+// dropped k's rglookups and reverse dep group postings, so those history.bolt
+// holds, as Phase 2's history.bolt, a conversion's, is older than every
+// segment.
 func (x *histIndex) droppedAny(k logKey) bool {
-	_, ok := x.dropped[k]
+	if _, ok := x.dropped[k]; ok {
+		return true
+	}
 
-	return ok
+	return x.open != nil && x.open.dropped(k)
 }
 
 // lookedUpUnder reports whether an rglookup under repGroup in x's segments,
@@ -804,13 +905,13 @@ func (x *histIndex) lookedUpUnder(k logKey, repGroup string) (bool, error) {
 		}
 	}
 
-	return false, nil
+	return x.open != nil && x.open.lookedUpUnder(k, repGroup), nil
 }
 
 // endedSince calls fn with the ref of each history entry in x's segments, in
-// segment order, whose end time is at or after cutoff as the endTimeToKey
-// index orders them (see endTimeSeekKey), and its end time, as UnixNano.
-// Segments ending before cutoff are skipped unread.
+// segment order, the open one last, whose end time is at or after cutoff as
+// the endTimeToKey index orders them (see endTimeSeekKey), and its end time,
+// as UnixNano. Sealed segments ending before cutoff are skipped unread.
 func (x *histIndex) endedSince(cutoff time.Time, fn func(ref histRef, end int64)) error {
 	seek := endTimeSeekKey(cutoff)
 	since := func(end int64) bool { return bytes.Compare(endTimeToBytes(end), seek) >= 0 }
@@ -832,7 +933,21 @@ func (x *histIndex) endedSince(cutoff time.Time, fn func(ref histRef, end int64)
 		}
 	}
 
+	x.openEndedSince(since, fn)
+
 	return nil
+}
+
+// openEndedSince is endedSince of x's open segment, if it has one, whose
+// entries' end times since accepts.
+func (x *histIndex) openEndedSince(since func(end int64) bool, fn func(ref histRef, end int64)) {
+	if x.open == nil {
+		return
+	}
+
+	for _, e := range x.open.endedSince(since) {
+		fn(histRef{seg: x.open.seg, entry: histKeyEntry{key: e.key, block: e.block, idx: e.idx}}, e.end)
+	}
 }
 
 // eachRecord calls fn with the completed-job record each of refs names, once
@@ -875,7 +990,7 @@ func histRun(refs []histRef, same func(r histRef) bool) int {
 func (x *histIndex) eachRecordOf(refs []histRef, fn func(rec histJobRecord) error) error {
 	seg := refs[0].seg
 
-	f, err := os.Open(histSegmentPath(x.dir, seg.n))
+	f, err := historyOpenFile(x.dir, seg)
 	if err != nil {
 		return err
 	}
@@ -900,7 +1015,7 @@ func (x *histIndex) eachBlockRecord(f *os.File, bufs *wal.FrameBuffers, refs []h
 
 	next := 0
 
-	err := wal.ReadFrameInto(f, refs[0].seg.blocks[refs[0].entry.block], bufs, func(ref wal.Ref, rec []byte) error {
+	err := wal.ReadFrameInto(f, refs[0].seg.blockOff(refs[0].entry.block), bufs, func(ref wal.Ref, rec []byte) error {
 		if next == len(refs) || ref.Idx != refs[next].entry.idx {
 			return nil
 		}
@@ -925,7 +1040,7 @@ func (x *histIndex) eachBlockRecord(f *os.File, bufs *wal.FrameBuffers, refs []h
 	return err
 }
 
-// segs returns s's published index of its sealed history segments.
+// segs returns s's published index of its history segments.
 func (s *logStore) segs() *histIndex {
 	return s.segments.Load()
 }
@@ -958,7 +1073,7 @@ type segOffer struct {
 // group func must therefore not depend on the order it is asked in. The
 // facets it is given own their strings, as the bbolt store's do.
 func (r *historyRead) segOffers(keys []logKey, query completeJobsQuery) ([]segOffer, error) {
-	if len(r.segs.segs) == 0 {
+	if r.segs.empty() {
 		return nil, nil
 	}
 
@@ -992,7 +1107,7 @@ type segUsage struct {
 // segUsages returns the segUsage of each of keys, sorted, by position, reading
 // each segment block once and decoding no spec, or nil if r has no segments.
 func (r *historyRead) segUsages(keys []logKey) ([]segUsage, error) {
-	if len(r.segs.segs) == 0 {
+	if r.segs.empty() {
 		return nil, nil
 	}
 
@@ -1034,10 +1149,11 @@ func (s *logStore) hasHistory(k logKey) bool {
 	return s.state.hasHistoryEntry(k)
 }
 
-// addSegment publishes, in place of s's index of its sealed history segments,
-// one that also holds sealed segment n, which must be after every segment it
-// holds, and makes the learned requirements of each req group it gives a
-// sample neither history nor the index held stale. Queries that took the old
+// addSegment publishes, in place of s's index of its history segments, one
+// that also holds sealed segment n, which must be after every sealed segment
+// it holds, in place of the open one if that is segment n, and makes the
+// learned requirements of each req group it gives a sample neither history nor
+// the index held stale. Queries that took the old
 // index go on reading it. One add is made at a time.
 func (s *logStore) addSegment(n uint32) error {
 	s.segMu.Lock()
@@ -1058,6 +1174,7 @@ func (s *logStore) addSegment(n uint32) error {
 	// index and cache the result as current, which nothing would invalidate
 	// again.
 	s.segments.Store(x)
+	callHook(&logSamplesPublishedHook)
 
 	for _, reqGroup := range stale {
 		s.reqStats.invalidate(reqGroup)

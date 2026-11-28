@@ -860,6 +860,41 @@ func (a *jobChangeAhead) outdate() {
 	}
 }
 
+// failStatSamples returns the learned-requirement samples of the job's exit:
+// its peak RAM if it is a high one worth recording (see
+// shouldRecordHighPeakRAMStat), and the usage a resource-based failure ran
+// out of.
+func (e jobExitData) failStatSamples() []histSample {
+	var samples []histSample
+
+	if e.shouldRecordHighPeakRAMStat() {
+		samples = append(samples, histSample{kind: histSampleRAM, reqGroup: e.reqGroup, value: e.peakRAM})
+	}
+
+	switch e.failReason {
+	case FailReasonRAM:
+		return append(samples, histSample{kind: histSampleRAM, reqGroup: e.reqGroup, value: e.peakRAM})
+	case FailReasonDisk:
+		return append(samples, histSample{kind: histSampleDisk, reqGroup: e.reqGroup, value: int(e.peakDisk)})
+	case FailReasonTime:
+		return append(samples, histSample{kind: histSampleSecs, reqGroup: e.reqGroup, value: e.secs})
+	default:
+		return samples
+	}
+}
+
+// putStatSamples records each of samples in its kind's stat bucket, through
+// stats.
+func putStatSamples(tx *bolt.Tx, stats *reqStatCache, samples []histSample) error {
+	for _, sample := range samples {
+		if err := stats.putStat(tx, histSampleBuckets[sample.kind], sample.reqGroup, sample.value); err != nil {
+			return err
+		}
+	}
+
+	return nil
+}
+
 // lastExitSeqs returns, for each job with an exit op in the batch that also has a
 // change in it, the arrival order of its last exit op.
 func (b beBatch) lastExitSeqs() map[string]uint64 {
@@ -4841,29 +4876,10 @@ func (db *db) archiveJob(key string, job *Job) error {
 	return err
 }
 
-// putJobStats records a completed job's peak RAM, peak disk and runtime in
-// their per-ReqGroup stat buckets, through stats.
+// putJobStats records a completed job's learned-requirement samples (see
+// jobStatSamples) in their per-ReqGroup stat buckets, through stats.
 func putJobStats(tx *bolt.Tx, stats *reqStatCache, job *Job) error {
-	if err := stats.putStat(tx, bucketJobRAM, job.ReqGroup, job.PeakRAM); err != nil {
-		return err
-	}
-
-	if err := stats.putStat(tx, bucketJobDisk, job.ReqGroup, int(job.PeakDisk)); err != nil {
-		return err
-	}
-
-	if job.EndTime.IsZero() {
-		return nil
-	}
-
-	duration := job.EndTime.Sub(job.StartTime)
-	if duration <= 0 {
-		return nil
-	}
-
-	secs := int(math.Ceil(duration.Seconds()))
-
-	return stats.putStat(tx, bucketJobSecs, job.ReqGroup, secs)
+	return putStatSamples(tx, stats, jobStatSamples(job))
 }
 
 // updateRGEndTime records job.EndTime as its RepGroup's end time, unless a later
@@ -5088,6 +5104,27 @@ func (db *db) spendArchivedBytesByRepGroup(repgroup string, budget *archivedByte
 
 		return nil
 	})
+}
+
+// jobStatSamples returns a completed job's learned-requirement samples: its
+// peak RAM, its peak disk and, if it has an EndTime after its StartTime, its
+// runtime in seconds, rounded up.
+func jobStatSamples(job *Job) []histSample {
+	samples := make([]histSample, 0, histSampleKinds)
+	samples = append(samples, histSample{kind: histSampleRAM, reqGroup: job.ReqGroup, value: job.PeakRAM},
+		histSample{kind: histSampleDisk, reqGroup: job.ReqGroup, value: int(job.PeakDisk)})
+
+	if job.EndTime.IsZero() {
+		return samples
+	}
+
+	duration := job.EndTime.Sub(job.StartTime)
+	if duration <= 0 {
+		return samples
+	}
+
+	return append(samples, histSample{kind: histSampleSecs, reqGroup: job.ReqGroup,
+		value: int(math.Ceil(duration.Seconds()))})
 }
 
 // isArchivedHistoryTooBig reports whether a getJobsByRepGroup error string is the
@@ -5609,22 +5646,7 @@ func (e jobExitData) updateStd(tx *bolt.Tx, key []byte) error {
 // updateFailStat records the job's resource usage in the appropriate stat
 // bucket, through stats, when it failed for a resource-based reason.
 func (e jobExitData) updateFailStat(tx *bolt.Tx, stats *reqStatCache) error {
-	if e.shouldRecordHighPeakRAMStat() {
-		if err := stats.putStat(tx, bucketJobRAM, e.reqGroup, e.peakRAM); err != nil {
-			return err
-		}
-	}
-
-	switch e.failReason {
-	case FailReasonRAM:
-		return stats.putStat(tx, bucketJobRAM, e.reqGroup, e.peakRAM)
-	case FailReasonDisk:
-		return stats.putStat(tx, bucketJobDisk, e.reqGroup, int(e.peakDisk))
-	case FailReasonTime:
-		return stats.putStat(tx, bucketJobSecs, e.reqGroup, e.secs)
-	default:
-		return nil
-	}
+	return putStatSamples(tx, stats, e.failStatSamples())
 }
 
 // updateJobAfterChange rewrites the job's entry in the live bucket, to enable

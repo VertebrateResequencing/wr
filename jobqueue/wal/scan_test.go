@@ -780,6 +780,84 @@ func TestReadAt(t *testing.T) {
 	})
 }
 
+// framesSeen is what a ScanFrames saw: each frame's offset, whether it was a
+// block, and its payload's length.
+type framesSeen struct {
+	offs   []int64
+	blocks []bool
+	lens   []int
+	end    int64
+	err    error
+}
+
+// scanFramesOf runs ScanFrames over log.
+func scanFramesOf(log []byte) framesSeen {
+	var s framesSeen
+
+	s.end, s.err = ScanFrames(bytes.NewReader(log), func(off int64, isBlock bool, payload []byte) error {
+		s.offs = append(s.offs, off)
+		s.blocks = append(s.blocks, isBlock)
+		s.lens = append(s.lens, len(payload))
+
+		return nil
+	})
+
+	return s
+}
+
+func TestScanFrames(t *testing.T) {
+	Convey("Given a plain frame, a zstd block of 64 records and another plain frame", t, func() {
+		recs := numberedRecords(64)
+
+		log := AppendFrame(nil, []byte("first"))
+		blockOff := int64(len(log))
+
+		log, err := AppendBlock(log, CodecZstd, appendFrames(recs...))
+		So(err, ShouldBeNil)
+
+		lastOff := int64(len(log))
+		log = AppendFrame(log, []byte("last"))
+
+		Convey("ScanFrames gives the 3 frames at their offsets, the block's payload undecompressed, and ends "+
+			"after the last", func() {
+			s := scanFramesOf(log)
+			So(s.err, ShouldBeNil)
+			So(s.offs, ShouldResemble, []int64{0, blockOff, lastOff})
+			So(s.blocks, ShouldResemble, []bool{false, true, false})
+			So(s.lens, ShouldResemble, []int{len("first"), int(lastOff - blockOff - FrameHeader), len("last")})
+			So(s.end, ShouldEqual, len(log))
+		})
+
+		Convey("a flipped byte of the block's compressed payload ends ScanFrames before it, with no error", func() {
+			log[blockOff+FrameHeader+2] ^= 0xff
+
+			s := scanFramesOf(log)
+			So(s.err, ShouldBeNil)
+			So(s.offs, ShouldResemble, []int64{0})
+			So(s.end, ShouldEqual, blockOff)
+		})
+
+		Convey("a log cut inside the block ends ScanFrames before it", func() {
+			s := scanFramesOf(log[:lastOff-1])
+			So(s.err, ShouldBeNil)
+			So(s.offs, ShouldResemble, []int64{0})
+			So(s.end, ShouldEqual, blockOff)
+		})
+
+		Convey("an error from fn stops ScanFrames and is returned, with end before that frame", func() {
+			end, errs := ScanFrames(bytes.NewReader(log), func(off int64, _ bool, _ []byte) error {
+				if off == blockOff {
+					return errStop
+				}
+
+				return nil
+			})
+			So(errs, ShouldEqual, errStop)
+			So(end, ShouldEqual, blockOff)
+		})
+	})
+}
+
 func TestReadFrameInto(t *testing.T) {
 	Convey("Given a log of a small s2 block, a plain frame and a larger zstd block", t, func() {
 		log, err := AppendBlock(nil, CodecS2, appendFrames("b", "cc"))

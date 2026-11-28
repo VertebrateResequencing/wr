@@ -36,6 +36,7 @@ import (
 	"context"
 	"encoding/binary"
 	"fmt"
+	"maps"
 	"math"
 	"os"
 	"path/filepath"
@@ -248,10 +249,10 @@ func TestStoreArchivedDependentsFromSegments(t *testing.T) {
 	}
 
 	archivedDependentsScenarios(t, []archivedDependentsRestart{
-		{name: "folded, its history moved into segments and reopened", foldBefore: true,
-			reopen: moveHistoryToSegments},
-		{name: "folded, checkpointed, its history moved into segments and reopened", foldBefore: true,
-			checkpoint: true, reopen: moveHistoryToSegments},
+		{name: "folded, its history sealed into segments and reopened", foldBefore: true,
+			reopen: reopenFromSegments},
+		{name: "folded, checkpointed, its history sealed into segments and reopened", foldBefore: true,
+			checkpoint: true, reopen: reopenFromSegments},
 	})
 }
 
@@ -340,8 +341,8 @@ func TestLogStoreHistoryFromSegmentsMatchesBolt(t *testing.T) {
 
 	ctx := context.Background()
 
-	Convey("Given the same history made in the bbolt store and the log store, the log store's moved from "+
-		"history.bolt into segments, its completions in one and its rglookups in the next", t, func() {
+	Convey("Given the same history made in the bbolt store and the log store, the log store's sealed into a "+
+		"segment after each write, so that its rglookups and completions are in different segments", t, func() {
 		pauseLogFolder()
 
 		h := historyScenario{t0: time.Now().Truncate(time.Second).Add(-time.Hour)}
@@ -356,10 +357,9 @@ func TestLogStoreHistoryFromSegmentsMatchesBolt(t *testing.T) {
 		bolt2 := h.answers(bolt)
 
 		s, _ := openTestLogStore(t, ctx)
-		h.stage1(ctx, s)
-		foldOverlay(s)
+		h.stage1(ctx, &logReplayStore{logStore: s, flushEach: true, sealEach: true})
 
-		s = moveHistoryToSegments(ctx, s)
+		s = reopenFromSegments(ctx, s)
 		So(historyBoltCompletes(s), ShouldEqual, 0)
 
 		Convey("the log store answers every history query as bbolt does, from the segments alone, and from "+
@@ -372,84 +372,51 @@ func TestLogStoreHistoryFromSegmentsMatchesBolt(t *testing.T) {
 	})
 }
 
-// moveHistoryToSegments closes s, moves the completions, rglookups and reverse
-// dep group postings its history.bolt holds into two sealed segments, the
-// completions in the first, with a drop after each completion whose job's
-// dep group dependencies history.bolt holds no postings of (as a modify
-// dropped them), and the rglookups in the second, leaving history.bolt holding
-// none, and returns the store opened again, closed when the Convey block ends.
-// Every posting history.bolt holds must be of a dependency of its key's
-// completion's job, which a segment can hold.
-func moveHistoryToSegments(ctx context.Context, s *logStore) *logStore {
+// convertedStoreConfig returns the config of a closed log store converted
+// from a bbolt store in which steps were made, so that its history.bolt holds
+// the history they made, as only a conversion now writes history.bolt.
+func convertedStoreConfig(t *testing.T, ctx context.Context, steps func(st store)) storeConfig {
+	t.Helper()
+
+	cfg, _ := logStoreOpenConfig(t)
+
+	bdb := openStoreOf(ctx, cfg.dbFile, storeKindBolt)
+	steps(bdb)
+	So(bdb.close(ctx), ShouldBeNil)
+
+	s, err := openLogStoreLocked(ctx, cfg)
+	So(err, ShouldBeNil)
+	So(s.upgradedOnOpen(), ShouldBeTrue)
+	So(historyBoltCompletes(s), ShouldBeGreaterThan, 0)
+	So(s.close(ctx), ShouldBeNil)
+
+	return cfg
+}
+
+// reopenFromSegments closes s, whose folder has sealed its history into
+// segments, asserts that its history.bolt holds no completion, so that the
+// store answers from segments alone, and returns it opened again, closed when
+// the Convey block ends. Until 2b.2b the folder folded into history.bolt, and
+// this moved that history into segments by hand.
+func reopenFromSegments(ctx context.Context, s *logStore) *logStore {
 	So(s.close(ctx), ShouldBeNil)
 
 	history, err := openHistoryBolt(s.dir, s.ch)
 	So(err, ShouldBeNil)
 
-	var (
-		complete []historyFolded
-		lookups  []historyLookup
-		postings map[logKey][]string
-	)
+	var complete []historyFolded
 
 	So(history.bolt.View(func(tx *bolt.Tx) error {
-		complete, lookups, err = boltHistoryOf(tx, s.ch)
-		if err == nil {
-			postings, err = boltReverseDepsOf(tx)
-		}
+		complete, _, err = boltHistoryOf(tx, s.ch)
 
 		return err
 	}), ShouldBeNil)
-
-	So(history.bolt.Update(func(tx *bolt.Tx) error {
-		for _, name := range [][]byte{bucketJobsComplete, bucketRTK, bucketRGs, bucketEndTimeToKey,
-			bucketRGEndTime, bucketCompleteSeq, bucketKeyRGs, bucketKeyRGsPending, bucketRDTK} {
-			if errd := tx.DeleteBucket(name); errd != nil {
-				return errd
-			}
-
-			if _, errc := tx.CreateBucket(name); errc != nil {
-				return errc
-			}
-		}
-
-		return nil
-	}), ShouldBeNil)
 	So(history.close(), ShouldBeNil)
+	So(complete, ShouldBeEmpty)
 
-	w, err := createHistSegment(s.dir, 1, s.ch)
+	numbers, err := histSegmentNumbers(s.dir)
 	So(err, ShouldBeNil)
-
-	unheld := 0
-
-	for i := range complete {
-		So(w.addCompletion(&complete[i]), ShouldBeNil)
-
-		deps := slices.Compact(slices.Sorted(slices.Values(complete[i].job.Dependencies.DepGroups())))
-		held, posted := postings[complete[i].key]
-
-		switch {
-		case posted && !slices.Equal(held, deps):
-			unheld++
-		case !posted && len(deps) > 0:
-			w.addDrop(complete[i].key, complete[i].seq+1)
-		}
-
-		delete(postings, complete[i].key)
-	}
-
-	So(unheld, ShouldEqual, 0)
-	So(postings, ShouldBeEmpty)
-	So(w.seal(historyPos{}), ShouldBeNil)
-
-	w, err = createHistSegment(s.dir, 2, s.ch)
-	So(err, ShouldBeNil)
-
-	for _, l := range lookups {
-		So(w.addLookup(l.repGroup, l.key, l.seq), ShouldBeNil)
-	}
-
-	So(w.seal(historyPos{}), ShouldBeNil)
+	So(numbers, ShouldNotBeEmpty)
 
 	reopened := openLogStoreIn(ctx, s.dir)
 
@@ -491,22 +458,6 @@ func boltHistoryOf(tx *bolt.Tx, ch codec.Handle) ([]historyFolded, []historyLook
 	})
 
 	return complete, lookups, err
-}
-
-// boltReverseDepsOf returns, by key, the dep groups, sorted, of the reverse
-// dep group postings history.bolt holds in tx.
-func boltReverseDepsOf(tx *bolt.Tx) (map[logKey][]string, error) {
-	postings := make(map[logKey][]string)
-
-	err := tx.Bucket(bucketRDTK).ForEach(func(posting, _ []byte) error {
-		cut := len(posting) - logKeyHexLen
-		k, err := parseLogKey(string(posting[cut:]))
-		postings[k] = append(postings[k], string(posting[:cut-len(dbDelimiter)]))
-
-		return err
-	})
-
-	return postings, err
 }
 
 // historyAnswers is every history query's answer about the scenario, with
@@ -710,8 +661,9 @@ func TestHistoryBoltRegroupedEnds(t *testing.T) {
 	})
 }
 
-// boltRGEndTimes returns history.bolt's rep group end times after its
-// putComplete of each of complete, in order.
+// boltRGEndTimes returns history.bolt's rep group end times after recording
+// each of complete's end time in order, as the bbolt store's archive and a
+// conversion do (updateRGEndTime).
 func boltRGEndTimes(t *testing.T, complete ...historyFolded) []histGroupEnd {
 	t.Helper()
 
@@ -724,7 +676,7 @@ func boltRGEndTimes(t *testing.T, complete ...historyFolded) []histGroupEnd {
 
 	So(h.bolt.Update(func(tx *bolt.Tx) error {
 		for i := range complete {
-			if _, err := h.putComplete(tx, &complete[i]); err != nil {
+			if err := updateRGEndTime(tx.Bucket(bucketRGEndTime), complete[i].job); err != nil {
 				return err
 			}
 		}
@@ -1096,22 +1048,18 @@ func TestHistorySegmentOutranksBoltRecent(t *testing.T) {
 
 	ctx := context.Background()
 
-	Convey("Given a job completed and folded into history.bolt, then completed again in a segment of a "+
+	Convey("Given a job completed in a converted store's history.bolt, then completed again in a segment of a "+
 		"higher seq, both ending after a cutoff", t, func() {
 		pauseLogFolder()
 
-		cfg, _ := logStoreOpenConfig(t)
-		s, err := openLogStoreLocked(ctx, cfg)
-		So(err, ShouldBeNil)
-
 		job := testDBJob("echo outranked", "segO")
-		_, err = s.storeNewJobsGuarded(ctx, []*Job{job}, false, nil)
-		So(err, ShouldBeNil)
-
 		boltEnd := segTestEnd
-		archiveTestJob(s, job, boltEnd.Add(-time.Second), boltEnd)
-		foldOverlay(s)
-		So(s.close(ctx), ShouldBeNil)
+		cfg := convertedStoreConfig(t, ctx, func(st store) {
+			_, err := st.storeNewJobsGuarded(ctx, []*Job{job}, false, nil)
+			So(err, ShouldBeNil)
+
+			archiveTestJob(st, job, boltEnd.Add(-time.Second), boltEnd)
+		})
 
 		k := logKeyOf(job)
 		segEnd := boltEnd.Add(time.Hour)
@@ -1124,7 +1072,7 @@ func TestHistorySegmentOutranksBoltRecent(t *testing.T) {
 		result := openLogStoreBounded(ctx, cfg)
 		So(result.err, ShouldBeNil)
 
-		s = result.s
+		s := result.s
 
 		Convey("retrieveCompleteJobsRecent gives it once, as the segment's completion", func() {
 			recent, errt := s.retrieveCompleteJobsRecent(boltEnd.Add(-time.Minute))
@@ -1192,21 +1140,18 @@ func TestHistorySegmentDropsHideBolt(t *testing.T) {
 
 	ctx := context.Background()
 
-	Convey("Given a log store whose history.bolt holds an archived member of grow and an archived dependent of "+
-		"grow of segHide, also looked up under segHideB, folded and checkpointed", t, func() {
+	Convey("Given a converted log store whose history.bolt holds an archived member of grow and an archived "+
+		"dependent of grow of segHide, also looked up under segHideB", t, func() {
 		pauseLogFolder()
-
-		cfg, _ := logStoreOpenConfig(t)
-		s, err := openLogStoreLocked(ctx, cfg)
-		So(err, ShouldBeNil)
 
 		j := newArchivedDependentsJobs()
 		j.d.RepGroup = segHideGroup
-		addAndArchive(ctx, s, j.m, j.d)
-		So(s.storeRepGroupLookups(ctx, []*Job{testDBJob(j.d.Cmd, segHideOtherGroup)}), ShouldBeNil)
-		foldOverlay(s)
-		So(s.checkpoint(), ShouldBeNil)
-		So(s.close(ctx), ShouldBeNil)
+		cfg := convertedStoreConfig(t, ctx, func(st store) {
+			addAndArchive(ctx, st, j.m, j.d)
+			So(st.storeRepGroupLookups(ctx, []*Job{testDBJob(j.d.Cmd, segHideOtherGroup)}), ShouldBeNil)
+		})
+
+		var s *logStore
 
 		reopen := func() *logStore {
 			result := openLogStoreBounded(ctx, cfg)
@@ -1284,10 +1229,10 @@ func foldOnly(s *logStore, job *Job) {
 	k := logKeyOf(job)
 
 	s.mu.RLock()
-	h := *s.state.overlay[k]
+	h := s.state.overlay[k]
 	s.mu.RUnlock()
 
-	decoded, err := (&historyRead{s: s, overlay: map[logKey]logHistory{k: h}}).overlayJob(h)
+	decoded, err := (&historyRead{s: s, overlay: map[logKey]*logHistory{k: h}}).overlayJob(h)
 	So(err, ShouldBeNil)
 	So(s.foldHistory(&historyFold{complete: []historyFolded{{key: k, seq: h.seq, job: decoded}}}), ShouldBeNil)
 }
@@ -1450,12 +1395,7 @@ func TestLogStoreHistoryConcurrentFolds(t *testing.T) {
 // record, so that a reopen would not skip a record it did not fold.
 func foldConcurrently(s *logStore, to historyPos) {
 	s.mu.RLock()
-	entries := make(map[logKey]logHistory, len(s.state.overlay))
-
-	for k, h := range s.state.overlay {
-		entries[k] = *h
-	}
-
+	entries := maps.Clone(s.state.overlay)
 	s.mu.RUnlock()
 
 	f := historyFold{to: to}

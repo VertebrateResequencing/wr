@@ -329,7 +329,7 @@ func TestLogStoreIncrementalBackup(t *testing.T) {
 			So(durable, ShouldBeGreaterThan, 0)
 			So(rec.partBytes(ops), ShouldEqual, durable)
 			So(opsNamed(ops, "put", func(name string) bool { return !isPart(name) }), ShouldResemble,
-				[]string{historyBoltFile})
+				[]string{filepath.Base(histSegmentPath("", 1))})
 
 			parts := opsNamed(ops, "put", isPart)
 			So(len(parts), ShouldEqual, len(slices.Compact(slices.Sorted(slices.Values(parts)))))
@@ -346,6 +346,16 @@ func TestLogStoreIncrementalBackup(t *testing.T) {
 			Convey("and a third with nothing new ships nothing", func() {
 				So(s.backupTick(), ShouldBeNil)
 				So(rec.recorded(), ShouldBeEmpty)
+			})
+
+			Convey("and a third after more archives ships the segment they are sealed in, and not the first "+
+				"again", func() {
+				archiveIncTestJobs(s, addIncTestJobs(ctx, s, "inc third", 10))
+				So(s.flush(), ShouldBeNil)
+				So(s.backupTick(), ShouldBeNil)
+
+				So(opsNamed(rec.recorded(), "put", func(name string) bool { return !isPart(name) }), ShouldResemble,
+					[]string{filepath.Base(histSegmentPath("", 2))})
 			})
 		})
 
@@ -769,15 +779,15 @@ func TestLogStoreIncrementalBackup(t *testing.T) {
 				So(backupParts(cfg.dbBkFile, n), ShouldBeEmpty)
 			}
 
-			// the next tick ships history.bolt, folded past these but not the
-			// 20 jobs' completions
+			// the next tick ships a segment, folded past these but not the 20
+			// jobs' completions
 			resume := pauseLogFolder()
 			others := addIncTestJobs(ctx, s, "inc others", 5)
 			archiveIncTestJobs(s, others)
-			So(s.foldNow(), ShouldBeNil)
+			foldOverlay(s)
 			archiveIncTestJobs(s, twenty)
 
-			Convey("a fold and a checkpoint past the 20 jobs' completions while a tick ships, between its "+
+			Convey("a seal and a checkpoint past the 20 jobs' completions while a tick ships, between its "+
 				"history and checkpoint steps, leave a backup holding them complete, before and after the "+
 				"next tick", func() {
 				rec := recordBackupOps(s)
@@ -785,12 +795,12 @@ func TestLogStoreIncrementalBackup(t *testing.T) {
 				var hookErr error
 
 				rec.afterPut = func(name string) {
-					if name != historyBoltFile {
+					if !isPart(name) {
 						return
 					}
 
 					rec.afterPut = nil
-					hookErr = errors.Join(s.foldNow(), s.checkpoint())
+					hookErr = errors.Join(s.foldNow(), s.sealNow(), s.checkpoint())
 				}
 
 				So(s.backupTick(), ShouldBeNil)
@@ -825,27 +835,28 @@ func TestLogStoreIncrementalBackup(t *testing.T) {
 		s := openIncBackupStore(ctx, cfg)
 
 		archiveIncTestJobs(s, addIncTestJobs(ctx, s, "inc pace", 200))
-		So(s.foldNow(), ShouldBeNil)
+		foldOverlay(s)
 
-		Convey("a tick paces its history.bolt copy once a page, and a second with no fold between copies none",
-			func() {
-				rec := recordBackupOps(s)
+		Convey("a tick paces its copies of history.bolt and the sealed segment once a page, and a second with "+
+			"no seal between copies neither", func() {
+			rec := recordBackupOps(s)
 
-				So(s.backupTick(), ShouldBeNil)
+			So(s.backupTick(), ShouldBeNil)
 
-				n := rec.putBytes[historyBoltFile]
+			for _, name := range []string{historyBoltFile, filepath.Base(histSegmentPath("", 1))} {
+				n := rec.putBytes[name]
 				So(n, ShouldBeGreaterThan, 2*os.Getpagesize())
-				So(rec.paces[historyBoltFile], ShouldBeGreaterThanOrEqualTo, int(n)/os.Getpagesize()-1)
+				So(rec.paces[name], ShouldBeGreaterThanOrEqualTo, int(n)/os.Getpagesize()-1)
+			}
 
-				rec.recorded()
-				So(s.backupTick(), ShouldBeNil)
-				So(opsNamed(rec.recorded(), "put", func(name string) bool { return name == historyBoltFile }),
-					ShouldBeEmpty)
-			})
+			rec.recorded()
+			So(s.backupTick(), ShouldBeNil)
+			So(opsNamed(rec.recorded(), "put", func(name string) bool { return !isPart(name) }), ShouldBeEmpty)
+		})
 	})
 
-	Convey("Given a log store in production deployment whose backup holds history.bolt, and whose newer "+
-		"history.bolt a tick will copy with a page-sized pace while archives wait to be folded", t, func() {
+	Convey("Given a log store in production deployment whose backup holds a sealed segment, and whose newer "+
+		"segment a tick will copy with a page-sized pace while archives wait to be folded", t, func() {
 		withManualBackupTicks()
 		pauseLogFolder()
 
@@ -854,11 +865,11 @@ func TestLogStoreIncrementalBackup(t *testing.T) {
 
 		jobs := addIncTestJobs(ctx, s, "inc fold during copy", 200)
 		archiveIncTestJobs(s, jobs[:50])
-		So(s.foldNow(), ShouldBeNil)
+		foldOverlay(s)
 		So(s.backupTick(), ShouldBeNil)
 
 		archiveIncTestJobs(s, jobs[50:100])
-		So(s.foldNow(), ShouldBeNil)
+		foldOverlay(s)
 		archiveIncTestJobs(s, jobs[100:150])
 
 		origBytes, origHook := backupCopySyncBytes, backupPaceHook
@@ -866,21 +877,26 @@ func TestLogStoreIncrementalBackup(t *testing.T) {
 
 		Reset(func() { backupCopySyncBytes, backupPaceHook = origBytes, origHook })
 
-		Convey("a fold and a checkpoint during that copy are not credited to it: the tick records the "+
-			"position the backup's history.bolt holds, and after the next tick the backup restores with "+
+		Convey("a seal and a checkpoint during that copy are not credited to it: the tick records the "+
+			"position the backup's segments hold, and after the next tick the backup restores with "+
 			"every job held and the 150 archived complete", func() {
 			var (
-				once    sync.Once
+				fired   atomic.Bool
 				hookErr error
 			)
 
+			// the seal and checkpoint pace their own writes, so call this
+			// hook again, which must then do nothing
 			backupPaceHook = func() {
-				once.Do(func() { hookErr = errors.Join(s.foldNow(), s.checkpoint()) })
+				if fired.CompareAndSwap(false, true) {
+					hookErr = errors.Join(s.foldNow(), s.sealNow(), s.checkpoint())
+				}
 			}
 
 			So(s.backupTick(), ShouldBeNil)
 			So(hookErr, ShouldBeNil)
-			So(s.inc.histFolded, ShouldResemble, backupHistFolded(t, cfg.dbBkFile))
+			So(s.inc.shippedFolded(), ShouldResemble, backupHistFolded(t, cfg.dbBkFile))
+			So(s.inc.shippedFolded(), ShouldNotResemble, s.segs().folded)
 
 			backupPaceHook = origHook
 
@@ -892,7 +908,7 @@ func TestLogStoreIncrementalBackup(t *testing.T) {
 		})
 	})
 
-	Convey("Given a log store in production deployment whose backup holds history.bolt, and newer folds", t,
+	Convey("Given a log store in production deployment whose backup holds a segment, and a newer one", t,
 		func() {
 			withManualBackupTicks()
 			pauseLogFolder()
@@ -902,25 +918,35 @@ func TestLogStoreIncrementalBackup(t *testing.T) {
 
 			jobs := addIncTestJobs(ctx, s, "inc history copy fails", 100)
 			archiveIncTestJobs(s, jobs[:50])
-			So(s.foldNow(), ShouldBeNil)
+			foldOverlay(s)
 			So(s.backupTick(), ShouldBeNil)
 
-			backupHistory := filepath.Join(cfg.dbBkFile, historyBoltFile)
-			before := sha256Of(backupHistory)
+			first := filepath.Join(cfg.dbBkFile, filepath.Base(histSegmentPath("", 1)))
+			before := sha256Of(first)
 
 			archiveIncTestJobs(s, jobs[50:])
-			So(s.foldNow(), ShouldBeNil)
+			foldOverlay(s)
 
-			Convey("a tick whose history.bolt copy fails part-way, as a full disk fails it, fails and leaves "+
-				"the backup's earlier whole copy, with no .tmp beside it", func() {
+			Convey("a tick whose copy of the newer one fails part-way, as a full disk fails it, fails and "+
+				"leaves the backup with its earlier segment and no part of the newer, with no .tmp beside it, "+
+				"and the next tick ships it whole", func() {
+				second := filepath.Base(histSegmentPath("", 2))
 				rec := recordBackupOps(s)
-				rec.failPartWay = historyBoltFile
+				rec.failPartWay = second
 
 				err := s.backupTick()
 				So(err, ShouldNotBeNil)
 				So(err.Error(), ShouldContainSubstring, errIncTestNoSpace.Error())
-				So(sha256Of(backupHistory), ShouldEqual, before)
-				So(backupHistory+storeTmpExt, shouldNotExist)
+				So(sha256Of(first), ShouldEqual, before)
+				So(filepath.Join(cfg.dbBkFile, second), shouldNotExist)
+				So(filepath.Join(cfg.dbBkFile, second)+storeTmpExt, shouldNotExist)
+
+				rec.failPartWay = ""
+
+				So(s.backupTick(), ShouldBeNil)
+				So(sha256Of(filepath.Join(cfg.dbBkFile, second)), ShouldEqual,
+					sha256Of(histSegmentPath(s.dir, 2)))
+				So(completeWithCmd(restoredBackup(cfg.dbBkFile), jobs), ShouldResemble, jobKeys(jobs))
 			})
 		})
 
@@ -936,7 +962,7 @@ func TestLogStoreIncrementalBackup(t *testing.T) {
 
 		archiveIncTestJobs(s, addIncTestJobs(ctx, s, "inc held archived", 10))
 		So(s.checkpoint(), ShouldBeNil)
-		So(s.foldNow(), ShouldBeNil)
+		foldOverlay(s)
 
 		held := s.checkpointFrom()
 
@@ -947,7 +973,7 @@ func TestLogStoreIncrementalBackup(t *testing.T) {
 			var hookErr error
 
 			rec.afterPut = func(name string) {
-				if name != historyBoltFile {
+				if filepath.Ext(name) != histFileExt {
 					return
 				}
 
@@ -1321,10 +1347,20 @@ func jobWALFiles(s *logStore, jobs []*Job) []uint32 {
 	return slices.Sorted(maps.Keys(files))
 }
 
-// backupHistFolded returns the folded position of the history.bolt in the
-// backup directory dir, read from a copy of it, so the backup is unchanged.
+// backupHistFolded returns the folded position of the history the backup
+// directory dir holds: its last sealed segment's, else its history.bolt's.
 func backupHistFolded(t *testing.T, dir string) historyPos {
 	t.Helper()
+
+	numbers, err := histSegmentNumbers(dir)
+	So(err, ShouldBeNil)
+
+	if len(numbers) > 0 {
+		footer, _, _, errr := readHistFooter(dir, numbers[len(numbers)-1])
+		So(errr, ShouldBeNil)
+
+		return footer.folded
+	}
 
 	copied := t.TempDir()
 	copyTestFile(filepath.Join(dir, historyBoltFile), filepath.Join(copied, historyBoltFile))
@@ -1951,7 +1987,7 @@ func TestLogStoreIncrementalBackupAfterRecoveryCut(t *testing.T) {
 		archived := addIncTestJobs(ctx, s, "inc torn folded archived", 50)
 		archiveIncTestJobs(s, archived)
 		So(s.flush(), ShouldBeNil)
-		So(s.foldNow(), ShouldBeNil)
+		foldOverlay(s)
 		So(s.backupTick(), ShouldBeNil)
 		So(s.close(ctx), ShouldBeNil)
 
@@ -2427,6 +2463,14 @@ func TestLogStoreIncrementalBackupAfterRecoveryCut(t *testing.T) {
 
 			soAheadUntouched()
 		})
+
+		Convey("a backup also holding a history segment after the store's last makes its next tick fail with "+
+			"errBackupAhead, leaving the backup as it was", func() {
+			segment := filepath.Join(cfg.dbBkFile, filepath.Base(histSegmentPath("", 1)))
+			So(os.WriteFile(segment, []byte("another store's"), dbFilePermission), ShouldBeNil)
+
+			soAheadUntouched()
+		})
 	})
 }
 
@@ -2582,6 +2626,39 @@ func TestLogStoreIncrementalBackupShipsWhatItLacks(t *testing.T) {
 		})
 	})
 
+	Convey("Given a closed log store in production deployment whose ticks shipped two sealed segments", t,
+		func() {
+			withManualBackupTicks()
+			pauseLogFolder()
+
+			cfg := incBackupConfig(t, internal.Production)
+
+			first, err := openLogStoreLocked(ctx, cfg)
+			So(err, ShouldBeNil)
+
+			for i := range 2 {
+				archiveIncTestJobs(first, addIncTestJobs(ctx, first, fmt.Sprintf("inc segment %d", i), 10))
+				foldOverlay(first)
+				So(first.backupTick(), ShouldBeNil)
+			}
+
+			So(first.close(ctx), ShouldBeNil)
+
+			Convey("its first tick after it reopens ships neither again, but a segment sealed since", func() {
+				s := openIncBackupStore(ctx, cfg)
+				rec := recordBackupOps(s)
+
+				jobs := addIncTestJobs(ctx, s, "inc segment after", 10)
+				archiveIncTestJobs(s, jobs)
+				foldOverlay(s)
+				So(s.backupTick(), ShouldBeNil)
+
+				So(opsNamed(rec.recorded(), "put", func(name string) bool { return filepath.Ext(name) == histFileExt }),
+					ShouldResemble, []string{filepath.Base(histSegmentPath("", 3))})
+				So(completeWithCmd(restoredBackup(cfg.dbBkFile), jobs), ShouldResemble, jobKeys(jobs))
+			})
+		})
+
 	Convey("Given a log store in production deployment whose tick failed to put the last part of sealed wal "+
 		"file w after a checkpoint sealed it", t, func() {
 		withManualBackupTicks()
@@ -2608,6 +2685,304 @@ func TestLogStoreIncrementalBackupShipsWhatItLacks(t *testing.T) {
 			addIncTestJobs(ctx, s, "inc sealed later", 10)
 			So(s.checkpoint(), ShouldBeNil)
 			So(walFilePath(s.dir, w), shouldExist)
+		})
+	})
+}
+
+func TestLogStoreIncrementalBackupBetweenSeals(t *testing.T) {
+	if runnermode || servermode {
+		return
+	}
+
+	ctx := context.Background()
+
+	Convey("Given a log store in production deployment with 10 completions folded and checkpointed, whose first "+
+		"tick seals its open segment to ship that checkpoint, then 10 more folded into the open segment and "+
+		"checkpointed again", t, func() {
+		withManualBackupTicks()
+		pauseLogFolder()
+
+		logPath, logCtx := managerLogContext(t, ctx)
+		cfg := incBackupConfig(t, internal.Production)
+		s := openIncBackupStore(logCtx, cfg)
+
+		first := addIncTestJobs(ctx, s, "inc seals", 10)
+		archiveIncTestJobs(s, first)
+		So(s.foldNow(), ShouldBeNil)
+
+		c1 := checkpointed(s)
+		So(s.backupTick(), ShouldBeNil)
+		So(backupCheckpoints(cfg.dbBkFile), ShouldResemble, []uint32{c1})
+
+		sealed, err := histSegmentNumbers(cfg.dbBkFile)
+		So(err, ShouldBeNil)
+		So(sealed, ShouldResemble, []uint32{1})
+
+		second := addIncTestJobs(ctx, s, "inc seals more", 10)
+		archiveIncTestJobs(s, second)
+		So(s.foldNow(), ShouldBeNil)
+
+		c2 := checkpointed(s)
+		So(checkpointHistFrom(s.dir, c2).after(s.segs().folded), ShouldBeTrue)
+
+		Convey("a tick keeps the backup's checkpoint, without a warn, as the open segment holds what lies "+
+			"after it, and the backup restores with all 20 complete", func() {
+			So(s.backupTick(), ShouldBeNil)
+			So(backupCheckpoints(cfg.dbBkFile), ShouldResemble, []uint32{c1})
+			So(logLinesContaining(readLogFile(t, logPath), backupCheckpointKeptLogMsg), ShouldBeEmpty)
+
+			restored := restoredBackup(cfg.dbBkFile)
+			So(completeWithCmd(restored, append(first, second...)), ShouldHaveLength, 20)
+		})
+
+		Convey("once the open segment seals, and 10 more are folded and checkpointed, the store keeps the "+
+			"checkpoint made before the seal, a tick ships it, and the backup restores with all 30 complete",
+			func() {
+				So(s.sealNow(), ShouldBeNil)
+
+				third := addIncTestJobs(ctx, s, "inc seals third", 10)
+				archiveIncTestJobs(s, third)
+				So(s.foldNow(), ShouldBeNil)
+
+				c3 := checkpointed(s)
+				So(c3, ShouldBeGreaterThan, c2)
+				So(checkpointPath(s.dir, c2), shouldExist)
+				So(checkpointPath(s.dir, c1), shouldNotExist)
+
+				So(s.backupTick(), ShouldBeNil)
+				So(backupCheckpoints(cfg.dbBkFile), ShouldResemble, []uint32{c2})
+
+				restored := restoredBackup(cfg.dbBkFile)
+				So(completeWithCmd(restored, slices.Concat(first, second, third)), ShouldHaveLength, 30)
+			})
+
+		Convey("once the open segment seals, and two more checkpoints follow, each after 10 more folded, the "+
+			"store keeps the checkpoint made before the seal, not the newer one past it, and a tick ships it",
+			func() {
+				So(s.sealNow(), ShouldBeNil)
+
+				third := addIncTestJobs(ctx, s, "inc seals third", 10)
+				archiveIncTestJobs(s, third)
+				So(s.foldNow(), ShouldBeNil)
+
+				c3 := checkpointed(s)
+				So(checkpointHistFrom(s.dir, c3).after(s.segs().folded), ShouldBeTrue)
+
+				fourth := addIncTestJobs(ctx, s, "inc seals fourth", 10)
+				archiveIncTestJobs(s, fourth)
+				So(s.foldNow(), ShouldBeNil)
+
+				c4 := checkpointed(s)
+				So(c4, ShouldBeGreaterThan, c3)
+				So(checkpointPath(s.dir, c2), shouldExist)
+
+				So(s.backupTick(), ShouldBeNil)
+				So(backupCheckpoints(cfg.dbBkFile), ShouldResemble, []uint32{c2})
+
+				restored := restoredBackup(cfg.dbBkFile)
+				So(completeWithCmd(restored, slices.Concat(first, second, third, fourth)), ShouldHaveLength, 40)
+			})
+
+		Convey("once the open segment seals and 10 more are folded and checkpointed, a seal and a checkpoint "+
+			"while a tick ships the checkpoint made before the first seal leave it for the tick to ship, and "+
+			"the backup restores with all 30 complete", func() {
+			So(s.sealNow(), ShouldBeNil)
+
+			third := addIncTestJobs(ctx, s, "inc seals third", 10)
+			archiveIncTestJobs(s, third)
+			So(s.foldNow(), ShouldBeNil)
+
+			c3 := checkpointed(s)
+			So(checkpointPath(s.dir, c2), shouldExist)
+
+			rec := recordBackupOps(s)
+
+			var hookErr error
+
+			rec.afterPut = func(name string) {
+				if !isPart(name) {
+					return
+				}
+
+				rec.afterPut = nil
+				hookErr = errors.Join(s.foldNow(), s.sealNow(), s.checkpoint())
+			}
+
+			So(s.backupTick(), ShouldBeNil)
+			So(hookErr, ShouldBeNil)
+			So(s.checkpointFrom(), ShouldBeGreaterThan, c3)
+			So(backupCheckpoints(cfg.dbBkFile), ShouldResemble, []uint32{c2})
+
+			restored := restoredBackup(cfg.dbBkFile)
+			So(completeWithCmd(restored, slices.Concat(first, second, third)), ShouldHaveLength, 30)
+		})
+	})
+}
+
+func TestLogStoreIncrementalBackupFailingTicksSealOnce(t *testing.T) {
+	if runnermode || servermode {
+		return
+	}
+
+	ctx := context.Background()
+
+	Convey("Given a log store in production deployment with a new backup, lacking VERSION, and 10 "+
+		"completions folded and checkpointed, whose ticks fail once they have read the backup", t, func() {
+		withManualBackupTicks()
+		pauseLogFolder()
+
+		cfg := incBackupConfig(t, internal.Production)
+		s := openIncBackupStore(ctx, cfg)
+
+		jobs := addIncTestJobs(ctx, s, "inc failing ticks", 10)
+		archiveIncTestJobs(s, jobs)
+		So(s.foldNow(), ShouldBeNil)
+		checkpointed(s)
+
+		rec := recordBackupOps(s)
+		rec.failOn = "put " + filepath.Base(histSegmentPath("", 1))
+
+		Convey("three failing ticks, with 5 more completions folded before each, seal the open segment "+
+			"once, and a tick that then succeeds leaves a backup restoring with all 25 complete", func() {
+			for i := range 3 {
+				more := addIncTestJobs(ctx, s, fmt.Sprintf("inc failing ticks %d", i), 5)
+				archiveIncTestJobs(s, more)
+				So(s.foldNow(), ShouldBeNil)
+				So(s.backupTick(), ShouldWrap, errIncTestCrash)
+
+				jobs = append(jobs, more...)
+			}
+
+			sealed, err := histSegmentNumbers(s.dir)
+			So(err, ShouldBeNil)
+			So(sealed, ShouldResemble, []uint32{1})
+
+			rec.failOn = ""
+
+			So(s.backupTick(), ShouldBeNil)
+
+			restored := restoredBackup(cfg.dbBkFile)
+			So(completeWithCmd(restored, jobs), ShouldHaveLength, 25)
+		})
+
+		Convey("after a failing tick that seals, 5 more completions folded and checkpointed, and the backup "+
+			"started again from that checkpoint's walFrom, the next tick seals again, as only a checkpoint "+
+			"from there on gives the backup VERSION, which that tick ships", func() {
+			more := addIncTestJobs(ctx, s, "inc failing ticks again", 5)
+			archiveIncTestJobs(s, more)
+			So(s.foldNow(), ShouldBeNil)
+			So(s.backupTick(), ShouldWrap, errIncTestCrash)
+
+			more = addIncTestJobs(ctx, s, "inc failing ticks again more", 5)
+			archiveIncTestJobs(s, more)
+			So(s.foldNow(), ShouldBeNil)
+
+			c2 := checkpointed(s)
+
+			s.inc.tickMu.Lock()
+			err := s.startBackupAgain(c2)
+			s.inc.tickMu.Unlock()
+			So(err, ShouldBeNil)
+
+			rec.failOn = ""
+
+			So(s.backupTick(), ShouldBeNil)
+
+			sealed, err := histSegmentNumbers(s.dir)
+			So(err, ShouldBeNil)
+			So(sealed, ShouldResemble, []uint32{1, 2})
+			So(filepath.Join(cfg.dbBkFile, storeVersionFile), shouldExist)
+		})
+	})
+}
+
+func TestLogStoreIncrementalBackupStartedAgainReshipsSegments(t *testing.T) {
+	if runnermode || servermode {
+		return
+	}
+
+	ctx := context.Background()
+
+	Convey("Given a closed log store in production deployment whose backup holds sealed segment 1, then 2, "+
+		"holding 10 completions made after a self-contained backup of it was taken", t, func() {
+		withManualBackupTicks()
+		smallWALSegments()
+
+		resume := pauseLogFolder()
+
+		cfg := incBackupConfig(t, internal.Production)
+		s, err := openLogStoreLocked(ctx, cfg)
+		So(err, ShouldBeNil)
+
+		archiveIncTestJobs(s, addIncTestJobs(ctx, s, "inc again first", 10))
+		foldOverlay(s)
+		So(s.backupTick(), ShouldBeNil)
+
+		tarPath := filepath.Join(t.TempDir(), "self-contained.tar")
+		f, err := os.Create(tarPath)
+		So(err, ShouldBeNil)
+		So(s.backup(f), ShouldBeNil)
+		So(f.Close(), ShouldBeNil)
+
+		lost := addIncTestJobs(ctx, s, "inc again lost", 10)
+		archiveIncTestJobs(s, lost)
+		foldOverlay(s)
+		So(s.backupTick(), ShouldBeNil)
+		So(s.close(ctx), ShouldBeNil)
+		So(backupNames(cfg.dbBkFile), ShouldContain, filepath.Base(histSegmentPath("", 2)))
+
+		Convey("restored from the self-contained backup, run without backups until it seals segment 2 "+
+			"anew and checkpoints past the backup, then backed up to it again, its backup restores to its "+
+			"history, without the 10 completions it never made", func() {
+			So(os.RemoveAll(cfg.dbFile), ShouldBeNil)
+			So(os.Rename(tarPath, cfg.dbFile), ShouldBeNil)
+			resume()
+
+			unbacked := cfg
+			unbacked.dbBkFile = ""
+
+			r2, errr := openLogStoreLocked(ctx, unbacked)
+			So(errr, ShouldBeNil)
+
+			made := addIncTestJobs(ctx, r2, "inc again made", 10)
+			archiveIncTestJobs(r2, made)
+			foldOverlay(r2)
+
+			durFile, _ := r2.w.Durable()
+			addUntilFoldedPast(ctx, r2, durFile)
+			foldOverlay(r2)
+			So(r2.checkpoint(), ShouldBeNil)
+
+			segs := r2.segs().segs
+			So(len(segs), ShouldBeGreaterThanOrEqualTo, 2)
+			So(r2.close(ctx), ShouldBeNil)
+
+			pauseLogFolder()
+
+			reopened, erro := openLogStoreLocked(ctx, cfg)
+			So(erro, ShouldBeNil)
+
+			sealed := make([]string, 0, len(segs))
+			for _, seg := range reopened.segs().segs {
+				sealed = append(sealed, filepath.Base(histSegmentPath("", seg.n)))
+			}
+
+			isSegment := func(name string) bool { return filepath.Ext(name) == histFileExt }
+
+			rec := recordBackupOps(reopened)
+			So(reopened.backupTick(), ShouldBeNil)
+
+			ops := rec.recorded()
+			So(ops[:min(2, len(ops))], ShouldResemble, []string{"remove " + storeVersionFile, incTestSyncOp})
+			So(opsNamed(ops, "put", isSegment), ShouldResemble, sealed)
+
+			So(reopened.backupTick(), ShouldBeNil)
+			So(opsNamed(rec.recorded(), "put", isSegment), ShouldBeEmpty)
+			So(reopened.close(ctx), ShouldBeNil)
+
+			restored := restoredBackup(cfg.dbBkFile)
+			So(completeWithCmd(restored, made), ShouldResemble, jobKeys(made))
+			So(heldIn(restored, lost), ShouldBeEmpty)
 		})
 	})
 }
@@ -2833,6 +3208,50 @@ func tickGapsWhileShipping(ctx context.Context, s *logStore) []time.Duration {
 	return gaps
 }
 
+// TestLogStoreIncrementalBackupCloseLackingVersion checks that the final tick
+// a close makes, once its folder has stopped, on a new backup lacking VERSION
+// while completions sit in the open history segment, does not fail for want of
+// a seal, but still ships the wal.
+func TestLogStoreIncrementalBackupCloseLackingVersion(t *testing.T) {
+	if runnermode || servermode {
+		return
+	}
+
+	ctx := context.Background()
+
+	Convey("Given a log store in production deployment with a new backup, lacking VERSION, and 10 "+
+		"completions folded into the open segment and checkpointed", t, func() {
+		withManualBackupTicks()
+		pauseLogFolder()
+
+		logPath, logCtx := managerLogContext(t, ctx)
+		cfg := incBackupConfig(t, internal.Production)
+		s := openIncBackupStore(logCtx, cfg)
+
+		jobs := addIncTestJobs(ctx, s, "inc close lacking version", 10)
+		archiveIncTestJobs(s, jobs)
+		So(s.foldNow(), ShouldBeNil)
+		So(s.segs().open, ShouldNotBeNil)
+		checkpointed(s)
+		So(filepath.Join(cfg.dbBkFile, storeVersionFile), shouldNotExist)
+
+		Convey("a close logs no failed backup, and its final tick ships the wal", func() {
+			So(s.close(ctx), ShouldBeNil)
+			So(logLinesContaining(readLogFile(t, logPath), backupFailedLogMsg), ShouldBeEmpty)
+
+			parts := 0
+
+			for _, name := range backupNames(cfg.dbBkFile) {
+				if isPart(name) {
+					parts++
+				}
+			}
+
+			So(parts, ShouldBeGreaterThan, 0)
+		})
+	})
+}
+
 func TestLogStoreIncrementalBackupKeepsCheckpoint(t *testing.T) {
 	if runnermode || servermode {
 		return
@@ -2853,10 +3272,11 @@ func TestLogStoreIncrementalBackupKeepsCheckpoint(t *testing.T) {
 
 			addIncTestJobs(ctx, first, "inc kept", 5)
 
-			// A fold racing the checkpoint past its cut, as the folder can,
-			// starts the checkpoint's backlog past the start of its walFrom
-			// file, to which the damage below moves the folded position back.
-			logCheckpointCutHook.Store(checkpointCutHookFor(first, func() { So(first.foldNow(), ShouldBeNil) }))
+			// A fold and seal racing the checkpoint past its cut, as the
+			// folder can, starts the checkpoint's backlog past the start of
+			// its walFrom file, to which the damage below moves the folded
+			// position back.
+			logCheckpointCutHook.Store(checkpointCutHookFor(first, func() { foldOverlay(first) }))
 
 			Reset(func() { logCheckpointCutHook.Store(nil) })
 
@@ -2870,9 +3290,7 @@ func TestLogStoreIncrementalBackupKeepsCheckpoint(t *testing.T) {
 
 			s := openIncBackupStore(logCtx, cfg)
 
-			folded, err := s.history.foldedPos()
-			So(err, ShouldBeNil)
-			So(checkpointHistFrom(s.dir, walFrom).after(folded), ShouldBeTrue)
+			So(checkpointHistFrom(s.dir, walFrom).after(s.segs().folded), ShouldBeTrue)
 
 			Convey("a tick ships no checkpoint, and logs at warn why", func() {
 				So(s.backupTick(), ShouldBeNil)
@@ -3302,6 +3720,60 @@ func TestLogStoreIncrementalBackupAfterRestore(t *testing.T) {
 			writeGarbage(cfg.dbFile)
 
 			reopenedBacksUp()
+		})
+	})
+}
+
+func TestLogStoreRestoreAfterCrashMidSegmentPut(t *testing.T) {
+	if runnermode || servermode {
+		return
+	}
+
+	ctx := context.Background()
+
+	Convey("Given a log store in production deployment whose backup holds a sealed segment of 10 completions "+
+		"and 10 more jobs live, and the backup as a crash left it partway through putting the segment "+
+		"those 10 then completed in", t, func() {
+		withManualBackupTicks()
+		pauseLogFolder()
+
+		cfg := incBackupConfig(t, internal.Production)
+		s := openIncBackupStore(ctx, cfg)
+
+		first := addIncTestJobs(ctx, s, "inc crash put first", 10)
+		archiveIncTestJobs(s, first)
+		foldOverlay(s)
+
+		later := addIncTestJobs(ctx, s, "inc crash put later", 10)
+		So(s.backupTick(), ShouldBeNil)
+
+		crashed := filepath.Join(t.TempDir(), "crashed")
+		So(os.CopyFS(crashed, os.DirFS(cfg.dbBkFile)), ShouldBeNil)
+
+		archiveIncTestJobs(s, later)
+		So(s.foldNow(), ShouldBeNil)
+
+		open := s.segs().open
+		So(open, ShouldNotBeNil)
+
+		putSoFar := open.mark().end
+
+		So(s.sealNow(), ShouldBeNil)
+
+		sealed, err := os.ReadFile(histSegmentPath(s.dir, open.seg.n))
+		So(err, ShouldBeNil)
+		So(len(sealed), ShouldBeGreaterThan, putSoFar)
+
+		staged := filepath.Join(crashed, filepath.Base(histSegmentPath("", open.seg.n))+storeTmpExt)
+		So(os.WriteFile(staged, sealed[:putSoFar], dbFilePermission), ShouldBeNil)
+
+		Convey("a restore from it holds the first 10 complete and the later 10 live, as the backup "+
+			"stood before the crashed put", func() {
+			restored := restoredBackup(crashed)
+
+			So(completeWithCmd(restored, first), ShouldResemble, jobKeys(first))
+			So(liveIn(restored, later), ShouldResemble, jobKeys(later))
+			So(completeWithCmd(restored, later), ShouldBeEmpty)
 		})
 	})
 }

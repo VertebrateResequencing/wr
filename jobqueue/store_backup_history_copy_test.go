@@ -31,163 +31,15 @@ import (
 	"math/rand"
 	"os"
 	"path/filepath"
-	"slices"
 	"testing"
 
 	"github.com/VertebrateResequencing/wr/internal"
 	. "github.com/smartystreets/goconvey/convey"
 )
 
-func TestLogStoreIncrementalBackupDefersHistory(t *testing.T) {
-	if runnermode || servermode {
-		return
-	}
-
-	ctx := context.Background()
-
-	Convey("Given a log store in production deployment whose backup holds a history.bolt above the re-copy "+
-		"floor", t, func() {
-		withManualBackupTicks()
-		pauseLogFolder()
-		withHistoryRecopyFloor(1)
-
-		logPath, logCtx := managerLogContext(t, ctx)
-		cfg := incBackupConfig(t, internal.Production)
-		s := openIncBackupStore(logCtx, cfg)
-
-		jobs := addIncTestJobs(ctx, s, "inc defer", 100)
-		archiveIncTestJobs(s, jobs[:50])
-		So(s.foldNow(), ShouldBeNil)
-
-		rec := recordBackupOps(s)
-		So(s.backupTick(), ShouldBeNil)
-
-		histBytes := rec.putBytes[historyBoltFile]
-		So(histBytes, ShouldBeGreaterThan, 0)
-
-		shippedSince := partBytes(rec, rec.recorded())
-
-		Convey("ticks after folds copy it again only once the wal bytes shipped since the last copy are at "+
-			"least that copy's size, twice over, "+
-			"keep the backup's checkpoint without a warn meanwhile, and the backup restores every job "+
-			"throughout", func() {
-			r := rand.New(rand.NewSource(1)) //nolint:gosec // reproducible commands
-			archived := slices.Clone(jobs[:50])
-			added := slices.Clone(jobs)
-
-			shippedBefore, copies, lastCopy := shippedSince, 0, -1
-
-			for tick := 0; copies < 2; tick++ {
-				So(tick, ShouldBeLessThan, 200)
-
-				more := deferTestJobs(r, tick)
-				_, err := s.storeNewJobsGuarded(ctx, more, false, nil)
-				So(err, ShouldBeNil)
-
-				added = append(added, more...)
-
-				archiveIncTestJobs(s, more[:1])
-				archived = append(archived, more[0])
-
-				So(s.foldNow(), ShouldBeNil)
-
-				if tick == 1 {
-					So(s.checkpoint(), ShouldBeNil)
-				}
-
-				So(s.backupTick(), ShouldBeNil)
-
-				ops := rec.recorded()
-				copied := len(opsNamed(ops, "put", func(name string) bool { return name == historyBoltFile })) > 0
-
-				if copied {
-					So(tick, ShouldBeGreaterThan, lastCopy+2)
-					So(shippedBefore, ShouldBeGreaterThanOrEqualTo, histBytes)
-
-					copies, lastCopy = copies+1, tick
-					histBytes, shippedBefore = rec.putBytes[historyBoltFile], partBytes(rec, ops)
-
-					continue
-				}
-
-				So(shippedBefore, ShouldBeLessThan, histBytes)
-
-				shippedBefore += partBytes(rec, ops)
-
-				if tick == 1 {
-					soDeferredBackupRestores(t, logPath, cfg.dbBkFile, nil, added, archived)
-				}
-			}
-
-			soDeferredBackupRestores(t, logPath, cfg.dbBkFile, []uint32{s.checkpointFrom()}, added, archived)
-			soBackupHoldsOneCheckpoint(t, cfg.dbBkFile)
-		})
-
-		Convey("a tick that does not copy it leaves a backup that restores every job, those archived since "+
-			"its copy complete", func() {
-			archiveIncTestJobs(s, jobs[50:])
-			So(s.foldNow(), ShouldBeNil)
-			So(s.backupTick(), ShouldBeNil)
-
-			So(opsNamed(rec.recorded(), "put", func(name string) bool { return name == historyBoltFile }),
-				ShouldBeEmpty)
-
-			restored := restoredBackup(cfg.dbBkFile)
-			So(heldIn(restored, jobs), ShouldHaveLength, len(jobs))
-			So(completeWithCmd(restored, jobs), ShouldResemble, jobKeys(jobs))
-		})
-	})
-
-	Convey("Given a log store in production deployment whose backup holds a history.bolt no bigger than the "+
-		"re-copy floor", t, func() {
-		withManualBackupTicks()
-		pauseLogFolder()
-
-		cfg := incBackupConfig(t, internal.Production)
-		s := openIncBackupStore(ctx, cfg)
-
-		jobs := addIncTestJobs(ctx, s, "inc floor", 100)
-		archiveIncTestJobs(s, jobs[:50])
-		So(s.foldNow(), ShouldBeNil)
-
-		rec := recordBackupOps(s)
-		So(s.backupTick(), ShouldBeNil)
-
-		histBytes := rec.putBytes[historyBoltFile]
-		So(histBytes, ShouldBeGreaterThan, 0)
-		withHistoryRecopyFloor(histBytes)
-		rec.recorded()
-
-		Convey("the next tick after a fold copies it again", func() {
-			archiveIncTestJobs(s, jobs[50:51])
-			So(s.foldNow(), ShouldBeNil)
-			So(s.backupTick(), ShouldBeNil)
-
-			So(opsNamed(rec.recorded(), "put", func(name string) bool { return name == historyBoltFile }),
-				ShouldHaveLength, 1)
-		})
-	})
-}
-
-// withHistoryRecopyFloor sets the re-copy floor of history.bolt to n bytes
-// until the Convey block ends.
-func withHistoryRecopyFloor(n int64) {
-	old := logHistoryRecopyFloor.Load()
-	logHistoryRecopyFloor.Store(n)
-
-	Reset(func() { logHistoryRecopyFloor.Store(old) })
-}
-
-// partBytes returns the bytes of the wal parts among ops that rec put.
-func partBytes(rec *recordingTarget, ops []string) int64 {
-	var n int64
-
-	for _, name := range opsNamed(ops, "put", isPart) {
-		n += rec.putBytes[name]
-	}
-
-	return n
-}
+// copyTestTicks is how many ticks' worth of deferTestJobs the history copy
+// tests archive and seal into one segment, over 3MiB of zstd blocks.
+const copyTestTicks = 150
 
 func TestLogStoreIncrementalBackupPacesHistoryEveryMiB(t *testing.T) {
 	if runnermode || servermode {
@@ -196,8 +48,8 @@ func TestLogStoreIncrementalBackupPacesHistoryEveryMiB(t *testing.T) {
 
 	ctx := context.Background()
 
-	Convey("Given a log store in production deployment whose history.bolt is over 3MiB, and the default "+
-		"backup pace", t, func() {
+	Convey("Given a log store in production deployment whose sealed history segment is over 3MiB, and the "+
+		"default backup pace", t, func() {
 		withManualBackupTicks()
 		pauseLogFolder()
 
@@ -208,27 +60,16 @@ func TestLogStoreIncrementalBackupPacesHistoryEveryMiB(t *testing.T) {
 
 		cfg := incBackupConfig(t, internal.Production)
 		s := openIncBackupStore(ctx, cfg)
+		segment := sealCopyTestSegment(ctx, s)
 
-		r := rand.New(rand.NewSource(1)) //nolint:gosec // reproducible commands
-		jobs := deferTestJobs(r, 0)
-
-		for tick := 1; tick < 50; tick++ {
-			jobs = append(jobs, deferTestJobs(r, tick)...)
-		}
-
-		_, err := s.storeNewJobsGuarded(ctx, jobs, false, nil)
-		So(err, ShouldBeNil)
-		archiveIncTestJobs(s, jobs)
-		So(s.foldNow(), ShouldBeNil)
-
-		Convey("a tick forces the writeback of its history.bolt copy at least once a MiB", func() {
+		Convey("a tick forces the writeback of its copy of the segment at least once a MiB", func() {
 			rec := recordBackupOps(s)
 
 			So(s.backupTick(), ShouldBeNil)
 
-			n := rec.putBytes[historyBoltFile]
+			n := rec.putBytes[segment]
 			So(n, ShouldBeGreaterThan, 3<<20)
-			So(rec.paces[historyBoltFile], ShouldBeGreaterThanOrEqualTo, int(n>>20)-1)
+			So(rec.paces[segment], ShouldBeGreaterThanOrEqualTo, int(n>>20)-1)
 		})
 	})
 }
@@ -240,8 +81,8 @@ func TestLogStoreIncrementalBackupDropsHistoryCopyFromCache(t *testing.T) {
 
 	ctx := context.Background()
 
-	Convey("Given a log store in production deployment whose history.bolt is over 3MiB, backing up to a "+
-		"directory paced every 128KiB", t, func() {
+	Convey("Given a log store in production deployment whose sealed history segment is over 3MiB, backing up "+
+		"to a directory paced every 128KiB", t, func() {
 		withManualBackupTicks()
 		pauseLogFolder()
 
@@ -252,24 +93,13 @@ func TestLogStoreIncrementalBackupDropsHistoryCopyFromCache(t *testing.T) {
 
 		cfg := incBackupConfig(t, internal.Production)
 		s := openIncBackupStore(ctx, cfg)
-
-		r := rand.New(rand.NewSource(1)) //nolint:gosec // reproducible commands
-		jobs := deferTestJobs(r, 0)
-
-		for tick := 1; tick < 50; tick++ {
-			jobs = append(jobs, deferTestJobs(r, tick)...)
-		}
-
-		_, err := s.storeNewJobsGuarded(ctx, jobs, false, nil)
-		So(err, ShouldBeNil)
-		archiveIncTestJobs(s, jobs)
-		So(s.foldNow(), ShouldBeNil)
+		segment := sealCopyTestSegment(ctx, s)
 
 		Convey("a tick's copy of it is left mostly out of the page cache, so a large copy does not evict "+
 			"pages the manager uses", func() {
 			So(s.backupTick(), ShouldBeNil)
 
-			f, err := os.Open(filepath.Join(cfg.dbBkFile, historyBoltFile))
+			f, err := os.Open(filepath.Join(cfg.dbBkFile, segment))
 			So(err, ShouldBeNil)
 
 			defer f.Close()
@@ -280,6 +110,26 @@ func TestLogStoreIncrementalBackupDropsHistoryCopyFromCache(t *testing.T) {
 			soResidency(t, f, info.Size(), ShouldBeLessThanOrEqualTo, 0.5)
 		})
 	})
+}
+
+// sealCopyTestSegment adds and archives copyTestTicks ticks' worth of
+// deferTestJobs in s, folds them and seals them into one segment, and returns
+// its name.
+func sealCopyTestSegment(ctx context.Context, s *logStore) string {
+	r := rand.New(rand.NewSource(1)) //nolint:gosec // reproducible commands
+
+	jobs := make([]*Job, 0, copyTestTicks*20)
+	for tick := range copyTestTicks {
+		jobs = append(jobs, deferTestJobs(r, tick)...)
+	}
+
+	_, err := s.storeNewJobsGuarded(ctx, jobs, false, nil)
+	So(err, ShouldBeNil)
+	archiveIncTestJobs(s, jobs)
+	foldOverlay(s)
+	So(s.segs().segs, ShouldHaveLength, 1)
+
+	return filepath.Base(histSegmentPath("", s.segs().segs[0].n))
 }
 
 // deferTestJobs returns 20 jobs for tick, each with 4KiB of random hex in its
@@ -297,19 +147,4 @@ func deferTestJobs(r *rand.Rand, tick int) []*Job {
 	}
 
 	return jobs
-}
-
-// soDeferredBackupRestores asserts that no tick has logged
-// backupCheckpointKeptLogMsg, that the backup at path holds the checkpoints
-// ckpts, and that it restores with every one of added held and each of
-// archived complete.
-func soDeferredBackupRestores(t *testing.T, logPath, path string, ckpts []uint32, added, archived []*Job) {
-	t.Helper()
-
-	So(logLinesContaining(readLogFile(t, logPath), backupCheckpointKeptLogMsg), ShouldBeEmpty)
-	So(backupCheckpoints(path), ShouldResemble, ckpts)
-
-	restored := restoredBackup(path)
-	So(heldIn(restored, added), ShouldHaveLength, len(added))
-	So(completeWithCmd(restored, archived), ShouldResemble, jobKeys(archived))
 }

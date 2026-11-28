@@ -421,7 +421,7 @@ func parseWALRef(b []byte) wal.Ref {
 // folds reports whether the folder folds records of typ.
 func folds(typ logRecordType) bool {
 	switch typ {
-	case logRecComplete, logRecRGLookup, logRecModify, logRecExitStat:
+	case logRecComplete, logRecRGLookup, logRecModify, logRecExitStat, logRecRemovedDeps:
 		return true
 	default:
 		return false
@@ -482,6 +482,8 @@ func (st *logState) applyBacklog(op *logOp) {
 		st.applyRGLookup(&at)
 	case logRecModify:
 		st.applyBacklogModify(op, &at)
+	case logRecRemovedDeps:
+		st.applyRemovedDeps(&at)
 	default:
 	}
 }

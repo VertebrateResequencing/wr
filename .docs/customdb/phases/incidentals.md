@@ -625,7 +625,7 @@ called ready, or explicitly deferred with the owner.
   (mutant `replaced-not-swapped` killed: the fold fails reading the
   deleted file).
 
-- [ ] (from 1d.1 review round 4) The Phase 2 folder pairs each `complete`
+- [x] (from 1d.1 review round 4) The Phase 2 folder pairs each `complete`
   record with the spec it applied with through `logState.replaced`, so
   when the folder writes segments it must keep `replaced` and drop its
   entries only as they seal, and the Phase 2 checkpoint must hold one spec
@@ -641,6 +641,19 @@ called ready, or explicitly deferred with the owner.
   `replaced` until a segment seals, and C6 test 2, come with the folder
   writing segments, which 2b.2a did not make (see the 2b.2a entry on the
   folder switch below).
+  Done in 2b.2b: each fold commits into the open segment durably (a fold
+  frame and an fsync), so, as in Phase 1, it then drops its `replaced`
+  entries with the overlay entries it folded (`logStore.dropFolded`,
+  `jobqueue/store_seal.go`), and a checkpoint's backlog starts at the last
+  fold's position (`logState.dropped`), holding, with the spec each applied
+  with, every `complete` record not yet folded. (A first pass kept the
+  overlay, `replaced` and the unlooked keys until a seal, with the backlog
+  from the last seal; the review found that this regressed Phase 1's
+  queries, memory, checkpoints and reopens: see the 2b.2b review entry at
+  the end.) `TestLogStoreCheckpointOpenSegment` (C6 test 2) adds a case
+  re-adding a key under another rep and req group between two `complete`
+  records folded into the open segment, checkpointing away the wal,
+  reopening and sealing, then asking what bbolt is asked.
 
 - [x] (from 1d.1 review round 3) Memory diverged from replay: a job added
   under rep group rg1 and req group q1 and folded, archived (C1), added
@@ -2174,7 +2187,7 @@ called ready, or explicitly deferred with the owner.
   four, on the seq comparisons and on skipping segments by highest seq are
   killed). Taking sealed keys out of the map comes with the folder switch,
   whose seal is what would drop them.
-- [ ] (from 2b.1) The segment index (`histIndex`) has no lock: 2b.1 loads
+- [x] (from 2b.1) The segment index (`histIndex`) has no lock: 2b.1 loads
   it at open and only reads it after, but 2b.2's folder adds each sealed
   segment to it while queries read it. Owner: 2b.2. Also 2b.2: the
   folder's fold of a modify calls `histSegmentWriter.addDrop`, and learned
@@ -2204,6 +2217,9 @@ called ready, or explicitly deferred with the owner.
   kind and each key prefix, killed).
   Remaining, owner 2b.2b: the folder calling `addDrop` and `addSegment`,
   which is the folder switch.
+  Done in 2b.2b: each fold writes a modify's drop into the open segment
+  (`appendLookups` calls `addDrop`) and each seal publishes its segment
+  (`sealOpen` calls `addSegment`).
 - [x] (from 2b.1 review) Pre-existing Phase 1 defect, also at d7799727:
   an archived dependent of a dep group is not resurrected by a new member
   added after a checkpoint and a restart. Reproduce on the log store: add
@@ -2271,7 +2287,7 @@ called ready, or explicitly deferred with the owner.
   cutoff spanning about 11 production-sized segments cycles the 64MiB
   section LRU, reading every one of their footers on every call. Owner:
   2b.3; measure, and resize the cache or bound the read if it matters.
-- [ ] (from 2b.2) Two differences from bbolt in reverse dep group
+- [x] (from 2b.2) Two differences from bbolt in reverse dep group
   postings, both needing a dep group dependency on a job that is removed:
   (a) a log store that never converted drops a live job that is not
   complete from its in-memory reverse dep group index when it is removed
@@ -2290,7 +2306,22 @@ called ready, or explicitly deferred with the owner.
   a completed key for as long as the manager runs, though the folded
   postings now answer for it; dropping it once folded would bound that
   memory by the fold lag.
-- [ ] (from 2b.2) The folder still commits to `history.bolt`: 2b.2a
+  Done in 2b.2b, fixed: `deleteLiveJobs` writes, after each delete record,
+  a removed deps record (type 13) of the dep groups the removed live spec
+  depended on; the reducer puts the key back in the reverse dep group index
+  under them (`applyRemovedDeps`), a checkpoint's backlog keeps it, and the
+  folder folds it into the segment footer's reverse dep group postings
+  (`histSegmentWriter.addRemovedDeps`), dropped by a later modify as a
+  completion's are. Spec Records ("Removed deps") says so.
+  `TestStoreRemovedDependentPostings` runs both cases against bbolt, with
+  nothing folded, sealed, checkpointed and reopened, and checkpointed with
+  nothing folded then reopened (mutants writing no record, leaving it out of
+  the backlog or the fold, or applying none, killed).
+  `TestLogStoreReverseDepsAfterSpecChange` pinned the old difference (a job
+  removed and added again depending on g2 found under g2 alone); it now
+  pins bbolt's answer, that an add of a member of g1 updates it, as on bbolt.
+  The optional memory bound is not taken: see the new entry below.
+- [x] (from 2b.2) The folder still commits to `history.bolt`: 2b.2a
   made the segment side ready (above) but not the switch, which
   needs: the folder writing an open `NNNNNNNN.hist.tmp` and sealing it at
   `histSegmentBytes` or `histSegmentAge` (calling `addDrop`, keeping the
@@ -2306,6 +2337,32 @@ called ready, or explicitly deferred with the owner.
   on the segment store, C6 test 2, D2 tests 1, 2 and 4 and D3 test 1.
   Owner: 2b.2b, which pulls forward from 2c.1 the backups shipping each
   sealed segment.
+  Done in 2b.2b: the folder writes each fold into the open segment and
+  commits it (a fold frame and an fsync), then publishes it to queries,
+  moves F and drops from memory what it folded, folded keys leaving the
+  history map, as Phase 1's fold did; it seals the segment at
+  `histSegmentBytes` or `histSegmentAge` (`store_seal.go`). Samples are
+  published per fold, so learned requirements lag the folder as in Phase 1.
+  Recovery keeps the `.hist.tmp` to its last fold frame and takes F from
+  it, else from the last sealed segment (`loadHistory`, `loadHistOpen`),
+  and moves F back by sealing the open segment, or an empty one
+  (`rewindFoldedTo`); close keeps the `.hist.tmp`. Backup ticks ship each
+  sealed segment once, after
+  `history.bolt`, which a store now copies at its first tick alone (its
+  re-copy deferral, `historyDue`, went with the folds that moved it), with
+  F_b the last segment's position, and refuse a backup holding a segment
+  the store has not sealed (`errBackupAhead`); the self-contained tar
+  carries the sealed segments. The Phase 1 fold into `history.bolt`
+  (`historyBolt.fold` and its transaction bounds, `store_history_reverse.go`
+  and their tests) is deleted. Tests: D2 tests 1, 2 and 4
+  (`TestHistSegmentFolderSeals`, `TestHistSegmentTmpRefolded`,
+  `TestHistSegmentCompletedTwice`), D3 test 1
+  (`TestHistoryReplaySealedEachWrite`), C6 test 2
+  (`TestLogStoreCheckpointOpenSegment`), D1's tests on the segment store
+  (flushing now seals; D1 test 7 also replays sealing after each write),
+  `TestHistSegmentFolderSealsByAge`, `TestHistSegmentWriteFailureRefolded`
+  and the E4 tests shipping segments in `store_backup_tick_test.go` and
+  `store_backup_history_copy_test.go`.
 - [x] (from 2b.1 review round 2) `historyRead.repGroupKeys` and
   `historyRead.completedUnder` (`jobqueue/store_history_bolt.go`) hide a
   key's `history.bolt` rglookups (`repgroupToKey`) only for a modify not
@@ -2339,7 +2396,7 @@ called ready, or explicitly deferred with the owner.
   count; this is what D3 intends. `TestHistoryArchivedPricing`
   (`jobqueue/store_history_test.go`) pins the price of a segment entry and
   of an overlay entry exactly.
-- [ ] (from 2b.2a review, pre-existing gap) The `+1` in `dropFoldedLive`
+- [x] (from 2b.2a review, pre-existing gap) The `+1` in `dropFoldedLive`
   (`jobqueue/store_records.go`), `historyOutranks(k, max(...)+1)`, which
   makes the comparison strict, is undefended: no test fails if it is
   dropped. It matters when recovery keeps a live entry whose std seq
@@ -2347,7 +2404,12 @@ called ready, or explicitly deferred with the owner.
   complete record recovery applies), which must not be dropped. Owner:
   2b.2b. Add a test where recovery keeps such a live entry, and check that
   it fails without the `+1`.
-- [ ] (from 2b.2a review round 2, pre-existing) `scanReqGroupStat`
+  Done in 2b.2b: `TestLogStoreRecoverKeepsLiveAtItsCompletion` folds and
+  seals a lone `complete` record of a live job, as an archive whose delete
+  record a crash lost leaves, and requires a reopen, and one after a
+  checkpoint, to keep it live and complete (mutant dropping the `+1`,
+  killed).
+- [x] (from 2b.2a review round 2, pre-existing) `scanReqGroupStat`
   (`jobqueue/db.go`) returns as its max the last sample in key order
   (`reqStatWindow.add` sets `maxVal` to each value it is given), not the
   numeric max: keys sort by value only when no sample is negative, so a
@@ -2358,7 +2420,16 @@ called ready, or explicitly deferred with the owner.
   whether negative samples can occur, pin the current behaviour (or fix
   both stores together, keeping them equal), and add the pin; this pass
   does not change it.
-- [ ] (from 2b.2a review round 3) `logStore.viewHistory` and
+  Decided in 2b.2b: a negative sample comes only from a client reporting a
+  negative PeakRAM (runners report a process's RSS), and user-facing
+  behaviour must not change, so both stores keep bbolt's max, the last
+  sample in key order, and the log store's merge of `history.bolt`, sealed
+  and open segment samples keeps that order (`mergeReqStatValues`).
+  `TestStoreFoldLearnedKeyOrderMax` pins it: samples of 5000MB and -1000MB
+  learn 300MB (the rounding), where a running max learns 5100MB, on bbolt,
+  and on the log store once folded, sealed and reopened (mutant keeping a
+  running max in `reqStatWindow.add`, killed).
+- [x] (from 2b.2a review round 3) `logStore.viewHistory` and
   `logStore.viewHistoryKeys` (`jobqueue/store_history_bolt.go`) copy the
   overlay entries under `s.mu` and only then take the published segment
   index (`s.segs()`), so a segment sealed meanwhile, whose completions'
@@ -2371,7 +2442,12 @@ called ready, or explicitly deferred with the owner.
   seals and its overlay entries are dropped, and sees each completion
   exactly once, and check that it fails with `s.segs()` taken before the
   overlay copy in each function.
-- [ ] (from 2b.2a review round 3) `logStore.addSegment`
+  Done in 2b.2b: `logViewHistoryHook` is called by both between the overlay
+  copy and taking the index, and `TestHistoryQueriedWhileSealing` seals the
+  open segment from it during a rep group query and a by-keys query, each
+  finding all 20 completions once (mutants taking the index before the
+  overlay copy, the seam between them, killed in each function).
+- [x] (from 2b.2a review round 3) `logStore.addSegment`
   (`jobqueue/store_history.go`) publishes the new index
   (`s.segments.Store`) before it invalidates the learned requirements of
   the req groups the segment gave a new sample (`reqStats.invalidate`), so
@@ -2384,3 +2460,162 @@ called ready, or explicitly deferred with the owner.
   there of a req group the segment gave a new sample does not leave its
   requirements current without that sample; check that it fails with the
   two steps swapped.
+  Done in 2b.2b: `logSamplesPublishedHook` is called between the publish
+  and the invalidation, and `TestHistorySegmentPublishedBeforeInvalidate`
+  loads q's requirements from it as a segment adding a 5000MB sample is
+  published, requiring them current only with that sample (mutant
+  invalidating before the publish, the seam between them, killed).
+
+- [ ] (from 2b.2b) Optional, carried from the 2b.2 entry on two
+  differences from bbolt: the in-memory reverse dep group index keeps a
+  completed key, and now a removed one (`applyRemovedDeps`), for as long as
+  the manager runs, though once sealed the segments' postings answer for
+  it. Dropping a key that is not live from it once a seal holds its
+  postings would bound that memory by the seal age (1h). Not taken in
+  2b.2b, as it changes no answer. Owner: 2d.2 (E6 compact), which bounds
+  the store's other ever-growing state, or the orchestrator if it routes it
+  elsewhere.
+- [x] (from 2b.2b) The overlay now holds every completion and rglookup
+  until its segment seals (up to `histSegmentAge`, 1h, or
+  `histSegmentBytes`, 256MiB of records), where Phase 1 dropped them each
+  fold. Two costs follow. Queries: a history query copies the overlay's
+  entry pointers under the store's read lock (`viewHistory`, now one
+  `maps.Clone`), and one that decodes an overlay entry indexes the whole
+  copy's frames once (`indexOverlay`) and decodes overlay entries in full
+  (the 1f.11 entry above), so they cost O(overlay) per query, about an hour
+  of completions; `wr status -l 1` on a rep group archived in the last hour
+  decodes all of its unsealed completions (`TestReliable4StatusLimitPushdown`
+  now seals its seeded history to keep its old-history premise). Memory:
+  each unsealed rglookup takes about 200 bytes across the overlay's two
+  rglookup maps, the open segment's footer builder and its drop list, and
+  each completion a little more, so an hour of a soak-rate add burst (about
+  a million rglookups) holds on the order of 200MB until the seal. 2b.2b's
+  benchmarks (fresh stores, short runs) show neither. Owner: 2b.3, which
+  makes these queries independent of history size: measure a status query
+  and the heap during an hour of production-rate adds and archives, and, if
+  either shows, seal on the overlay's size as well (a third seal trigger),
+  bound the copy by rep group, or read overlay facets without a full
+  decode; the orchestrator decides if the seal triggers need a spec change.
+  Resolved in 2b.2b's review fix, not 2b.3: the cause was the design, not
+  a missing bound. Each fold now commits into the open segment durably and
+  queries read it through what memory holds of its footer so far (a map per
+  footer section, D2), so each fold drops what it folded from the overlay,
+  as Phase 1's did, and F, `dropped` and checkpoints' `histFrom` move per
+  fold. Measured with the 2b.2b review's probe (150,000 archived jobs of
+  1KB commands in 10 rep groups, folded, not sealed) against 0723321b, 3
+  interleaved runs each (base, then this fix): a limit-1 status query took
+  79-93ms and 48-72ms, decoding 1 job in both; a count-only status query
+  34-45ms and 18-30ms; the store's read lock per history query was held
+  0.7-2.9ms and 0.30-0.35ms; the heap grew 18MB and 16-17MB after the fold
+  (about 6MB of which is the process-wide zstd encoder the fold's blocks
+  start, which base starts at its first checkpoint); the first checkpoint
+  took 478-497ms and 512-549ms, writing 76 bytes in both, and the second
+  3-4ms in both; a reopen took 58-69ms and 137-145ms, and the first fold
+  after it 13-16ms and 93-96ms (it freezes the open segment's 150,000 keys
+  and rglookups, which recovery reads unfrozen), with the heap 8MB above
+  the closed store's in both; and a fold of 20,000 archives, after 100,000,
+  took 2.6-2.7s and 0.30-0.31s.
+  `TestReliable4StatusLimitPushdown` seeds fold-only (open segment) history
+  again, and runs every case on sealed history too.
+- [x] (from 2b.2b review) Blocking: the first pass of 2b.2b kept every
+  completion and rglookup in the overlay until its segment sealed (up to
+  1h), with F and checkpoints' `histFrom` at the last seal, which regressed
+  Phase 1, where each fold dropped what it folded. Measured on 150,000
+  archived jobs of 1KB commands in 10 rep groups, folded and not sealed:
+  a limit-1 status query took 300-330ms and decoded 16,001 jobs (87ms and 1
+  at 0723321b); the heap grew 105MB after the fold (18MB); every checkpoint
+  until the seal took 2.5-3.1s and wrote 13.4MB (0.5s and 76 bytes); a
+  reopen took 407ms plus a 1.6s refold, leaving 110MB of heap (63ms, 10MB);
+  each history query held the store's read lock 2.8-3.3ms cloning the
+  overlay (0.7ms). And `seedArchivedJobs` sealed what it seeded, so
+  `TestReliable4StatusLimitPushdown` saw only sealed history; seeded
+  fold-only, 8 of its assertions failed. Fixed: D2's design, test 5 (a map
+  for the keys folded since the last seal), with the open segment's written
+  prefix made durable and recoverable, so F moves per fold as in Phase 1:
+  each fold commits into the open segment (it ends its block, appends a
+  fold frame of the footer changes it makes and its position, and fsyncs),
+  then adds those changes to the in-memory `histOpen`, which every
+  history query reads as a segment (`histIndex.open`), then drops what it
+  folded from memory. Recovery keeps the `.hist.tmp` to its last whole fold
+  frame (`loadHistOpen`), reading frames with `wal.ScanFrames`, which checks
+  a block's CRC without decompressing it. The option of keeping the wal
+  from the last seal instead of copying it into each backlog was not taken,
+  as a reopen would still fold up to an hour of the log again. Backups ship
+  sealed segments alone, so between seals a tick ships the checkpoint made
+  last before the last seal, which the store keeps for it, and a backup
+  lacking `VERSION` has the open segment sealed first (spec E4, steps 2
+  and 4); the self-contained tar carries the open segment to its last
+  commit. Spec "Folder and history", Recovery, Checkpoints, E4, C6 test 2,
+  D1 and D2 (and its test 2) say so. Tests:
+  `TestReliable4StatusLimitPushdown` on fold-only and on sealed history,
+  `TestHistSegmentTmpRefolded` (D2 test 2, a torn tail cut back to the last
+  fold frame), `TestHistSegmentSealCutShort`,
+  `TestHistSegmentWriteFailureRefolded` (a failed commit keeps the earlier
+  ones readable), `TestLogStoreCheckpointOpenSegment` (C6 test 2),
+  `TestLogStoreIncrementalBackupBetweenSeals`, `TestScanFrames`, and the
+  restored `TestStoreFoldBacklogCapacity` case and a check that a seal
+  clears the open segment's samples (`TestHistSegmentSealClearsOpenSamples`),
+  two non-blocking review findings, and, from the fix's own mutation pass,
+  `TestHistFooterBuilderFreezes` (the open segment's keys and rglookups
+  frozen into sorted slices answer as maps do), `TestHistSegmentReadAfterSeal`,
+  `TestHistSegmentOpenTmpLeftovers`, `TestHistSegmentFoldFrameOfMissingBlock`,
+  `TestStoreFoldModifyDropsSealedLookups`,
+  `TestLogStoreSelfContainedBackupOpenSegment` and a fold-only case of
+  `TestStoreRemovedDependentPostings`. The open segment's keys and
+  rglookups are kept as a sealed footer keeps them, in sorted slices, once a
+  freeze merges the maps of those added since (spec D2), as maps alone took
+  about 110 bytes a completion with its rglookup, twice the probe's heap
+  growth at 0723321b.
+- [ ] (from 2b.2b review) Check the open history segment's writeback on
+  NFS. Each fold commit now fsyncs the `.hist.tmp` (written through a
+  `backupCopyWriter`, paced every `backupCopySyncBytes`, 1MiB, with its
+  pages kept cached), as Phase 1's fold committed `history.bolt`, and a
+  seal writes the footer (about 46MB for a 256MiB segment) and fsyncs
+  once. Measure reservations' wal sync tails during a backlog's folds and
+  during a seal on NFS, against the backup copy's incremental-fsync fix
+  (`.docs/bugfixes/261111-reserve-tail-nfs-4766eb70.md`), and pace the
+  footer's write if a seal holds the wal's syncs. Owner: phase2-gate.
+- [ ] (from 2b.2b review fix) Incremental backups now trail the store by up
+  to `histSegmentAge` plus `checkpointInterval` between seals (spec E4,
+  step 4), as Phase 1's put-off `history.bolt` copies made them trail, so a
+  restore replays up to about an hour of wal and folds it again. Measure a
+  restore's time and memory from a backup taken just before a seal of a
+  production-sized open segment. Owner: phase2-gate.
+- [ ] (from 2b.2b review fix) A reopen now reads the open history segment's
+  fold frames and rebuilds its footer so far in memory (`loadHistOpen`),
+  and the first fold after it freezes it: 137-145ms and 93-96ms with
+  150,000 completions and rglookups in the open segment, where 0723321b's
+  reopen took 58-69ms and its first fold 13-16ms (the 2b.2b review probe;
+  0723321b loads every folded key's seq from `history.bolt` instead, so its
+  cost grows with all of history, not an hour of it). Measure both with a
+  production-sized open segment (about 300,000 completions and 1.2 million
+  rglookups) on the gate's NFS, and if they matter, write the frozen key
+  index and rglookups into the open segment at each freeze, so recovery
+  reads them rather than rebuilding them. Owner: phase2-gate.
+- [ ] (from 2b.2b review, 2026-11-28) Must be fixed before the branch
+  ships. With 2 million completions in history and normal 256MiB seals, a
+  warm `--limit 1` status query of a 40,000-job rep group takes 790-980ms
+  on the 2b.2b tree against 230-345ms on base 0723321b, and the first
+  query after a reopen 1.0-1.25s against 0.29-0.39s. With
+  `histFooterCacheBytes` at 1GiB the 2b.2b tree takes 150-210ms, so the
+  cause is the 64MiB footer section cache thrashing once the sealed
+  segments' key index sections outgrow it (at 1 million completions the
+  2b.2b tree is faster: 72-92ms against 118-180ms). See the 2a.1 review
+  round 4 entry, resolved by 2b.1 at 64MiB, and the 2b.1 review entry on
+  end time sections cycling the same cache. Owner: 2b.3; resize the cache,
+  bound what a limited query reads, or both, and measure at 2 million.
+- [ ] (from 2b.2b review fix, 2026-11-28) A backup whose content came from
+  another history can still count as continued. `startBackupAgain` now
+  re-ships every sealed segment once, but it fires only when the store's
+  local wal files do not continue the backup. If the store's first local
+  wal file is at or before the backup's newest checkpoint number
+  (`needsNoneBefore`), for example a store restored from an older point
+  whose checkpoint number matches the backup's, the backup counts as
+  continued and its checkpoint, wal and segments can mix two histories,
+  as Phase 1's could. Detecting this needs a store or history identity
+  recorded in the backup. Owner: 2c.1 (E4).
+- [ ] (from 2b.2b review round 6, 2026-11-28) `errBackupAhead`'s base
+  text (`jobqueue/store_backup_tick.go`) says the backup "holds a
+  checkpoint or wal file this store has not reached", but it now also
+  fires for history segments. Say "checkpoint, history segment or wal
+  file". Owner: 2b.3.

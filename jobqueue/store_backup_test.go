@@ -369,13 +369,14 @@ func TestLogStoreSelfContainedBackup(t *testing.T) {
 			So(backupComplete(restored, acked.archived), ShouldBeEmpty)
 		})
 
-		Convey("a backup made once history has folded past the checkpoint's walFrom file holds the jobs added "+
-			"since the checkpoint", func() {
+		Convey("a backup made once history has folded past the checkpoint's walFrom file into sealed segments "+
+			"holds the segments and the jobs added since the checkpoint", func() {
 			walFrom := s.checkpointFrom()
 			added := addUntilFoldedPast(ctx, s, walFrom)
 
 			var buf bytes.Buffer
 			So(s.backup(&buf), ShouldBeNil)
+			So(backupMemberKinds(buf.Bytes())[histFileExt], ShouldEqual, len(s.segs().segs))
 
 			restored := openBackupBytes(t, buf.Bytes())
 			So(backupLiveOrComplete(restored, slices.Concat(checkpointed, logged[1:], added)), ShouldBeEmpty)
@@ -526,7 +527,7 @@ func backupMemberKinds(data []byte) map[string]int {
 		switch ext := filepath.Ext(hdr.Name); {
 		case hdr.Typeflag != tar.TypeReg || strings.Contains(hdr.Name, "/"):
 			kind = "!" + hdr.Name
-		case ext == checkpointFileExt || ext == walFileExt:
+		case ext == checkpointFileExt || ext == walFileExt || ext == histFileExt:
 			kind = ext
 		}
 
@@ -661,4 +662,48 @@ func openHeldLogStore(t *testing.T, ctx context.Context) (*logStore, string) {
 	Reset(func() { So(s.close(ctx), ShouldBeNil) })
 
 	return s, cfg.dbFile
+}
+
+func TestLogStoreSelfContainedBackupOpenSegment(t *testing.T) {
+	if runnermode || servermode {
+		return
+	}
+
+	ctx := context.Background()
+
+	Convey("Given a log store with 10 completions folded into its open history segment, not sealed, then "+
+		"checkpointed, so the checkpoint's backlog starts past them", t, func() {
+		pauseLogFolder()
+
+		s, _ := openTestLogStore(t, ctx)
+		jobs := testLogJobs("backup open segment", "backup", 10)
+
+		_, err := s.storeNewJobsGuarded(ctx, jobs, false, nil)
+		So(err, ShouldBeNil)
+
+		start := time.Now()
+		for _, job := range jobs {
+			archiveTestJob(s, job, start, start.Add(time.Second))
+		}
+
+		So(s.foldNow(), ShouldBeNil)
+		So(s.checkpoint(), ShouldBeNil)
+		So(checkpointHistFrom(s.dir, s.checkpointFrom()).after(historyPos{}), ShouldBeTrue)
+
+		Convey("a backup holds the open segment as its .hist.tmp, and restores with the 10 complete, found "+
+			"through the restored store's open segment", func() {
+			var buf bytes.Buffer
+			So(s.backup(&buf), ShouldBeNil)
+
+			members := backupMemberKinds(buf.Bytes())
+			So(members[filepath.Base(histSegmentPath("", 1))+storeTmpExt], ShouldEqual, 1)
+
+			restored := openBackupBytes(t, buf.Bytes())
+			So(backupComplete(restored, jobs), ShouldBeEmpty)
+
+			ls, ok := restored.(*logStore)
+			So(ok, ShouldBeTrue)
+			So(segmentHolding(ls, jobs), ShouldEqual, 10)
+		})
+	})
 }

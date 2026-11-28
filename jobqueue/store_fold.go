@@ -27,11 +27,12 @@ package jobqueue
 
 // This file is the log store's folder (spec "Folder and history"): one
 // background goroutine, never on a reply path, that at least once a second
-// reads the log from the folded position F up to the writer's durable end and
-// folds into history.bolt every complete record (with its spec), rglookup and
-// modify record, and the learned-requirement samples of complete and exitstat
-// records. It also holds the log store's learned requirements, which it
-// invalidates as it folds new samples.
+// reads the log from where it last read to up to the writer's durable end and
+// folds into the open history segment (see store_seal.go) every complete
+// record (with its spec), rglookup, modify and removed deps record, and the
+// learned-requirement samples of complete and exitstat records. It also holds
+// the log store's learned requirements, which it invalidates as it folds new
+// samples.
 
 import (
 	"bytes"
@@ -67,26 +68,15 @@ const (
 	// of the next, while folds succeed.
 	foldInterval = time.Second
 
-	// foldLagStep is the fold lag past which a fold's transactions may grow
-	// (see foldTxLimit), in proportion to it. The folder trails the log by a
-	// few seconds while it keeps up, and a portal burst's backlog kept
-	// records waiting up to about 50s, which the bound must not grow for:
-	// transactions of 15-20MB, as a 5s step let a burst's fold make, held the
-	// log's syncs 170-230ms (gate soak G5,
-	// .docs/customdb/results/phase1-gate-1g5.md). Past that, a fold that
-	// keeps records waiting longer still is behind for good, and must fold
-	// more records a second than small transactions can.
-	foldLagStep = time.Minute
-
-	// foldChunkRecords is how many log records one fold transaction reads
-	// before it ends, at the next frame (see foldNow), so that a backlog's fold
-	// holds its records in memory, the store's lock and history.bolt's commit a
-	// chunk at a time. It is about 2,000 archives (a complete and a delete
-	// record each): with 64 writers archiving as fast as they can, a fold of
-	// 4,096 took about 170ms and left the slowest archive near what it is with
-	// no folder (35ms against up to 26ms), where 16,384 made it 70ms and 65,536
-	// 170ms, as each commit's writes delay the log's syncs, while 1,024 bought
-	// no more throughput for four times the commits.
+	// foldChunkRecords is how many log records one fold chunk reads before it
+	// ends, at the next frame (see foldNow), so that a backlog's fold holds its
+	// records in memory a chunk at a time. It is about 2,000 archives (a
+	// complete and a delete record each), sized when each chunk was a
+	// history.bolt commit: with 64 writers archiving as fast as they can, a
+	// fold of 4,096 took about 170ms and left the slowest archive near what it
+	// is with no folder (35ms against up to 26ms), where 16,384 made it 70ms
+	// and 65,536 170ms, while 1,024 bought no more throughput for four times
+	// the commits.
 	foldChunkRecords = 4096
 )
 
@@ -105,14 +95,11 @@ var (
 	// log, before it folds it.
 	logFoldReadHook atomic.Pointer[func()] //nolint:gochecknoglobals // a test seam
 
-	// logFoldTxHook is called inside each fold's history.bolt transaction,
-	// once it has made every change but before it commits; an error it
+	// logFoldWrittenHook is called by each fold once it has written its
+	// records into the open history segment, before it publishes their
+	// learned-requirement samples or moves the folder's position; an error it
 	// returns fails the fold.
-	logFoldTxHook atomic.Pointer[func() error] //nolint:gochecknoglobals // a test seam
-
-	// logFoldCommittedHook is called by each fold once its history.bolt
-	// transaction has committed, before it changes anything in memory.
-	logFoldCommittedHook atomic.Pointer[func()] //nolint:gochecknoglobals // a test seam
+	logFoldWrittenHook atomic.Pointer[func() error] //nolint:gochecknoglobals // a test seam
 
 	// logFoldBatchHook is called by each fold after each batch of its changes
 	// to the in-memory state, with the store's lock released (see
@@ -200,6 +187,7 @@ type foldRead struct {
 	completes []foldComplete
 	lookups   []historyLookup
 	samples   []jobExitData
+	removed   []historyRemovedDeps
 	specs     map[logKey]wal.Ref
 	records   int
 	chunk     int
@@ -307,6 +295,18 @@ func (r *foldRead) note(ref wal.Ref, parsed *logRecord) error {
 			seq: parsed.seq})
 	case logRecModify:
 		r.lookups = append(r.lookups, historyLookup{key: parsed.key, seq: parsed.seq, dropped: true})
+	default:
+		return r.noteOther(parsed)
+	}
+
+	return nil
+}
+
+// noteOther is note of parsed, a record of a type other than spec, complete,
+// rglookup and modify: it notes an exitstat record's samples and a removed
+// deps record's postings.
+func (r *foldRead) noteOther(parsed *logRecord) error {
+	switch parsed.typ {
 	case logRecExitStat:
 		exit, err := parseExitStat(parsed.body)
 		if err != nil {
@@ -314,6 +314,9 @@ func (r *foldRead) note(ref wal.Ref, parsed *logRecord) error {
 		}
 
 		r.samples = append(r.samples, exit)
+	case logRecRemovedDeps:
+		r.removed = append(r.removed, historyRemovedDeps{key: parsed.key, seq: parsed.seq,
+			depDeps: logSpecIndex{depDeps: parsed.names}.cloned().depDeps})
 	default:
 	}
 
@@ -324,7 +327,7 @@ func (r *foldRead) note(ref wal.Ref, parsed *logRecord) error {
 // with the job of its history entry, made of its spec (see specOf) and its
 // body.
 func (r *foldRead) fold(to historyPos) (*historyFold, error) {
-	f := &historyFold{lookups: r.lookups, samples: r.samples, to: to}
+	f := &historyFold{lookups: r.lookups, samples: r.samples, removedDeps: r.removed, to: to}
 
 	specRefs, gen := r.specRefs()
 
@@ -437,10 +440,10 @@ func frameIdxs(refs iter.Seq[wal.Ref]) (map[wal.Ref]map[uint32]bool, int) {
 	return frames, n
 }
 
-// mergeReqStatValues returns the distinct values of a and b, each in the order
-// history.bolt's keys of samples sort in (see reqStatKey), in that order.
-func mergeReqStatValues(a, b []int) []int {
-	merged := slices.SortedFunc(slices.Values(slices.Concat(a, b)), compareReqStatValues)
+// mergeReqStatValues returns the distinct values of each of values, in the
+// order history.bolt's keys of samples sort in (see reqStatKey).
+func mergeReqStatValues(values ...[]int) []int {
+	merged := slices.SortedFunc(slices.Values(slices.Concat(values...)), compareReqStatValues)
 
 	return slices.Compact(merged)
 }
@@ -534,29 +537,31 @@ func (s *logStore) foldFailed(err error) {
 }
 
 // stopFolder stops the folder goroutine and makes foldNow return errDBClosed,
-// so nothing folds once history.bolt is to close.
-func (s *logStore) stopFolder() {
+// so nothing folds once history is to close, and closes the open history
+// segment's file, which the next open keeps to its last commit.
+func (s *logStore) stopFolder() error {
 	close(s.foldStop)
 	<-s.foldExited
 
 	s.foldMu.Lock()
+	defer s.foldMu.Unlock()
+
 	s.foldClosed = true
-	s.foldMu.Unlock()
+
+	return s.closeOpen()
 }
 
-// foldNow folds the log from the folded position to the writer's durable end
-// as it is when foldNow starts, so that writes meanwhile never keep it from
-// returning, as the folder does, and returns once that fold is done. Folds are
-// made one at a time, each from where the last ended. A fold of more than
-// foldChunkRecords records is made in chunks, each ending at a frame and
-// committed, with the folded position it moves to, in a transaction of its
-// own, so that it holds the store's lock, and its records in memory, for a
-// chunk at a time, and a crash between chunks leaves history.bolt holding
-// the log up to its folded position. Once close has asked the folder to stop,
-// it returns errDBClosed after the chunk it is folding, so that close never
-// waits for a backlog's fold: history.bolt then holds the log up to the
-// folded position, as after a crash between chunks, and the next open folds
-// the rest.
+// foldNow folds the log from where the folder last read to, to the writer's
+// durable end as it is when foldNow starts, so that writes meanwhile never
+// keep it from returning, as the folder does, and returns once that fold is
+// done. Folds are made one at a time, each from where the last ended. A fold
+// of more than foldChunkRecords records is made in chunks, each ending at a
+// frame and written into the open history segment, which is sealed once due
+// (see store_seal.go), so that it holds its records in memory a chunk at a
+// time. Once close has asked the folder to stop, it returns errDBClosed after
+// the chunk it is folding, so that close never waits for a backlog's fold: the
+// next open folds the open segment's records, and the rest, again from the
+// folded position.
 func (s *logStore) foldNow() error {
 	s.foldMu.Lock()
 	defer s.foldMu.Unlock()
@@ -587,11 +592,14 @@ func (s *logStore) foldNow() error {
 	}
 }
 
-// foldChunk folds the log's next chunk towards to (see foldNow), and reports
-// true, having noted that a fold that began at began reached its target, if
-// there was none. Its history.bolt transactions write about foldTxLimit of
-// how long its oldest record may have waited: since foldLagFrom.
+// foldChunk freezes the open history segment's keys if due (see freezeOpen),
+// then folds the log's next chunk towards to (see foldNow), noting how
+// long its oldest record may have waited, since foldLagFrom, and reports true,
+// having noted that a fold that began at began reached its target, and sealed
+// the open segment if it is due, if there was none.
 func (s *logStore) foldChunk(to historyPos, began time.Time) (bool, error) {
+	s.freezeOpen()
+
 	f, err := s.readFold(to)
 	if err != nil {
 		return false, err
@@ -600,44 +608,28 @@ func (s *logStore) foldChunk(to historyPos, began time.Time) (bool, error) {
 	if f == nil {
 		s.foldLagFrom = began
 
-		return true, nil
+		return true, s.sealIfDue()
 	}
 
-	lag := time.Since(s.foldLagFrom)
-	s.foldStats.observeLag(lag)
+	s.foldStats.observeLag(time.Since(s.foldLagFrom))
 
-	return false, s.foldHistoryUpTo(f, foldTxLimit(lag))
+	return false, s.foldIntoSegment(f)
 }
 
-// foldTxLimit returns how many bytes of pages one transaction of a fold may
-// write (see historyBolt.fold) when its oldest record may have waited lag to
-// be folded: foldTxMaxBytes, and once lag passes foldLagStep, that many times
-// lag/foldLagStep. Small transactions keep each commit from holding the log's
-// syncs long, but each commit costs about the same however few records it
-// holds, so they fold fewer records a second; a fold falling behind is let
-// make them bigger, as unsplit folds of a backlog's 4,096-record chunks were,
-// so that a backlog folds as cheaply per record as before the bound
-// (.docs/bugfixes/261111-reserve-tail-nfs-4766eb70.md).
-func foldTxLimit(lag time.Duration) int {
-	limit := foldTxMaxBytes()
-	if lag > foldLagStep {
-		limit = int(float64(limit) * float64(lag) / float64(foldLagStep))
-	}
-
-	return limit
-}
-
-// readFold reads the log from the folded position F to to, the writer's
-// durable end, into the fold of it, or of its first chunk (see foldNow), or
-// returns nil if F is there already. Before the newest checkpoint's cut it
+// readFold reads the log from where the folder last read to, foldTo, to to,
+// the writer's durable end, into the fold of it, or of its first chunk (see
+// foldNow), or returns nil if foldTo is there already. The caller holds
+// foldMu. Before the newest checkpoint's cut it
 // reads the checkpoint's backlog, as the wal files before the cut may be gone
 // (see readBacklog). A wal file followed by another is read only up to the end
 // recovery gives it (see walValidEnd), so an abandoned batch is never folded.
 // It holds the Refs of what it reads until it has read the specs of its
 // complete records, so that no checkpoint deletes their files meanwhile.
 func (s *logStore) readFold(to historyPos) (*historyFold, error) {
+	from := s.foldTo
+
 	s.mu.RLock()
-	from, ckpt := s.state.folded, s.ckptFrom
+	ckpt := s.ckptFrom
 	gen := s.holdRefs()
 	s.mu.RUnlock()
 
@@ -761,26 +753,31 @@ func (s *logStore) setRecRounding(secRound, mbRound int) {
 }
 
 // loadReqGroupRecs reads reqGroup's learned requirements from the samples
-// history holds: those the folder has folded into history.bolt or a conversion
-// copied there, and those of the sealed segments, each distinct value once, as
-// history.bolt holds them.
+// history holds: those a conversion copied into history.bolt (or Phase 1's
+// folder folded there), those of the sealed segments and those the folder has
+// published of the open one, each distinct value once, in the order
+// history.bolt's keys sort them in.
 func (s *logStore) loadReqGroupRecs(reqGroup string) (*scheduler.Requirements, error) {
 	secRound := recommendationRound(s.recSecRound, RecSecRound)
 	mbRound := recommendationRound(s.recMBRound, RecMBRound)
-	segs := s.segs()
-
-	if segs.samples[reqGroup] == nil {
-		return loadLearnedReqs(s.history.bolt, reqGroup, secRound, mbRound)
-	}
 
 	return loadLearnedReqsWith(reqGroup, secRound, mbRound, func(kind histSampleKind, round int) (int, error) {
+		// taken as each kind is read, once the load has begun (see
+		// loadLearnedReqsWith), so that it reads every sample published before
+		// then, as the invalidation that made it due expects
+		segs, open := s.segs(), s.openSampled()
+
+		if segs.samples[reqGroup] == nil && open[reqGroup] == nil {
+			return recommendedReqGroupStat(s.history.bolt, histSampleBuckets[kind], reqGroup, round)
+		}
+
 		values, err := s.boltSampleValues(histSampleBuckets[kind], reqGroup)
 		if err != nil {
 			return 0, err
 		}
 
 		w := newReqStatWindow()
-		for _, v := range mergeReqStatValues(values, segs.sampleValues(reqGroup, kind)) {
+		for _, v := range mergeReqStatValues(values, segs.sampleValues(reqGroup, kind), open.values(reqGroup, kind)) {
 			w.add(v)
 		}
 

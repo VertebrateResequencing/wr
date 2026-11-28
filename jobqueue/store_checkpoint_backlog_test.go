@@ -51,10 +51,14 @@ const (
 	backlogTestMaxLoad = time.Minute
 	backlogTestCuts    = 3
 
-	// backlogTestFoldTx is how long each fold transaction takes in it, so
+	// backlogTestFoldTx is how long each fold chunk takes in it, so
 	// that with each holding at most a batch of records the folder folds far
 	// fewer records a second than are written.
 	backlogTestFoldTx = 500 * time.Millisecond
+
+	// backlogTestChunk is the most records each fold chunk reads in it, about
+	// an add's batch.
+	backlogTestChunk = 100
 
 	// backlogTestEvery is how often checkpoints are due in it.
 	backlogTestEvery = 100 * time.Millisecond
@@ -77,23 +81,23 @@ func TestLogStoreCheckpointWhileFoldLags(t *testing.T) {
 	ctx := context.Background()
 
 	Convey("Given a log store of small wal files with checkpoints due every 100ms, whose every fold "+
-		"transaction holds at most a batch of records and takes 500ms", t, func() {
+		"chunk holds at most a batch of records and takes 500ms", t, func() {
 		smallWALSegments()
 		logCheckpointEvery.Store(int64(backlogTestEvery))
-		logFoldTxBytes.Store(1)
+		logFoldChunkRecords.Store(backlogTestChunk)
 
-		slow := func() error { //nolint:unparam // logFoldTxHook's type
+		slow := func() error { //nolint:unparam // logFoldWrittenHook's type
 			time.Sleep(backlogTestFoldTx)
 
 			return nil
 		}
 
-		logFoldTxHook.Store(&slow)
+		logFoldWrittenHook.Store(&slow)
 
 		Reset(func() {
 			logCheckpointEvery.Store(0)
-			logFoldTxBytes.Store(0)
-			logFoldTxHook.Store(nil)
+			logFoldChunkRecords.Store(0)
+			logFoldWrittenHook.Store(nil)
 		})
 
 		s, dir := openTestLogStore(t, ctx)
@@ -147,7 +151,7 @@ func TestLogStoreCheckpointWhileFoldLags(t *testing.T) {
 			So(files[0], ShouldBeGreaterThanOrEqualTo, seen[len(seen)-2])
 
 			pauseLogFolder()
-			logFoldTxHook.Store(nil)
+			logFoldWrittenHook.Store(nil)
 			logCheckpointEvery.Store(int64(time.Hour))
 
 			s.foldMu.Lock()
@@ -160,7 +164,7 @@ func TestLogStoreCheckpointWhileFoldLags(t *testing.T) {
 			So(foldCrashAnswers(ctx, reopened, all), ShouldEqual, before)
 			So(liveViews(reopened), ShouldResemble, liveViews(s))
 
-			So(s.foldNow(), ShouldBeNil)
+			foldOverlay(s)
 			So(overlayEmpty(s), ShouldBeTrue)
 			So(foldCrashAnswers(ctx, s, all), ShouldEqual, before)
 
@@ -269,7 +273,7 @@ func TestLogStoreCheckpointBacklogFoldedModifyNotUnlooked(t *testing.T) {
 
 		Convey("once history.bolt has folded them, a reopen still answers the job complete under rep group "+
 			"back, as the modify it folded hides none of the key's later rglookups", func() {
-			So(s.foldNow(), ShouldBeNil)
+			foldOverlay(s)
 
 			reopened := reopenLogStore(ctx, s)
 
@@ -313,10 +317,10 @@ func TestLogStoreCheckpointBacklogModifyOfNonLiveKey(t *testing.T) {
 			reopened := soStateLikeReplay(ctx, s, dir, filepath.Join(t.TempDir(), "crashed"))
 			So(foldCrashAnswers(ctx, reopened, jobs), ShouldEqual, before)
 
-			So(s.foldNow(), ShouldBeNil)
+			foldOverlay(s)
 			So(foldCrashAnswers(ctx, s, jobs), ShouldEqual, before)
 
-			So(reopened.foldNow(), ShouldBeNil)
+			foldOverlay(reopened)
 			So(foldCrashAnswers(ctx, reopened, jobs), ShouldEqual, before)
 		})
 	})
@@ -354,7 +358,7 @@ func TestLogStoreCheckpointBacklogEmptyOnceFolded(t *testing.T) {
 		checkpointed(s)
 		So(checkpointBacklogLen(dir), ShouldBeGreaterThanOrEqualTo, 2*len(jobs))
 
-		So(s.foldNow(), ShouldBeNil)
+		foldOverlay(s)
 
 		// Without the backlog's own positions, a checkpoint would keep the
 		// records it carried over from the previous one however far they
@@ -423,9 +427,9 @@ func TestLogStoreCheckpointBacklogLikeTheWAL(t *testing.T) {
 				soStateLikeReplay(ctx, s, dir, filepath.Join(t.TempDir(), "crashed"))
 			}
 
-			So(s.foldNow(), ShouldBeNil)
+			foldOverlay(s)
 			So(overlayEmpty(s), ShouldBeTrue)
-			So(twin.foldNow(), ShouldBeNil)
+			foldOverlay(twin)
 
 			So(backlogAnswers(ctx, s, jobs), ShouldResemble, backlogAnswers(ctx, twin, jobs))
 
@@ -575,7 +579,7 @@ func TestLogStoreCheckpointBacklogFramesSpanBlocks(t *testing.T) {
 			logFoldChunkRecords.Store(chunk)
 			Reset(func() { logFoldChunkRecords.Store(0) })
 
-			So(s.foldNow(), ShouldBeNil)
+			foldOverlay(s)
 
 			want := []int{len(all), len(all), 0}
 			So(spanAnswers(s, all), ShouldResemble, want)
@@ -681,7 +685,7 @@ func TestLogStoreCheckpointDuringFold(t *testing.T) {
 			logFoldBacklogBlockHook.Store(&hook)
 			Reset(func() { logFoldBacklogBlockHook.Store(nil) })
 
-			So(s.foldNow(), ShouldBeNil)
+			foldOverlay(s)
 			So(done, ShouldNotBeNil)
 
 			select {
@@ -708,7 +712,7 @@ func TestLogStoreCheckpointDuringFold(t *testing.T) {
 			logFoldBatchHook.Store(&hook)
 			Reset(func() { logFoldBatchHook.Store(nil) })
 
-			So(s.foldNow(), ShouldBeNil)
+			foldOverlay(s)
 			soFoldedWhole()
 		})
 
@@ -728,7 +732,7 @@ func TestLogStoreCheckpointDuringFold(t *testing.T) {
 			logFoldBatchHook.Store(&hook)
 			Reset(func() { logFoldBatchHook.Store(nil) })
 
-			So(s.foldNow(), ShouldBeNil)
+			foldOverlay(s)
 			So(calls, ShouldBeGreaterThan, 2)
 			So(failed, ShouldEqual, 0)
 

@@ -154,7 +154,7 @@ func TestLogStoreReplayDiffersOnlyInAnswers(t *testing.T) {
 
 			Reset(func() { logFoldReadHook.Store(nil) })
 
-			So(s.foldNow(), ShouldBeNil)
+			foldOverlay(s)
 		}
 
 		Convey("a completion ending at 200 folded while one of its rep group ending at 100 applied after the "+
@@ -668,9 +668,9 @@ func TestLogStoreCheckpointWhileFoldFails(t *testing.T) {
 
 			failing := func() error { return errCkptTestFold }
 
-			Reset(func() { logFoldTxHook.Store(nil) })
+			Reset(func() { logFoldWrittenHook.Store(nil) })
 
-			logFoldTxHook.Store(&failing)
+			logFoldWrittenHook.Store(&failing)
 
 			Convey("a checkpoint is made and deletes the wal below its cut, a reopen while folds still fail "+
 				"gives the same live set and every completion, and once folds work again they fold every "+
@@ -683,13 +683,112 @@ func TestLogStoreCheckpointWhileFoldFails(t *testing.T) {
 				So(liveViews(reopened), ShouldResemble, want)
 				So(incompleteOf(reopened, jobs[:20]), ShouldBeEmpty)
 
-				logFoldTxHook.Store(nil)
+				logFoldWrittenHook.Store(nil)
 
-				So(reopened.foldNow(), ShouldBeNil)
+				foldOverlay(reopened)
 				So(overlayEmpty(reopened), ShouldBeTrue)
 				So(incompleteOf(reopenLogStore(ctx, reopened), jobs[:20]), ShouldBeEmpty)
 			})
 		})
+}
+
+// TestLogStoreCheckpointOpenSegment covers spec C6 acceptance test 2: a
+// checkpoint made while the open history segment is not yet sealed starts its
+// backlog at the last sealed segment's folded position, so the open segment's
+// records survive the deletion of the wal files below its cut.
+func TestLogStoreCheckpointOpenSegment(t *testing.T) {
+	if runnermode || servermode {
+		return
+	}
+
+	ctx := context.Background()
+
+	Convey("Given a log store of several wal files with 2,000 jobs added and 1,000 of them archived and folded, "+
+		"the last 500 into the open history segment, not yet sealed", t, func() {
+		smallWALSegments()
+		pauseLogFolder()
+
+		s, dir := openTestLogStore(t, ctx)
+
+		jobs := testLogJobs("c6 open segment", "c6", 2000)
+		_, err := s.storeNewJobsGuarded(ctx, jobs, false, nil)
+		So(err, ShouldBeNil)
+		So(archiveConcurrently(s, jobs[:500], time.Now()), ShouldBeNil)
+		foldOverlay(s)
+		So(archiveConcurrently(s, jobs[500:1000], time.Now()), ShouldBeNil)
+		So(s.foldNow(), ShouldBeNil)
+
+		sealed := s.segs().folded
+		folded := s.segs().open.mark().folded
+		So(folded.after(sealed), ShouldBeTrue)
+		So(overlayEmpty(s), ShouldBeTrue)
+
+		before := liveViews(s)
+		So(before, ShouldHaveLength, 1000)
+
+		Convey("a checkpoint starts its backlog at the open segment's last commit, holding none of the 1,000 "+
+			"completions, and leaves no wal file below its cut, and a reopen gives the same live set and all "+
+			"1,000 completions, from the segments with none in the overlay; after the segment seals, the same "+
+			"holds of another checkpoint", func() {
+			cut := checkpointed(s)
+			So(checkpointHistFrom(dir, cut), ShouldResemble, folded)
+			So(checkpointBacklogLen(dir), ShouldEqual, 0)
+			So(walFilesBelow(dir, cut), ShouldBeEmpty)
+
+			reopened := reopenLogStore(ctx, s)
+			So(liveViews(reopened), ShouldResemble, before)
+			So(incompleteOf(reopened, jobs[:1000]), ShouldBeEmpty)
+			So(overlayEmpty(reopened), ShouldBeTrue)
+			So(segmentHolding(reopened, jobs[500:1000]), ShouldEqual, 500)
+
+			So(reopened.sealNow(), ShouldBeNil)
+			So(reopened.segs().folded, ShouldResemble, folded)
+
+			next := checkpointed(reopened)
+			So(checkpointHistFrom(dir, next), ShouldResemble, folded)
+			So(checkpointBacklogLen(dir), ShouldEqual, 0)
+			So(walFilesBelow(dir, next), ShouldBeEmpty)
+
+			again := reopenLogStore(ctx, reopened)
+			So(liveViews(again), ShouldResemble, before)
+			So(incompleteOf(again, jobs[:1000]), ShouldBeEmpty)
+			So(overlayEmpty(again), ShouldBeTrue)
+		})
+	})
+
+	Convey("Given a job archived, added again into another rep group and req group, and archived again, both "+
+		"archives folded into the open history segment, not yet sealed, and the same steps in bbolt", t, func() {
+		bs, ok := openBoltStepsStore(t, ctx).(replacedElsewhereStore)
+		So(ok, ShouldBeTrue)
+
+		noFold := func() {}
+		replacedElsewhereSteps(ctx, bs, false, noFold, noFold, noFold)
+		fromBolt := replacedElsewhereProbe(bs)
+
+		pauseLogFolder()
+
+		s, dir := openTestLogStore(t, ctx)
+		fold := func() { So(s.foldNow(), ShouldBeNil) }
+		seal := func() { foldOverlay(s) }
+
+		replacedElsewhereSteps(ctx, s, false, seal, noFold, fold)
+
+		So(overlayEmpty(s), ShouldBeTrue)
+
+		Convey("a checkpoint deleting the wal files below its cut, then a reopen and a seal, give each archive's "+
+			"end time and sample to the rep and req group it ran under, as bbolt does", func() {
+			cut := checkpointed(s)
+			So(walFilesBelow(dir, cut), ShouldBeEmpty)
+
+			s = reopenLogStore(ctx, s)
+			foldOverlay(s)
+
+			eachReopen(ctx, &s, func(st *logStore) {
+				So(replacedElsewhereProbe(st), ShouldResemble, fromBolt)
+				So(overlayEmpty(st), ShouldBeTrue)
+			})
+		})
+	})
 }
 
 // incompleteOf returns the keys of those of jobs s does not find complete.
@@ -756,7 +855,7 @@ func TestLogStoreCheckpointDropsWAL(t *testing.T) {
 			_, err := s.storeNewJobsGuarded(ctx, jobs, false, nil)
 			So(err, ShouldBeNil)
 			So(archiveConcurrently(s, jobs[:1000], time.Now()), ShouldBeNil)
-			So(s.foldNow(), ShouldBeNil)
+			foldOverlay(s)
 
 			before := liveViews(s)
 			So(before, ShouldHaveLength, 1000)
@@ -1148,7 +1247,7 @@ func TestLogStoreCheckpointReplacedSpecs(t *testing.T) {
 				cut := checkpointed(s)
 				So(walFilesBelow(dir, cut), ShouldBeEmpty)
 
-				So(s.foldNow(), ShouldBeNil)
+				foldOverlay(s)
 				So(overlayEmpty(s), ShouldBeTrue)
 
 				eachReopen(ctx, &s, func(st *logStore) { soCompletedAt(st, k, end.Add(time.Second)) })
@@ -1175,7 +1274,7 @@ func TestLogStoreCheckpointReplacedSpecs(t *testing.T) {
 
 				So(archiveErr, ShouldBeNil)
 
-				So(s.foldNow(), ShouldBeNil)
+				foldOverlay(s)
 				So(overlayEmpty(s), ShouldBeTrue)
 
 				eachReopen(ctx, &s, func(st *logStore) { soCompletedAt(st, k, end) })
@@ -1191,107 +1290,108 @@ func TestLogStoreCheckpointWaitsForFoldReads(t *testing.T) {
 	ctx := context.Background()
 
 	Convey("Given a log store with its folder paused, job k added in a wal file a checkpoint is to drop, "+
-		"and k archived after the checkpoint's cut, then folding until the fold has taken its spec Refs", t,
-		func() {
-			pauseLogFolder()
+		"and k archived after the checkpoint's cut, then folding, sealing each fold, until the fold has taken "+
+		"its spec Refs", t, func() {
+		pauseLogFolder()
+		sealEachChunk()
 
-			// Made before the store, so that a failed assertion releases the
-			// fold before the store's close waits for it.
-			folding, release := make(chan struct{}), make(chan struct{})
-			foldDone := make(chan error, 1)
+		// Made before the store, so that a failed assertion releases the
+		// fold before the store's close waits for it.
+		folding, release := make(chan struct{}), make(chan struct{})
+		foldDone := make(chan error, 1)
 
-			var once, released sync.Once
+		var once, released sync.Once
 
-			releaseFold := func() { released.Do(func() { close(release) }) }
+		releaseFold := func() { released.Do(func() { close(release) }) }
 
-			Reset(releaseFold)
+		Reset(releaseFold)
 
-			s, dir := openTestLogStore(t, ctx)
+		s, dir := openTestLogStore(t, ctx)
 
-			k := testDBJob("echo c6 fold reads", "c6reads")
-			_, err := s.storeNewJobsGuarded(ctx, []*Job{k}, false, nil)
-			So(err, ShouldBeNil)
+		k := testDBJob("echo c6 fold reads", "c6reads")
+		_, err := s.storeNewJobsGuarded(ctx, []*Job{k}, false, nil)
+		So(err, ShouldBeNil)
 
-			first, errw := walFileNumbers(dir)
-			So(errw, ShouldBeNil)
+		first, errw := walFileNumbers(dir)
+		So(errw, ShouldBeNil)
 
-			end := time.Now().Truncate(time.Second)
+		end := time.Now().Truncate(time.Second)
 
-			specsTaken := func() {
-				once.Do(func() {
-					close(folding)
-					<-release
-				})
+		specsTaken := func() {
+			once.Do(func() {
+				close(folding)
+				<-release
+			})
+		}
+
+		// It runs on the checkpoint's goroutine, so keeps its error for
+		// the test's goroutine to assert.
+		var archiveErr error
+
+		archivedThenFolding := func() {
+			k.State, k.Exited, k.EndTime = JobStateComplete, true, end
+			if _, archiveErr = s.archiveCompletion(k.Key(), k); archiveErr != nil {
+				return
 			}
 
-			// It runs on the checkpoint's goroutine, so keeps its error for
-			// the test's goroutine to assert.
-			var archiveErr error
+			logFoldSpecsHook.Store(&specsTaken)
 
-			archivedThenFolding := func() {
-				k.State, k.Exited, k.EndTime = JobStateComplete, true, end
-				if _, archiveErr = s.archiveCompletion(k.Key(), k); archiveErr != nil {
-					return
-				}
+			go func() { foldDone <- s.foldNow() }()
 
-				logFoldSpecsHook.Store(&specsTaken)
-
-				go func() { foldDone <- s.foldNow() }()
-
-				select {
-				case <-folding:
-				case <-time.After(ckptTestTimeout):
-				}
+			select {
+			case <-folding:
+			case <-time.After(ckptTestTimeout):
 			}
+		}
 
-			logCheckpointCutHook.Store(checkpointCutHookFor(s, archivedThenFolding))
+		logCheckpointCutHook.Store(checkpointCutHookFor(s, archivedThenFolding))
 
-			Reset(func() {
-				logCheckpointCutHook.Store(nil)
-				logFoldSpecsHook.Store(nil)
-			})
-
-			Convey("the checkpoint keeps k's wal file until that fold has read it, and the fold folds k's "+
-				"completion", func() {
-				checkpointDone := make(chan error, 1)
-
-				go func() { checkpointDone <- s.checkpoint() }()
-
-				select {
-				case <-folding:
-				case <-time.After(ckptTestTimeout):
-					So("the fold never took its spec Refs", ShouldBeEmpty)
-				}
-
-				So(archiveErr, ShouldBeNil)
-
-				select {
-				case errc := <-checkpointDone:
-					So(errc, ShouldBeNil)
-					So("the checkpoint ended while the fold held its Refs", ShouldBeEmpty)
-				case <-time.After(ckptTestWait):
-				}
-
-				_, errs := os.Stat(walFilePath(dir, first[0]))
-				So(errs, ShouldBeNil)
-
-				releaseFold()
-
-				for _, done := range []chan error{foldDone, checkpointDone} {
-					select {
-					case errd := <-done:
-						So(errd, ShouldBeNil)
-					case <-time.After(ckptTestTimeout):
-						So("the fold or checkpoint never ended", ShouldBeEmpty)
-					}
-				}
-
-				So(walFilesBelow(dir, s.checkpointFrom()), ShouldBeEmpty)
-				So(overlayEmpty(s), ShouldBeTrue)
-
-				eachReopen(ctx, &s, func(st *logStore) { soCompletedAt(st, k, end) })
-			})
+		Reset(func() {
+			logCheckpointCutHook.Store(nil)
+			logFoldSpecsHook.Store(nil)
 		})
+
+		Convey("the checkpoint keeps k's wal file until that fold has read it, and the fold folds k's "+
+			"completion", func() {
+			checkpointDone := make(chan error, 1)
+
+			go func() { checkpointDone <- s.checkpoint() }()
+
+			select {
+			case <-folding:
+			case <-time.After(ckptTestTimeout):
+				So("the fold never took its spec Refs", ShouldBeEmpty)
+			}
+
+			So(archiveErr, ShouldBeNil)
+
+			select {
+			case errc := <-checkpointDone:
+				So(errc, ShouldBeNil)
+				So("the checkpoint ended while the fold held its Refs", ShouldBeEmpty)
+			case <-time.After(ckptTestWait):
+			}
+
+			_, errs := os.Stat(walFilePath(dir, first[0]))
+			So(errs, ShouldBeNil)
+
+			releaseFold()
+
+			for _, done := range []chan error{foldDone, checkpointDone} {
+				select {
+				case errd := <-done:
+					So(errd, ShouldBeNil)
+				case <-time.After(ckptTestTimeout):
+					So("the fold or checkpoint never ended", ShouldBeEmpty)
+				}
+			}
+
+			So(walFilesBelow(dir, s.checkpointFrom()), ShouldBeEmpty)
+			So(overlayEmpty(s), ShouldBeTrue)
+
+			eachReopen(ctx, &s, func(st *logStore) { soCompletedAt(st, k, end) })
+		})
+	})
 }
 
 func TestLogStoreCheckpointRotatesDuringFold(t *testing.T) {
@@ -1301,8 +1401,9 @@ func TestLogStoreCheckpointRotatesDuringFold(t *testing.T) {
 
 	ctx := context.Background()
 
-	Convey("Given a log store with its folder paused and 10 jobs archived", t, func() {
+	Convey("Given a log store with its folder paused, sealing each fold, and 10 jobs archived", t, func() {
 		pauseLogFolder()
+		sealEachChunk()
 
 		// Made before the store, so that a failed assertion releases the fold
 		// before the store's close waits for it.
@@ -1442,8 +1543,8 @@ func TestLogStoreRecoverHistoryBeforeCheckpoint(t *testing.T) {
 
 	ctx := context.Background()
 
-	Convey("Given a closed log store checkpointed after a fold to its cut, whose history.bolt is replaced by its "+
-		"copy from before that fold, so before the checkpoint's backlog starts", t, func() {
+	Convey("Given a closed log store checkpointed after a fold and seal to its cut, whose segment that seal made "+
+		"is removed, so its history is from before that fold, before the checkpoint's backlog starts", t, func() {
 		pauseLogFolder()
 
 		s, dir := openTestLogStore(t, ctx)
@@ -1452,15 +1553,14 @@ func TestLogStoreRecoverHistoryBeforeCheckpoint(t *testing.T) {
 		_, err := s.storeNewJobsGuarded(ctx, jobs, false, nil)
 		So(err, ShouldBeNil)
 
-		history := filepath.Join(dir, historyBoltFile)
-		behind := filepath.Join(t.TempDir(), historyBoltFile)
-
-		// The folder is paused, so history.bolt has no write in progress.
-		So(copyFile(history, behind), ShouldBeNil)
-		So(s.foldNow(), ShouldBeNil)
+		foldOverlay(s)
 		checkpointed(s)
 		So(s.close(ctx), ShouldBeNil)
-		So(copyFile(behind, history), ShouldBeNil)
+
+		numbers, err := histSegmentNumbers(dir)
+		So(err, ShouldBeNil)
+		So(numbers, ShouldResemble, []uint32{1})
+		So(os.Remove(histSegmentPath(dir, 1)), ShouldBeNil)
 
 		Convey("opening it fails with errStoreCorrupt", func() {
 			_, erro := openLogStore(ctx, dir)
@@ -1468,9 +1568,8 @@ func TestLogStoreRecoverHistoryBeforeCheckpoint(t *testing.T) {
 		})
 	})
 
-	Convey("Given a closed log store checkpointed, whose history.bolt is replaced by its copy from when it was "+
-		"folded to wal file walFrom-1, where the checkpoint's backlog starts, a job having been archived "+
-		"after it", t, func() {
+	Convey("Given a closed log store checkpointed, whose history was folded and sealed to wal file walFrom-1, "+
+		"where the checkpoint's backlog starts, a job having been archived after it", t, func() {
 		pauseLogFolder()
 
 		s, dir := openTestLogStore(t, ctx)
@@ -1481,24 +1580,20 @@ func TestLogStoreRecoverHistoryBeforeCheckpoint(t *testing.T) {
 
 		end := time.Now().Truncate(time.Second)
 		So(archiveConcurrently(s, jobs[:1], end), ShouldBeNil)
-		So(s.foldNow(), ShouldBeNil)
+		foldOverlay(s)
 
 		s.mu.RLock()
 		folded := s.state.folded
 		s.mu.RUnlock()
 
-		history := filepath.Join(dir, historyBoltFile)
-		behind := filepath.Join(t.TempDir(), historyBoltFile)
-
-		So(copyFile(history, behind), ShouldBeNil)
 		So(archiveConcurrently(s, jobs[1:2], end), ShouldBeNil)
 
 		cut := checkpointed(s)
 		So(folded.file, ShouldEqual, cut-1)
 		So(walFilesBelow(dir, cut), ShouldBeEmpty)
+		So(checkpointHistFrom(dir, cut), ShouldResemble, folded)
 
 		So(s.close(ctx), ShouldBeNil)
-		So(copyFile(behind, history), ShouldBeNil)
 
 		Convey("it opens with both archived jobs complete and the third live, before and after folding", func() {
 			reopened := openLogStoreIn(ctx, dir)
@@ -1512,7 +1607,7 @@ func TestLogStoreRecoverHistoryBeforeCheckpoint(t *testing.T) {
 			}
 
 			soAnswers()
-			So(reopened.foldNow(), ShouldBeNil)
+			foldOverlay(reopened)
 			So(overlayEmpty(reopened), ShouldBeTrue)
 			soAnswers()
 		})
@@ -1743,7 +1838,7 @@ func TestLogStoreCheckpointMergeDamage(t *testing.T) {
 
 		So(addUntilWALFiles(ctx, s, first, 3, "c6 merge"), ShouldBeNil)
 
-		So(s.foldNow(), ShouldBeNil)
+		foldOverlay(s)
 
 		files := walFilesAtOrAfter(dir, first)
 
@@ -2217,7 +2312,7 @@ func growHistory(ctx context.Context, s *logStore) {
 	_, err := s.storeNewJobsGuarded(ctx, jobs, false, nil)
 	So(err, ShouldBeNil)
 	So(archiveConcurrently(s, jobs, time.Now()), ShouldBeNil)
-	So(s.foldNow(), ShouldBeNil)
+	foldOverlay(s)
 	So(overlayEmpty(s), ShouldBeTrue)
 
 	completed := 0

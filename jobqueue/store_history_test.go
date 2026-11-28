@@ -34,9 +34,11 @@ import (
 	"fmt"
 	"math"
 	"os"
+	"path/filepath"
 	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -112,6 +114,210 @@ const (
 // histSegOutrankingSeq is the seq of a segment's completion that outranks the
 // log's records of a fresh store.
 const histSegOutrankingSeq = 1000
+
+// TestHistoryLastCompletionAcrossOpenSegment checks that a rep group's last
+// completion time is the latest EndTime of its jobs whether that is in a sealed
+// segment or the open one, not the open segment's when it is earlier.
+func TestHistoryLastCompletionAcrossOpenSegment(t *testing.T) {
+	if runnermode || servermode {
+		return
+	}
+
+	ctx := context.Background()
+
+	for _, openLater := range []bool{false, true} {
+		Convey(fmt.Sprintf("Given 2 jobs of one rep group, one completed and sealed, the other completed "+
+			"and folded into the open segment, which ended later: %t", openLater), t, func() {
+			pauseLogFolder()
+
+			s, _ := openTestLogStore(t, ctx)
+			jobs := testLogJobs("last completion across open", segTestRepGroup, 2)
+			_, err := s.storeNewJobsGuarded(ctx, jobs, false, nil)
+			So(err, ShouldBeNil)
+
+			sealedEnd, openEnd := segTestEnd, segTestEnd.Add(-time.Hour)
+			if openLater {
+				sealedEnd, openEnd = openEnd, sealedEnd
+			}
+
+			archiveTestJob(s, jobs[0], sealedEnd.Add(-time.Minute), sealedEnd)
+			foldOverlay(s)
+
+			archiveTestJob(s, jobs[1], openEnd.Add(-time.Minute), openEnd)
+			So(s.foldNow(), ShouldBeNil)
+			So(s.segs().open, ShouldNotBeNil)
+
+			Convey("retrieveLastCompletionTimeByRepGroup gives the later of the two EndTimes", func() {
+				got, errl := s.retrieveLastCompletionTimeByRepGroup([]string{segTestRepGroup})
+				So(errl, ShouldBeNil)
+				So(got[segTestRepGroup].Equal(segTestEnd), ShouldBeTrue)
+			})
+		})
+	}
+}
+
+// TestHistoryReplaySealedEachWrite covers spec D3 acceptance test 1: the A5
+// workload recording and the four D1 test 7 recordings, all made against
+// bbolt, replay against the log store with its open history segment sealed
+// after every write call with no mismatch.
+func TestHistoryReplaySealedEachWrite(t *testing.T) {
+	if runnermode || servermode {
+		return
+	}
+
+	ctx := context.Background()
+
+	// soReplaysSealed replays the recording at path against a new log store
+	// that seals its open segment after every write call, asserting nothing
+	// mismatches and that it sealed segments.
+	soReplaysSealed := func(path string) {
+		pauseLogFolder()
+
+		s, dir := openTestLogStore(t, ctx)
+		replayed := &logReplayStore{logStore: s, flushEach: true, sealEach: true}
+
+		stats, err := replayRecordingFolding(ctx, path, replayed, s)
+		So(err, ShouldBeNil)
+		So(stats.calls, ShouldBeGreaterThan, 0)
+		So(stats.skipped, ShouldEqual, 0)
+		So(mismatchedMethods(stats), ShouldBeEmpty)
+
+		numbers, err := histSegmentNumbers(dir)
+		So(err, ShouldBeNil)
+		So(len(numbers), ShouldBeGreaterThan, 1)
+		So(overlayEmpty(s), ShouldBeTrue)
+	}
+
+	Convey("Given the A5 workload recorded against bbolt, replayed against the log store sealing a segment "+
+		"after every write call, nothing mismatches", t, func() {
+		path := filepath.Join(t.TempDir(), "workload.rec")
+		recordWorkloadTo(t, ctx, storeKindBolt, path)
+
+		soReplaysSealed(path)
+	})
+
+	for _, workload := range foldWorkloads {
+		Convey("Given a recording against bbolt of "+workload.name+", replayed against the log store sealing "+
+			"a segment after every write call, nothing mismatches", t, func() {
+			path := filepath.Join(t.TempDir(), "workload.rec")
+
+			recording := openRecordingStoreIn(t, ctx, storeKindBolt, path)
+			workload.run(ctx, recording)
+			So(recording.close(ctx), ShouldBeNil)
+
+			soReplaysSealed(path)
+		})
+	}
+}
+
+// TestHistorySegmentPublishedBeforeInvalidate checks that addSegment publishes
+// the new segment index before it makes stale the learned requirements its
+// samples change: a load of them between the two (logSamplesPublishedHook)
+// reads the new index, so it never caches, as current, requirements without
+// the segment's samples.
+func TestHistorySegmentPublishedBeforeInvalidate(t *testing.T) {
+	if runnermode || servermode {
+		return
+	}
+
+	ctx := context.Background()
+
+	Convey("Given a log store holding a segment with a sample of 100MB for q, whose learned requirements "+
+		"are not yet loaded", t, func() {
+		cfg, _ := logStoreOpenConfig(t)
+		s, err := openLogStoreLocked(ctx, cfg)
+		So(err, ShouldBeNil)
+		So(s.close(ctx), ShouldBeNil)
+
+		writeSegment(cfg.dbFile, 1, nil, nil, []histSample{{kind: histSampleRAM, reqGroup: "q", value: 100}},
+			historyPos{})
+
+		result := openLogStoreBounded(ctx, cfg)
+		So(result.err, ShouldBeNil)
+
+		s = result.s
+		s.setRecRounding(1, 100)
+		s.setReqStatRefreshInterval(0)
+
+		Convey("a segment adding a sample of 5000MB, with a load of q's learned requirements once it is "+
+			"published, leaves them current only with the new sample", func() {
+			writeSegment(cfg.dbFile, 2, nil, nil, []histSample{{kind: histSampleRAM, reqGroup: "q", value: 5000}},
+				historyPos{})
+
+			loadedRAM := -1
+			load := func() { loadedRAM = s.refreshReqGroupRecs("q").RAM }
+
+			logSamplesPublishedHook.Store(&load)
+			Reset(func() { logSamplesPublishedHook.Store(nil) })
+
+			So(s.addSegment(2), ShouldBeNil)
+			So(loadedRAM, ShouldEqual, 5000)
+
+			rec, current := s.cachedReqGroupRecs("q")
+			if current {
+				So(rec.RAM, ShouldEqual, 5000)
+			}
+
+			So(s.refreshReqGroupRecs("q").RAM, ShouldEqual, 5000)
+		})
+	})
+}
+
+// TestHistoryOpenSamplesPublishedBeforeInvalidate checks that a fold publishes
+// the open segment's samples before it makes stale the learned requirements
+// they change: a load of them between the two (logSamplesPublishedHook) reads
+// the new samples, so it never caches, as current, requirements without them.
+func TestHistoryOpenSamplesPublishedBeforeInvalidate(t *testing.T) {
+	if runnermode || servermode {
+		return
+	}
+
+	ctx := context.Background()
+
+	Convey("Given a log store holding a sealed completion of req group q of peak RAM 100MB, whose learned "+
+		"requirements are not yet loaded", t, func() {
+		pauseLogFolder()
+
+		s, _ := openTestLogStore(t, ctx)
+		s.setRecRounding(1, 100)
+		s.setReqStatRefreshInterval(0)
+
+		jobs := testLogJobs("open samples published", segTestRepGroup, 2)
+		for _, job := range jobs {
+			job.ReqGroup = "q"
+		}
+
+		_, err := s.storeNewJobsGuarded(ctx, jobs, false, nil)
+		So(err, ShouldBeNil)
+
+		archiveTestJobWith(s, jobs[0], segTestEnd, segTestEnd.Add(time.Second), func(job *Job) { job.PeakRAM = 100 })
+		foldOverlay(s)
+
+		Convey("a fold of a completion of peak RAM 5000MB, with a load of q's learned requirements once it has "+
+			"published the open segment's samples, leaves them current only with the new sample", func() {
+			archiveTestJobWith(s, jobs[1], segTestEnd, segTestEnd.Add(time.Second),
+				func(job *Job) { job.PeakRAM = 5000 })
+
+			loadedRAM := -1
+			load := func() { loadedRAM = s.refreshReqGroupRecs("q").RAM }
+
+			logSamplesPublishedHook.Store(&load)
+			Reset(func() { logSamplesPublishedHook.Store(nil) })
+
+			So(s.foldNow(), ShouldBeNil)
+			So(loadedRAM, ShouldEqual, 5000)
+
+			logSamplesPublishedHook.Store(nil)
+
+			rec, current := s.cachedReqGroupRecs("q")
+			if current {
+				So(rec.RAM, ShouldEqual, 5000)
+			}
+
+			So(s.refreshReqGroupRecs("q").RAM, ShouldEqual, 5000)
+		})
+	})
+}
 
 // histAddedSeen is what TestHistorySegmentAddedWhileQuerying's queries saw:
 // counts of segA's jobs and of segAdep's dependents, segA's latest end times,
@@ -266,6 +472,33 @@ func histAddedEnd(times map[string]time.Time, err error) int64 {
 	}
 
 	return times[histAddedRepGroup].Unix()
+}
+
+// durableFolded returns the folded position the closed store in dir holds:
+// its last sealed segment's, else its history.bolt's, else the log's start.
+func durableFolded(dir string) historyPos {
+	numbers, err := histSegmentNumbers(dir)
+	So(err, ShouldBeNil)
+
+	if len(numbers) > 0 {
+		footer, _, _, errf := readHistFooter(dir, numbers[len(numbers)-1])
+		So(errf, ShouldBeNil)
+
+		return footer.folded
+	}
+
+	if _, errs := os.Stat(filepath.Join(dir, historyBoltFile)); errs != nil {
+		return historyPos{}
+	}
+
+	h, err := openHistoryBolt(dir, new(codec.BincHandle))
+	So(err, ShouldBeNil)
+
+	folded, err := h.foldedPos()
+	So(err, ShouldBeNil)
+	So(h.close(), ShouldBeNil)
+
+	return folded
 }
 
 func TestHistoryQueriesFromSegments(t *testing.T) {
@@ -823,8 +1056,9 @@ func TestHistorySegmentMembership(t *testing.T) {
 			So(byKeys[0].EndTime.Equal(segEnd), ShouldBeTrue)
 		})
 
-		Convey("archived and folded into history.bolt, added and archived again, and completed of a higher seq "+
-			"in a segment, an open keeps the segment's, as history holds a later completion than the log's", func() {
+		Convey("archived and folded into a sealed segment, added and archived again, and completed of a higher "+
+			"seq in a later segment, an open keeps the later segment's, as history holds a later completion than "+
+			"the log's", func() {
 			archiveTestJob(s, job, segTestEnd.Add(-2*time.Second), segTestEnd.Add(-time.Second))
 			foldOverlay(s)
 
@@ -833,7 +1067,7 @@ func TestHistorySegmentMembership(t *testing.T) {
 			archiveTestJob(s, testDBJob(job.Cmd, "segM"), segTestEnd.Add(-time.Second), segTestEnd)
 			So(s.close(ctx), ShouldBeNil)
 
-			writeSegmentOps(cfg.dbFile, 1, func(w *histSegmentWriter) { So(w.addCompletion(&later), ShouldBeNil) })
+			writeSegmentOps(cfg.dbFile, 2, func(w *histSegmentWriter) { So(w.addCompletion(&later), ShouldBeNil) })
 
 			result := openLogStoreBounded(ctx, cfg)
 			So(result.err, ShouldBeNil)
@@ -1296,14 +1530,21 @@ func TestHistorySegmentLookupModified(t *testing.T) {
 	})
 }
 
-// writeSegmentOps writes segment n in dir with ops, then seals it.
+// writeSegmentOps writes segment n in dir, which must not hold one of that
+// number, with ops, then seals it, covering the log as far as dir's history
+// does (see durableFolded), so that the store in dir, closed, takes it for
+// history it holds but not for history that goes back.
 func writeSegmentOps(dir string, n uint32, ops func(w *histSegmentWriter)) {
+	So(histSegmentPath(dir, n), shouldNotExist)
+
+	folded := durableFolded(dir)
+
 	w, err := createHistSegment(dir, n, new(codec.BincHandle))
 	So(err, ShouldBeNil)
 
 	ops(w)
 
-	So(w.seal(historyPos{}), ShouldBeNil)
+	So(w.seal(folded), ShouldBeNil)
 }
 
 // sortedLogKeys returns keys as strings, sorted.
@@ -1453,9 +1694,8 @@ func TestHistorySegmentDamagedSinceOpen(t *testing.T) {
 		Convey("adding a damaged or missing later segment fails, leaving the published index as it was", func() {
 			published := s.segs()
 
-			writeSegmentOps(cfg.dbFile, 2, func(w *histSegmentWriter) {
-				w.addSamples(histSample{kind: histSampleRAM, reqGroup: segTestRepGroup, value: 1})
-			})
+			writeSegment(cfg.dbFile, 2, nil, nil,
+				[]histSample{{kind: histSampleRAM, reqGroup: segTestRepGroup, value: 1}}, historyPos{})
 			damageSegment(cfg.dbFile, 2, func(data []byte) []byte { return data[:len(data)-1] })
 
 			So(s.addSegment(2), ShouldWrap, errStoreCorrupt)
@@ -1463,4 +1703,78 @@ func TestHistorySegmentDamagedSinceOpen(t *testing.T) {
 			So(s.segs(), ShouldEqual, published)
 		})
 	})
+}
+
+// TestHistoryQueriedWhileSealing checks that a history query running while the
+// folder seals a segment, publishes it and drops what it holds from the
+// overlay finds each of its completions exactly once: a query copies the
+// overlay before it takes the segment index (logViewHistoryHook is between
+// the two), and a seal publishes the segment before it drops the overlay's
+// entries.
+func TestHistoryQueriedWhileSealing(t *testing.T) {
+	if runnermode || servermode {
+		return
+	}
+
+	ctx := context.Background()
+
+	Convey("Given 20 completions of segrg folded into the open history segment, not yet sealed", t, func() {
+		pauseLogFolder()
+
+		s, _ := openTestLogStore(t, ctx)
+		jobs := testLogJobs("sealed while querying", segTestRepGroup, 20)
+
+		_, err := s.storeNewJobsGuarded(ctx, jobs, false, nil)
+		So(err, ShouldBeNil)
+		So(archiveConcurrently(s, jobs, segTestEnd), ShouldBeNil)
+		So(s.foldNow(), ShouldBeNil)
+
+		keys := make([]string, len(jobs))
+		for i, job := range jobs {
+			keys[i] = job.Key()
+		}
+
+		// sealDuringView seals the open segment, once, from within the next
+		// query, between its overlay copy and its taking of the segment index.
+		sealDuringView := func() {
+			var once sync.Once
+
+			hook := func() {
+				once.Do(func() { So(s.sealNow(), ShouldBeNil) })
+			}
+
+			logViewHistoryHook.Store(&hook)
+			Reset(func() { logViewHistoryHook.Store(nil) })
+		}
+
+		Convey("a rep group query sealed during sees each completion once", func() {
+			sealDuringView()
+
+			got, errr := s.retrieveCompleteJobsByRepGroup(segTestRepGroup)
+			So(errr, ShouldBeNil)
+			So(len(got), ShouldEqual, len(jobs))
+			So(distinctJobKeys(got), ShouldEqual, len(jobs))
+			So(overlayEmpty(s), ShouldBeTrue)
+		})
+
+		Convey("a query by keys sealed during sees each completion once", func() {
+			sealDuringView()
+
+			got, errr := s.retrieveCompleteJobsByKeys(keys)
+			So(errr, ShouldBeNil)
+			So(len(got), ShouldEqual, len(jobs))
+			So(distinctJobKeys(got), ShouldEqual, len(jobs))
+			So(overlayEmpty(s), ShouldBeTrue)
+		})
+	})
+}
+
+// distinctJobKeys returns how many distinct keys jobs have.
+func distinctJobKeys(jobs []*Job) int {
+	keys := make(map[string]bool, len(jobs))
+	for _, job := range jobs {
+		keys[job.Key()] = true
+	}
+
+	return len(keys)
 }

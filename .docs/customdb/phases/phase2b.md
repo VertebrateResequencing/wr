@@ -89,8 +89,8 @@ differences from bbolt for removed jobs' reverse dep postings and a
 removed re-add after a restart: user-facing behaviour must not change, so
 fix them rather than accept them. Depends on 2b.2a.
 
-- [ ] implemented
-- [ ] reviewed
+- [x] implemented
+- [x] reviewed
 
 ### Item 2b.3: History status queries independent of history size
 

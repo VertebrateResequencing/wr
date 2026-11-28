@@ -385,7 +385,10 @@ checkpoint:
   reverse dep group index and every rep group's rglookups even if complete
   or not live, as `deleteOldLiveJobs` drops all its lookups
   (`deleteLookupEntriesForJobKey`); a delete keeps a complete key in both,
-  as `deleteLiveJobs` does. A modify keeping its key drops its rglookups and
+  as `deleteLiveJobs` does, and a removed deps record keeps a removed key in
+  the reverse dep group index whether or not it is complete, as bbolt keeps
+  every posting an add wrote until a modify of its key deletes them (Removed
+  deps, below). A modify keeping its key drops its rglookups and
   dep groups too, and its block's spec and rglookup add back its new ones;
   its new spec replaces the live one. Both indexes are also kept by key, so
   this costs time in proportion to the key's own rep and dep groups. A
@@ -428,6 +431,7 @@ checkpoint:
 | 9 | complete | key, flat run state (the job's complete record) |
 | 10 | depgroup | dep group name, first time it is added |
 | 11 | exitstat | key, `jobExitData`'s sample fields (below) |
+| 13 | removeddeps | key, the dep groups its removed spec depended on |
 
 - Depgroup: today's `depgroups` bucket (dep groups ever added, never
   removed). An add block carries one per dep group not yet in the store's
@@ -443,9 +447,25 @@ checkpoint:
   the job after an exit (cleared only by completion and `resetRunLocked`),
   so later state records (kick, `wr mod`, delay changes) carry it too; they
   are never sampled.
+- Removed deps: `deleteLiveJobs`'s block holds one after the delete record
+  of each key whose live spec depends on dep groups
+  (`Dependencies.DepGroups()`), naming them. It puts the key in the reverse
+  dep group index under them, and the folder folds it into history's reverse
+  dep group postings (D2), so that once the key is complete, by an archive
+  before the removal or by the same command added again with other
+  dependencies, an add of a member of one of them puts it back, as bbolt's
+  `reverseDepgroupToKey` postings, which an add writes and only a modify
+  deletes, do. A spec record leaves the index once a later spec of its key
+  replaces it or its key is removed, and a checkpoint holds the specs of live
+  keys and of completions not yet folded alone, so without it a removed
+  key's postings were lost by a checkpoint and a restart (until 2026-11-27:
+  `.docs/customdb/phases/incidentals.md`, the 2b.2 entry on two differences
+  from bbolt). The bbolt store's `deleteLiveJobs` deletes no posting, so a
+  converted store keeps the postings bbolt held.
 - Learned-requirement samples are history (Phase 1: `history.bolt`'s
   `jobRAM`, `jobDisk`, `jobSecs`, read as bbolt's are when the cache loads a
-  req group; Phase 2: segment footers, loaded into memory at open), extended
+  req group; Phase 2: segment footers, loaded into memory at open, and the
+  samples of the open segment, published as each fold adds them), extended
   by the folder from `complete` records (as
   `putJobStats`) and exitstat records (as `updateFailStat`, including
   `shouldRecordHighPeakRAMStat`) only.
@@ -654,10 +674,13 @@ key), limits, dep groups ever seen, std Refs by key, learned-requirement samples
 per req group (sorted slices; Phase 2 only, as Phase 1 reads them from
 `history.bolt`), history key index (with each key's last applied `complete` seq:
 Phase 1 reads it from `history.bolt`'s `completeSeq` bucket, Phase 2 from the
-record its Ref points to), history overlay (completions not yet folded: key to
-spec Ref, `complete` record Ref, rep group and EndTime, and, until each folds,
-the entries a later `complete` of their key replaced, so that the folder pairs
-every `complete` with the spec it applied with whenever it reads it; rglookups
+record its Ref points to; in Phase 2 a map holds only the keys of
+`history.bolt` and of the overlay, which leave it once a segment's key index,
+sealed or the open segment's, holds them), history overlay (completions not
+yet folded: key to spec Ref, `complete` record Ref, rep group and EndTime,
+and, until each folds, the entries a later `complete` of their key replaced,
+so that the folder pairs every `complete` with the spec it applied with
+whenever it reads it; rglookups
 not yet folded, by rep group and by key, and their rep groups, each with the Ref
 of its latest rglookup, dropped once F passes that Ref (not its seq, as records
 can reach the log out of seq order) and kept when a modify drops the rglookup,
@@ -677,11 +700,20 @@ Recovery takes no lock: its caller already holds `dbFile + ".lock"` (C7),
 whether `openStore` (including E2's recovery of `.restoring`), E6 compact,
 `ReadStore` or `ExportStore`.
 
-1. Check `VERSION`, delete `*.tmp` and any `SOURCE` (E1).
+1. Check `VERSION`, delete `*.tmp` but the open history segment's (step 3)
+   and any `SOURCE` (E1).
 2. Load the newest checkpoint with a valid trailer, decoding blocks with 8
    concurrent readers and applying them in file order, since a block can
    hold a key's state record and an earlier block its spec.
-3. Open history and read its durable folded position F (file, offset).
+3. Open history and read its durable folded position F (file, offset):
+   the open segment's last commit's, else the last sealed segment's, else
+   `history.bolt`'s. The open segment is `NNNNNNNN.hist.tmp` numbered after
+   the last sealed segment (any other `.hist.tmp` is deleted): its frames
+   are read in order, a block's CRC checked but its records not read, up to
+   the last whole fold frame that follows only whole frames, whose footer
+   changes rebuild what memory holds of its footer; the file is cut there,
+   so a fold whose commit a crash cut short is folded again from the log,
+   and removed if it holds no fold frame.
    This happens before step 2 applies the checkpoint, so that the records
    of its backlog (Checkpoints, step 3) at or after F rebuild the overlay
    as the wal records they copy would. Then scan every wal file from the
@@ -715,23 +747,25 @@ whether `openStore` (including E2's recovery of `.restoring`), E6 compact,
    history or the overlay is not live: an archive follows its `complete`
    record with a delete, or, to run the job again, a state record, so its
    delete was cut. None then recovers both complete and live. F is moved
-   back to the log's end in `history.bolt` `meta`, durably, so later writes
-   are folded rather than taken for folded. The log's end is never before
-   the checkpoint's `walFrom` file, as the scan starts there and that file
-   must exist; if it is removed as a last file with a torn header, the log
-   ends at its start. A last file with a torn header is removed only once F
-   is no longer past the log's end, so a crash between leaves F at the
+   back to the log's end, durably (Phase 1: in `history.bolt` `meta`; Phase
+   2: by sealing the open segment, or an empty one if there is none, as
+   covering the log to its end, as a sealed segment is never changed), so
+   later writes are folded rather than taken for folded. The log's end is
+   never before the checkpoint's `walFrom` file, as the scan starts there and
+   that file must exist; if it is removed as a last file with a torn header,
+   the log ends at its start. A last file with a torn header is removed only
+   once F is no longer past the log's end, so a crash between leaves F at the
    removed file's start. A missing `walFrom` file is then not
-   `errStoreCorrupt` when no wal file from it on exists and F is at its
-   start, or before it with the removal noted in `backup-cuts` (a cut at
-   0) (logged at warn): the log ends there, and the writer makes that
-   file next.
+   `errStoreCorrupt` when no wal file from it on exists and F is at its start,
+   or before it with the removal noted in `backup-cuts` (a cut at 0) (logged
+   at warn): the log ends there, and the writer makes that file next.
 5. Set the seq counter to 1 + the maximum seq seen in the checkpoint
    header, the scanned wal records and history (Phase 1: `history.bolt`
    `meta`'s highest folded `complete` seq; Phase 2: the highest in the
-   segment footers), so a record written after the restart outranks every
-   record for a carried-over key. Restore (E2) and compact (E6) keep every
-   record's seq and reach the counter only through this step.
+   segment footers and the open segment's fold frames), so a record
+   written after the restart outranks every record for a carried-over key.
+   Restore (E2) and compact (E6) keep every record's seq and reach the
+   counter only through this step.
 6. Return live jobs (spec + latest state), as `recoverIncompleteJobs` does.
 
 Wal deletion rule (the only one): a wal file is deleted only when it is
@@ -765,8 +799,8 @@ since the last), and never sooner after the previous one ended than it took:
    job's spec and state records, each live key's non-empty std, and every
    env, limit and depgroup record, then the backlog in blocks of its own,
    then a trailer frame (block offsets, magic `WRCKPT01`). The backlog is
-   every `complete`, rglookup, modify and exitstat record at or after
-   `histFrom` and before the cut, of the previous checkpoint's backlog and
+   every `complete`, rglookup, modify, exitstat and removeddeps record at or
+   after `histFrom` and before the cut, of the previous checkpoint's backlog and
    then of the wal, in log order, each after a header record
    (`logRecBacklog`) holding the position it was written at in the wal
    and, for a modify, whether the reducer applied it; for a `complete`
@@ -809,7 +843,10 @@ since the last), and never sooner after the previous one ended than it took:
    Ref (spec, last state, std, overlay and replaced entry spec and
    `complete`) that points below the cut for its copy in the new
    checkpoint, then delete
-   older checkpoints (except one a backup tick holds) and apply the wal
+   older checkpoints (except one a backup tick holds and, while incremental
+   backups run, the newest whose `histFrom` is at or below the last sealed
+   history segment's folded position, which a backup can ship next: E4 step
+   4) and apply the wal
    deletion rule. A reader of records takes a hold, in the swap's
    generation, while it copies their Refs under the store's lock, and
    releases it once it has read them; the deletion waits until no reader
@@ -925,11 +962,52 @@ with `failures`; it never stops the manager.
   (`.docs/bugfixes/261126-resurrect-after-checkpoint-62b8920b.md`).
   Existing bbolt query code is reused with live-bucket checks replaced by
   the store's live set.
-- Phase 2: history is sealed `.hist` segments (layout in D2). The open
-  segment is written as `NNNNNNNN.hist.tmp` and sealed (footer, fsync,
-  rename) at `histSegmentBytes` (256MiB uncompressed) or `histSegmentAge`
-  (1h). The folded position durable across a crash is the last sealed
-  segment's; the open segment is rebuilt from the log at recovery.
+- Phase 2: history is sealed `.hist` segments (layout in D2), the open
+  segment, and, for a converted store until 2d.1, `history.bolt` as the
+  conversion wrote it, which the folder no longer changes and every segment
+  is newer than. The open segment, numbered after the last sealed one, is
+  written as `NNNNNNNN.hist.tmp` and sealed (footer, fsync, rename) at
+  `histSegmentBytes` (256MiB of records, uncompressed) or `histSegmentAge`
+  (1h since it was started). Each fold (or chunk of one) that reads any
+  history writes the records it read into it, as the Phase 1 fold commits
+  them into `history.bolt`: rglookups and modifies (the footer's drops) in
+  log order, completions but those a segment, sealed or open, holds a
+  record of the same key of as high a seq (as `completeSeq` skips one),
+  with the samples of those the segment indexes, exitstat samples and
+  removed deps postings. It then commits them, as Phase 1's transaction
+  did: it ends the block it is writing, appends a fold frame (a plain frame
+  holding the footer changes the fold makes, the position it reaches, the
+  time the segment was started and the bytes of its records so far) and
+  fsyncs the file. Only then does it add those changes to what the store
+  holds in memory of the open segment's footer (its key index entries,
+  postings, drops, end times and samples, under a lock of its own, D2),
+  which queries read as they read a sealed segment's (D2, D3),
+  and move F to the fold's position, so the folded position durable across
+  a crash is the open segment's last commit (the last sealed segment's, else
+  `history.bolt`'s, while it has none), and drop from memory, in batches
+  under the store's lock, what it folded, as Phase 1's fold does: the
+  unlooked keys of its modifies, then its completions' overlay entries,
+  replaced entries and history key index entries (the open segment's key
+  index now holds them), then its rglookups; then `dropped` is F. Its
+  samples are published as each fold commits, and a req group they give a
+  sample history did not hold is made stale, publishing first. A fold that
+  reads no history writes nothing and moves only the folder's read
+  position, not F. A failed write or commit cuts the open segment's file
+  back to its last commit and the fold is made again from F; a failed seal
+  does so too, unless its file was renamed, in which case the next fold or
+  seal finishes it. A seal publishes the segment to the index in place of
+  the open one (adding it to a copy, D2); a query that took the index
+  before reads the records from the `.hist` file, at the offsets the
+  `.tmp` had them. Close closes the open segment's file, and recovery keeps
+  it up to its last whole fold frame (Recovery step 3). Damage that leaves
+  the log's end before F (Recovery step 4) moves F back by sealing the open
+  segment, or an empty one if there is none, as covering the log to its
+  end, as a sealed segment is never changed. Before 2026-11-28 nothing
+  read the open segment and F moved only at a seal, so the overlay held up
+  to an hour of completions, a `--limit 1` status query decoded every one
+  of its rep group's, each checkpoint's backlog copied them all, and a
+  reopen folded them again (`.docs/customdb/phases/incidentals.md`, the
+  2b.2b review entry).
 - Until folded, a completion is in the overlay, and every history query
   answers from history plus overlay, so status straight after an archive is
   unchanged.
@@ -976,7 +1054,10 @@ with `failures`; it never stops the manager.
   today's "corrupt (?)" db file (E2 order step 8).
 - The self-contained backup is a tar of `VERSION`, the newest checkpoint C
   (chosen and held first), all history files (Phase 1: `history.bolt` via
-  `tx.WriteTo`; Phase 2: sealed `.hist`), then the wal files from min(C's
+  `tx.WriteTo`; Phase 2: sealed `.hist`, then the open segment's bytes to
+  its last commit as `NNNNNNNN.hist.tmp`, which a restore's recovery keeps
+  as its open segment, so the copied history's folded position is that
+  commit's, at or past C's `histFrom`), then the wal files from min(C's
   `walFrom`, the copied history's folded position's file) through a
   just-sealed one.
   `backup(w)` writes it; `wr manager backup -p` stores it as one file.
@@ -1034,7 +1115,10 @@ with `failures`; it never stops the manager.
   backup again as a first backup. It logs at warn, then deletes `VERSION`,
   durably, before it ships anything or matches recovery's cuts. It ships
   `history.bolt`, the wal files from the store's first local one and the
-  newest checkpoint as a first backup does. It deletes the old checkpoint
+  newest checkpoint as a first backup does. In Phase 2 it ships every
+  sealed segment again too, once (2026-11-28), as the backup's segment of
+  a number can be another history's, after a restore from an older point
+  and a run without backups that sealed past it. It deletes the old checkpoint
   and the old parts before that first file. Only then does `VERSION` go
   back. Until then restore refuses the backup and says to move it aside.
   Moving it aside does not recover the old backup's data once the tick
@@ -1065,12 +1149,21 @@ with `failures`; it never stops the manager.
      are at most the wal bytes it ships, not `history.bolt`'s size every
      tick (whose writeback held reservations' wal syncs past 50ms on NFS:
      `.docs/bugfixes/261111-reserve-tail-nfs-4766eb70.md`). A store's first
-     tick always copies it. Phase 2: every sealed `.hist` not yet shipped.
-     F only advances and C's
-     `histFrom` was durable before C existed, so F_b is at or past it. A
-     fold commit or seal after this step cannot break the invariant: a
-     checkpoint written after it is shipped only by a later tick, after
-     that tick's history step.
+     tick always copies it. Phase 2: `history.bolt` as Phase 1 (a
+     conversion's, older than every segment, which the folder no longer
+     changes, so a store copies it at its first tick alone, with no re-copy
+     to put off), then every sealed `.hist` not yet shipped, once each, in
+     number order; F_b is then the folded position the last shipped segment
+     covers (`history.bolt`'s while there is none). The open segment is
+     not shipped, so F_b trails F by up to `histSegmentAge`, and C's
+     `histFrom`, the open segment's commit when C was made, is mostly past
+     F_b; step 4 then ships the checkpoint made last before the last seal,
+     which the store keeps for it. A backup holding a segment after the
+     store's last sealed one was not made from this store's files: the tick
+     fails wrapping `errBackupAhead`, as for a checkpoint. A fold commit or
+     seal after this step cannot break the invariant: a checkpoint written
+     after it is shipped only by a later tick, after that tick's history
+     step.
   3. Ships wal bytes as parts: for each wal file the backup needs (not
      below its checkpoint's `walFrom`, whose backlog, from `histFrom` at
      or below F_b, holds what its history has yet to fold), the durable
@@ -1087,8 +1180,21 @@ with `failures`; it never stops the manager.
      or below F_b, ships C (`.tmp` then rename locally; one object on S3),
      then deletes every other checkpoint from the backup. A C no newer is
      never shipped, as the backup may already lack wal files it needs;
-     one whose `histFrom` is past F_b is kept back, with a warn unless step
-     2 put off the history copy. The backup
+     one whose `histFrom` is past F_b is kept back, with a warn only if it
+     is past the store's F too (damage moved F back, Recovery step 4), and
+     in Phase 2 the tick ships instead C', the newest local checkpoint
+     before C whose `histFrom` is at or below the last sealed segment's
+     folded position, if it is newer than the backup's. Step 1 holds C' as
+     well as C, and while backups run the store keeps C' when a newer
+     checkpoint deletes older ones (Checkpoints, step 4); the checkpoint
+     made last before a seal is always one, as no checkpoint's `histFrom`
+     is past F, which the seal covers. So between seals the backup's
+     checkpoint, and the wal a restore replays from it, trail the store by
+     up to `histSegmentAge` plus `checkpointInterval`, as Phase 1's
+     put-off `history.bolt` copies made it trail. A backup lacking
+     `VERSION` (a first backup, or one started again) cannot wait that
+     long to be restorable: a tick to one first seals the open segment, so
+     C's `histFrom` is at or below the sealed position. The backup
      holds exactly one checkpoint, two only between the ship and that
      delete; restore uses the newest. The wal bytes go before C so that a
      crash between never leaves the backup's newest checkpoint without its
@@ -2079,11 +2185,18 @@ D3) need no format change.
 1. Phase 1: given a checkpoint after 2,000 jobs were added and 1,000
    archived and folded, when it completes, then no wal file below its cut
    remains and reopening gives the same live set as before it.
-2. Phase 2: given the same with the open history segment not yet sealed,
-   when the checkpoint completes, then wal files from the last sealed
-   segment's position onward remain, and reopening gives the same live set
-   and all 1,000 completions; after the segment seals and another
-   checkpoint runs, no wal file below the cut remains.
+2. Phase 2: given the same with the 1,000 folded into the open history
+   segment, not yet sealed, when the checkpoint completes, then its backlog
+   starts at the open segment's last commit (`histFrom` is F, so it holds
+   none of the 1,000 completions) and no wal file below its cut remains,
+   and reopening gives the same live set and all 1,000 completions, from
+   the open segment, with none in the overlay; after the segment seals and
+   another checkpoint runs, the same holds of the sealed segment. Until
+   2026-11-27 this test said the wal files from the last sealed segment's
+   position onward remain, as checkpoints once folded to their cuts first;
+   since 2026-11-19 a checkpoint's backlog holds the records history has
+   yet to fold instead (Checkpoints, step 2), and since 2026-11-28 the open
+   segment holds every fold durably (Folder and history).
 3. Given a test hook that kills the checkpoint after writing `.ckpt.tmp`
    but before rename, when reopened, then the previous checkpoint is used,
    the `.tmp` is gone, and the live set equals the model.
@@ -2136,6 +2249,11 @@ Learned stats lag the folder harmlessly: schedulers read them only
 through the cache (`currentReqGroupRecs`, `recommendedReqForGroup`), which
 already reloads a req group at most once per refresh interval, so no path
 reads them synchronously after an archive.
+
+On the Phase 2 store these tests hold as written, a fold committing into the
+open segment, which queries read and which a restart keeps (Folder and
+history); a flush (test hook) folds, and also seals the open segment where a
+test asks for sealed history.
 
 **Package:** `jobqueue/`
 **File:** `jobqueue/store_fold.go`, `jobqueue/store_history_bolt.go`
@@ -2207,7 +2325,20 @@ CRC, magic `WRHIST01`). In memory: the key index (key to Ref, about 50-100MB at
 reverse dep group to segment numbers, each segment's end-time range, each rep
 group's latest end time, each dropped key's last dropping segment, the samples.
 A sealed segment is added to a copy of the in-memory index, which replaces it,
-so a query reads the index it took throughout without a lock. Footer sections
+so a query reads the index it took throughout without a lock. The index also
+holds the open segment (Folder and history), whose footer so far is in memory
+(its key index, rglookup and reverse dep group postings, drops, end times, rep
+group end times and samples), which the folder adds each commit to under a lock
+of its own, once the commit is durable, so that a query reads its records,
+through the same lookups as a sealed segment's, from the moment its fold has
+dropped them from the overlay; the fold frames that commits append, between
+the blocks, are passed over by a sealed segment's readers, who go by the
+footer's block offsets. The keys and rglookups a commit adds go into maps, which
+the folder merges, once they hold an eighth as many as the rest and at least
+4,096, into sorted slices, as a sealed segment's footer holds them (40 bytes a
+key and 16 an rglookup): an hour of production's completions and rglookups,
+about 300,000 and 1.2 million, would take about three times as much in maps
+alone. Footer sections
 are read on demand through a 64MiB LRU of sections, not whole footers. A posting
 is valid only while the key index maps its key to that segment's record, so a
 superseded record drops out without rewriting segments; but an rglookup posting
@@ -2231,8 +2362,13 @@ per query as listed under "Folder and history".
 1. Given 10,000 completions folded with `histSegmentBytes` 1MiB, when
    sealed, then more than one `.hist` file exists, every block decompresses
    to at most 65,536 bytes, and every key is found by the key index.
-2. Given a `.hist.tmp` left by a crash, when reopened, then it is deleted
-   and its completions are refolded from the log (count unchanged).
+2. Given a `.hist.tmp` left by a crash with a torn tail after its last fold
+   frame, when reopened, then it is cut to that frame, the completions it
+   holds are found through the open segment's key index (none in the
+   overlay), and those after it are refolded from the log (count
+   unchanged). Until 2026-11-28 the `.hist.tmp` was deleted and all its
+   completions refolded, as nothing read the open segment (Folder and
+   history).
 3. Given a sealed segment with its trailer CRC damaged, when opened, then
    `openStore` treats the store as corrupt.
 4. Given a job completed, put back, and completed again, when
@@ -2448,7 +2584,11 @@ Restore never touches `dbFile` until the backup is proven good, as today
    downloaded bbolt object lives inside `.restoring` and is removed before
    step 3). S3 downloads land only inside `.restoring`. An object whose
    name under the key is not local (`filepath.IsLocal`) is
-   `errNotABackup`, and nothing is downloaded.
+   `errNotABackup`, and nothing is downloaded. A store backup's `.tmp`
+   files are not copied (2026-11-28): each is what a put a crash cut short
+   staged, and a partial sealed segment, `NNNNNNNN.hist.tmp`, would
+   otherwise be kept as the open segment, holding history past the
+   backup's wal.
 2. Recover the store in `.restoring` fully (as `openStore` would, under
    the `dbFile + ".lock"` it already holds), then close it and fsync. Any
    error: `os.RemoveAll` `.restoring`, leave `dbFile` untouched, return

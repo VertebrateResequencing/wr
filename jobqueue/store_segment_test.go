@@ -29,12 +29,15 @@ package jobqueue
 // the in-memory index the store loads from them when it opens.
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/binary"
 	"errors"
 	"fmt"
 	"hash/crc32"
 	"math"
+	"math/rand"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -45,11 +48,26 @@ import (
 	"time"
 
 	"github.com/VertebrateResequencing/wr/jobqueue/wal"
+	"github.com/VertebrateResequencing/wr/limiter"
 	. "github.com/smartystreets/goconvey/convey"
 	"github.com/ugorji/go/codec"
 )
 
 const (
+	// segTestSealJobs is how many jobs test 1 completes, and
+	// segTestSealBytes the histSegmentBytes it seals at.
+	segTestSealJobs  = 10_000
+	segTestSealBytes = 1 << 20
+
+	// segTestBigJobs is how many jobs of segTestBigCmd byte commands the open
+	// segment memory test folds.
+	segTestBigJobs = 2000
+	segTestBigCmd  = 16 << 10
+
+	// segTestBigAdd is how many of them each add stores, keeping each add's
+	// block, which the store's read buffers keep the size of, small.
+	segTestBigAdd = 50
+
 	// segTestRepGroup is the rep group of the jobs segment tests complete,
 	// and segTestLookupGroup one only rglookups name.
 	segTestRepGroup    = "segrg"
@@ -155,6 +173,546 @@ var segDamages = []segDamage{ //nolint:gochecknoglobals // a test table
 
 		return withFooter(data, append(slices.Clone(footer), 0))
 	}},
+}
+
+// TestHistSegmentFolderSealsByAge checks that the folder seals its open
+// segment once its first record is histSegmentAge old, whether or not a fold
+// then reads anything new, and not before.
+func TestHistSegmentFolderSealsByAge(t *testing.T) {
+	if runnermode || servermode {
+		return
+	}
+
+	ctx := context.Background()
+
+	Convey("Given 10 completions folded into the open segment, with histSegmentAge 1h", t, func() {
+		pauseLogFolder()
+		logHistSegmentAge.Store(int64(time.Hour))
+
+		Reset(func() { logHistSegmentAge.Store(0) })
+
+		s, dir := openTestLogStore(t, ctx)
+		jobs := testLogJobs("seal age", segTestRepGroup, 10)
+
+		_, err := s.storeNewJobsGuarded(ctx, jobs, false, nil)
+		So(err, ShouldBeNil)
+		So(archiveConcurrently(s, jobs, segTestEnd), ShouldBeNil)
+		So(s.foldNow(), ShouldBeNil)
+		So(s.foldNow(), ShouldBeNil)
+
+		numbers, err := histSegmentNumbers(dir)
+		So(err, ShouldBeNil)
+		So(numbers, ShouldBeEmpty)
+
+		Convey("once it is that old, the next fold seals it, though it reads nothing new", func() {
+			logHistSegmentAge.Store(int64(time.Nanosecond))
+			So(s.foldNow(), ShouldBeNil)
+
+			numbers, err = histSegmentNumbers(dir)
+			So(err, ShouldBeNil)
+			So(numbers, ShouldResemble, []uint32{1})
+			So(overlayEmpty(s), ShouldBeTrue)
+		})
+	})
+}
+
+// TestHistSegmentNotForNoHistory checks that a fold of records that make no
+// history, such as limit groups', starts no open segment, so that the folder
+// of a store with no history to fold seals no empty segments.
+func TestHistSegmentNotForNoHistory(t *testing.T) {
+	if runnermode || servermode {
+		return
+	}
+
+	ctx := context.Background()
+
+	Convey("Given a log store with limit groups stored and folded, then sealed", t, func() {
+		pauseLogFolder()
+
+		s, dir := openTestLogStore(t, ctx)
+
+		_, _, err := s.storeLimitGroups(map[string]*limiter.GroupData{"seglimit": limiter.NewCountGroupData(5)})
+		So(err, ShouldBeNil)
+
+		foldOverlay(s)
+
+		Convey("it holds no history segment", func() {
+			numbers, errn := histSegmentNumbers(dir)
+			So(errn, ShouldBeNil)
+			So(numbers, ShouldBeEmpty)
+
+			tmps, errg := filepath.Glob(filepath.Join(dir, "*"+histFileExt+storeTmpExt))
+			So(errg, ShouldBeNil)
+			So(tmps, ShouldBeEmpty)
+		})
+	})
+}
+
+// TestHistSegmentCompletedTwice covers spec D2 acceptance test 4: a job
+// completed, put back and completed again is returned once by
+// retrieveCompleteJobsByRepGroup, with its second run's EndTime, whether the
+// two completions are sealed into one segment or two.
+func TestHistSegmentCompletedTwice(t *testing.T) {
+	if runnermode || servermode {
+		return
+	}
+
+	ctx := context.Background()
+
+	for _, apart := range []bool{false, true} {
+		Convey(fmt.Sprintf("Given a job completed, put back and completed again, with a seal between the two "+
+			"%t", apart), t, func() {
+			pauseLogFolder()
+
+			s, _ := openTestLogStore(t, ctx)
+			job := testDBJob("echo seal twice", segTestRepGroup)
+
+			_, err := s.storeNewJobsGuarded(ctx, []*Job{job}, false, nil)
+			So(err, ShouldBeNil)
+
+			archiveTestJob(s, job, segTestEnd.Add(-time.Minute), segTestEnd)
+
+			if apart {
+				foldOverlay(s)
+			}
+
+			So(s.storeLiveForRerun([]*Job{job}), ShouldBeNil)
+
+			second := segTestEnd.Add(time.Hour)
+			archiveTestJob(s, job, second.Add(-time.Minute), second)
+			foldOverlay(s)
+
+			numbers, err := histSegmentNumbers(s.dir)
+			So(err, ShouldBeNil)
+
+			if apart {
+				So(numbers, ShouldHaveLength, 2)
+			} else {
+				So(numbers, ShouldHaveLength, 1)
+			}
+
+			Convey("retrieveCompleteJobsByRepGroup returns it once, with the second run's EndTime, also after "+
+				"a reopen", func() {
+				soReturnedOnce := func(st *logStore) {
+					got, errr := st.retrieveCompleteJobsByRepGroup(segTestRepGroup)
+					So(errr, ShouldBeNil)
+					So(got, ShouldHaveLength, 1)
+					So(got[0].EndTime.Equal(second), ShouldBeTrue)
+				}
+
+				soReturnedOnce(s)
+				soReturnedOnce(reopenLogStore(ctx, s))
+			})
+		})
+	}
+}
+
+// TestHistSegmentCompletedTwiceAcrossFreeze checks that a job completed into
+// the open segment, frozen there with enough other completions, then put back
+// and completed again into the same open segment, is returned with its second
+// run's EndTime.
+func TestHistSegmentCompletedTwiceAcrossFreeze(t *testing.T) {
+	if runnermode || servermode {
+		return
+	}
+
+	ctx := context.Background()
+
+	Convey("Given enough completions folded into the open segment to freeze its footer, then one of those "+
+		"jobs put back, completed again and folded", t, func() {
+		pauseLogFolder()
+
+		s, _ := openTestLogStore(t, ctx)
+
+		// each completion also adds an rglookup, so this many freeze.
+		jobs := testLogJobs("completed twice across freeze", segTestRepGroup, histFreezeMin/2+100)
+		_, err := s.storeNewJobsGuarded(ctx, jobs, false, nil)
+		So(err, ShouldBeNil)
+		So(archiveConcurrently(s, jobs, segTestEnd), ShouldBeNil)
+		So(s.foldNow(), ShouldBeNil)
+
+		o := s.segs().open
+		So(o, ShouldNotBeNil)
+
+		o.mu.RLock()
+		frozen := len(o.foot.frozenJobs)
+		o.mu.RUnlock()
+
+		So(frozen, ShouldBeGreaterThan, 0)
+
+		job := jobs[7]
+		So(s.storeLiveForRerun([]*Job{job}), ShouldBeNil)
+
+		second := segTestEnd.Add(time.Hour)
+		archiveTestJob(s, job, second.Add(-time.Minute), second)
+		So(s.foldNow(), ShouldBeNil)
+		So(s.segs().open.seg.n, ShouldEqual, o.seg.n)
+
+		Convey("retrieveCompleteJobsByKeys returns it once, with the second run's EndTime, also after a "+
+			"reopen", func() {
+			soSecondRun := func(st *logStore) {
+				got, errr := st.retrieveCompleteJobsByKeys([]string{job.Key()})
+				So(errr, ShouldBeNil)
+				So(got, ShouldHaveLength, 1)
+				So(got[0].EndTime.Equal(second), ShouldBeTrue)
+			}
+
+			soSecondRun(s)
+			soSecondRun(reopenLogStore(ctx, s))
+		})
+	})
+}
+
+// TestHistSegmentSealClearsOpenSamples checks that a seal clears the open
+// segment's published samples once its sealed segment holds them, so that the
+// store keeps no copy of a sealed segment's samples, and learns the same from
+// the sealed segment.
+func TestHistSegmentSealClearsOpenSamples(t *testing.T) {
+	if runnermode || servermode {
+		return
+	}
+
+	ctx := context.Background()
+
+	Convey("Given 3 completions in req group q with peak RAMs of 100, 200 and 300MB, folded into the open "+
+		"segment", t, func() {
+		pauseLogFolder()
+
+		s, _ := openTestLogStore(t, ctx)
+		jobs := testLogJobs("seal samples", segTestRepGroup, 3)
+
+		for i, job := range jobs {
+			job.ReqGroup, job.PeakRAM = "q", (i+1)*100
+		}
+
+		_, err := s.storeNewJobsGuarded(ctx, jobs, false, nil)
+		So(err, ShouldBeNil)
+		So(archiveConcurrently(s, jobs, segTestEnd), ShouldBeNil)
+		So(s.foldNow(), ShouldBeNil)
+
+		So(s.openSampled().values("q", histSampleRAM), ShouldResemble, []int{100, 200, 300})
+
+		before := s.refreshReqGroupRecs("q")
+		So(before, ShouldNotBeNil)
+
+		Convey("a seal leaves the open segment with no samples, and the sealed segment's give the same "+
+			"learned requirements", func() {
+			So(s.sealNow(), ShouldBeNil)
+			So(s.openSampled(), ShouldBeEmpty)
+			So(s.segs().sampleValues("q", histSampleRAM), ShouldResemble, []int{100, 200, 300})
+
+			rec, errl := s.loadReqGroupRecs("q")
+			So(errl, ShouldBeNil)
+			So(*rec, ShouldResemble, *before)
+		})
+	})
+}
+
+func TestHistSegmentReadAfterSeal(t *testing.T) {
+	if runnermode || servermode {
+		return
+	}
+
+	ctx := context.Background()
+
+	Convey("Given 10 completions folded into the open segment, and the segment index a query took then", t,
+		func() {
+			pauseLogFolder()
+
+			s, _ := openTestLogStore(t, ctx)
+			jobs := testLogJobs("read after seal", segTestRepGroup, 10)
+
+			_, err := s.storeNewJobsGuarded(ctx, jobs, false, nil)
+			So(err, ShouldBeNil)
+			So(archiveConcurrently(s, jobs, segTestEnd), ShouldBeNil)
+			So(s.foldNow(), ShouldBeNil)
+
+			taken := s.segs()
+
+			Convey("once the segment seals, renaming its file, the index taken before reads each job's record "+
+				"from the sealed file", func() {
+				So(s.sealNow(), ShouldBeNil)
+
+				read := 0
+
+				for _, job := range jobs {
+					ref, found := taken.lookup(mustLogKey(job))
+					So(ref.seg.open, ShouldNotBeNil)
+
+					got, _, errj := taken.jobAt(ref, s.ch)
+					if found && errj == nil && got.Cmd == job.Cmd {
+						read++
+					}
+				}
+
+				So(read, ShouldEqual, 10)
+			})
+		})
+}
+
+// TestHistFooterBuilderFreezes checks that a footer builder that freezes its
+// keys and rglookups part way through answers every lookup, and gives the same
+// footer, as one that never freezes, whatever the order of completions,
+// rglookups and drops around the freezes.
+func TestHistFooterBuilderFreezes(t *testing.T) {
+	Convey("Given 2,000 random completions, rglookups and drops of 50 keys under 5 rep groups, applied to "+
+		"a builder that freezes every 37 ops and one that never does", t, func() {
+		rng := rand.New(rand.NewSource(7)) //nolint:gosec // reproducible ops
+		frozen, plain := newHistFooterBuilder(), newHistFooterBuilder()
+		keys := make([]logKey, 50)
+
+		for i := range keys {
+			keys[i] = mustLogKey(testDBJob(fmt.Sprintf("echo freeze %d", i), "f"))
+		}
+
+		rgs := []string{"a", "b", "c", "d", "e"}
+		opDiffer := 0
+
+		for op := range 2000 {
+			k, rg, seq := keys[rng.Intn(len(keys))], rgs[rng.Intn(len(rgs))], uint64(op+1)
+			kind := rng.Intn(3)
+
+			for _, b := range []*histFooterBuilder{&frozen, &plain} {
+				switch kind {
+				case 0:
+					b.complete(&histFoldJob{key: k, seq: seq, block: uint32(op), repGroup: rg,
+						endSec: int64(op), endNano: int64(op)})
+				case 1:
+					b.lookup(rg, k)
+				default:
+					b.drop(k, seq)
+				}
+			}
+
+			if op%37 == 36 {
+				frozen.install(frozen.frozen())
+			}
+
+			for _, rg := range rgs {
+				if frozen.lookedUpUnder(k, rg) != plain.lookedUpUnder(k, rg) {
+					opDiffer++
+				}
+
+				var fk, pk []logKey
+
+				frozen.lookedUp(rg, func(k logKey) { fk = append(fk, k) })
+				plain.lookedUp(rg, func(k logKey) { pk = append(pk, k) })
+				slices.SortFunc(fk, compareLogKeys)
+				slices.SortFunc(pk, compareLogKeys)
+
+				if !slices.Equal(fk, pk) {
+					opDiffer++
+				}
+			}
+		}
+
+		Convey("each key's entry and each rglookup answer the same after every op, and so does the footer", func() {
+			So(opDiffer, ShouldEqual, 0)
+
+			differ := 0
+
+			for _, k := range keys {
+				fj, fok := frozen.job(k)
+				pj, pok := plain.job(k)
+
+				if fj != pj || fok != pok {
+					differ++
+				}
+
+				for _, rg := range rgs {
+					if frozen.lookedUpUnder(k, rg) != plain.lookedUpUnder(k, rg) {
+						differ++
+					}
+				}
+			}
+
+			So(differ, ShouldEqual, 0)
+			So(frozen.footer(nil, historyPos{}), ShouldResemble, plain.footer(nil, historyPos{}))
+		})
+	})
+}
+
+func TestHistSegmentOpenRecentCutoff(t *testing.T) {
+	if runnermode || servermode {
+		return
+	}
+
+	ctx := context.Background()
+
+	Convey("Given a completion that ended 2h ago and one that ended now, folded into the open segment and "+
+		"not sealed", t, func() {
+		pauseLogFolder()
+
+		s, _ := openTestLogStore(t, ctx)
+
+		jobs := testLogJobs("open recent cutoff", "openrecent", 2)
+		_, err := s.storeNewJobsGuarded(ctx, jobs, false, nil)
+		So(err, ShouldBeNil)
+
+		now := time.Now()
+		archiveTestJob(s, jobs[0], now.Add(-3*time.Hour), now.Add(-2*time.Hour))
+		archiveTestJob(s, jobs[1], now.Add(-time.Minute), now)
+		So(s.foldNow(), ShouldBeNil)
+		So(s.segs().open, ShouldNotBeNil)
+
+		Convey("a recent query with a cutoff of 1h ago returns only the one that ended now", func() {
+			got, errr := s.retrieveCompleteJobsRecent(now.Add(-time.Hour))
+			So(errr, ShouldBeNil)
+			So(jobKeys(got), ShouldResemble, []string{jobs[1].Key()})
+		})
+	})
+}
+
+func TestHistSegmentOpenReverseDepsModified(t *testing.T) {
+	if runnermode || servermode {
+		return
+	}
+
+	ctx := context.Background()
+
+	Convey("Given a job depending on g1, archived and folded into the open segment, put back and modified "+
+		"to depend on g2 keeping its key, that modify folded into the same unsealed segment", t, func() {
+		pauseLogFolder()
+
+		s, _ := openTestLogStore(t, ctx)
+
+		job := testDBJob("echo open revdeps modified", "openrevdeps")
+		job.Dependencies = Dependencies{NewDepGroupDependency("g1")}
+		_, err := s.storeNewJobsGuarded(ctx, []*Job{job}, false, nil)
+		So(err, ShouldBeNil)
+
+		archiveTestJob(s, job, time.Now().Add(-time.Minute), time.Now())
+		So(s.foldNow(), ShouldBeNil)
+
+		So(s.storeLiveForRerun([]*Job{job}), ShouldBeNil)
+
+		same := modifiedCopy(job, job.Cmd)
+		same.Dependencies = Dependencies{NewDepGroupDependency("g2")}
+		So(s.modifyLiveJobs(ctx, []string{job.Key()}, []*Job{same}), ShouldBeNil)
+		So(s.foldNow(), ShouldBeNil)
+		So(s.segs().open, ShouldNotBeNil)
+
+		dependents := func(st *logStore, dg string) []string {
+			found, errd := st.reverseDepKeys(dg)
+			So(errd, ShouldBeNil)
+
+			keys := make([]string, 0, len(found))
+			for _, k := range found {
+				keys = append(keys, k.String())
+			}
+
+			return keys
+		}
+
+		Convey("only g2 finds it, before and after a reopen, and after a seal", func() {
+			So(dependents(s, "g1"), ShouldBeEmpty)
+			So(dependents(s, "g2"), ShouldResemble, []string{job.Key()})
+
+			s = reopenLogStore(ctx, s)
+			So(dependents(s, "g1"), ShouldBeEmpty)
+			So(dependents(s, "g2"), ShouldResemble, []string{job.Key()})
+
+			So(s.sealNow(), ShouldBeNil)
+			So(dependents(s, "g1"), ShouldBeEmpty)
+			So(dependents(s, "g2"), ShouldResemble, []string{job.Key()})
+		})
+	})
+}
+
+func TestHistSegmentOpenSamplesSnapshot(t *testing.T) {
+	if runnermode || servermode {
+		return
+	}
+
+	ctx := context.Background()
+
+	Convey("Given peak RAMs of 400, 300 and 200MB, each folded by its own fold into the open segment", t, func() {
+		pauseLogFolder()
+
+		s, _ := openTestLogStore(t, ctx)
+
+		fold := func(i, peak int) {
+			job := testDBJob(fmt.Sprintf("echo open samples snapshot %d", i), "opensnapshot")
+			job.ReqGroup = foldTestReqGroup
+			_, err := s.storeNewJobsGuarded(ctx, []*Job{job}, false, nil)
+			So(err, ShouldBeNil)
+			archiveTestJobWith(s, job, segTestEnd, segTestEnd.Add(time.Second), func(j *Job) { j.PeakRAM = peak })
+			So(s.foldNow(), ShouldBeNil)
+		}
+
+		for i, peak := range []int{400, 300, 200} {
+			fold(i, peak)
+		}
+
+		published := s.openSampled()
+		before := slices.Clone(published.values(foldTestReqGroup, histSampleRAM))
+		So(before, ShouldHaveLength, 3)
+
+		Convey("a later fold of 100MB leaves the samples published before it as they were", func() {
+			fold(3, 100)
+			So(published.values(foldTestReqGroup, histSampleRAM), ShouldResemble, before)
+			So(s.openSampled().values(foldTestReqGroup, histSampleRAM), ShouldHaveLength, 4)
+		})
+	})
+}
+
+// TestHistSegmentSealFinishedByNextFold checks that a seal which fails after
+// renaming its segment's file is finished by the next fold, which then folds
+// into a new open segment.
+func TestHistSegmentSealFinishedByNextFold(t *testing.T) {
+	if runnermode || servermode {
+		return
+	}
+
+	ctx := context.Background()
+
+	Convey("Given 10 of 20 completions folded into the open segment, and a seal that fails to publish the "+
+		"segment after renaming its file", t, func() {
+		pauseLogFolder()
+
+		s, dir := openTestLogStore(t, ctx)
+		jobs := testLogJobs("seal finished by fold", segTestRepGroup, 20)
+
+		_, err := s.storeNewJobsGuarded(ctx, jobs, false, nil)
+		So(err, ShouldBeNil)
+		So(archiveConcurrently(s, jobs[:10], segTestEnd), ShouldBeNil)
+		So(s.foldNow(), ShouldBeNil)
+
+		path := histSegmentPath(dir, s.open.n)
+		aside := path + ".aside"
+		moveAside := func() { So(os.Rename(path, aside), ShouldBeNil) }
+
+		logSealedHook.Store(&moveAside)
+		Reset(func() { logSealedHook.Store(nil) })
+
+		So(s.sealNow(), ShouldNotBeNil)
+		logSealedHook.Store(nil)
+		So(os.Rename(aside, path), ShouldBeNil)
+
+		Convey("a fold of the other 10 finishes that seal, and all 20 are held in segments and found", func() {
+			So(archiveConcurrently(s, jobs[10:], segTestEnd), ShouldBeNil)
+			So(s.foldNow(), ShouldBeNil)
+
+			held := 0
+
+			for _, job := range jobs {
+				if _, found := s.segs().lookup(mustLogKey(job)); found {
+					held++
+				}
+			}
+
+			So(held, ShouldEqual, 20)
+			So(overlayEmpty(s), ShouldBeTrue)
+
+			numbers, errn := histSegmentNumbers(dir)
+			So(errn, ShouldBeNil)
+			So(numbers, ShouldHaveLength, 1)
+
+			got, errr := s.retrieveCompleteJobsByRepGroup(segTestRepGroup)
+			So(errr, ShouldBeNil)
+			So(got, ShouldHaveLength, 20)
+		})
+	})
 }
 
 // withTrailerOffset returns a segment's bytes with a valid trailer naming off.
@@ -920,6 +1478,475 @@ func TestHistSegmentReverseDeps(t *testing.T) {
 	})
 }
 
+// TestHistSegmentFolderSeals covers spec D2 acceptance test 1: the folder
+// seals its open segment once it holds histSegmentBytes of records.
+func TestHistSegmentFolderSeals(t *testing.T) {
+	if runnermode || servermode {
+		return
+	}
+
+	ctx := context.Background()
+
+	Convey("Given 10,000 completions folded with histSegmentBytes 1MiB", t, func() {
+		pauseLogFolder()
+		logHistSegmentBytes.Store(segTestSealBytes)
+
+		Reset(func() { logHistSegmentBytes.Store(0) })
+
+		s, dir := openTestLogStore(t, ctx)
+		jobs := testLogJobs("seal bytes", segTestRepGroup, segTestSealJobs)
+
+		for chunk := range slices.Chunk(jobs, 1000) {
+			_, err := s.storeNewJobsGuarded(ctx, chunk, false, nil)
+			So(err, ShouldBeNil)
+		}
+
+		So(archiveConcurrently(s, jobs, segTestEnd), ShouldBeNil)
+		So(s.foldNow(), ShouldBeNil)
+
+		Convey("when sealed, more than one .hist file exists, every block decompresses to at most 65,536 "+
+			"bytes, and every key is found by the key index", func() {
+			So(s.sealNow(), ShouldBeNil)
+
+			numbers, err := histSegmentNumbers(dir)
+			So(err, ShouldBeNil)
+			So(len(numbers), ShouldBeGreaterThan, 1)
+
+			sizes := make([]int, 0, len(numbers))
+			for _, n := range numbers {
+				sizes = append(sizes, segBlockSizes(dir, n)...)
+			}
+
+			So(slices.Max(sizes), ShouldBeLessThanOrEqualTo, 65536)
+
+			missing := 0
+
+			for _, job := range jobs {
+				if _, found := s.segs().lookup(mustLogKey(job)); !found {
+					missing++
+				}
+			}
+
+			So(missing, ShouldEqual, 0)
+			So(segmentHolding(s, jobs), ShouldEqual, 0)
+			So(overlayEmpty(s), ShouldBeTrue)
+
+			s.mu.RLock()
+			mapped := len(s.state.history)
+			s.mu.RUnlock()
+
+			So(mapped, ShouldEqual, 0)
+		})
+	})
+}
+
+// TestHistSegmentWriteFailureRefolded checks that a fold whose write into the
+// open segment fails, as a full disk fails it, discards the segment, so the
+// next fold writes it again from the folded position and every completion is
+// sealed.
+func TestHistSegmentWriteFailureRefolded(t *testing.T) {
+	if runnermode || servermode {
+		return
+	}
+
+	ctx := context.Background()
+
+	Convey("Given 10 completions folded into the open segment, whose file then fails every write", t, func() {
+		pauseLogFolder()
+
+		s, _ := openTestLogStore(t, ctx)
+
+		jobs := append(testLogJobs("seal write fails", segTestRepGroup, 10),
+			deferTestJobs(rand.New(rand.NewSource(1)), 0)...) //nolint:gosec // reproducible commands
+
+		_, err := s.storeNewJobsGuarded(ctx, jobs, false, nil)
+		So(err, ShouldBeNil)
+		So(archiveConcurrently(s, jobs[:10], segTestEnd), ShouldBeNil)
+		So(s.foldNow(), ShouldBeNil)
+
+		s.foldMu.Lock()
+		So(s.open.f.Close(), ShouldBeNil)
+		s.foldMu.Unlock()
+
+		Convey("a seal of the 10 fails, and the next fold and seal hold them", func() {
+			So(s.sealNow(), ShouldNotBeNil)
+
+			foldOverlay(s)
+
+			missing := 0
+
+			for _, job := range jobs[:10] {
+				if _, found := s.segs().lookup(mustLogKey(job)); !found {
+					missing++
+				}
+			}
+
+			So(missing, ShouldEqual, 0)
+			So(overlayEmpty(s), ShouldBeTrue)
+		})
+
+		Convey("a fold of 20 more, with commands of 4KiB that fill a block, fails, leaving the 10 committed in "+
+			"the open segment and the 20 in the overlay, and the next fold and seal hold all 30", func() {
+			So(archiveConcurrently(s, jobs[10:], segTestEnd), ShouldBeNil)
+			So(s.foldNow(), ShouldNotBeNil)
+
+			So(segmentHolding(s, jobs[:10]), ShouldEqual, 10)
+
+			entries, _ := overlaySize(s)
+			So(entries, ShouldEqual, 20)
+
+			got, errr := s.retrieveCompleteJobsByKeys(jobKeys(jobs))
+			So(errr, ShouldBeNil)
+			So(got, ShouldHaveLength, 30)
+
+			foldOverlay(s)
+
+			missing := 0
+
+			for _, job := range jobs {
+				if _, found := s.segs().lookup(mustLogKey(job)); !found {
+					missing++
+				}
+			}
+
+			So(missing, ShouldEqual, 0)
+			So(overlayEmpty(s), ShouldBeTrue)
+		})
+
+		Convey("a fold of 20 more that fails, then a fold that holds them, leaves the open segment unsealed "+
+			"under a histSegmentBytes just above what the 30 records take", func() {
+			logHistSegmentBytes.Store(refoldTestRaw(ctx, t) + 1)
+
+			Reset(func() { logHistSegmentBytes.Store(0) })
+
+			So(archiveConcurrently(s, jobs[10:], segTestEnd), ShouldBeNil)
+			So(s.foldNow(), ShouldNotBeNil)
+			So(s.foldNow(), ShouldBeNil)
+			So(segmentHolding(s, jobs), ShouldEqual, 30)
+		})
+	})
+}
+
+// TestHistSegmentTmpRefolded covers spec D2 acceptance test 2: a .hist.tmp a
+// crash leaves is kept to its last fold frame when the store opens, a torn tail
+// after it cut, the completions it holds found through the open segment's key
+// index, not the overlay, and those after it folded again from the log.
+func TestHistSegmentTmpRefolded(t *testing.T) {
+	if runnermode || servermode {
+		return
+	}
+
+	ctx := context.Background()
+
+	Convey("Given 100 completions, 50 folded into a sealed segment, 30 into the open one, a .hist.tmp, and 20 "+
+		"not folded, and a crash copy with a torn tail after the .hist.tmp's last fold frame", t, func() {
+		pauseLogFolder()
+
+		s, dir := openTestLogStore(t, ctx)
+		jobs := testLogJobs("seal tmp", segTestRepGroup, 100)
+
+		_, err := s.storeNewJobsGuarded(ctx, jobs, false, nil)
+		So(err, ShouldBeNil)
+		So(archiveConcurrently(s, jobs[:50], segTestEnd), ShouldBeNil)
+		foldOverlay(s)
+		So(archiveConcurrently(s, jobs[50:80], segTestEnd), ShouldBeNil)
+		So(s.foldNow(), ShouldBeNil)
+		So(archiveConcurrently(s, jobs[80:], segTestEnd), ShouldBeNil)
+
+		tmps, err := filepath.Glob(filepath.Join(dir, "*"+histFileExt+storeTmpExt))
+		So(err, ShouldBeNil)
+		So(tmps, ShouldHaveLength, 1)
+
+		info, err := os.Stat(tmps[0])
+		So(err, ShouldBeNil)
+
+		committed := info.Size()
+
+		before, err := s.count(kindComplete)
+		So(err, ShouldBeNil)
+		So(before, ShouldEqual, 100)
+
+		crashed := filepath.Join(t.TempDir(), "crashed")
+		So(copyCrashStore(dir, crashed), ShouldBeNil)
+
+		tornTmp := filepath.Join(crashed, filepath.Base(tmps[0]))
+		torn, err := os.OpenFile(tornTmp, os.O_WRONLY|os.O_APPEND, 0)
+		So(err, ShouldBeNil)
+		_, err = torn.Write(bytes.Repeat([]byte{0xab}, 100))
+		So(errors.Join(err, torn.Close()), ShouldBeNil)
+
+		reopened := openLogStoreIn(ctx, crashed)
+
+		Reset(func() { So(reopened.close(ctx), ShouldBeNil) })
+
+		Convey("a close of the store keeps the .hist.tmp, to its last fold frame", func() {
+			So(s.close(ctx), ShouldBeNil)
+
+			info, err = os.Stat(tmps[0])
+			So(err, ShouldBeNil)
+			So(info.Size(), ShouldEqual, committed)
+		})
+
+		Convey("it is cut to its last fold frame, the 30 it holds are found through the open segment and not "+
+			"the overlay, and the 20 after it are folded again from the log, the count unchanged", func() {
+			info, err = os.Stat(tornTmp)
+			So(err, ShouldBeNil)
+			So(info.Size(), ShouldEqual, committed)
+
+			n, errc := reopened.count(kindComplete)
+			So(errc, ShouldBeNil)
+			So(n, ShouldEqual, before)
+
+			entries, _ := overlaySize(reopened)
+			So(entries, ShouldEqual, 20)
+			So(segmentHolding(reopened, jobs[50:80]), ShouldEqual, 30)
+
+			So(reopened.foldNow(), ShouldBeNil)
+
+			n, errc = reopened.count(kindComplete)
+			So(errc, ShouldBeNil)
+			So(n, ShouldEqual, before)
+			So(overlayEmpty(reopened), ShouldBeTrue)
+			So(segmentHolding(reopened, jobs[50:]), ShouldEqual, 50)
+
+			missing := 0
+
+			for _, job := range jobs {
+				if _, found := reopened.segs().lookup(mustLogKey(job)); !found {
+					missing++
+				}
+			}
+
+			So(missing, ShouldEqual, 0)
+		})
+	})
+}
+
+func TestHistSegmentSealCutShort(t *testing.T) {
+	if runnermode || servermode {
+		return
+	}
+
+	ctx := context.Background()
+
+	Convey("Given 30 completions folded into the open segment, and a crash copy whose .hist.tmp has the footer "+
+		"and trailer of a seal written after its last fold frame, as a crash in the seal before its rename "+
+		"leaves it", t, func() {
+		pauseLogFolder()
+
+		s, dir := openTestLogStore(t, ctx)
+		jobs := testLogJobs("seal cut short", segTestRepGroup, 30)
+
+		_, err := s.storeNewJobsGuarded(ctx, jobs, false, nil)
+		So(err, ShouldBeNil)
+		So(archiveConcurrently(s, jobs, segTestEnd), ShouldBeNil)
+		So(s.foldNow(), ShouldBeNil)
+
+		w := s.open
+		committed := w.open.mark().end
+		footer := w.open.foot.footer(slices.Clone(w.open.blocks), w.open.mark().folded)
+		tail := wal.AppendFrame(nil, footer.encode())
+		tail = append(tail, histTrailer(uint64(committed))...) //nolint:gosec // an offset
+
+		crashed := filepath.Join(t.TempDir(), "crashed")
+		So(copyCrashStore(dir, crashed), ShouldBeNil)
+
+		tmp := filepath.Join(crashed, filepath.Base(histSegmentPath(dir, w.n))+storeTmpExt)
+		f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_APPEND, 0)
+		So(err, ShouldBeNil)
+		_, err = f.Write(tail)
+		So(errors.Join(err, f.Close()), ShouldBeNil)
+
+		Convey("a reopen cuts the .hist.tmp to its last fold frame and finds all 30 through the open segment, "+
+			"and a seal then holds them", func() {
+			reopened := openLogStoreIn(ctx, crashed)
+
+			Reset(func() { So(reopened.close(ctx), ShouldBeNil) })
+
+			info, errs := os.Stat(tmp)
+			So(errs, ShouldBeNil)
+			So(info.Size(), ShouldEqual, committed)
+
+			numbers, errn := histSegmentNumbers(crashed)
+			So(errn, ShouldBeNil)
+			So(numbers, ShouldBeEmpty)
+			So(segmentHolding(reopened, jobs), ShouldEqual, 30)
+			So(overlayEmpty(reopened), ShouldBeTrue)
+
+			So(reopened.sealNow(), ShouldBeNil)
+
+			got, errr := reopened.retrieveCompleteJobsByRepGroup(segTestRepGroup)
+			So(errr, ShouldBeNil)
+			So(got, ShouldHaveLength, 30)
+		})
+	})
+}
+
+// TestHistSegmentOpenKeepsNoRecords checks that what the store holds in
+// memory of the folder's open segment keeps alive none of the records its
+// completions' jobs were decoded from, whose strings those jobs alias: it
+// holds them for up to histSegmentAge, so keeping a record per completion
+// would cost the bytes of every command archived in that time.
+func TestHistSegmentOpenKeepsNoRecords(t *testing.T) {
+	if runnermode || servermode {
+		return
+	}
+
+	ctx := context.Background()
+
+	Convey("Given 2,000 completions of jobs with 16KiB commands, rep, req and dep groups and dep group "+
+		"dependencies, archived and not yet folded", t, func() {
+		pauseLogFolder()
+
+		s, _ := openTestLogStore(t, ctx)
+		pad := strings.Repeat("x", segTestBigCmd)
+		jobs := make([]*Job, segTestBigJobs)
+
+		for i := range jobs {
+			job := testDBJob(fmt.Sprintf("echo open keeps %d %s", i, pad), fmt.Sprintf("segbig%d", i))
+			job.ReqGroup = fmt.Sprintf("segbigreq%d", i)
+			job.DepGroups = []string{fmt.Sprintf("segbigdg%d", i)}
+			job.Dependencies = Dependencies{NewDepGroupDependency(fmt.Sprintf("segbigdep%d", i))}
+			jobs[i] = job
+		}
+
+		for chunk := range slices.Chunk(jobs, segTestBigAdd) {
+			_, err := s.storeNewJobsGuarded(ctx, chunk, false, nil)
+			So(err, ShouldBeNil)
+		}
+
+		So(archiveConcurrently(s, jobs, segTestEnd), ShouldBeNil)
+
+		Convey("folding them into the open segment grows the heap by far less than their commands' bytes", func() {
+			runtime.GC()
+
+			var before, after runtime.MemStats
+
+			runtime.ReadMemStats(&before)
+
+			So(s.foldNow(), ShouldBeNil)
+
+			runtime.GC()
+			runtime.ReadMemStats(&after)
+
+			var growth uint64
+			if after.HeapInuse > before.HeapInuse {
+				growth = after.HeapInuse - before.HeapInuse
+			}
+
+			So(growth, ShouldBeLessThan, segTestBigJobs*segTestBigCmd/2)
+
+			entries, _ := overlaySize(s)
+			So(entries, ShouldEqual, 0)
+			So(segmentHolding(s, jobs), ShouldEqual, segTestBigJobs)
+		})
+	})
+}
+
+func TestHistSegmentFoldFrameOfMissingBlock(t *testing.T) {
+	if runnermode || servermode {
+		return
+	}
+
+	ctx := context.Background()
+
+	Convey("Given 10 completions folded into the open segment, and a crash copy whose .hist.tmp has, after its "+
+		"last fold frame, a whole fold frame of a completion in a block it does not hold", t, func() {
+		pauseLogFolder()
+
+		s, dir := openTestLogStore(t, ctx)
+		jobs := testLogJobs("fold frame missing block", segTestRepGroup, 10)
+
+		_, err := s.storeNewJobsGuarded(ctx, jobs, false, nil)
+		So(err, ShouldBeNil)
+		So(archiveConcurrently(s, jobs, segTestEnd), ShouldBeNil)
+		So(s.foldNow(), ShouldBeNil)
+
+		w := s.open
+		mark := w.open.mark()
+		stray := mustLogKey(testDBJob("echo fold frame stray", segTestRepGroup))
+		missing := uint32(len(w.open.blocks)) + 5 //nolint:gosec // a few blocks
+		delta := histFoldDelta{complete: []histFoldJob{{key: stray, seq: 1 << 40, block: missing,
+			repGroup: segTestRepGroup}}}
+		bad := wal.AppendFrame(nil, delta.encode(historyPos{file: mark.folded.file, off: mark.folded.off + 1},
+			w.started, mark.raw))
+
+		crashed := filepath.Join(t.TempDir(), "crashed")
+		So(copyCrashStore(dir, crashed), ShouldBeNil)
+
+		tmp := filepath.Join(crashed, filepath.Base(histSegmentPath(dir, w.n))+storeTmpExt)
+		f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_APPEND, 0)
+		So(err, ShouldBeNil)
+		_, err = f.Write(bad)
+		So(errors.Join(err, f.Close()), ShouldBeNil)
+
+		Convey("a reopen ends the open segment before that frame, holding the 10 and not the stray key", func() {
+			reopened := openLogStoreIn(ctx, crashed)
+
+			Reset(func() { So(reopened.close(ctx), ShouldBeNil) })
+
+			info, errs := os.Stat(tmp)
+			So(errs, ShouldBeNil)
+			So(info.Size(), ShouldEqual, mark.end)
+			So(segmentHolding(reopened, jobs), ShouldEqual, 10)
+
+			_, found := reopened.segs().lookup(stray)
+			So(found, ShouldBeFalse)
+		})
+	})
+}
+
+func TestHistSegmentOpenTmpLeftovers(t *testing.T) {
+	if runnermode || servermode {
+		return
+	}
+
+	ctx := context.Background()
+
+	Convey("Given 10 completions folded and sealed into segment 1, and a crash copy holding a .hist.tmp of "+
+		"segment 7, which no open segment can be, and segment 2's .hist.tmp holding a block but no fold "+
+		"frame, as a crash before an open segment's first commit leaves it", t, func() {
+		pauseLogFolder()
+
+		s, dir := openTestLogStore(t, ctx)
+		jobs := testLogJobs("open tmp leftovers", segTestRepGroup, 10)
+
+		_, err := s.storeNewJobsGuarded(ctx, jobs, false, nil)
+		So(err, ShouldBeNil)
+		So(archiveConcurrently(s, jobs, segTestEnd), ShouldBeNil)
+		foldOverlay(s)
+
+		folded := s.segs().folded
+
+		crashed := filepath.Join(t.TempDir(), "crashed")
+		So(copyCrashStore(dir, crashed), ShouldBeNil)
+
+		stray := histSegmentPath(crashed, 7) + storeTmpExt
+		So(os.WriteFile(stray, []byte("stray"), dbFilePermission), ShouldBeNil)
+
+		block, err := wal.AppendBlock(nil, wal.CodecZstd, wal.AppendFrame(nil, []byte("record")))
+		So(err, ShouldBeNil)
+
+		uncommitted := histSegmentPath(crashed, 2) + storeTmpExt
+		So(os.WriteFile(uncommitted, block, dbFilePermission), ShouldBeNil)
+
+		Convey("a reopen removes both, keeping the folded position the sealed segment covers", func() {
+			reopened := openLogStoreIn(ctx, crashed)
+
+			Reset(func() { So(reopened.close(ctx), ShouldBeNil) })
+
+			So(stray, shouldNotExist)
+			So(uncommitted, shouldNotExist)
+
+			reopened.mu.RLock()
+			So(reopened.state.folded, ShouldResemble, folded)
+			reopened.mu.RUnlock()
+
+			So(segmentHolding(reopened, jobs), ShouldEqual, 0)
+		})
+	})
+}
+
 // writeSegment writes and seals segment n in dir holding complete, rglookups
 // of lookups' keys under segTestLookupGroup, and samples, covering the log up
 // to folded.
@@ -955,6 +1982,41 @@ func segCompletion(i int, rg string, seq uint64) historyFolded {
 	So(err, ShouldBeNil)
 
 	return historyFolded{key: k, seq: seq, job: job}
+}
+
+// segmentHolding returns how many of jobs s's open history segment holds.
+func segmentHolding(s *logStore, jobs []*Job) int {
+	n := 0
+
+	for _, job := range jobs {
+		if ref, found := s.segs().lookup(mustLogKey(job)); found && ref.seg.open != nil {
+			n++
+		}
+	}
+
+	return n
+}
+
+// refoldTestRaw returns the uncompressed bytes of records that the 30
+// completions of TestHistSegmentWriteFailureRefolded take in an open segment
+// they are folded into with no failure.
+func refoldTestRaw(ctx context.Context, t *testing.T) int64 {
+	t.Helper()
+
+	s, _ := openTestLogStore(t, ctx)
+
+	jobs := append(testLogJobs("seal write fails", segTestRepGroup, 10),
+		deferTestJobs(rand.New(rand.NewSource(1)), 0)...) //nolint:gosec // reproducible commands
+
+	_, err := s.storeNewJobsGuarded(ctx, jobs, false, nil)
+	So(err, ShouldBeNil)
+	So(archiveConcurrently(s, jobs, segTestEnd), ShouldBeNil)
+	So(s.foldNow(), ShouldBeNil)
+
+	s.foldMu.Lock()
+	defer s.foldMu.Unlock()
+
+	return s.open.raw
 }
 
 // segSectionSize returns the memory size the footer cache gives section of
@@ -1370,4 +2432,41 @@ func TestHistTrailer(t *testing.T) {
 // check that histTrailer computes it over the offset alone.
 func segTrailerCRC(off uint64) uint32 {
 	return crc32.Checksum(binary.LittleEndian.AppendUint64(nil, off), crc32.MakeTable(crc32.Castagnoli))
+}
+
+func TestSortByLogKey(t *testing.T) {
+	Convey("sortByLogKey sorts as a comparison sort does", t, func() {
+		for _, samePrefix := range []bool{false, true} {
+			for _, n := range []int{100, histRadixMin + 3616} {
+				keys := spreadLogKeys(n, samePrefix)
+				want := slices.Clone(keys)
+				slices.SortFunc(want, compareLogKeys)
+
+				sortByLogKey(keys, func(k logKey) logKey { return k })
+				So(slices.Equal(keys, want), ShouldBeTrue)
+			}
+		}
+	})
+}
+
+// spreadLogKeys returns n log keys, the first bytes of the sha256 sums of 0
+// to n-1, so spread evenly as job keys, md5 sums, are; or, if samePrefix,
+// with their first two bytes all the same, so that one bucket of sortByLogKey
+// holds them all.
+func spreadLogKeys(n int, samePrefix bool) []logKey {
+	keys := make([]logKey, n)
+
+	for i := range keys {
+		var b [8]byte
+
+		binary.BigEndian.PutUint64(b[:], uint64(i))
+		sum := sha256.Sum256(b[:])
+		keys[i] = logKey(sum[:logKeyLen])
+
+		if samePrefix {
+			keys[i][0], keys[i][1] = 7, 7
+		}
+	}
+
+	return keys
 }

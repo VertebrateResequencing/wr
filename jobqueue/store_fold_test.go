@@ -29,6 +29,7 @@ package jobqueue
 // plus the overlay of completions not yet folded into it.
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -211,12 +212,12 @@ func TestStoreFoldIdleNoWriterLine(t *testing.T) {
 		logPath, logCtx := managerLogContext(t, ctx)
 		s, _ := openTestLogStore(t, logCtx)
 
-		Convey("a fold that only moves the folded position writes no db writer line", func() {
-			So(s.foldNow(), ShouldBeNil)
+		Convey("a fold that only moves the folder's position writes no db writer line", func() {
+			foldOverlay(s)
 
-			s.mu.RLock()
-			So(s.state.folded.file, ShouldBeGreaterThan, 0)
-			s.mu.RUnlock()
+			s.foldMu.Lock()
+			So(s.foldTo.file, ShouldBeGreaterThan, 0)
+			s.foldMu.Unlock()
 
 			time.Sleep(storeStatsIdleIntervals * storeStatsTestInterval)
 			So(s.close(ctx), ShouldBeNil)
@@ -562,7 +563,7 @@ func TestStoreFoldSpecPrecedence(t *testing.T) {
 		s, _ := openTestLogStore(t, ctx)
 
 		Convey("a fold gives each archive's sample to the req group it ran under, as bbolt does", func() {
-			logged := readdSteps(ctx, s, func() { So(s.foldNow(), ShouldBeNil) })
+			logged := readdSteps(ctx, s, func() { foldOverlay(s) })
 
 			So(fromBolt[foldSpecReqGroups[0]].RAM, ShouldBeGreaterThan, 0)
 			So(fromBolt[foldSpecReqGroups[1]].RAM, ShouldBeGreaterThan, fromBolt[foldSpecReqGroups[0]].RAM)
@@ -573,7 +574,7 @@ func TestStoreFoldSpecPrecedence(t *testing.T) {
 			"complete record, gives each sample to the same req group", func() {
 			chunks := foldInChunksOfOne()
 
-			logged := readdSteps(ctx, s, func() { So(s.foldNow(), ShouldBeNil) })
+			logged := readdSteps(ctx, s, func() { foldOverlay(s) })
 
 			So(chunks.Load(), ShouldBeGreaterThanOrEqualTo, len(foldSpecReqGroups)*2-1)
 			So(logged, ShouldResemble, fromBolt)
@@ -590,7 +591,7 @@ func TestStoreFoldSpecPrecedence(t *testing.T) {
 
 		Convey("a fold gives the first archive's sample to mq, from the modify's spec record, the latest of "+
 			"its key read before it, as bbolt does", func() {
-			logged := modifySpecSteps(ctx, s, func() { So(s.foldNow(), ShouldBeNil) })
+			logged := modifySpecSteps(ctx, s, func() { foldOverlay(s) })
 
 			So(fromBolt[foldModifyReqGroup].RAM, ShouldEqual, foldTestMBRound)
 			So(fromBolt[foldSpecReqGroups[0]].RAM, ShouldEqual, 0)
@@ -600,7 +601,7 @@ func TestStoreFoldSpecPrecedence(t *testing.T) {
 		Convey("so does a fold in chunks of 1 record", func() {
 			foldInChunksOfOne()
 
-			logged := modifySpecSteps(ctx, s, func() { So(s.foldNow(), ShouldBeNil) })
+			logged := modifySpecSteps(ctx, s, func() { foldOverlay(s) })
 
 			So(logged, ShouldResemble, fromBolt)
 		})
@@ -616,7 +617,7 @@ func TestStoreFoldSpecPrecedence(t *testing.T) {
 
 		Convey("a fold gives both kept-live archives' samples to q1, the second from the spec record read "+
 			"before the first, as bbolt does", func() {
-			logged := keptLiveSpecSteps(ctx, s, func() { So(s.foldNow(), ShouldBeNil) })
+			logged := keptLiveSpecSteps(ctx, s, func() { foldOverlay(s) })
 
 			So(fromBolt[foldSpecReqGroups[0]].RAM, ShouldEqual, 2*foldTestMBRound)
 			So(logged, ShouldResemble, fromBolt)
@@ -625,22 +626,37 @@ func TestStoreFoldSpecPrecedence(t *testing.T) {
 }
 
 // foldInChunksOfOne makes folds read 1 record a chunk, so each frame is a
-// chunk of its own, until the end of the Convey block, and returns how many
-// fold transactions have committed since.
+// chunk of its own, sealed on its own (see sealEachChunk), until the end of
+// the Convey block, and returns how many chunks folds have written into the
+// open segment since.
 func foldInChunksOfOne() *atomic.Int64 {
 	logFoldChunkRecords.Store(1)
+	sealEachChunk()
 
 	var chunks atomic.Int64
 
-	committed := func() { chunks.Add(1) }
-	logFoldCommittedHook.Store(&committed)
+	written := func() error { //nolint:unparam // logFoldWrittenHook's type; this one never fails a fold
+		chunks.Add(1)
+
+		return nil
+	}
+	logFoldWrittenHook.Store(&written)
 
 	Reset(func() {
 		logFoldChunkRecords.Store(0)
-		logFoldCommittedHook.Store(nil)
+		logFoldWrittenHook.Store(nil)
 	})
 
 	return &chunks
+}
+
+// sealEachChunk makes the folder seal its open segment after every fold chunk
+// that writes a record, as each chunk was a history.bolt commit before 2b.2b,
+// until the end of the Convey block.
+func sealEachChunk() {
+	logHistSegmentBytes.Store(1)
+
+	Reset(func() { logHistSegmentBytes.Store(0) })
 }
 
 // readdSteps makes TestStoreFoldSpecPrecedence's steps in s, calls flush, and
@@ -792,7 +808,7 @@ func TestStoreFoldReplacedAfterFold(t *testing.T) {
 
 		Convey("a fold of both archives, the first replaced in the overlay and its spec record folded past, "+
 			"keeps both archives' samples, as bbolt does", func() {
-			samples, logged := replacedAfterFoldSteps(ctx, s, func() { So(s.foldNow(), ShouldBeNil) })
+			samples, logged := replacedAfterFoldSteps(ctx, s, func() { foldOverlay(s) })
 
 			So(boltSamples, ShouldEqual, foldReplacedSamples)
 			So(samples, ShouldEqual, boltSamples)
@@ -928,7 +944,7 @@ func TestStoreFoldReplacedElsewhere(t *testing.T) {
 			pauseLogFolder()
 
 			s, _ := openTestLogStore(t, ctx)
-			fold := func() { So(s.foldNow(), ShouldBeNil) }
+			fold := func() { foldOverlay(s) }
 
 			// answersAsBolt asserts that st gives bbolt's answers, with nothing
 			// left unfolded
@@ -986,7 +1002,7 @@ func TestStoreFoldReplacedElsewhere(t *testing.T) {
 					replacedElsewhereSteps(ctx, s, modify, fold, noFold, noFold)
 
 					s = reopenLogStore(ctx, s)
-					So(s.foldNow(), ShouldBeNil)
+					foldOverlay(s)
 
 					eachReopen(ctx, &s, answersAsBolt)
 				})
@@ -1170,6 +1186,93 @@ func TestStoreFoldModifiedCompletionKeepsSamples(t *testing.T) {
 	})
 }
 
+// TestStoreFoldLearnedKeyOrderMax pins the learned RAM of a req group with a
+// negative sample, which history.bolt's keys (see reqStatKey) sort after a
+// positive one: both stores take the last sample in key order as the max, as
+// scanReqGroupStat does, not the highest, so the log store's samples, folded
+// or sealed, learn what bbolt learns.
+func TestStoreFoldLearnedKeyOrderMax(t *testing.T) {
+	if runnermode || servermode {
+		return
+	}
+
+	ctx := context.Background()
+
+	Convey("Given completions in req group q of peak RAM 5000MB and then -1000MB", t, func() {
+		// steps archives the completions in s and returns what it then learns
+		// for q.
+		steps := func(s learnedStepsStore) int {
+			s.setRecRounding(foldTestSecRound, foldTestMBRound)
+
+			jobs := testLogJobs("learned key order", "learnedorder", 2)
+			for _, job := range jobs {
+				job.ReqGroup = foldTestReqGroup
+			}
+
+			_, err := s.storeNewJobsGuarded(ctx, jobs, false, nil)
+			So(err, ShouldBeNil)
+
+			for i, peak := range []int{5000, -1000} {
+				archiveTestJobWith(s, jobs[i], segTestEnd, segTestEnd.Add(time.Second), func(job *Job) {
+					job.PeakRAM = peak
+				})
+			}
+
+			return s.refreshReqGroupRecs(foldTestReqGroup).RAM
+		}
+
+		So(steps(openBoltStepsStore(t, ctx)), ShouldEqual, foldTestMBRound)
+
+		pauseLogFolder()
+
+		s, _ := openTestLogStore(t, ctx)
+
+		Convey("the log store learns the same, the rounding of the last sample in key order, once folded, once "+
+			"sealed and after a reopen, having learned nothing before the fold", func() {
+			So(steps(s), ShouldEqual, 0)
+			So(s.foldNow(), ShouldBeNil)
+			So(s.refreshReqGroupRecs(foldTestReqGroup).RAM, ShouldEqual, foldTestMBRound)
+
+			samples := inspectedCount(s, kindStat)
+			So(samples, ShouldBeGreaterThan, 0)
+
+			So(s.sealNow(), ShouldBeNil)
+			So(s.refreshReqGroupRecs(foldTestReqGroup).RAM, ShouldEqual, foldTestMBRound)
+			So(inspectedCount(s, kindStat), ShouldEqual, samples)
+
+			s = reopenLogStore(ctx, s)
+			s.setRecRounding(foldTestSecRound, foldTestMBRound)
+			So(s.refreshReqGroupRecs(foldTestReqGroup).RAM, ShouldEqual, foldTestMBRound)
+		})
+
+		Convey("the log store learns the same, and holds as many samples, once folded into its open segment "+
+			"and not sealed, after a reopen and after a restore from a backup", func() {
+			So(steps(s), ShouldEqual, 0)
+			So(s.foldNow(), ShouldBeNil)
+			So(s.refreshReqGroupRecs(foldTestReqGroup).RAM, ShouldEqual, foldTestMBRound)
+
+			samples := inspectedCount(s, kindStat)
+			So(samples, ShouldBeGreaterThan, 0)
+
+			var buf bytes.Buffer
+			So(s.backup(&buf), ShouldBeNil)
+
+			s = reopenLogStore(ctx, s)
+			So(s.segs().open, ShouldNotBeNil)
+			s.setRecRounding(foldTestSecRound, foldTestMBRound)
+			So(s.refreshReqGroupRecs(foldTestReqGroup).RAM, ShouldEqual, foldTestMBRound)
+			So(inspectedCount(s, kindStat), ShouldEqual, samples)
+
+			restored, ok := openBackupBytes(t, buf.Bytes()).(*logStore)
+			So(ok, ShouldBeTrue)
+			So(restored.segs().open, ShouldNotBeNil)
+			restored.setRecRounding(foldTestSecRound, foldTestMBRound)
+			So(restored.refreshReqGroupRecs(foldTestReqGroup).RAM, ShouldEqual, foldTestMBRound)
+			So(inspectedCount(restored, kindStat), ShouldEqual, samples)
+		})
+	})
+}
+
 // replacedElsewhereStore is what TestStoreFoldReplacedElsewhere asks of a
 // store.
 type replacedElsewhereStore interface {
@@ -1204,16 +1307,25 @@ type learnedAnswers struct {
 type logReplayStore struct {
 	*logStore
 
-	flushEach bool
+	flushEach, sealEach bool
 }
 
-// flushed folds, if r flushes each write, then returns err.
+// flushed folds, if r flushes each write, and seals the open history segment,
+// if r seals each write too, then returns err.
 func (r *logReplayStore) flushed(err error) error {
 	if r.flushEach {
 		So(r.foldNow(), ShouldBeNil)
 	}
 
+	if r.sealEach {
+		So(r.sealNow(), ShouldBeNil)
+	}
+
 	return err
+}
+
+func (r *logReplayStore) storeRepGroupLookups(ctx context.Context, jobs []*Job) error {
+	return r.flushed(r.logStore.storeRepGroupLookups(ctx, jobs))
 }
 
 func (r *logReplayStore) storeNewJobsGuarded(ctx context.Context, jobs []*Job, ignoreAdded bool,
@@ -1261,74 +1373,77 @@ func TestStoreFoldWhileArchiving(t *testing.T) {
 
 	ctx := context.Background()
 
-	Convey("Given a log store, its folder running, with 400 jobs added and folded", t, func() {
-		s, _ := openTestLogStore(t, ctx)
+	Convey("Given a log store, its folder running and sealing each fold, with 400 jobs added and folded", t,
+		func() {
+			sealEachChunk()
 
-		jobs := testLogJobs("fold while archiving", historyTestRepGroup, foldRacedArchives)
-		_, err := s.storeNewJobsGuarded(ctx, jobs, false, nil)
-		So(err, ShouldBeNil)
-		So(s.foldNow(), ShouldBeNil)
+			s, _ := openTestLogStore(t, ctx)
 
-		Convey("16 writers archiving them while folds run back to back leave every archive folded, once each",
-			func() {
-				done := make(chan struct{})
-				folded := make(chan error, 1)
+			jobs := testLogJobs("fold while archiving", historyTestRepGroup, foldRacedArchives)
+			_, err := s.storeNewJobsGuarded(ctx, jobs, false, nil)
+			So(err, ShouldBeNil)
+			foldOverlay(s)
 
-				go func() {
-					for {
-						select {
-						case <-done:
-							folded <- nil
+			Convey("16 writers archiving them while folds run back to back leave every archive folded, once each",
+				func() {
+					done := make(chan struct{})
+					folded := make(chan error, 1)
 
-							return
-						default:
+					go func() {
+						for {
+							select {
+							case <-done:
+								folded <- nil
+
+								return
+							default:
+							}
+
+							if errf := s.foldNow(); errf != nil {
+								folded <- errf
+
+								return
+							}
 						}
+					}()
 
-						if errf := s.foldNow(); errf != nil {
-							folded <- errf
+					errs := make([]error, len(jobs))
 
-							return
-						}
+					var wg sync.WaitGroup
+
+					end := time.Now().Truncate(time.Second)
+
+					for w := range foldRacedWriters {
+						wg.Go(func() {
+							for i := w; i < len(jobs); i += foldRacedWriters {
+								job := jobs[i]
+								job.State, job.Exited, job.StartTime, job.EndTime = JobStateComplete, true, end, end
+								_, errs[i] = s.archiveCompletion(job.Key(), job)
+							}
+						})
 					}
-				}()
 
-				errs := make([]error, len(jobs))
+					wg.Wait()
+					close(done)
 
-				var wg sync.WaitGroup
+					So(errors.Join(errs...), ShouldBeNil)
 
-				end := time.Now().Truncate(time.Second)
+					select {
+					case errf := <-folded:
+						So(errf, ShouldBeNil)
+					case <-time.After(foldTestWait):
+						So("the folds never stopped", ShouldBeBlank)
+					}
 
-				for w := range foldRacedWriters {
-					wg.Go(func() {
-						for i := w; i < len(jobs); i += foldRacedWriters {
-							job := jobs[i]
-							job.State, job.Exited, job.StartTime, job.EndTime = JobStateComplete, true, end, end
-							_, errs[i] = s.archiveCompletion(job.Key(), job)
-						}
-					})
-				}
+					foldOverlay(s)
+					So(sealedCompletes(s), ShouldEqual, foldRacedArchives)
+					So(overlayEmpty(s), ShouldBeTrue)
 
-				wg.Wait()
-				close(done)
-
-				So(errors.Join(errs...), ShouldBeNil)
-
-				select {
-				case errf := <-folded:
-					So(errf, ShouldBeNil)
-				case <-time.After(foldTestWait):
-					So("the folds never stopped", ShouldBeBlank)
-				}
-
-				So(s.foldNow(), ShouldBeNil)
-				So(historyBoltCompletes(s), ShouldEqual, foldRacedArchives)
-				So(overlayEmpty(s), ShouldBeTrue)
-
-				byRG, errr := s.retrieveCompleteJobsByRepGroup(historyTestRepGroup)
-				So(errr, ShouldBeNil)
-				So(jobKeys(byRG), ShouldResemble, jobKeys(sortedByKey(jobs)))
-			})
-	})
+					byRG, errr := s.retrieveCompleteJobsByRepGroup(historyTestRepGroup)
+					So(errr, ShouldBeNil)
+					So(jobKeys(byRG), ShouldResemble, jobKeys(sortedByKey(jobs)))
+				})
+		})
 }
 
 // historyBoltCompletes returns how many keys s's history.bolt holds a
@@ -1338,6 +1453,23 @@ func historyBoltCompletes(s *logStore) int {
 
 	_, _, err := s.history.load(index)
 	So(err, ShouldBeNil)
+
+	return len(index)
+}
+
+// sealedCompletes returns how many keys s's durable history, its sealed
+// segments and history.bolt, holds a history entry of.
+func sealedCompletes(s *logStore) int {
+	index := make(map[logKey]uint64)
+
+	_, _, err := s.history.load(index)
+	So(err, ShouldBeNil)
+
+	for _, seg := range s.segs().segs {
+		for _, e := range seg.keys {
+			index[e.key] = e.seq
+		}
+	}
 
 	return len(index)
 }
@@ -1367,11 +1499,11 @@ func TestStoreFoldBatches(t *testing.T) {
 		var txs atomic.Int64
 
 		committed := func() { txs.Add(1) }
-		logFoldCommittedHook.Store(&committed)
+		logSealedHook.Store(&committed)
 
 		Reset(func() {
 			logFoldChunkRecords.Store(0)
-			logFoldCommittedHook.Store(nil)
+			logSealedHook.Store(nil)
 		})
 
 		s, dir := openTestLogStore(t, ctx)
@@ -1379,7 +1511,7 @@ func TestStoreFoldBatches(t *testing.T) {
 		jobs := testLogJobs("fold batches", foldBatchedRepGroups[0], foldBatchedJobs)
 		_, err := s.storeNewJobsGuarded(ctx, jobs, false, nil)
 		So(err, ShouldBeNil)
-		So(s.foldNow(), ShouldBeNil)
+		foldOverlay(s)
 
 		modified := make([]*Job, len(jobs))
 		for i, job := range jobs {
@@ -1394,7 +1526,7 @@ func TestStoreFoldBatches(t *testing.T) {
 			"its in-memory changes, leaves the overlay and the keys a modify dropped empty, the in-memory state "+
 			"the one a reopen rebuilds, and rep group B with every job", func() {
 			txs.Store(0)
-			So(s.foldNow(), ShouldBeNil)
+			foldOverlay(s)
 			So(txs.Load(), ShouldEqual, 1)
 			So(overlayEmpty(s), ShouldBeTrue)
 
@@ -1463,6 +1595,9 @@ func TestLogStoreHistoryOverlay(t *testing.T) {
 
 	Convey("Given a log store with its folder paused and rep group rg never seen before", t, func() {
 		resume := pauseLogFolder()
+
+		sealEachChunk()
+
 		s, _ := openTestLogStore(t, ctx)
 
 		before := time.Now().Add(-time.Minute)
@@ -1483,17 +1618,24 @@ func TestLogStoreHistoryOverlay(t *testing.T) {
 			checkArchivedAnswers(reopenLogStore(ctx, s), job, before, end)
 		})
 
-		Convey("when the folder resumes and runs, the same answers are given and the overlay is empty, also after "+
-			"reopen", func() {
-			resume()
-			So(pollUntilFor(foldTestWait, func() bool { return overlayEmpty(s) }), ShouldBeTrue)
+		Convey("when the folder folds it into the open segment, the same answers are given and the overlay is "+
+			"empty, and when the folder resumes and runs, sealing it, the same answers are given, also after reopen",
+			func() {
+				logHistSegmentBytes.Store(0)
+				So(s.foldNow(), ShouldBeNil)
+				So(overlayEmpty(s), ShouldBeTrue)
+				checkArchivedAnswers(s, job, before, end)
 
-			checkArchivedAnswers(s, job, before, end)
+				logHistSegmentBytes.Store(1)
+				resume()
+				So(pollUntilFor(foldTestWait, func() bool { return overlayEmpty(s) }), ShouldBeTrue)
 
-			reopened := reopenLogStore(ctx, s)
-			So(overlayEmpty(reopened), ShouldBeTrue)
-			checkArchivedAnswers(reopened, job, before, end)
-		})
+				checkArchivedAnswers(s, job, before, end)
+
+				reopened := reopenLogStore(ctx, s)
+				So(overlayEmpty(reopened), ShouldBeTrue)
+				checkArchivedAnswers(reopened, job, before, end)
+			})
 
 		Convey("a job of rg archived but kept live is complete but omitted where today's queries skip live keys", func() {
 			kept := testDBJob("echo history overlay kept", historyTestRepGroup)
@@ -1609,17 +1751,17 @@ func TestStoreFoldIdempotent(t *testing.T) {
 			archiveTestJob(s, job, end.Add(-time.Minute), end)
 		}
 
-		Convey("when a fold is killed after its history.bolt transaction, before anything else, and the store "+
-			"reopened and folded again, nothing is folded twice", func() {
+		Convey("when a fold is killed once its segment is sealed, before it is published or anything else, and "+
+			"the store reopened and folded again, nothing is folded twice", func() {
 			killed := filepath.Join(t.TempDir(), "killed")
 
 			kill := func() { So(copyCrashStore(dir, killed), ShouldBeNil) }
-			logFoldCommittedHook.Store(&kill)
+			logSealedHook.Store(&kill)
 
-			Reset(func() { logFoldCommittedHook.Store(nil) })
+			Reset(func() { logSealedHook.Store(nil) })
 
-			So(s.foldNow(), ShouldBeNil)
-			logFoldCommittedHook.Store(nil)
+			foldOverlay(s)
+			logSealedHook.Store(nil)
 
 			complete := inspectedCount(s, kindComplete)
 			samples := inspectedCount(s, kindStat)
@@ -1650,7 +1792,7 @@ func TestStoreFoldIdempotent(t *testing.T) {
 			reopened.mu.RUnlock()
 
 			check()
-			So(reopened.foldNow(), ShouldBeNil)
+			foldOverlay(reopened)
 			check()
 		})
 	})
@@ -1667,6 +1809,7 @@ func TestStoreFoldPastRotation(t *testing.T) {
 		"folded, its wal rotated, then 2 more added and folded, so the folded position is in the second file",
 		t, func() {
 			pauseLogFolder()
+			sealEachChunk()
 			foldInChunksOfOne()
 
 			s, _ := openTestLogStore(t, ctx)
@@ -1674,7 +1817,7 @@ func TestStoreFoldPastRotation(t *testing.T) {
 			_, err := s.storeNewJobsGuarded(ctx, testLogJobs("past rotation a", historyUnarchivedRepGroup, 3),
 				false, nil)
 			So(err, ShouldBeNil)
-			So(s.foldNow(), ShouldBeNil)
+			foldOverlay(s)
 
 			_, err = s.w.Rotate()
 			So(err, ShouldBeNil)
@@ -1682,7 +1825,7 @@ func TestStoreFoldPastRotation(t *testing.T) {
 			_, err = s.storeNewJobsGuarded(ctx, testLogJobs("past rotation b", historyUnarchivedRepGroup, 2),
 				false, nil)
 			So(err, ShouldBeNil)
-			So(s.foldNow(), ShouldBeNil)
+			foldOverlay(s)
 
 			Convey("a fold of 2 jobs then added and archived returns, having folded them and left the overlay "+
 				"empty", func() {
@@ -1722,8 +1865,10 @@ func TestStoreFoldNotOnReplyPath(t *testing.T) {
 
 	ctx := context.Background()
 
-	Convey("Given a log store reporting every 50ms whose folder a hook blocks for 2s inside its first fold's "+
-		"history.bolt transaction", t, func() {
+	Convey("Given a log store reporting every 50ms, its folder sealing each fold, whose folder a hook blocks "+
+		"for 2s inside its first fold, once it has written it into the open segment", t, func() {
+		sealEachChunk()
+
 		old := archiveFoldReportInterval
 		archiveFoldReportInterval = storeStatsTestInterval
 
@@ -1747,9 +1892,9 @@ func TestStoreFoldNotOnReplyPath(t *testing.T) {
 			return nil
 		}
 
-		logFoldTxHook.Store(&block)
+		logFoldWrittenHook.Store(&block)
 
-		Reset(func() { logFoldTxHook.Store(nil) })
+		Reset(func() { logFoldWrittenHook.Store(nil) })
 
 		logPath, logCtx := managerLogContext(t, ctx)
 		s, _ := openTestLogStore(t, logCtx)
@@ -1828,6 +1973,9 @@ func TestStoreFoldPutBack(t *testing.T) {
 
 	Convey("Given a log store with its folder paused, a job archived and then put back live", t, func() {
 		resume := pauseLogFolder()
+
+		sealEachChunk()
+
 		s, _ := openTestLogStore(t, ctx)
 
 		job := testDBJob("echo fold put back", historyTestRepGroup)
@@ -1891,6 +2039,8 @@ func TestStoreFoldUnprompted(t *testing.T) {
 	ctx := context.Background()
 
 	Convey("Given a log store whose learned requirements for q are loaded and current", t, func() {
+		sealEachChunk()
+
 		s, _ := openTestLogStore(t, ctx)
 
 		jobs := testLogJobs("unprompted", historyTestRepGroup, 2)
@@ -1968,7 +2118,7 @@ func TestStoreFoldUncommittedSample(t *testing.T) {
 			}
 		})
 
-		So(s.foldNow(), ShouldBeNil)
+		foldOverlay(s)
 
 		_, current := s.cachedReqGroupRecs(foldTestReqGroup)
 		So(current, ShouldBeFalse)
@@ -1985,9 +2135,9 @@ func onFoldTx(fn func()) {
 		return nil
 	}
 
-	logFoldTxHook.Store(&hook)
+	logFoldWrittenHook.Store(&hook)
 
-	Reset(func() { logFoldTxHook.Store(nil) })
+	Reset(func() { logFoldWrittenHook.Store(nil) })
 }
 
 func TestStoreFoldNeverMovesBack(t *testing.T) {
@@ -2008,7 +2158,7 @@ func TestStoreFoldNeverMovesBack(t *testing.T) {
 
 		end := time.Now().Truncate(time.Second)
 		archiveTestJob(s, job, end, end)
-		So(s.foldNow(), ShouldBeNil)
+		foldOverlay(s)
 
 		s.mu.RLock()
 		folded := s.state.folded
@@ -2049,20 +2199,21 @@ func TestStoreFoldReplay(t *testing.T) {
 
 			s, _ := openTestLogStore(t, ctx)
 
-			for _, flushEach := range []bool{false, true} {
+			for _, each := range []logReplayStore{{}, {flushEach: true}, {flushEach: true, sealEach: true}} {
 				Convey(fmt.Sprintf("when replayed against the log store with the folder flushed after every "+
-					"write call %t, nothing mismatches", flushEach), func() {
-					replayed := &logReplayStore{logStore: s, flushEach: flushEach}
+					"write call %t, sealing its open segment %t, nothing mismatches", each.flushEach, each.sealEach),
+					func() {
+						replayed := &logReplayStore{logStore: s, flushEach: each.flushEach, sealEach: each.sealEach}
 
-					stats, err := replayRecording(ctx, path, replayed)
-					So(err, ShouldBeNil)
-					So(stats.calls, ShouldBeGreaterThan, 0)
-					So(stats.skipped, ShouldEqual, 0)
-					So(mismatchedMethods(stats), ShouldBeEmpty)
+						stats, err := replayRecording(ctx, path, replayed)
+						So(err, ShouldBeNil)
+						So(stats.calls, ShouldBeGreaterThan, 0)
+						So(stats.skipped, ShouldEqual, 0)
+						So(mismatchedMethods(stats), ShouldBeEmpty)
 
-					entries, _ := overlaySize(s)
-					So(entries == 0, ShouldEqual, flushEach)
-				})
+						entries, _ := overlaySize(s)
+						So(entries == 0, ShouldEqual, each.flushEach)
+					})
 			}
 		})
 	}
@@ -2113,7 +2264,7 @@ func TestStoreFoldBeforeApply(t *testing.T) {
 				return historyPos{file: file, off: uint64(off)}.after(before) //nolint:gosec // an offset
 			}), ShouldBeTrue)
 
-			So(s.foldNow(), ShouldBeNil)
+			foldOverlay(s)
 
 			complete, errc := s.checkIfComplete(job.Key())
 			So(errc, ShouldBeNil)
@@ -2143,7 +2294,7 @@ func TestStoreFoldBeforeApply(t *testing.T) {
 
 		Convey("a fold of its archive before the archive applies pairs the complete record with its live spec, "+
 			"its spec record being folded past already", func() {
-			So(s.foldNow(), ShouldBeNil)
+			foldOverlay(s)
 
 			archiveFoldedFirst()
 		})
@@ -2151,7 +2302,7 @@ func TestStoreFoldBeforeApply(t *testing.T) {
 		Convey("a fold of its archive after it was deleted, before the archive applies, pairs the complete record "+
 			"with the spec record the archive wrote before it", func() {
 			So(s.deleteLiveJobs(ctx, []string{job.Key()}), ShouldBeNil)
-			So(s.foldNow(), ShouldBeNil)
+			foldOverlay(s)
 
 			archiveFoldedFirst()
 		})
@@ -2174,7 +2325,7 @@ func TestStoreFoldBeforeApply(t *testing.T) {
 
 		Convey("a fold that overtook an archive moves the folded position before its first batch of in-memory "+
 			"changes, and the archive, applying between them, leaves the job complete throughout", func() {
-			So(s.foldNow(), ShouldBeNil)
+			foldOverlay(s)
 
 			file, off := s.w.Durable()
 			before := historyPos{file: file, off: uint64(off)} //nolint:gosec // an offset
@@ -2222,7 +2373,7 @@ func TestStoreFoldBeforeApply(t *testing.T) {
 				So(complete, ShouldBeTrue)
 			})
 
-			So(s.foldNow(), ShouldBeNil)
+			foldOverlay(s)
 			logFoldBatchHook.Store(nil)
 
 			eachReopen(ctx, &s, func(st *logStore) {
@@ -2282,11 +2433,11 @@ func TestStoreFoldLookupAfterModify(t *testing.T) {
 				So(jobKeys(byRG), ShouldResemble, []string{job.Key()})
 			}
 
-			So(s.foldNow(), ShouldBeNil)
-			logFoldTxHook.Store(nil)
+			foldOverlay(s)
+			logFoldWrittenHook.Store(nil)
 			findsIt(s)
 
-			So(s.foldNow(), ShouldBeNil)
+			foldOverlay(s)
 			So(overlayEmpty(s), ShouldBeTrue)
 
 			s.mu.RLock()
@@ -2314,7 +2465,7 @@ func TestStoreFoldRepGroupQueriesDuringModifies(t *testing.T) {
 		jobs := testLogJobs("fold queried", foldQueriedRepGroup, foldQueriedJobs)
 		_, err := s.storeNewJobsGuarded(ctx, jobs, false, nil)
 		So(err, ShouldBeNil)
-		So(s.foldNow(), ShouldBeNil)
+		foldOverlay(s)
 
 		Convey("rep group A's queries, made while its jobs are modified keeping their keys and rep group, "+
 			"each modify then folded, each find every job", func() {
@@ -2354,7 +2505,7 @@ func TestStoreFoldRepGroupQueriesDuringModifies(t *testing.T) {
 				same.Priority = uint8(round % math.MaxUint8)
 
 				So(s.modifyLiveJobs(ctx, []string{job.Key()}, []*Job{same}), ShouldBeNil)
-				So(s.foldNow(), ShouldBeNil)
+				foldOverlay(s)
 			}
 
 			close(stop)
@@ -2403,7 +2554,7 @@ func TestStoreFoldLookedUpRepGroups(t *testing.T) {
 			dependent := testDBJob("echo fold looked up dependent", "foldlookeddeps")
 			dependent.Dependencies = Dependencies{NewDepGroupDependency("foldlookedg")}
 			archiveNew(ctx, s, dependent)
-			So(s.foldNow(), ShouldBeNil)
+			foldOverlay(s)
 
 			first.DepGroups = []string{"foldlookedg"}
 
@@ -2456,7 +2607,7 @@ func TestStoreFoldLookedUpRepGroups(t *testing.T) {
 			_, err := s.storeNewJobsGuarded(ctx, testLogJobs("fold looked up padding", "foldlookedpad",
 				foldLookedUpPadding), false, nil)
 			So(err, ShouldBeNil)
-			So(s.foldNow(), ShouldBeNil)
+			foldOverlay(s)
 
 			_, err = s.storeNewJobsGuarded(ctx, []*Job{first}, false, nil)
 			So(err, ShouldBeNil)
@@ -2473,11 +2624,13 @@ func TestStoreFoldLookedUpRepGroups(t *testing.T) {
 	})
 }
 
-// foldFirstFrame folds the first frame of s's log not yet folded, by failing
-// the fold's transaction after it, and asserts that it was that of the add of
-// folded, and not of unfolded, both of foldLookedUpRepGroup, and that the rep
-// group is still one with an rglookup not folded.
+// foldFirstFrame folds and seals the first frame of s's log not yet folded, by
+// failing the fold's write of the chunk after it, and asserts that it was that
+// of the add of folded, and not of unfolded, both of foldLookedUpRepGroup, and
+// that the rep group is still one with an rglookup not folded.
 func foldFirstFrame(s *logStore, folded, unfolded *Job) {
+	sealEachChunk()
+
 	var txs atomic.Int64
 
 	failLater := func() error {
@@ -2488,12 +2641,12 @@ func foldFirstFrame(s *logStore, folded, unfolded *Job) {
 		return nil
 	}
 
-	logFoldTxHook.Store(&failLater)
+	logFoldWrittenHook.Store(&failLater)
 
-	Reset(func() { logFoldTxHook.Store(nil) })
+	Reset(func() { logFoldWrittenHook.Store(nil) })
 
 	So(s.foldNow(), ShouldWrap, errFoldTestFailure)
-	logFoldTxHook.Store(nil)
+	logFoldWrittenHook.Store(nil)
 
 	s.mu.RLock()
 	keys := maps.Clone(s.state.repGroupKeys[foldLookedUpRepGroup])
@@ -2543,7 +2696,7 @@ func TestStoreFoldAfterReadd(t *testing.T) {
 
 		// so that its spec record is folded past, and the fold of its archive
 		// finds the spec it completed with only in the overlay.
-		So(s.foldNow(), ShouldBeNil)
+		foldOverlay(s)
 
 		end := time.Now().Truncate(time.Second)
 		archiveTestJob(s, job, end, end)
@@ -2553,7 +2706,7 @@ func TestStoreFoldAfterReadd(t *testing.T) {
 
 		Convey("a fold pairs the completion with the spec it completed with, of rep group A, not the live one, "+
 			"also after reopen", func() {
-			So(s.foldNow(), ShouldBeNil)
+			foldOverlay(s)
 
 			eachReopen(ctx, &s, func(st *logStore) {
 				byKeys, errk := st.retrieveCompleteJobsByKeys([]string{job.Key()})
@@ -2620,8 +2773,8 @@ func TestStoreFoldTwoModifies(t *testing.T) {
 					So(jobKeys(inB), ShouldResemble, []string{job.Key()})
 				}
 
-				So(s.foldNow(), ShouldBeNil)
-				logFoldTxHook.Store(nil)
+				foldOverlay(s)
+				logFoldWrittenHook.Store(nil)
 				movedToB(s)
 
 				batches := 0
@@ -2632,7 +2785,7 @@ func TestStoreFoldTwoModifies(t *testing.T) {
 					movedToB(s)
 				})
 
-				So(s.foldNow(), ShouldBeNil)
+				foldOverlay(s)
 				So(batches, ShouldBeGreaterThan, 1)
 				logFoldBatchHook.Store(nil)
 
@@ -2649,6 +2802,8 @@ func TestStoreFoldFailureRetried(t *testing.T) {
 	ctx := context.Background()
 
 	Convey("Given a log store whose first 3 folds fail, and the 3 after its first success", t, func() {
+		sealEachChunk()
+
 		var (
 			mu    sync.Mutex
 			calls []time.Time
@@ -2666,9 +2821,9 @@ func TestStoreFoldFailureRetried(t *testing.T) {
 			return nil
 		}
 
-		logFoldTxHook.Store(&failing)
+		logFoldWrittenHook.Store(&failing)
 
-		Reset(func() { logFoldTxHook.Store(nil) })
+		Reset(func() { logFoldWrittenHook.Store(nil) })
 
 		logPath, logCtx := managerLogContext(t, ctx)
 		s, _ := openTestLogStore(t, logCtx)
@@ -2757,7 +2912,7 @@ func TestStoreFoldSkipsAbandonedBatch(t *testing.T) {
 			So(file, ShouldBeGreaterThan, 1)
 
 			eachReopen(ctx, &s, func(st *logStore) {
-				So(st.foldNow(), ShouldBeNil)
+				foldOverlay(st)
 
 				complete, errc := st.checkIfComplete(job.Key())
 				So(errc, ShouldBeNil)
@@ -2785,7 +2940,7 @@ func TestStoreFoldAcrossReopen(t *testing.T) {
 		job := testDBJob("echo fold across reopen", historyTestRepGroup)
 		_, err := s.storeNewJobsGuarded(ctx, []*Job{job}, false, nil)
 		So(err, ShouldBeNil)
-		So(s.foldNow(), ShouldBeNil)
+		foldOverlay(s)
 
 		s = reopenLogStore(ctx, s)
 
@@ -2802,11 +2957,11 @@ func TestStoreFoldAcrossReopen(t *testing.T) {
 
 		Convey("a fold reads on into the new file, so the archive is in history.bolt and not the overlay, before "+
 			"and after another reopen", func() {
-			So(s.foldNow(), ShouldBeNil)
+			foldOverlay(s)
 
 			eachReopen(ctx, &s, func(st *logStore) {
 				So(overlayEmpty(st), ShouldBeTrue)
-				So(historyBoltCompletes(st), ShouldEqual, 1)
+				So(sealedCompletes(st), ShouldEqual, 1)
 				checkArchivedAnswers(st, job, end.Add(-time.Hour), end)
 			})
 		})
@@ -2871,7 +3026,7 @@ func TestStoreFoldDamageBeforeDurable(t *testing.T) {
 		job.ReqGroup = foldTestReqGroup
 		_, err := s.storeNewJobsGuarded(ctx, []*Job{job}, false, nil)
 		So(err, ShouldBeNil)
-		So(s.foldNow(), ShouldBeNil)
+		foldOverlay(s)
 
 		s.mu.RLock()
 		folded := s.state.folded
@@ -2901,8 +3056,8 @@ func TestStoreFoldDamageBeforeDurable(t *testing.T) {
 			So(s.state.folded, ShouldResemble, folded)
 			s.mu.RUnlock()
 
-			So(historyBoltFolded(s), ShouldResemble, folded)
-			So(historyBoltCompletes(s), ShouldEqual, 0)
+			So(sealedFolded(s), ShouldResemble, folded)
+			So(sealedCompletes(s), ShouldEqual, 0)
 
 			samples, errs := s.sampleCount()
 			So(errs, ShouldBeNil)
@@ -2911,8 +3066,13 @@ func TestStoreFoldDamageBeforeDurable(t *testing.T) {
 	})
 }
 
-// historyBoltFolded returns the folded position s's history.bolt holds.
-func historyBoltFolded(s *logStore) historyPos {
+// sealedFolded returns s's durable folded position: its last sealed
+// segment's, else history.bolt's.
+func sealedFolded(s *logStore) historyPos {
+	if segs := s.segs(); len(segs.segs) > 0 {
+		return segs.folded
+	}
+
 	pos, _, err := s.history.load(make(map[logKey]uint64))
 	So(err, ShouldBeNil)
 
@@ -2926,9 +3086,10 @@ func TestStoreFoldChunks(t *testing.T) {
 
 	ctx := context.Background()
 
-	Convey("Given a log store with its folder paused, folds of at most 10 records a chunk, and 25 jobs added, "+
-		"folded and then archived one at a time", t, func() {
+	Convey("Given a log store with its folder paused, folds of at most 10 records a chunk, each sealed, and 25 "+
+		"jobs added, folded and then archived one at a time", t, func() {
 		pauseLogFolder()
+		sealEachChunk()
 		logFoldChunkRecords.Store(foldTestChunkRecords)
 
 		Reset(func() { logFoldChunkRecords.Store(0) })
@@ -2938,7 +3099,7 @@ func TestStoreFoldChunks(t *testing.T) {
 		jobs := testLogJobs("chunks", historyTestRepGroup, foldTestChunkedJobs)
 		_, err := s.storeNewJobsGuarded(ctx, jobs, false, nil)
 		So(err, ShouldBeNil)
-		So(s.foldNow(), ShouldBeNil)
+		foldOverlay(s)
 		s.foldStats.take()
 
 		end := time.Now().Truncate(time.Second)
@@ -2956,9 +3117,9 @@ func TestStoreFoldChunks(t *testing.T) {
 			So(jobKeys(byRG), ShouldResemble, all)
 		}
 
-		Convey("a fold of them commits them in several transactions, the first ending at the first frame after "+
-			"10 records and each moving the folded position on, with every answer whole between them, and a "+
-			"crash between two leaves a prefix that reopens whole and folds the rest", func() {
+		Convey("a fold of them seals them in several segments, the first ending at the first frame after 10 "+
+			"records and each moving the folded position on, with every answer whole between them, and a crash "+
+			"between two leaves a prefix that reopens whole and folds the rest", func() {
 			killed := filepath.Join(t.TempDir(), "killed")
 
 			var (
@@ -2967,8 +3128,8 @@ func TestStoreFoldChunks(t *testing.T) {
 			)
 
 			committed := func() {
-				positions = append(positions, historyBoltFolded(s))
-				folded = append(folded, historyBoltCompletes(s))
+				positions = append(positions, sealedFolded(s))
+				folded = append(folded, sealedCompletes(s))
 				answersWhole(s)
 
 				if len(positions) == 2 {
@@ -2976,14 +3137,14 @@ func TestStoreFoldChunks(t *testing.T) {
 				}
 			}
 
-			logFoldCommittedHook.Store(&committed)
+			logSealPublishedHook.Store(&committed)
 
-			Reset(func() { logFoldCommittedHook.Store(nil) })
+			Reset(func() { logSealPublishedHook.Store(nil) })
 
 			onFoldBatch(func() { answersWhole(s) })
 
-			So(s.foldNow(), ShouldBeNil)
-			logFoldCommittedHook.Store(nil)
+			foldOverlay(s)
+			logSealPublishedHook.Store(nil)
 			logFoldBatchHook.Store(nil)
 
 			So(len(positions), ShouldBeGreaterThanOrEqualTo, foldTestChunkedJobs*2/foldTestChunkRecords)
@@ -2999,7 +3160,7 @@ func TestStoreFoldChunks(t *testing.T) {
 
 			So(movedOn, ShouldEqual, len(positions)-1)
 			So(s.foldStats.take().txs, ShouldEqual, len(positions))
-			So(historyBoltCompletes(s), ShouldEqual, foldTestChunkedJobs)
+			So(sealedCompletes(s), ShouldEqual, foldTestChunkedJobs)
 			So(overlayEmpty(s), ShouldBeTrue)
 
 			reopened := openLogStoreIn(ctx, killed)
@@ -3010,7 +3171,7 @@ func TestStoreFoldChunks(t *testing.T) {
 			So(reopened.state.folded, ShouldResemble, positions[1])
 			reopened.mu.RUnlock()
 
-			prefix := historyBoltCompletes(reopened)
+			prefix := sealedCompletes(reopened)
 			So(prefix, ShouldBeGreaterThan, 0)
 			So(prefix, ShouldBeLessThan, foldTestChunkedJobs)
 
@@ -3018,8 +3179,8 @@ func TestStoreFoldChunks(t *testing.T) {
 			So(entries, ShouldEqual, foldTestChunkedJobs-prefix)
 			answersWhole(reopened)
 
-			So(reopened.foldNow(), ShouldBeNil)
-			So(historyBoltCompletes(reopened), ShouldEqual, foldTestChunkedJobs)
+			foldOverlay(reopened)
+			So(sealedCompletes(reopened), ShouldEqual, foldTestChunkedJobs)
 			So(overlayEmpty(reopened), ShouldBeTrue)
 			answersWhole(reopened)
 		})
@@ -3033,9 +3194,11 @@ func TestStoreFoldStopsAtClose(t *testing.T) {
 
 	ctx := context.Background()
 
-	Convey("Given a log store logging to a file, folds of at most 10 records a chunk, and 25 jobs added, "+
-		"folded and then archived one at a time with its folder paused", t, func() {
+	Convey("Given a log store logging to a file, folds of at most 10 records a chunk, each sealed, and 25 jobs "+
+		"added, folded and then archived one at a time with its folder paused", t, func() {
 		resume := pauseLogFolder()
+
+		sealEachChunk()
 
 		logFoldChunkRecords.Store(foldTestChunkRecords)
 
@@ -3047,7 +3210,7 @@ func TestStoreFoldStopsAtClose(t *testing.T) {
 		jobs := testLogJobs("fold stops at close", historyTestRepGroup, foldTestChunkedJobs)
 		_, err := s.storeNewJobsGuarded(ctx, jobs, false, nil)
 		So(err, ShouldBeNil)
-		So(s.foldNow(), ShouldBeNil)
+		foldOverlay(s)
 
 		end := time.Now().Truncate(time.Second)
 		for _, job := range jobs {
@@ -3076,11 +3239,11 @@ func TestStoreFoldStopsAtClose(t *testing.T) {
 			committed := func() { commits.Add(1) }
 
 			logFoldReadHook.Store(&read)
-			logFoldCommittedHook.Store(&committed)
+			logSealedHook.Store(&committed)
 
 			Reset(func() {
 				logFoldReadHook.Store(nil)
-				logFoldCommittedHook.Store(nil)
+				logSealedHook.Store(nil)
 			})
 
 			resume()
@@ -3097,17 +3260,17 @@ func TestStoreFoldStopsAtClose(t *testing.T) {
 			So(logLinesContaining(readLogFile(t, logPath), `msg="`+foldFailedLogMsg+`"`), ShouldBeEmpty)
 
 			logFoldReadHook.Store(nil)
-			logFoldCommittedHook.Store(nil)
+			logSealedHook.Store(nil)
 			pauseLogFolder()
 
 			reopened := openLogStoreIn(ctx, dir)
 
 			Reset(func() { So(reopened.close(ctx), ShouldBeNil) })
 
-			So(historyBoltCompletes(reopened), ShouldEqual, foldTestChunkRecords/2)
+			So(sealedCompletes(reopened), ShouldEqual, foldTestChunkRecords/2)
 
-			So(reopened.foldNow(), ShouldBeNil)
-			So(historyBoltCompletes(reopened), ShouldEqual, foldTestChunkedJobs)
+			foldOverlay(reopened)
+			So(sealedCompletes(reopened), ShouldEqual, foldTestChunkedJobs)
 			So(overlayEmpty(reopened), ShouldBeTrue)
 
 			byRG, errr := reopened.retrieveCompleteJobsByRepGroup(historyTestRepGroup)
@@ -3133,7 +3296,7 @@ func TestStoreFoldReportedAtClose(t *testing.T) {
 		_, err := s.storeNewJobsGuarded(ctx, []*Job{testDBJob("echo fold reported at close", historyTestRepGroup)},
 			false, nil)
 		So(err, ShouldBeNil)
-		So(s.foldNow(), ShouldBeNil)
+		foldOverlay(s)
 
 		folds := func() []string { return storeStatsWriterLines(readLogFile(t, logPath), foldWriterName) }
 
@@ -3167,7 +3330,7 @@ func TestStoreFoldRefoldAddsNoSample(t *testing.T) {
 		job.ReqGroup = foldSpecReqGroups[0]
 		_, err := s.storeNewJobsGuarded(ctx, []*Job{job}, false, nil)
 		So(err, ShouldBeNil)
-		So(s.foldNow(), ShouldBeNil)
+		foldOverlay(s)
 
 		s.mu.RLock()
 		afterAdd := s.state.folded
@@ -3178,7 +3341,7 @@ func TestStoreFoldRefoldAddsNoSample(t *testing.T) {
 			foldTestMBRound
 		_, err = s.archiveCompletion(job.Key(), job)
 		So(err, ShouldBeNil)
-		So(s.foldNow(), ShouldBeNil)
+		foldOverlay(s)
 
 		again := testDBJob(job.Cmd, historyTestRepGroup)
 		again.ReqGroup = foldSpecReqGroups[1]
@@ -3195,7 +3358,7 @@ func TestStoreFoldRefoldAddsNoSample(t *testing.T) {
 			s.state.folded = afterAdd
 			s.mu.Unlock()
 
-			So(s.foldNow(), ShouldBeNil)
+			foldOverlay(s)
 
 			refolded, errs := s.sampleCount()
 			So(errs, ShouldBeNil)
@@ -3222,7 +3385,7 @@ func TestStoreFoldExitStatsObserved(t *testing.T) {
 		job.ReqGroup = foldTestReqGroup
 		_, err := s.storeNewJobsGuarded(ctx, []*Job{job}, false, nil)
 		So(err, ShouldBeNil)
-		So(s.foldNow(), ShouldBeNil)
+		foldOverlay(s)
 		s.foldStats.take()
 
 		Convey("a fold of nothing but its release's exitstat sample is one db writer transaction of 1 item", func() {
@@ -3231,7 +3394,7 @@ func TestStoreFoldExitStatsObserved(t *testing.T) {
 			job.PeakRAM, job.StartTime, job.EndTime = foldTestMBRound, end.Add(-time.Minute), end
 			So(s.updateJobAfterExitDurable(job, nil, nil, false), ShouldBeNil)
 
-			So(s.foldNow(), ShouldBeNil)
+			foldOverlay(s)
 
 			folds := s.foldStats.take()
 			So(folds.txs, ShouldEqual, 1)
@@ -3239,6 +3402,253 @@ func TestStoreFoldExitStatsObserved(t *testing.T) {
 			So(inspectedCount(s, kindStat), ShouldBeGreaterThan, 0)
 		})
 	})
+}
+
+func TestStoreFoldBacklogCapacity(t *testing.T) {
+	if runnermode || servermode {
+		return
+	}
+
+	ctx := context.Background()
+
+	Convey("Given a log store with an add of 200 jobs unfolded, whose fold takes over 100ms to write", t, func() {
+		reserveTestReportAtStop()
+		pauseLogFolder()
+
+		s, _ := openTestLogStore(t, ctx)
+		So(s.foldNow(), ShouldBeNil)
+
+		_, err := s.storeNewJobsGuarded(ctx, testLogJobs("fold slow", "a", 200), false, nil)
+		So(err, ShouldBeNil)
+
+		slow := func() error { //nolint:unparam // logFoldWrittenHook's type
+			time.Sleep(100 * time.Millisecond)
+
+			return nil
+		}
+
+		logFoldWrittenHook.Store(&slow)
+
+		Reset(func() { logFoldWrittenHook.Store(nil) })
+
+		began := time.Now()
+
+		So(s.foldNow(), ShouldBeNil)
+
+		took := time.Since(began)
+
+		logFoldWrittenHook.Store(nil)
+
+		So(took, ShouldBeGreaterThanOrEqualTo, 100*time.Millisecond)
+
+		Convey("the next fold's maxLag is at least that slow fold's duration, as its records may have been "+
+			"written as the slow fold began", func() {
+			s.foldStats.maxLag.Store(0)
+
+			_, err = s.storeNewJobsGuarded(ctx, testLogJobs("fold slow next", "a", 10), false, nil)
+			So(err, ShouldBeNil)
+			So(s.foldNow(), ShouldBeNil)
+			So(s.foldStats.maxLag.Load(), ShouldBeGreaterThanOrEqualTo, uint64(took)) //nolint:gosec // a duration
+		})
+	})
+}
+
+func TestStoreFoldModifyDropsSealedLookups(t *testing.T) {
+	if runnermode || servermode {
+		return
+	}
+
+	ctx := context.Background()
+
+	Convey("Given a log store with its folder paused and a job of rep group A archived, folded and sealed, then "+
+		"put back and modified into another command under rep group B", t, func() {
+		pauseLogFolder()
+
+		s, _ := openTestLogStore(t, ctx)
+
+		job := testDBJob("echo fold modify drops sealed", "folddropA")
+		_, err := s.storeNewJobsGuarded(ctx, []*Job{job}, false, nil)
+		So(err, ShouldBeNil)
+
+		end := time.Now().Truncate(time.Second)
+		archiveTestJob(s, job, end, end)
+		foldOverlay(s)
+
+		job.State = JobStateReady
+		So(s.storeLiveForRerun([]*Job{job}), ShouldBeNil)
+
+		moved := modifiedCopy(job, "echo fold modify drops sealed, moved")
+		moved.RepGroup = "folddropB"
+		So(s.modifyLiveJobs(ctx, []string{job.Key()}, []*Job{moved}), ShouldBeNil)
+
+		Convey("once the modify is folded into the open segment, not sealed, rep group A no longer finds the "+
+			"old key, as bbolt's modify deletes its rglookups, before and after reopen", func() {
+			So(s.foldNow(), ShouldBeNil)
+
+			s.mu.RLock()
+			So(s.state.unlooked, ShouldBeEmpty)
+			s.mu.RUnlock()
+
+			eachReopen(ctx, &s, func(st *logStore) {
+				byRG, errr := st.retrieveCompleteJobsByRepGroup("folddropA")
+				So(errr, ShouldBeNil)
+				So(byRG, ShouldBeEmpty)
+			})
+		})
+	})
+}
+
+func TestStoreFoldChunkCrashImages(t *testing.T) {
+	if runnermode || servermode {
+		return
+	}
+
+	ctx := context.Background()
+
+	Convey("Given 40 jobs added and folded, the first by key buried with std then archived and kept live to "+
+		"run again, the rest archived, all unfolded, and folds of 16 records a chunk", t, func() {
+		pauseLogFolder()
+		logFoldChunkRecords.Store(16)
+		Reset(func() { logFoldChunkRecords.Store(0) })
+
+		s, dir := openTestLogStore(t, ctx)
+
+		jobs := testLogJobs("fold chunk crash", "a", 40)
+		for _, job := range jobs {
+			job.ReqGroup = foldTestReqGroup
+		}
+
+		_, err := s.storeNewJobsGuarded(ctx, jobs, false, nil)
+		So(err, ShouldBeNil)
+		So(s.foldNow(), ShouldBeNil)
+
+		sorted := sortedByKey(jobs)
+		target := sorted[0]
+		key := target.Key()
+
+		target.State = JobStateBuried
+		target.Exitcode = 1
+		So(s.updateJobAfterExitDurable(target, []byte("out"), []byte("err"), false), ShouldBeNil)
+
+		target.State = JobStateRunning
+		target.Exitcode = 0
+		target.RerunAfterRun = true
+		target.StartTime = time.Now().Add(-time.Minute)
+		target.EndTime = time.Now()
+
+		outcome, err := s.archiveCompletion(key, target)
+		So(err, ShouldBeNil)
+		So(outcome, ShouldEqual, archiveKeptLive)
+
+		for _, job := range sorted[1:] {
+			job.StartTime = time.Now().Add(-time.Minute)
+		}
+
+		archiveIncTestJobs(s, sorted[1:])
+
+		Convey("stores imaged as each of the fold's chunks is written, opened, answer and checkpoint as the "+
+			"first, and, folded, answer as the store, before and after a seal", func() {
+			images := imageFoldChunks(t, dir)
+
+			So(s.foldNow(), ShouldBeNil)
+			logFoldWrittenHook.Store(nil)
+			So(len(*images), ShouldBeGreaterThan, 2)
+
+			want := foldCrashAnswers(ctx, s, jobs)
+			So(want, ShouldContainSubstring, key+` live=true complete=true stdo="" stde=""`)
+
+			soImagesAnswerAsBefore(ctx, *images, jobs, want, inspectedCount(s, kindStat))
+		})
+	})
+
+	Convey("Given an add of 1,000 jobs in rep group a unfolded, then a modify of the first 100 into rep group "+
+		"b, unfolded, and folds of 50 records a chunk", t, func() {
+		pauseLogFolder()
+		logFoldChunkRecords.Store(50)
+		Reset(func() { logFoldChunkRecords.Store(0) })
+
+		s, dir := openTestLogStore(t, ctx)
+
+		jobs := testLogJobs("fold chunk crash lookups", "a", 1000)
+		_, err := s.storeNewJobsGuarded(ctx, jobs, false, nil)
+		So(err, ShouldBeNil)
+
+		mod := jobs[:100]
+		keys := make([]string, len(mod))
+
+		for i, job := range mod {
+			keys[i] = job.Key()
+			job.RepGroup = "b"
+		}
+
+		So(s.modifyLiveJobs(ctx, keys, mod), ShouldBeNil)
+
+		Convey("stores imaged as each of the fold's chunks is written, opened, answer and checkpoint as the "+
+			"first, and, folded, answer as the store, before and after a seal", func() {
+			images := imageFoldChunks(t, dir)
+
+			So(s.foldNow(), ShouldBeNil)
+			logFoldWrittenHook.Store(nil)
+			So(len(*images), ShouldBeGreaterThanOrEqualTo, 2)
+
+			soImagesAnswerAsBefore(ctx, *images, jobs, foldCrashAnswers(ctx, s, jobs), inspectedCount(s, kindStat))
+		})
+	})
+}
+
+// imageFoldChunks sets logFoldWrittenHook to copy the store in dir to a new
+// image as each chunk of a fold is written into the open history segment,
+// returning the images' paths so far.
+func imageFoldChunks(t *testing.T, dir string) *[]string {
+	t.Helper()
+
+	var images []string
+
+	hook := func() error { //nolint:unparam // logFoldWrittenHook's type; this one never fails a fold
+		img := filepath.Join(t.TempDir(), fmt.Sprintf("image%d", len(images)))
+		So(copyCrashStore(dir, img), ShouldBeNil)
+
+		images = append(images, img)
+
+		return nil
+	}
+	logFoldWrittenHook.Store(&hook)
+
+	Reset(func() { logFoldWrittenHook.Store(nil) })
+
+	return &images
+}
+
+// soImagesAnswerAsBefore opens each of images, taken as a fold's chunks were
+// written, and asserts each answers about jobs as the first does,
+// checkpoints, folds, then answers as want, the store's answers after the
+// fold, holds stats learned-requirement samples, checkpoints again, and,
+// reopened, answers as want before and after a seal.
+func soImagesAnswerAsBefore(ctx context.Context, images []string, jobs []*Job, want string, stats int) {
+	before := ""
+
+	for i, img := range images {
+		r := openLogStoreIn(ctx, img)
+
+		got := foldCrashAnswers(ctx, r, jobs)
+		if i == 0 {
+			before = got
+		}
+
+		So(got, ShouldEqual, before)
+		So(r.checkpoint(), ShouldBeNil)
+		So(r.foldNow(), ShouldBeNil)
+		So(foldCrashAnswers(ctx, r, jobs), ShouldEqual, want)
+		So(inspectedCount(r, kindStat), ShouldEqual, stats)
+		So(r.checkpoint(), ShouldBeNil)
+		So(r.close(ctx), ShouldBeNil)
+
+		r = openLogStoreIn(ctx, img)
+		So(foldCrashAnswers(ctx, r, jobs), ShouldEqual, want)
+		So(r.sealNow(), ShouldBeNil)
+		So(foldCrashAnswers(ctx, r, jobs), ShouldEqual, want)
+		So(r.close(ctx), ShouldBeNil)
+	}
 }
 
 // foldWorkloadPutBack is workload (a): archive then storeLiveForRerun.

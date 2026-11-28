@@ -172,7 +172,7 @@ func (s *logStore) count(kind recordKind) (int, error) {
 	case kindLive:
 		return len(s.state.live), nil
 	case kindComplete:
-		return len(s.state.history), nil
+		return len(s.historyKeys()), nil
 	case kindStdOut, kindStdErr:
 		stream := stdOut
 		if kind == kindStdErr {
@@ -217,14 +217,18 @@ func (s *logStore) forceBackup() error {
 }
 
 // flush waits until every write appended, and every job change queued, so far
-// has finished, then folds them, so that what the folder writes, such as
-// learned-requirement samples, is there too.
+// has finished, then folds them and seals the open history segment, so that
+// what the folder writes, such as learned-requirement samples, is there too.
 func (s *logStore) flush() error {
 	for s.writing.Load() != 0 {
 		time.Sleep(logStoreFlushPoll)
 	}
 
-	return s.foldNow()
+	if err := s.foldNow(); err != nil {
+		return err
+	}
+
+	return s.sealNow()
 }
 
 // archivedDecodeCount returns how many complete jobs s has decoded in full from

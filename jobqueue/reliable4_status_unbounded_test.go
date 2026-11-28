@@ -97,7 +97,7 @@ func TestReliable4StatusUnboundedHistoryBudget(t *testing.T) {
 		// loaded host. Nothing here depends on a TTR elapsing.
 		serverConfig.Timings.ItemTTR = time.Hour
 
-		seedStatusLimitHistory(ctx, serverConfig)
+		seedStatusLimitHistory(ctx, serverConfig, false)
 
 		server, _, token, err := serve(ctx, serverConfig)
 		So(err, ShouldBeNil)

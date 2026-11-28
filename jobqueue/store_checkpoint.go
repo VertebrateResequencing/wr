@@ -304,7 +304,9 @@ func checkpointNumber(name string) (uint32, bool) {
 }
 
 // removeTmpFiles deletes every file being written in dir, as one left by a
-// crash is never used (spec "Recovery", step 1).
+// crash is never used (spec "Recovery", step 1), but the folder's open history
+// segment, NNNNNNNN.hist.tmp, which recovery keeps to its last commit (see
+// loadHistOpen).
 func removeTmpFiles(dir string) error {
 	tmps, err := filepath.Glob(filepath.Join(dir, "*"+storeTmpExt))
 	if err != nil {
@@ -314,7 +316,9 @@ func removeTmpFiles(dir string) error {
 	var errs []error
 
 	for _, tmp := range tmps {
-		errs = append(errs, os.Remove(tmp))
+		if !strings.HasSuffix(tmp, histFileExt+storeTmpExt) {
+			errs = append(errs, os.Remove(tmp))
+		}
 	}
 
 	return errors.Join(errs...)
@@ -333,6 +337,16 @@ func previousMaxSeq(dir string, prev uint32) (uint64, error) {
 	}
 
 	return header.maxSeq, f.Close()
+}
+
+// checkpointHistFromOf returns the histFrom of checkpoint n in dir.
+func checkpointHistFromOf(dir string, n uint32) (historyPos, error) {
+	header, _, f, err := openCheckpoint(dir, n)
+	if err != nil {
+		return historyPos{}, err
+	}
+
+	return header.histFrom, f.Close()
 }
 
 // checkpointWriter writes a checkpoint's records into zstd blocks of at most
@@ -1332,8 +1346,9 @@ func (st *logState) swapRefs(k logKey, swap map[wal.Ref]wal.Ref, walFrom uint32)
 // holds what the folder has yet to fold of those wal files. It closes any of
 // them open for reading. No reader holds them: the caller waited for every
 // reader that might. While incremental backups are made (spec E4) it keeps the
-// checkpoint a backup tick holds and each wal file the backup may still need
-// bytes of, which a later tick deletes once it has shipped them.
+// checkpoints a backup tick holds, the one a backup can ship next (see
+// checkpointForBackup), and each wal file the backup may still need bytes of,
+// which a later tick deletes once it has shipped them.
 func (s *logStore) deleteRedundant(walFrom uint32) error {
 	files, err := walFileNumbers(s.dir)
 	if err != nil {
@@ -1345,10 +1360,74 @@ func (s *logStore) deleteRedundant(walFrom uint32) error {
 		return err
 	}
 
+	next, err := s.keptForBackup(ckpts, walFrom)
+	if err != nil {
+		return err
+	}
+
 	errs := s.removeRecordFiles(files, func(n uint32) bool { return n < walFrom && s.inc.mayDelete(n) }, 0)
 
-	return errors.Join(errs, s.removeRecordFiles(ckpts, func(n uint32) bool { return n < walFrom && !s.inc.holds(n) },
-		checkpointRefFlag))
+	return errors.Join(errs, s.removeRecordFiles(ckpts, func(n uint32) bool {
+		return n < walFrom && n != next && !s.inc.holds(n)
+	}, checkpointRefFlag))
+}
+
+// checkpointForBackup returns the newest of ckpts, local checkpoints, below
+// walFrom, the newest's, whose histFrom is at or below the folded position of
+// the history incremental backups ship: the last sealed history segment's,
+// else history.bolt's. It returns 0 if there is none. Backups ship sealed
+// segments alone, so while the newest checkpoint's histFrom is past the last
+// seal, in the open segment, a backup can take this one instead (spec E4, step
+// 4), whose wal files from walFrom on it holds: the checkpoint made last before
+// a seal always qualifies, as no checkpoint's histFrom is past the folded
+// position, which the seal covers.
+func (s *logStore) checkpointForBackup(ckpts []uint32, walFrom uint32) (uint32, error) {
+	sealed, err := s.sealedFolded()
+	if err != nil {
+		return 0, err
+	}
+
+	for _, n := range slices.Backward(ckpts) {
+		if n >= walFrom {
+			continue
+		}
+
+		histFrom, errh := checkpointHistFromOf(s.dir, n)
+		if errh != nil {
+			return 0, errh
+		}
+
+		if !histFrom.after(sealed) {
+			return n, nil
+		}
+	}
+
+	return 0, nil
+}
+
+// keptForBackup is checkpointForBackup while incremental backups are made,
+// unless the backup holds it or a newer one already, else 0.
+func (s *logStore) keptForBackup(ckpts []uint32, walFrom uint32) (uint32, error) {
+	if s.inc == nil {
+		return 0, nil
+	}
+
+	next, err := s.checkpointForBackup(ckpts, walFrom)
+	if err != nil || s.inc.holdsCheckpointFrom(next) {
+		return 0, err
+	}
+
+	return next, nil
+}
+
+// sealedFolded returns the folded position of the last sealed history
+// segment, else history.bolt's.
+func (s *logStore) sealedFolded() (historyPos, error) {
+	if segs := s.segs(); len(segs.segs) > 0 {
+		return segs.folded, nil
+	}
+
+	return s.history.foldedPos()
 }
 
 // removeRecordFiles removes the record file of each of numbers that remove

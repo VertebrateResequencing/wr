@@ -576,6 +576,38 @@ func TestReadStore(t *testing.T) {
 			})
 		})
 
+	Convey("Given a stopped store whose 3 complete jobs are folded into its unsealed open segment", t, func() {
+		pauseLogFolder()
+
+		jobs := make([]*Job, 3)
+		want := make([]string, len(jobs))
+
+		for i := range jobs {
+			jobs[i] = testDBJob(fmt.Sprintf("echo read store open segment %d", i), storeRestoreRepGroup)
+			want[i] = jobs[i].Key() + " " + jobs[i].Cmd
+		}
+
+		slices.Sort(want)
+
+		dbDir := stoppedStoreOf(ctx, t, func(s *logStore) {
+			_, err := s.storeNewJobsGuarded(ctx, jobs, false, nil)
+			So(err, ShouldBeNil)
+			So(archiveJobsInStore(s, jobs), ShouldBeNil)
+			So(s.foldNow(), ShouldBeNil)
+
+			segs := s.segs()
+			So(segs.open, ShouldNotBeNil)
+			So(segs.segs, ShouldBeEmpty)
+		})
+
+		Convey("ReadStore calls fn with each of them as a complete job", func() {
+			read := readStoreChunked(dbDir, readStoreChunk)
+
+			So(read.live, ShouldBeEmpty)
+			So(read.complete, ShouldResemble, want)
+		})
+	})
+
 	Convey("Given a crash image of a log-store manager's store with a job reserved but not started", t, func() {
 		dbDir, hostname := reservedCrashImage(ctx, t)
 

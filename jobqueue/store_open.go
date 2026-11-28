@@ -372,7 +372,11 @@ func fillRestoring(ctx context.Context, dbFile, restoring string, backup backupT
 // copyStoreBackup copies every file of the store backup into restoring, then
 // rebuilds each wal file from the parts an incremental backup holds of it (see
 // assembleWALParts). A backup holding a name that leads out of it, as an S3
-// object's can, is errNotABackup, and nothing is copied.
+// object's can, is errNotABackup, and nothing is copied. A .tmp file is not
+// copied: it is what a put that a crash cut short staged, never part of the
+// backup, and recovery would take a partial copy of a sealed segment,
+// NNNNNNNN.hist.tmp, as the open segment, holding history past the backup's
+// log.
 func copyStoreBackup(restoring string, backup backupTarget) error {
 	entries, err := backup.list()
 	if err != nil {
@@ -386,6 +390,10 @@ func copyStoreBackup(restoring string, backup backupTarget) error {
 	}
 
 	for _, entry := range entries {
+		if strings.HasSuffix(entry.name, storeTmpExt) {
+			continue
+		}
+
 		if err = backup.download(entry.name, filepath.Join(restoring, filepath.FromSlash(entry.name))); err != nil {
 			return err
 		}

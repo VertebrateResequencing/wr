@@ -133,6 +133,40 @@ func Scan(r io.Reader, fn func(ref Ref, rec []byte) error) (int64, error) {
 	}
 }
 
+// ScanFrames reads frames from r as Scan does, but calls fn with each whole,
+// undamaged frame's offset, whether it is a block, and its payload (a block's
+// codec byte and compressed bytes), without decompressing blocks: a block's CRC
+// alone is checked, which suits a file whose blocks were written whole and
+// need reading only where a record is wanted. It returns the offset just after
+// the last frame fn was given, and an error only if reading r failed or fn
+// returned one. payload is only valid until fn returns.
+func ScanFrames(r io.Reader, fn func(off int64, isBlock bool, payload []byte) error) (int64, error) {
+	br := bufio.NewReaderSize(r, scanBufferSize)
+
+	var (
+		payload []byte
+		end     int64
+	)
+
+	for {
+		var (
+			isBlock, ok bool
+			err         error
+		)
+
+		payload, isBlock, ok, err = readFrame(br, payload)
+		if !ok || err != nil {
+			return end, err
+		}
+
+		if err = fn(end, isBlock, payload); err != nil {
+			return end, err
+		}
+
+		end += FrameHeader + int64(len(payload))
+	}
+}
+
 // ReadAt returns the record ref names in f, a log file: the plain frame at
 // ref.Off, whose Idx must be 0, or record ref.Idx of the block at ref.Off.
 // ref.File is not used; the caller picks f by it. It returns ErrBadRef if there

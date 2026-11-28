@@ -2457,13 +2457,15 @@ func TestStoreConvertKeyChangingModify(t *testing.T) {
 
 	ctx := context.Background()
 
-	Convey("Given a converted bbolt DB holding a job of rep group A completed and put back live", t, func() {
+	Convey("Given a converted bbolt DB holding a job of rep group A, depending on dep group A, completed and put "+
+		"back live", t, func() {
 		pauseLogFolder()
 
 		dbFile := filepath.Join(t.TempDir(), convertDBName)
 		bdb := openStoreOf(ctx, dbFile, storeKindBolt)
 
 		job := testDBJob("echo convert modify lookups", "convert-rgA")
+		job.Dependencies = Dependencies{NewDepGroupDependency("convert-dgA")}
 		_, err := bdb.storeNewJobsGuarded(ctx, []*Job{job}, false, nil)
 		So(err, ShouldBeNil)
 
@@ -2479,26 +2481,43 @@ func TestStoreConvertKeyChangingModify(t *testing.T) {
 		ls, err := openLogStoreLocked(ctx, convertStoreConfig(dbFile, storeKindLog))
 		So(err, ShouldBeNil)
 
-		Convey("modified to a new key in rep group B, once the modify is folded it is still complete, A no "+
-			"longer finds it, and A is still a rep group ever added", func() {
-			moved := modifiedCopy(job, "echo convert modify lookups moved")
-			moved.RepGroup = "convert-rgB"
+		moved := modifiedCopy(job, "echo convert modify lookups moved")
+		moved.RepGroup = "convert-rgB"
+		moved.Dependencies = Dependencies{NewDepGroupDependency("convert-dgB")}
+
+		droppedFromA := func(st *logStore) {
+			complete, errc := st.checkIfComplete(job.Key())
+			So(errc, ShouldBeNil)
+			So(complete, ShouldBeTrue)
+
+			byRG, errr := st.retrieveCompleteJobsByRepGroup("convert-rgA")
+			So(errr, ShouldBeNil)
+			So(byRG, ShouldBeEmpty)
+
+			rgs, errg := st.retrieveRepGroups()
+			So(errg, ShouldBeNil)
+			So(rgs, ShouldContain, "convert-rgA")
+
+			dependents, errd := st.reverseDepKeys("convert-dgA")
+			So(errd, ShouldBeNil)
+			So(dependents, ShouldBeEmpty)
+		}
+
+		Convey("modified to a new key in rep group B depending on dep group B, once the modify is folded and "+
+			"sealed it is still complete, rep and dep group A no longer find it, and A is still a rep group "+
+			"ever added", func() {
+			So(ls.modifyLiveJobs(ctx, []string{job.Key()}, []*Job{moved}), ShouldBeNil)
+			foldOverlay(ls)
+
+			droppedFromA(ls)
+			droppedFromA(reopenLogStore(ctx, ls))
+		})
+
+		Convey("modified the same way, once the modify is folded into the open segment and not sealed, rep and "+
+			"dep group A no longer find it", func() {
 			So(ls.modifyLiveJobs(ctx, []string{job.Key()}, []*Job{moved}), ShouldBeNil)
 			So(ls.foldNow(), ShouldBeNil)
-
-			droppedFromA := func(st *logStore) {
-				complete, errc := st.checkIfComplete(job.Key())
-				So(errc, ShouldBeNil)
-				So(complete, ShouldBeTrue)
-
-				byRG, errr := st.retrieveCompleteJobsByRepGroup("convert-rgA")
-				So(errr, ShouldBeNil)
-				So(byRG, ShouldBeEmpty)
-
-				rgs, errg := st.retrieveRepGroups()
-				So(errg, ShouldBeNil)
-				So(rgs, ShouldContain, "convert-rgA")
-			}
+			So(ls.segs().open, ShouldNotBeNil)
 
 			droppedFromA(ls)
 			droppedFromA(reopenLogStore(ctx, ls))

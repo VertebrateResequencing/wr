@@ -64,8 +64,7 @@ const (
 
 	// backupCheckpointKeptLogMsg is logged at warn by a tick that keeps the
 	// backup's checkpoint because the newest local one's histFrom is past the
-	// history it shipped, unless the tick put off copying history.bolt (see
-	// historyDue).
+	// history it shipped.
 	backupCheckpointKeptLogMsg = "incremental backup kept its checkpoint: the newest one's histFrom is past " +
 		"the history it holds"
 
@@ -87,16 +86,6 @@ const (
 // nanoseconds) as the least time from the end of one incremental backup tick
 // to the start of the next. A test seam, 0 outside tests.
 var logBackupEvery atomic.Int64 //nolint:gochecknoglobals // a test seam
-
-// historyRecopyFloor is the size of the backup's history.bolt copy at or
-// below which a tick copies history.bolt again whenever its folded position
-// has moved: about a second's copy on NFS. Above it the copy waits for
-// enough wal (see historyDue).
-const historyRecopyFloor = 64 << 20
-
-// logHistoryRecopyFloor, if above 0, replaces historyRecopyFloor. A test seam,
-// 0 outside tests.
-var logHistoryRecopyFloor atomic.Int64 //nolint:gochecknoglobals // a test seam
 
 // logBackupTickHook, a test seam nil outside tests, is called by the ticker each
 // time its timer fires, before it makes that tick.
@@ -165,7 +154,7 @@ func (p backupPart) end() int64 {
 // it last of all (see shipVersion).
 func (s *logStore) prepareBackup() error {
 	b := s.inc
-	b.ckpts, b.parts = nil, make(map[uint32][]backupPart)
+	b.ckpts, b.parts, b.hists = nil, make(map[uint32][]backupPart), make(map[uint32]bool)
 
 	entries, err := s.backupEntries()
 	if err != nil {
@@ -210,7 +199,6 @@ func (s *logStore) shipPart(n uint32, end int64) error {
 
 	b.parts[n] = append(b.parts[n], backupPart{name: name, off: from, size: end - from})
 	b.shippedWAL = true
-	b.walSinceHist += end - from
 
 	return nil
 }
@@ -325,14 +313,15 @@ type incBackup struct {
 	// store has shipped wal bytes to it (shippedWAL), whether it lacks
 	// VERSION (versionPending) and the least walFrom of a checkpoint it must
 	// hold before it gets it (versionFrom), its checkpoints, the folded
-	// position of the history.bolt copy it holds (if histShipped), that
-	// copy's size (histBytes), the wal bytes shipped since it (walSinceHist),
-	// whether this tick put off copying history.bolt again (histDeferred),
-	// and the parts of each wal file, which tile it from 0. sealedEnds caches
-	// the durable end of each sealed local wal file. A store reads what the
-	// backup holds only before it ships anything, so shippedWAL is false
-	// whenever that read checks it; it keeps the check right should the
-	// backup be read again later, as the tests' retargetBackup does.
+	// position of the history.bolt copy it holds (if histShipped), the
+	// sealed history segments it holds (hists) and, once a tick has shipped
+	// every sealed segment (segShipped), the folded position the last covers
+	// (segFolded), and the parts of each wal file, which tile it from 0.
+	// sealedEnds caches the durable end of each sealed local wal file. A
+	// store reads what the backup holds only before it ships anything, so
+	// shippedWAL is false whenever that read checks it; it keeps the check
+	// right should the backup be read again later, as the tests'
+	// retargetBackup does.
 	tickMu         sync.Mutex
 	prepared       bool
 	shippedWAL     bool
@@ -341,19 +330,23 @@ type incBackup struct {
 	ckpts          []uint32
 	histShipped    bool
 	histFolded     historyPos
-	histBytes      int64
-	walSinceHist   int64
-	histDeferred   bool
+	hists          map[uint32]bool
+	segShipped     bool
+	segFolded      historyPos
 	parts          map[uint32][]backupPart
 	sealedEnds     map[uint32]int64
 
 	// mu, under which nothing else is taken, guards gating, whether the store
-	// keeps what the backup may need, held, the local checkpoint a tick holds,
-	// and done, the local wal files the backup needs no more bytes of.
-	mu     sync.Mutex
-	gating bool
-	held   uint32
-	done   map[uint32]bool
+	// keeps what the backup may need, held and heldNext, the local checkpoints
+	// a tick holds (see holdCheckpoints), shippedCkpt, the newest checkpoint
+	// the backup holds, and done, the local wal files the backup needs no more
+	// bytes of.
+	mu          sync.Mutex
+	gating      bool
+	held        uint32
+	heldNext    uint32
+	shippedCkpt uint32
+	done        map[uint32]bool
 
 	// logMu guards errTime, when noteFailure last logged.
 	logMu   sync.Mutex
@@ -384,6 +377,7 @@ func newIncBackup(cfg storeConfig) (*incBackup, error) {
 		target:     target,
 		periodic:   periodic,
 		gating:     periodic,
+		hists:      make(map[uint32]bool),
 		parts:      make(map[uint32][]backupPart),
 		sealedEnds: make(map[uint32]int64),
 		done:       make(map[uint32]bool),
@@ -423,15 +417,32 @@ func (b *incBackup) holds(n uint32) bool {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 
-	return b.held != 0 && b.held == n
+	return n != 0 && (b.held == n || b.heldNext == n)
 }
 
-// setHeld makes n the checkpoint a tick holds, 0 for none.
-func (b *incBackup) setHeld(n uint32) {
+// noteShippedCheckpoint notes that the backup holds checkpoint n.
+func (b *incBackup) noteShippedCheckpoint(n uint32) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 
-	b.held = n
+	b.shippedCkpt = max(b.shippedCkpt, n)
+}
+
+// holdsCheckpointFrom reports whether the backup holds checkpoint n or a newer
+// one, so needs the store to keep n no more.
+func (b *incBackup) holdsCheckpointFrom(n uint32) bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+
+	return b.shippedCkpt >= n
+}
+
+// setHeld makes n and next the checkpoints a tick holds, 0 for none.
+func (b *incBackup) setHeld(n, next uint32) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+
+	b.held, b.heldNext = n, next
 }
 
 // markDone notes that the backup needs no more bytes of wal file n.
@@ -580,10 +591,15 @@ func (b *incBackup) noteEntry(entry backupEntry) {
 
 	if n, ok := checkpointNumber(entry.name); ok {
 		b.ckpts = append(b.ckpts, n)
+		b.noteShippedCheckpoint(n)
 	}
 
 	if n, off, ok := parseBackupPart(entry.name); ok {
 		b.parts[n] = append(b.parts[n], backupPart{name: entry.name, off: off, size: entry.size})
+	}
+
+	if n, ok := histSegmentNumber(entry.name); ok {
+		b.hists[n] = true
 	}
 }
 
@@ -604,6 +620,18 @@ func parseBackupPart(name string) (uint32, int64, bool) {
 	off, ok := parsePartOffset(rest)
 
 	return uint32(n), off, ok
+}
+
+// shippedFolded returns F_b, the folded position of the history the backup
+// holds: the last sealed segment's once a tick has shipped every sealed
+// segment there is, else that of its history.bolt copy, which is older than
+// every segment.
+func (b *incBackup) shippedFolded() historyPos {
+	if b.segShipped {
+		return b.segFolded
+	}
+
+	return b.histFolded
 }
 
 // keepTiling makes parts, wal file n's in the backup sorted by offset, the
@@ -692,28 +720,6 @@ func (b *incBackup) holdsSpent(from, to uint32) bool {
 	}
 
 	return true
-}
-
-// historyDue reports whether history.bolt, its folded position moved since the
-// backup's copy, is to be copied again: if that copy is no bigger than
-// historyRecopyFloor, or the wal bytes shipped since it are at least its size.
-//
-// Copying it whole at every tick made the backup's writes grow with
-// history.bolt's size, not with what changed: on NFS a history.bolt of 1 to
-// 2GB was copied almost without a pause, and the copy's writeback held up the
-// wal's syncs, and so reservations, past phase 1's 50ms target
-// (.docs/bugfixes/261111-reserve-tail-nfs-4766eb70.md). Until the next copy
-// the backup keeps its checkpoint, whose backlog holds what the copy has yet to
-// fold, and the wal from its cut, which a restore folds again, so the history
-// bytes it ships are at most the wal bytes it ships, plus a floor's worth a
-// tick while history.bolt is small.
-func (b *incBackup) historyDue() bool {
-	floor := int64(historyRecopyFloor)
-	if n := logHistoryRecopyFloor.Load(); n > 0 {
-		floor = n
-	}
-
-	return b.histBytes <= floor || b.walSinceHist >= b.histBytes
 }
 
 // parsePartOffset returns the start offset that rest, what follows
@@ -846,13 +852,16 @@ func (s *logStore) finishBackups() {
 }
 
 // backupTick makes one incremental backup tick (spec E4). The first of a store
-// reads what the backup holds (see prepareBackup). Then it holds the newest
-// local checkpoint C, ships history.bolt if its folded position moved, then
-// the durable wal bytes not yet shipped as parts, then C, if new, deleting
-// the backup's other checkpoints, then deletes the parts of the wal files the
-// backup no longer needs, then ships VERSION if the backup lacks it and is
-// whole (see shipVersion). Last it deletes the local files the store kept for
-// the backup that it now has.
+// reads what the backup holds (see prepareBackup). A backup lacking VERSION
+// first has the open history segment sealed, so that it can take the newest
+// checkpoint now (see sealForVersion). Then it holds the newest local
+// checkpoint C, and the one the backup can take next (see holdCheckpoints),
+// ships history.bolt if its folded position moved and the sealed history
+// segments it lacks, then the durable wal bytes not yet shipped as parts, then
+// C, if new, or else the other, deleting the backup's other checkpoints, then
+// deletes the parts of the wal files the backup no longer needs, then ships
+// VERSION if the backup lacks it and is whole (see shipVersion). Last it
+// deletes the local files the store kept for the backup that it now has.
 //
 // The wal bytes go before C so that a crash between never leaves a backup whose
 // newest checkpoint's walFrom file is missing.
@@ -864,18 +873,16 @@ func (s *logStore) backupTick() error {
 
 	b.startGating()
 
-	if !b.prepared {
-		if err := s.prepareBackup(); err != nil {
-			return err
-		}
-
-		b.prepared = true
+	if err := s.prepareBackupOnce(); err != nil {
+		return err
 	}
 
-	ckpt := s.holdNewestCheckpoint()
-	err := s.shipBackup(ckpt)
+	ckpt, next, err := s.holdCheckpoints()
+	if err == nil {
+		err = s.shipBackup(ckpt, next)
+	}
 
-	b.setHeld(0)
+	b.setHeld(0, 0)
 
 	if err != nil {
 		return err
@@ -884,19 +891,94 @@ func (s *logStore) backupTick() error {
 	return s.deleteShipped()
 }
 
-// holdNewestCheckpoint returns the walFrom of the newest local checkpoint, 0
-// if there is none, which the store then keeps until the tick releases it.
-func (s *logStore) holdNewestCheckpoint() uint32 {
+// prepareBackupOnce reads what the backup holds, at a store's first tick (see
+// prepareBackup), then seals the open history segment if the backup lacks
+// VERSION (see sealForVersion).
+func (s *logStore) prepareBackupOnce() error {
+	if !s.inc.prepared {
+		if err := s.prepareBackup(); err != nil {
+			return err
+		}
+
+		s.inc.prepared = true
+	}
+
+	return s.sealForVersion()
+}
+
+// sealForVersion seals the folder's open history segment if the backup lacks
+// VERSION, so is not restorable, and the store has a checkpoint but none the
+// backup could take for VERSION (see versionCheckpointSealed): every
+// checkpoint's histFrom is then at or below the sealed position, so the tick
+// ships the newest, where it would otherwise wait for the open segment to
+// seal by size or age, up to histSegmentAge. Once sealed, the store keeps
+// that checkpoint for the backup (see keptForBackup), so ticks that fail
+// after it seal no more segments. A store that is closing seals nothing, as
+// its folder has stopped.
+func (s *logStore) sealForVersion() error {
+	s.mu.RLock()
+	ckpt := s.ckptFrom
+	s.mu.RUnlock()
+
+	if !s.inc.versionPending || ckpt == 0 {
+		return nil
+	}
+
+	if sealed, err := s.versionCheckpointSealed(ckpt); err != nil || sealed {
+		return err
+	}
+
+	if err := s.sealNow(); !errors.Is(err, errDBClosed) {
+		return err
+	}
+
+	return nil
+}
+
+// versionCheckpointSealed reports whether a local checkpoint up to ckpt, the
+// newest, whose walFrom is at or past the backup's versionFrom, has its
+// histFrom at or below the sealed position, so that a tick can ship it, and
+// VERSION after it, with no seal.
+func (s *logStore) versionCheckpointSealed(ckpt uint32) (bool, error) {
 	s.ckptMu.Lock()
 	defer s.ckptMu.Unlock()
 
-	s.inc.setHeld(s.ckptFrom)
+	ckpts, err := checkpointNumbers(s.dir)
+	if err != nil {
+		return false, err
+	}
 
-	return s.ckptFrom
+	n, err := s.checkpointForBackup(ckpts, ckpt+1)
+
+	return n != 0 && n >= s.inc.versionFrom, err
 }
 
-// shipBackup is backupTick's shipping, of checkpoint ckpt.
-func (s *logStore) shipBackup(ckpt uint32) error {
+// holdCheckpoints returns the walFrom of the newest local checkpoint, 0 if
+// there is none, and that of the one the backup can ship next while the
+// newest's histFrom is past the history it holds (see checkpointForBackup),
+// which the store then keeps until the tick releases them.
+func (s *logStore) holdCheckpoints() (uint32, uint32, error) {
+	s.ckptMu.Lock()
+	defer s.ckptMu.Unlock()
+
+	ckpts, err := checkpointNumbers(s.dir)
+	if err != nil {
+		return 0, 0, err
+	}
+
+	next, err := s.checkpointForBackup(ckpts, s.ckptFrom)
+	if err != nil {
+		return 0, 0, err
+	}
+
+	s.inc.setHeld(s.ckptFrom, next)
+
+	return s.ckptFrom, next, nil
+}
+
+// shipBackup is backupTick's shipping, of checkpoint ckpt, or, if that cannot
+// be shipped yet, next.
+func (s *logStore) shipBackup(ckpt, next uint32) error {
 	if err := s.shipHistory(); err != nil {
 		return err
 	}
@@ -905,7 +987,7 @@ func (s *logStore) shipBackup(ckpt uint32) error {
 		return err
 	}
 
-	if err := s.shipCheckpoint(ckpt); err != nil {
+	if err := s.shipCheckpoint(ckpt, next); err != nil {
 		return err
 	}
 
@@ -983,8 +1065,11 @@ func (s *logStore) backupContinued(first uint32) (bool, error) {
 // backup, saying to move it aside, until a tick has shipped history.bolt
 // again, the wal files from first on and a checkpoint whose walFrom is at or
 // past first, and has deleted the backup's older checkpoints and its parts of
-// the wal files before first (see shipVersion). It suits any backup the
-// store's local wal files no longer continue, whatever deleted them.
+// the wal files before first (see shipVersion). The next tick ships every
+// sealed segment again too, once, as a segment the backup holds can be another
+// history's of the same number, as after a restore from an older point and a
+// run without backups that sealed past it. It suits any backup the store's
+// local wal files no longer continue, whatever deleted them.
 func (s *logStore) startBackupAgain(first uint32) error {
 	b := s.inc
 
@@ -999,6 +1084,7 @@ func (s *logStore) startBackupAgain(first uint32) error {
 	}
 
 	b.versionPending, b.versionFrom, b.histShipped = true, first, false
+	clear(b.hists)
 
 	return nil
 }
@@ -1189,59 +1275,86 @@ func (s *logStore) checkBackupNotAhead() error {
 			b.target.describe(), newest, ckptFrom)
 	}
 
-	durFile, _ := s.w.Durable()
+	if n, ahead := s.histAhead(); ahead {
+		return fmt.Errorf("%w: %s holds history segment %08x, which this store has not sealed", errBackupAhead,
+			b.target.describe(), n)
+	}
 
-	for n, parts := range b.parts {
-		if s.cutsAll(n, parts) {
-			continue
-		}
-
-		if n > durFile || (!b.shippedWAL && n >= s.openNext) {
-			return fmt.Errorf("%w: %s holds wal file %08x, which this store has not written", errBackupAhead,
-				b.target.describe(), n)
-		}
+	if n, ahead := s.walAhead(); ahead {
+		return fmt.Errorf("%w: %s holds wal file %08x, which this store has not written", errBackupAhead,
+			b.target.describe(), n)
 	}
 
 	return nil
 }
 
-// shipHistory ships history.bolt whole, under one read transaction that also
-// reads its folded position, F_b, unless that is the position of the copy the
-// backup already holds, or copying it again is not yet due (see historyDue).
+// walAhead returns the number of a wal file the backup holds parts of after
+// the one the store is writing, or, before this store has shipped wal bytes,
+// from the one its writer started with on, if it holds one, not counting a
+// file whose every part starts at or after where recovery cut it.
+func (s *logStore) walAhead() (uint32, bool) {
+	b := s.inc
+	durFile, _ := s.w.Durable()
+
+	for n, parts := range b.parts {
+		if !s.cutsAll(n, parts) && (n > durFile || (!b.shippedWAL && n >= s.openNext)) {
+			return n, true
+		}
+	}
+
+	return 0, false
+}
+
+// histAhead returns the number of a sealed segment the backup holds after
+// the last this store has sealed, if it holds one.
+func (s *logStore) histAhead() (uint32, bool) {
+	var newest uint32
+	if segs := s.segs().segs; len(segs) > 0 {
+		newest = segs[len(segs)-1].n
+	}
+
+	for n := range s.inc.hists {
+		if n > newest {
+			return n, true
+		}
+	}
+
+	return 0, false
+}
+
+// shipHistory ships the history not yet shipped (spec E4, step 2):
+// history.bolt whole, under one read transaction that also reads its folded
+// position, unless that is the position of the copy the backup already holds,
+// then every sealed segment the backup lacks, once each (see shipSegments).
+// The folder no longer changes history.bolt, which only a conversion writes
+// and which is older than every segment, so a store copies it at its first
+// tick alone.
 func (s *logStore) shipHistory() error {
 	b := s.inc
-	b.histDeferred = false
 
 	pos, err := s.history.foldedPos()
 	if err != nil {
 		return err
 	}
 
-	if b.histShipped && pos == b.histFolded {
-		return nil
+	if !b.histShipped || pos != b.histFolded {
+		if err = s.copyHistory(); err != nil {
+			return err
+		}
 	}
 
-	if b.histShipped && !b.historyDue() {
-		b.histDeferred = true
-
-		return nil
-	}
-
-	return s.copyHistory()
+	return s.shipSegments()
 }
 
 // copyHistory copies history.bolt whole to the backup, noting the folded
-// position and size of the copy, which no wal bytes have been shipped since.
+// position of the copy.
 func (s *logStore) copyHistory() error {
-	var (
-		folded historyPos
-		size   int64
-	)
+	var folded historyPos
 
 	err := s.inc.target.put(historyBoltFile, func(w io.Writer) error {
 		var errc error
 
-		folded, size, errc = s.history.copyTo(w)
+		folded, errc = s.history.copyTo(w)
 
 		return errc
 	})
@@ -1249,8 +1362,37 @@ func (s *logStore) copyHistory() error {
 		return err
 	}
 
+	s.inc.histShipped, s.inc.histFolded = true, folded
+
+	return nil
+}
+
+// shipSegments ships each published sealed segment the backup lacks, in
+// number order, noting the folded position the last covers as F_b: a segment
+// is never changed once sealed, so the backup copies each once. A segment
+// sealed after the segment index is taken is shipped by a later tick, after
+// that tick's history step, so the invariant that the backup's checkpoint's
+// histFrom is at or below F_b holds (spec E4, step 2).
+func (s *logStore) shipSegments() error {
 	b := s.inc
-	b.histShipped, b.histFolded, b.histBytes, b.walSinceHist = true, folded, size, 0
+	segs := s.segs()
+
+	for _, seg := range segs.segs {
+		if b.hists[seg.n] {
+			continue
+		}
+
+		path := histSegmentPath(s.dir, seg.n)
+		if err := b.target.put(filepath.Base(path), copyFileTo(path, 0, -1)); err != nil {
+			return err
+		}
+
+		b.hists[seg.n] = true
+	}
+
+	if len(segs.segs) > 0 {
+		b.segShipped, b.segFolded = true, segs.folded
+	}
 
 	return nil
 }
@@ -1327,17 +1469,34 @@ func (s *logStore) sealedEnd(files []uint32, i int) (int64, error) {
 
 // shipCheckpoint ships checkpoint ckpt, held, if it is newer than the
 // backup's and its histFrom is at or below the shipped history's folded
-// position, else keeps the backup's, logging at warn if that is why and the
-// tick did not put off copying history.bolt. Then it deletes every other
-// checkpoint from the backup.
-func (s *logStore) shipCheckpoint(ckpt uint32) error {
+// position, else next, held too, if that is newer than the backup's and its
+// histFrom is (see shipNewCheckpoint). Then it deletes every other checkpoint
+// from the backup.
+func (s *logStore) shipCheckpoint(ckpt, next uint32) error {
 	b := s.inc
 
-	if ckpt != 0 && ckpt > b.newestCheckpoint() {
-		if err := s.shipNewCheckpoint(ckpt); err != nil {
+	for _, n := range []uint32{ckpt, next} {
+		if n == 0 || n <= b.newestCheckpoint() {
+			continue
+		}
+
+		shipped, err := s.shipNewCheckpoint(n)
+		if err != nil {
 			return err
 		}
+
+		if shipped {
+			break
+		}
 	}
+
+	return s.dropOtherCheckpoints()
+}
+
+// dropOtherCheckpoints deletes every checkpoint from the backup but its
+// newest.
+func (s *logStore) dropOtherCheckpoints() error {
+	b := s.inc
 
 	newest := b.newestCheckpoint()
 
@@ -1357,48 +1516,56 @@ func (s *logStore) shipCheckpoint(ckpt uint32) error {
 }
 
 // keepCheckpoint logs at warn that checkpoint ckpt, whose histFrom is past the
-// shipped history's folded position, was not shipped, unless the tick put off
-// copying history.bolt, which keeps the backup's checkpoint by design.
+// shipped history's folded position, was not shipped, unless the open history
+// segment holds what lies between, which a later seal ships: only a histFrom
+// past the store's folded position, as damage that moved it back leaves, keeps
+// a checkpoint back for good.
 func (s *logStore) keepCheckpoint(ckpt uint32, histFrom historyPos) {
-	b := s.inc
-	if b.histDeferred {
+	s.mu.RLock()
+	folded := s.state.folded
+	s.mu.RUnlock()
+
+	if !histFrom.after(folded) {
 		return
 	}
 
+	shipped := s.inc.shippedFolded()
+
 	clog.Warn(s.ctx, backupCheckpointKeptLogMsg, "checkpoint", ckpt, "hist_from_file", histFrom.file,
-		"hist_from_offset", histFrom.off, "folded_file", b.histFolded.file, "folded_offset", b.histFolded.off)
+		"hist_from_offset", histFrom.off, "folded_file", shipped.file, "folded_offset", shipped.off)
 }
 
 // shipNewCheckpoint ships checkpoint ckpt if its histFrom is at or below the
-// shipped history's folded position, else logs at warn, unless the tick put
-// off copying history.bolt, which keeps the backup's checkpoint by design.
-func (s *logStore) shipNewCheckpoint(ckpt uint32) error {
+// shipped history's folded position, reporting whether it did, else keeps it
+// back (see keepCheckpoint).
+func (s *logStore) shipNewCheckpoint(ckpt uint32) (bool, error) {
 	b := s.inc
 
 	header, _, f, err := openCheckpoint(s.dir, ckpt)
 	if err != nil {
-		return err
+		return false, err
 	}
 
 	if err = f.Close(); err != nil {
-		return err
+		return false, err
 	}
 
-	if !b.histShipped || header.histFrom.after(b.histFolded) {
+	if !b.histShipped || header.histFrom.after(b.shippedFolded()) {
 		s.keepCheckpoint(ckpt, header.histFrom)
 
-		return nil
+		return false, nil
 	}
 
 	path := checkpointPath(s.dir, ckpt)
 
 	if err = b.target.put(filepath.Base(path), copyFileTo(path, 0, -1)); err != nil {
-		return err
+		return false, err
 	}
 
 	b.ckpts = append(b.ckpts, ckpt)
+	b.noteShippedCheckpoint(ckpt)
 
-	return nil
+	return true, nil
 }
 
 // dropUnneededParts deletes from the backup every part of each wal file below

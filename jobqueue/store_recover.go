@@ -120,6 +120,8 @@ func (r *logReplayer) op(rec []byte, ref wal.Ref, ch codec.Handle) (logOp, error
 		err = r.runState(&op, parsed.body)
 	case logRecEnv:
 		op.blob = slices.Clone(parsed.body)
+	case logRecRemovedDeps:
+		op.index = logSpecIndex{depDeps: parsed.names}.cloned()
 	default:
 	}
 

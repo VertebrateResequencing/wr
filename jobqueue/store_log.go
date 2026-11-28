@@ -325,9 +325,12 @@ func (d *logDependentsScan) notLive(keys []logKey, live []*Job) []logKey {
 	return others
 }
 
-// loadHistory loads history.bolt's key index and folded position, and the index
-// of the sealed history segments, returning history.bolt's folded position and
-// the highest complete seq history holds.
+// loadHistory loads history.bolt's key index and folded position, the index
+// of the sealed history segments and the folder's open segment, kept to its
+// last commit (see loadHistOpen), returning the folded position, the open
+// segment's if it has one, else the last sealed segment's if there is one,
+// else history.bolt's, and the highest complete seq history holds.
+// history.bolt, which only a conversion writes, is older than every segment.
 func (s *logStore) loadHistory() (historyPos, uint64, error) {
 	folded, foldedSeq, err := s.history.load(s.state.history)
 	if err != nil {
@@ -339,9 +342,50 @@ func (s *logStore) loadHistory() (historyPos, uint64, error) {
 		return historyPos{}, 0, err
 	}
 
+	var n uint32 = 1
+	if len(segments.segs) > 0 {
+		folded, n = segments.folded, segments.segs[len(segments.segs)-1].n+1
+	}
+
+	if s.open, err = loadHistOpen(s.dir, n, s.ch); err != nil {
+		return historyPos{}, 0, err
+	}
+
+	if s.open != nil {
+		segments.open, folded = s.open.open, s.open.open.folded
+		s.publishLoadedOpenSamples()
+	}
+
 	s.segments.Store(segments)
 
-	return folded, max(foldedSeq, segments.maxSeq), nil
+	return folded, max(foldedSeq, segments.highestSeq()), nil
+}
+
+// liveDepDeps returns the dep groups the live spec of each of keys, claimed,
+// depends on, nil for one not live.
+func (s *logStore) liveDepDeps(keys []logKey) [][]string {
+	depDeps := make([][]string, len(keys))
+
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	for i, k := range keys {
+		if e := s.state.live[k]; e != nil {
+			depDeps[i] = e.index.depDeps
+		}
+	}
+
+	return depDeps
+}
+
+// addRemovedDeps adds to f a removed deps record of k, whose live spec,
+// removed, depended on depDeps, after its delete record, so that the reverse
+// dep group index, and history once it is folded, keep k under them as the
+// bbolt store keeps a removed job's postings (see applyRemovedDeps).
+func (s *logStore) addRemovedDeps(f *logFrames, k logKey, depDeps []string) {
+	seq := s.nextSeq()
+	f.add(appendRemovedDepsRecord(f.rec, seq, k, depDeps),
+		logOp{typ: logRecRemovedDeps, seq: seq, key: k, index: logSpecIndex{depDeps: depDeps}})
 }
 
 // jobOfFlat returns the job of a flat spec, decoded with ch, and a flat run
@@ -462,14 +506,15 @@ func openBackedLogStore(ctx context.Context, dir string, inc *incBackup) (*logSt
 
 	next, err := s.recover(ctx)
 	if err != nil {
-		return nil, errors.Join(err, s.closeFiles(), s.history.close())
+		return nil, errors.Join(err, s.closeFiles(), s.closeOpen(), s.history.close())
 	}
 
 	if s.w, err = wal.NewWriter(dir, next, walSegmentSize, s.writeFailed); err != nil {
-		return nil, errors.Join(err, s.closeFiles(), s.history.close())
+		return nil, errors.Join(err, s.closeFiles(), s.closeOpen(), s.history.close())
 	}
 
 	s.openNext = next
+	s.foldTo = s.state.folded
 	s.startBackground()
 
 	return s, nil
@@ -489,7 +534,7 @@ func (s *logStore) startBackground() {
 // replay), drops the live entries the log's lost deletes would have ended (see
 // dropFoldedLive), and moves the folded position back to the log's end if it is
 // past it (see rewindFoldedTo). Only then does it remove a last wal file with
-// a torn header, so that a crash in between never leaves history.bolt's folded
+// a torn header, so that a crash in between never leaves history's folded
 // position past a log that no longer has the file (see replay). It returns the
 // number the next wal file must have.
 func (s *logStore) replayFromCheckpoint(ctx context.Context) (uint32, error) {
@@ -514,14 +559,16 @@ func (s *logStore) replayFromCheckpoint(ctx context.Context) (uint32, error) {
 }
 
 // rewindFoldedTo deals with damage that left the log's valid end, logEnd,
-// before history.bolt's folded position F: history then holds completions
-// whose records the log has lost, as have the delete records that ended their
-// jobs' live entries, which recovery has dropped (dropped of them, see
-// dropFoldedLive), so no job recovers both complete and live. F is moved back
-// to logEnd, durably, so that what is written from here on, which a folded
-// position past it would take for folded, is folded. logEnd is never before
-// the checkpoint's walFrom file: replay starts there, the file must exist, and
-// if it is removed as torn the log ends at its start.
+// before the folded position F: history then holds completions whose records
+// the log has lost, as have the delete records that ended their jobs' live
+// entries, which recovery has dropped (dropped of them, see dropFoldedLive),
+// so no job recovers both complete and live. F is moved back to logEnd,
+// durably, by sealing the open segment, or an empty one if there is none, as
+// covering the log to logEnd, as a sealed segment is never changed, so that
+// what is written from here on, which a folded position past it would take
+// for folded, is folded. logEnd is never before the checkpoint's walFrom file:
+// replay starts there, the file must exist, and if it is removed as torn the
+// log ends at its start.
 func (s *logStore) rewindFoldedTo(ctx context.Context, logEnd historyPos, dropped int) error {
 	if !s.state.folded.after(logEnd) {
 		return nil
@@ -532,7 +579,11 @@ func (s *logStore) rewindFoldedTo(ctx context.Context, logEnd historyPos, droppe
 
 	s.state.folded = logEnd
 
-	return s.history.rewind(logEnd)
+	if _, err := s.openSegmentFor(); err != nil {
+		return err
+	}
+
+	return s.sealOpen()
 }
 
 // startRecovery deletes files left being written and loads the wal file cuts
@@ -987,7 +1038,8 @@ func (s *logStore) addDelete(f *logFrames, k logKey) {
 // deleteLiveJobs removes each of the keyed jobs from the live plane, with its
 // state and std, in one block, and returns once it is durable. As the bbolt
 // store's, it leaves history as it is: a complete key stays complete, and
-// keeps its place in the reverse dep group index.
+// every key keeps its place in the reverse dep group index under the dep
+// groups its live spec depended on (see addRemovedDeps).
 func (s *logStore) deleteLiveJobs(_ context.Context, keys []string) error {
 	if len(keys) == 0 {
 		return nil
@@ -999,9 +1051,15 @@ func (s *logStore) deleteLiveJobs(_ context.Context, keys []string) error {
 	}
 
 	return s.writeRemoval(ks, func(f *logFrames) error {
-		for _, k := range ks {
+		depDeps := s.liveDepDeps(ks)
+
+		for i, k := range ks {
 			f.group()
 			s.addDelete(f, k)
+
+			if len(depDeps[i]) > 0 {
+				s.addRemovedDeps(f, k, depDeps[i])
+			}
 		}
 
 		return nil
@@ -1485,18 +1543,18 @@ func (s *logStore) recover(ctx context.Context) (uint32, error) {
 }
 
 // loadCheckpointAfter is loadCheckpoint, refusing as errStoreCorrupt a
-// checkpoint whose cut is after folded, history.bolt's folded position, and
-// whose backlog starts after it too: the wal from folded to the backlog's
-// start is gone, and with it complete, rglookup and modify records
-// history.bolt does not hold. A checkpoint's backlog starts at or before the
+// checkpoint whose cut is after folded, history's folded position, and whose
+// backlog starts after it too: the wal from folded to the backlog's start is
+// gone, and with it complete, rglookup and modify records history does not
+// hold. A checkpoint's backlog starts at or before the
 // folded position when it was made, which never moves back but for damage
 // (see rewindFoldedTo), which leaves it at or after the newest checkpoint's
 // cut. It returns the checkpoint's walFrom, 0 if there is none.
 func (s *logStore) loadCheckpointAfter(folded historyPos) (uint32, error) {
 	header, err := s.loadCheckpoint()
 	if err == nil && header.walFrom != 0 && folded.file < header.walFrom && header.histFrom.after(folded) {
-		err = fmt.Errorf("%w: %s's folded position, in wal file %08x at %d, is before checkpoint %08x and its "+
-			"backlog, from wal file %08x at %d", errStoreCorrupt, historyBoltFile, folded.file, folded.off,
+		err = fmt.Errorf("%w: history's folded position, in wal file %08x at %d, is before checkpoint %08x and its "+
+			"backlog, from wal file %08x at %d", errStoreCorrupt, folded.file, folded.off,
 			header.walFrom, header.histFrom.file, header.histFrom.off)
 	}
 
@@ -1878,7 +1936,17 @@ type logStore struct {
 	// the folder goroutine last logged one. foldLagFrom is when the oldest
 	// record a fold has not folded can at the earliest have been written: when
 	// the last fold that reached its target began (see foldNow).
+	//
+	// foldMu also guards the folder's open history segment, open, nil until
+	// it folds a record into one, and foldTo, how far it has read the log:
+	// the folded position, where its last commit to the open segment left it,
+	// or past it, over records that make no history (see store_seal.go).
+	// openSamples are the open segment's published learned-requirement
+	// samples.
 	foldMu         sync.Mutex
+	open           *histSegmentWriter
+	foldTo         historyPos
+	openSamples    atomic.Pointer[openSamples]
 	foldLagFrom    time.Time
 	foldClosed     bool
 	foldStop       chan struct{}
@@ -2099,7 +2167,7 @@ func (s *logStore) close(ctx context.Context) error {
 	err := s.w.Close()
 
 	s.stopCheckpointer()
-	s.stopFolder()
+	err = errors.Join(err, s.stopFolder())
 	<-s.ckptExited
 	s.finishBackups()
 	s.reqStats.close()

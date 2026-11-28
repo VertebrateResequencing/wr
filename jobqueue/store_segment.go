@@ -32,8 +32,13 @@ package jobqueue
 // the folded position it covers, its highest complete seq and sorted sections
 // equivalent to today's history buckets for the jobs in it, then a fixed-size
 // trailer: the footer's offset, a CRC of it and the magic WRHIST01. A segment
-// is written as NNNNNNNN.hist.tmp and sealed (footer, trailer, fsync, rename),
-// so a whole .hist file is never torn: damage anywhere in one is corruption.
+// is written as NNNNNNNN.hist.tmp, each commit of the folder's ending its
+// block and adding a fold frame, a plain frame of the footer changes the
+// commit makes, before it syncs, so that recovery keeps the .tmp to its last
+// fold frame (see store_seal.go); it is sealed (footer, trailer, fsync,
+// rename), so a whole .hist file is never torn: damage anywhere in one is
+// corruption. Readers of a sealed segment go by its footer's block offsets,
+// passing over its fold frames.
 
 import (
 	"bufio"
@@ -43,12 +48,14 @@ import (
 	"errors"
 	"fmt"
 	"hash/crc32"
+	"io"
 	"maps"
 	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 	"unsafe"
 
 	"github.com/VertebrateResequencing/wr/jobqueue/wal"
@@ -69,12 +76,32 @@ const (
 	histFooterVersion byte = 1
 
 	// histRecJob and histRecLookup are the first byte of a segment's
-	// completed-job and rglookup records.
+	// completed-job and rglookup records, and histRecFold of a fold frame's
+	// (see histFoldDelta).
 	histRecJob    byte = 1
 	histRecLookup byte = 2
+	histRecFold   byte = 3
 
 	// histRecHeader is the length of a segment record's type, seq and key.
 	histRecHeader = 1 + 8 + logKeyLen
+
+	// histFreezeMin and histFreezeRatio are when a builder freezes the keys
+	// and rglookups noted since its last freeze (see histFooterBuilder): once
+	// there are at least histFreezeMin of them and 1/histFreezeRatio as many
+	// as it has frozen, so each is copied about histFreezeRatio+1 times by the
+	// freezes of a segment, and the maps hold at most about a ninth of them.
+	histFreezeMin   = 4096
+	histFreezeRatio = 8
+
+	// histRadixMin is the fewest keys sortByLogKey sorts by bucket, and
+	// histRadixBuckets how many buckets it spreads them into: one per value
+	// of a key's first two bytes.
+	histRadixMin     = 1 << 14
+	histRadixBuckets = 1 << 16
+
+	// histInsertionMax is the most items sortByLogKey sorts a bucket of by
+	// insertion.
+	histInsertionMax = 32
 
 	// histMinRefBytes, histMinGroupBytes and histMinSampleBytes are the
 	// fewest bytes a footer's key or end time entry (a key and three varints),
@@ -111,6 +138,320 @@ const (
 	histSampleKinds
 )
 
+// histBuiltEntry is a key's histBuiltJob in a builder's frozen key index.
+type histBuiltEntry struct {
+	key logKey
+	histBuiltJob
+}
+
+// compareBuiltEntryKey orders e against key k.
+func compareBuiltEntryKey(e histBuiltEntry, k logKey) int {
+	return compareLogKeys(e.key, k)
+}
+
+// histFoldJob is a completed-job record a segment holds, as its footer notes
+// it: its key and seq, its block and index there, and of its job the rep
+// group, end time (as Unix seconds and UnixNano), dep groups and the dep groups
+// it depends on.
+type histFoldJob struct {
+	key             logKey
+	seq             uint64
+	block, idx      uint32
+	repGroup        string
+	endSec, endNano int64
+	depGroups, deps []string
+}
+
+// newHistFoldJob returns c's histFoldJob, at index idx of the block numbered
+// block. Its strings are c's job's, so alias the record it was decoded from
+// until the builder clones those it keeps.
+func newHistFoldJob(c *historyFolded, block, idx uint32) histFoldJob {
+	return histFoldJob{key: c.key, seq: c.seq, block: block, idx: idx, repGroup: c.job.RepGroup,
+		endSec: c.job.EndTime.Unix(), endNano: c.job.EndTime.UnixNano(), depGroups: c.job.DepGroups,
+		deps: c.job.Dependencies.DepGroups()}
+}
+
+// histFrozen is a builder's key index and rglookups as frozen slices.
+type histFrozen struct {
+	jobs    []histBuiltEntry
+	lookups map[string][]logKey
+	count   int
+}
+
+// revDepValid reports whether a reverse dep group posting of k of seq stands:
+// no drop of k in the segment is above seq.
+func (b *histFooterBuilder) revDepValid(k logKey, seq uint64) bool {
+	dropped, ok := b.drops[k]
+
+	return !ok || dropped <= seq
+}
+
+// job returns k's entry in the builder's key index, if it has one.
+func (b *histFooterBuilder) job(k logKey) (histBuiltJob, bool) {
+	if j, ok := b.jobs[k]; ok {
+		return j, true
+	}
+
+	i, found := slices.BinarySearchFunc(b.frozenJobs, k, compareBuiltEntryKey)
+	if !found {
+		return histBuiltJob{}, false
+	}
+
+	return b.frozenJobs[i].histBuiltJob, true
+}
+
+// eachJob calls fn with each key of the builder's key index and its entry,
+// those frozen first.
+func (b *histFooterBuilder) eachJob(fn func(k logKey, j histBuiltJob)) {
+	for _, e := range b.frozenJobs {
+		if _, recent := b.jobs[e.key]; !recent {
+			fn(e.key, e.histBuiltJob)
+		}
+	}
+
+	for k, j := range b.jobs {
+		fn(k, j)
+	}
+}
+
+// hasJobs reports whether the builder's key index has any key.
+func (b *histFooterBuilder) hasJobs() bool {
+	return len(b.jobs) > 0 || len(b.frozenJobs) > 0
+}
+
+// lookedUp calls fn with the key of each rglookup under repGroup no drop since
+// dropped, once each.
+func (b *histFooterBuilder) lookedUp(repGroup string, fn func(k logKey)) {
+	recent := b.lookups[repGroup]
+
+	for _, k := range b.frozenLookups[repGroup] {
+		_, dropped := b.frozenDropped[k]
+		if _, again := recent[k]; !dropped && !again {
+			fn(k)
+		}
+	}
+
+	for k := range recent {
+		fn(k)
+	}
+}
+
+// lookedUpUnder reports whether an rglookup of k under repGroup stands.
+func (b *histFooterBuilder) lookedUpUnder(k logKey, repGroup string) bool {
+	if _, ok := b.lookups[repGroup][k]; ok {
+		return true
+	}
+
+	if _, dropped := b.frozenDropped[k]; dropped {
+		return false
+	}
+
+	_, found := slices.BinarySearchFunc(b.frozenLookups[repGroup], k, compareLogKeys)
+
+	return found
+}
+
+// repGroupNames returns the rep group of every rglookup noted, once each,
+// whether or not a drop since dropped it.
+func (b *histFooterBuilder) repGroupNames() []string {
+	names := slices.Collect(maps.Keys(b.lookups))
+
+	for rg := range b.frozenLookups {
+		if _, recent := b.lookups[rg]; !recent {
+			names = append(names, rg)
+		}
+	}
+
+	return names
+}
+
+// freezeDue reports whether the builder's maps hold an eighth as many keys and
+// rglookups as its frozen slices, and at least histFreezeMin.
+func (b *histFooterBuilder) freezeDue() bool {
+	recent := len(b.jobs) + b.recentLookups
+
+	return recent >= max(histFreezeMin, (len(b.frozenJobs)+b.frozenLookupCount)/histFreezeRatio)
+}
+
+// frozen returns the builder's key index and rglookups merged into sorted
+// slices, leaving the builder as it is. It sorts only those in its maps, and
+// merges them with its frozen slices, which are sorted already.
+func (b *histFooterBuilder) frozen() histFrozen {
+	recent := make([]histBuiltEntry, 0, len(b.jobs))
+	for k, j := range b.jobs {
+		recent = append(recent, histBuiltEntry{key: k, histBuiltJob: j})
+	}
+
+	sortByLogKey(recent, func(e histBuiltEntry) logKey { return e.key })
+
+	f := histFrozen{jobs: mergeSortedBy(b.frozenJobs, recent, func(e histBuiltEntry) logKey { return e.key }),
+		lookups: make(map[string][]logKey, len(b.frozenLookups)+len(b.lookups))}
+
+	for _, rg := range b.repGroupNames() {
+		frozen := slices.DeleteFunc(slices.Clone(b.frozenLookups[rg]), func(k logKey) bool {
+			_, dropped := b.frozenDropped[k]
+
+			return dropped
+		})
+		recentKeys := slices.Collect(maps.Keys(b.lookups[rg]))
+		sortByLogKey(recentKeys, func(k logKey) logKey { return k })
+		keys := mergeSortedBy(frozen, recentKeys, func(k logKey) logKey { return k })
+
+		f.lookups[rg] = keys
+		f.count += len(keys)
+	}
+
+	return f
+}
+
+// sortByLogKey sorts s by key, which must give each item a key of its own. A
+// big s is first spread into buckets by its keys' first two bytes, a counting
+// sort that takes linear time, as keys are md5 sums, spread evenly over the
+// buckets, and only each bucket's few are then sorted (see
+// insertionSortByLogKey): sorting an hour of an open segment's keys by
+// comparison alone made each freeze, and the first fold after a reopen, take
+// about twice as long.
+func sortByLogKey[T any](s []T, key func(T) logKey) {
+	if len(s) < histRadixMin {
+		slices.SortFunc(s, func(a, b T) int { return compareLogKeys(key(a), key(b)) })
+
+		return
+	}
+
+	starts := radixBucketStarts(s, key)
+	spread := make([]T, len(s))
+	next := slices.Clone(starts[:histRadixBuckets])
+
+	for _, item := range s {
+		k := key(item)
+		b := binary.BigEndian.Uint16(k[:])
+		spread[next[b]] = item
+		next[b]++
+	}
+
+	for b := range histRadixBuckets {
+		insertionSortByLogKey(spread[starts[b]:starts[b+1]], key)
+	}
+
+	copy(s, spread)
+}
+
+// mergeSortedBy returns the merge of old and recent, each sorted by key and
+// with no key twice, recent's taking the place of old's of the same key.
+func mergeSortedBy[T any](old, recent []T, key func(T) logKey) []T {
+	merged := make([]T, 0, len(old)+len(recent))
+
+	for len(old) > 0 && len(recent) > 0 {
+		switch c := compareLogKeys(key(old[0]), key(recent[0])); {
+		case c < 0:
+			merged, old = append(merged, old[0]), old[1:]
+		case c > 0:
+			merged, recent = append(merged, recent[0]), recent[1:]
+		default:
+			merged, old, recent = append(merged, recent[0]), old[1:], recent[1:]
+		}
+	}
+
+	return append(append(merged, old...), recent...)
+}
+
+// install makes f, frozen from the builder, its frozen slices, emptying its
+// maps of keys and rglookups.
+func (b *histFooterBuilder) install(f histFrozen) {
+	b.frozenJobs, b.frozenLookups, b.frozenLookupCount = f.jobs, f.lookups, f.count
+	b.jobs, b.lookups, b.recentLookups = make(map[logKey]histBuiltJob), make(map[string]map[logKey]struct{}), 0
+	b.frozenDropped = make(map[logKey]struct{})
+}
+
+// repGroupEnds returns the footer's rep group end time section.
+func (b *histFooterBuilder) repGroupEnds() []histGroupEnd {
+	if len(b.groupEnds) == 0 {
+		return nil
+	}
+
+	ends := make([]histGroupEnd, 0, len(b.groupEnds))
+
+	for _, name := range slices.Sorted(maps.Keys(b.groupEnds)) {
+		ends = append(ends, histGroupEnd{name: name, end: b.groupEnds[name]})
+	}
+
+	return ends
+}
+
+// addRemovedDeps notes a removed live job's reverse dep group postings, of a
+// removed deps record of seq: k under each of depDeps, as the bbolt store
+// keeps the postings of a job it removes (see histFooterBuilder.drop for a
+// later modify's dropping of them).
+func (w *histSegmentWriter) addRemovedDeps(k logKey, seq uint64, depDeps []string) {
+	w.pend.removed = append(w.pend.removed, historyRemovedDeps{key: k, seq: seq, depDeps: depDeps})
+}
+
+// commit makes what was added since the last commit durable, as covering the
+// log up to to: it ends the block being built, writes a fold frame of the
+// footer changes they make, syncs the file, and only then applies them to
+// w.open. On error w.open is unchanged, and reset must be called before
+// anything more is added.
+func (w *histSegmentWriter) commit(to historyPos) error {
+	if err := w.cw.flush(); err != nil {
+		return err
+	}
+
+	if err := w.cw.frame(w.pend.encode(to, w.started, w.raw)); err != nil {
+		return err
+	}
+
+	if err := w.cw.w.Flush(); err != nil {
+		return err
+	}
+
+	if err := w.f.Sync(); err != nil {
+		return err
+	}
+
+	w.open.apply(w.cw.offsets[len(w.open.blocks):], &w.pend, histOpenMark{folded: to, raw: w.raw,
+		end: int64(w.cw.off)}) //nolint:gosec // an offset
+	w.pend = histFoldDelta{}
+
+	return nil
+}
+
+// reset discards what was added since the last commit, cutting the file back
+// to where that commit left it, so that adding can go on from there after a
+// failed commit or seal.
+func (w *histSegmentWriter) reset() error {
+	_ = w.f.Close() // it may have failed or be closed already; the file is reopened
+
+	f, err := os.OpenFile(histSegmentPath(w.dir, w.n)+storeTmpExt, os.O_WRONLY, dbFilePermission)
+	if err != nil {
+		return err
+	}
+
+	end := w.open.end
+	if err = f.Truncate(end); err == nil {
+		_, err = f.Seek(end, io.SeekStart)
+	}
+
+	if err != nil {
+		return errors.Join(err, f.Close())
+	}
+
+	w.f, w.cw = f, newHistSegmentCW(f, w.n, end, slices.Clone(w.open.blocks))
+	w.raw, w.pend = w.open.raw, histFoldDelta{}
+
+	return nil
+}
+
+// newHistSegmentCW returns the block writer of segment n's file f, appending
+// at end, after blocks at offsets.
+func newHistSegmentCW(f *os.File, n uint32, end int64, offsets []uint64) *checkpointWriter {
+	paced := &backupCopyWriter{f: f, syncEvery: backupCopySyncBytes, keepCached: true, written: end,
+		syncedOffset: end}
+
+	off := uint64(end) //nolint:gosec // an offset
+
+	return &checkpointWriter{w: bufio.NewWriter(paced), refFile: n, off: off, offsets: offsets}
+}
+
 // histSegmentNumbers returns the numbers of the sealed segments in dir,
 // ascending.
 func histSegmentNumbers(dir string) ([]uint32, error) {
@@ -122,13 +463,8 @@ func histSegmentNumbers(dir string) ([]uint32, error) {
 	var numbers []uint32
 
 	for _, entry := range entries {
-		hex, ok := strings.CutSuffix(entry.Name(), histFileExt)
-		if !ok || len(hex) != walFileDigits {
-			continue
-		}
-
-		if n, errp := strconv.ParseUint(hex, 16, 32); errp == nil {
-			numbers = append(numbers, uint32(n))
+		if n, ok := histSegmentNumber(entry.Name()); ok {
+			numbers = append(numbers, n)
 		}
 	}
 
@@ -225,7 +561,10 @@ func compareHistEndTimes(a, b histEndTime) int {
 
 // compareLogKeys orders keys by their bytes.
 func compareLogKeys(a, b logKey) int {
-	return bytes.Compare(a[:], b[:])
+	// as bytes.Compare, by each half as a big-endian number, which sorting an
+	// open segment's keys at each freeze does in about half the time
+	return cmp.Or(cmp.Compare(binary.BigEndian.Uint64(a[:8]), binary.BigEndian.Uint64(b[:8])),
+		cmp.Compare(binary.BigEndian.Uint64(a[8:]), binary.BigEndian.Uint64(b[8:])))
 }
 
 // histPosting is a group's name and, sorted, the keys of the segment under it.
@@ -555,11 +894,13 @@ func (f *histFooter) memSize(raw int) int64 {
 }
 
 // histBuiltJob is what the footer indexes of a key's completed-job record of
-// the highest seq.
+// the highest seq: its seq, its block and index there, and its end time, as
+// UnixNano. Its dep groups, which most jobs have none of, are kept apart (see
+// histFooterBuilder.jobDeps).
 type histBuiltJob struct {
-	entry     histKeyEntry
-	depGroups []string
-	end       int64
+	seq        uint64
+	block, idx uint32
+	end        int64
 }
 
 // revDepPostings returns the footer's reverse dep group postings: each dep
@@ -568,9 +909,9 @@ type histBuiltJob struct {
 func (b *histFooterBuilder) revDepPostings() []histPosting {
 	postings := make(map[string]map[logKey]struct{})
 
-	for k, deps := range b.revDeps {
-		for dg, seq := range deps {
-			if dropped, ok := b.drops[k]; !ok || dropped <= seq {
+	for dg, keys := range b.revDeps {
+		for k, seq := range keys {
+			if b.revDepValid(k, seq) {
 				addHistPosting(postings, dg, k)
 			}
 		}
@@ -579,15 +920,17 @@ func (b *histFooterBuilder) revDepPostings() []histPosting {
 	return sortedHistPostings(postings)
 }
 
-// noteRevDeps notes each dep group c's job depends on, with c's seq, unless
-// it noted the dep group of c's key with a higher seq already.
-func (b *histFooterBuilder) noteRevDeps(c *historyFolded) {
-	for _, dg := range c.job.Dependencies.DepGroups() {
-		if b.revDeps[c.key] == nil {
-			b.revDeps[c.key] = make(map[string]uint64)
+// noteRevDeps notes each of depDeps, dep groups k depends on by a record of
+// seq, unless it noted that dep group of k with a higher seq already.
+func (b *histFooterBuilder) noteRevDeps(k logKey, seq uint64, depDeps []string) {
+	for _, dg := range depDeps {
+		keys := b.revDeps[dg]
+		if keys == nil {
+			keys = make(map[logKey]uint64)
+			b.revDeps[strings.Clone(dg)] = keys
 		}
 
-		b.revDeps[c.key][dg] = max(b.revDeps[c.key][dg], c.seq)
+		keys[k] = max(keys[k], seq)
 	}
 }
 
@@ -628,60 +971,95 @@ func sortedHistPostings(postings map[string]map[logKey]struct{}) []histPosting {
 // completions and a modify drops them all: so a completion before a modify of
 // its key in the segment puts none, and one after it still does (see
 // historyLookupChanges.dropSeqs).
+//
+// It is also what queries read of the folder's open segment (see histOpen),
+// which can hold an hour of completions and rglookups, so it keeps its key
+// index and rep group postings compact: the keys and rglookups noted since
+// the last freeze are in maps, and freeze merges them, once they are an
+// eighth as many as the rest, into sorted slices (frozenJobs, frozenLookups),
+// as a sealed segment's footer holds them. A drop after a freeze hides the
+// frozen rglookups of its key (frozenDropped) until the next freeze removes
+// them. It clones each string it keeps, as one it is given can alias a record.
 type histFooterBuilder struct {
-	jobs      map[logKey]*histBuiltJob
-	lookups   map[string]map[logKey]struct{}
-	drops     map[logKey]uint64
-	revDeps   map[logKey]map[string]uint64
-	samples   map[histSample]struct{}
-	groupEnds map[string]int64
-	depSeen   map[string]struct{}
-	maxSeq    uint64
+	jobs          map[logKey]histBuiltJob
+	frozenJobs    []histBuiltEntry
+	jobDeps       map[logKey][]string
+	lookups       map[string]map[logKey]struct{}
+	frozenLookups map[string][]logKey
+	frozenDropped map[logKey]struct{}
+	drops         map[logKey]uint64
+	revDeps       map[string]map[logKey]uint64
+	samples       map[histSample]struct{}
+	groupEnds     map[string]int64
+	depSeen       map[string]struct{}
+	maxSeq        uint64
+
+	// recentLookups and frozenLookupCount count the keys of lookups and
+	// frozenLookups.
+	recentLookups, frozenLookupCount int
 }
 
 func newHistFooterBuilder() histFooterBuilder {
 	return histFooterBuilder{
-		jobs:      make(map[logKey]*histBuiltJob),
-		lookups:   make(map[string]map[logKey]struct{}),
-		drops:     make(map[logKey]uint64),
-		revDeps:   make(map[logKey]map[string]uint64),
-		samples:   make(map[histSample]struct{}),
-		groupEnds: make(map[string]int64),
-		depSeen:   make(map[string]struct{}),
+		jobs:          make(map[logKey]histBuiltJob),
+		jobDeps:       make(map[logKey][]string),
+		lookups:       make(map[string]map[logKey]struct{}),
+		frozenLookups: make(map[string][]logKey),
+		frozenDropped: make(map[logKey]struct{}),
+		drops:         make(map[logKey]uint64),
+		revDeps:       make(map[string]map[logKey]uint64),
+		samples:       make(map[histSample]struct{}),
+		groupEnds:     make(map[string]int64),
+		depSeen:       make(map[string]struct{}),
 	}
 }
 
-// complete notes c's record, at index idx of the block numbered block: the
-// dep groups its job depends on, with its seq, and, unless the segment holds a
-// record of its key of the same or a higher seq, which history.bolt's
-// putComplete would skip as already folded, its rep group end time and dep
-// groups, and its key's entry and postings.
-func (b *histFooterBuilder) complete(c *historyFolded, block, idx uint32) {
-	b.maxSeq = max(b.maxSeq, c.seq)
-	b.noteRevDeps(c)
+// complete notes j's record: the dep groups its job depends on, with its seq,
+// and, unless the segment holds a record of its key of the same or a higher
+// seq, which history.bolt's putComplete would skip as already folded, its rep
+// group end time and dep groups, and its key's entry and postings.
+func (b *histFooterBuilder) complete(j *histFoldJob) {
+	b.maxSeq = max(b.maxSeq, j.seq)
+	b.noteRevDeps(j.key, j.seq, j.deps)
 
-	if prev := b.jobs[c.key]; prev != nil && prev.entry.seq >= c.seq {
+	if prev, ok := b.job(j.key); ok && prev.seq >= j.seq {
 		return
 	}
 
-	if end, ok := b.groupEnds[c.job.RepGroup]; !ok || c.job.EndTime.Unix() > end {
-		b.groupEnds[c.job.RepGroup] = c.job.EndTime.Unix()
+	if end, ok := b.groupEnds[j.repGroup]; !ok || j.endSec > end {
+		b.groupEnds[strings.Clone(j.repGroup)] = j.endSec
 	}
 
-	for _, dg := range c.job.DepGroups {
-		b.depSeen[dg] = struct{}{}
+	b.jobs[j.key] = histBuiltJob{seq: j.seq, block: j.block, idx: j.idx, end: j.endNano}
+
+	if len(j.depGroups) == 0 {
+		delete(b.jobDeps, j.key)
+
+		return
 	}
 
-	b.jobs[c.key] = &histBuiltJob{
-		entry:     histKeyEntry{key: c.key, seq: c.seq, block: block, idx: idx},
-		depGroups: slices.Clone(c.job.DepGroups),
-		end:       c.job.EndTime.UnixNano(),
+	depGroups := make([]string, len(j.depGroups))
+
+	for i, dg := range j.depGroups {
+		depGroups[i] = strings.Clone(dg)
+		b.depSeen[depGroups[i]] = struct{}{}
 	}
+
+	b.jobDeps[j.key] = depGroups
 }
 
 // lookup notes an rglookup of k under repGroup.
 func (b *histFooterBuilder) lookup(repGroup string, k logKey) {
-	addHistPosting(b.lookups, repGroup, k)
+	keys := b.lookups[repGroup]
+	if keys == nil {
+		keys = make(map[logKey]struct{})
+		b.lookups[strings.Clone(repGroup)] = keys
+	}
+
+	if _, held := keys[k]; !held {
+		keys[k] = struct{}{}
+		b.recentLookups++
+	}
 }
 
 // drop notes a modify, of seq, dropping every rglookup and reverse dep group
@@ -689,43 +1067,49 @@ func (b *histFooterBuilder) lookup(repGroup string, k logKey) {
 // completions of k of a lower seq, and its key is in the footer's drops, so
 // that queries skip those of earlier segments and history.bolt too. A rep
 // group keeps its posting though it is left empty, as history.bolt's repgroups
-// keeps every rep group ever added. It visits every rep group the segment has
-// rglookups of, a cost per modify a reverse map of each rglookup's key would
-// remove at the price of memory per rglookup; modifies are far fewer than
-// rglookups.
+// keeps every rep group ever added. It visits every rep group with rglookups
+// noted since the last freeze, a cost per modify a reverse map of each
+// rglookup's key would remove at the price of memory per rglookup; modifies
+// are far fewer than rglookups.
 func (b *histFooterBuilder) drop(k logKey, seq uint64) {
 	for _, keys := range b.lookups {
-		delete(keys, k)
+		if _, held := keys[k]; held {
+			delete(keys, k)
+
+			b.recentLookups--
+		}
 	}
 
+	b.frozenDropped[k] = struct{}{}
 	b.drops[k] = max(b.drops[k], seq)
 }
 
 // footer returns the footer of what b has noted, with the segment's block
 // offsets and the folded position it covers.
 func (b *histFooterBuilder) footer(blocks []uint64, folded historyPos) *histFooter {
+	frozen := b.frozen()
 	f := &histFooter{blocks: blocks, folded: folded, maxSeq: b.maxSeq,
-		repGroups:     sortedHistPostings(b.lookups),
 		revDeps:       b.revDepPostings(),
 		depGroupsSeen: slices.Sorted(maps.Keys(b.depSeen)),
 		samples:       slices.SortedFunc(maps.Keys(b.samples), compareHistSamples),
 		drops:         slices.SortedFunc(maps.Keys(b.drops), compareLogKeys)}
 	depGroups := make(map[string]map[logKey]struct{})
 
-	for _, name := range slices.Sorted(maps.Keys(b.groupEnds)) {
-		f.repGroupEnds = append(f.repGroupEnds, histGroupEnd{name: name, end: b.groupEnds[name]})
+	for _, name := range slices.Sorted(maps.Keys(frozen.lookups)) {
+		f.repGroups = append(f.repGroups, histPosting{name: name, keys: frozen.lookups[name]})
 	}
 
-	for k, j := range b.jobs {
-		f.keys = append(f.keys, j.entry)
-		f.endTimes = append(f.endTimes, histEndTime{end: j.end, key: k, block: j.entry.block, idx: j.entry.idx})
+	f.repGroupEnds = b.repGroupEnds()
 
-		for _, dg := range j.depGroups {
-			addHistPosting(depGroups, dg, k)
+	for _, e := range frozen.jobs {
+		f.keys = append(f.keys, histKeyEntry{key: e.key, seq: e.seq, block: e.block, idx: e.idx})
+		f.endTimes = append(f.endTimes, histEndTime{end: e.end, key: e.key, block: e.block, idx: e.idx})
+
+		for _, dg := range b.jobDeps[e.key] {
+			addHistPosting(depGroups, dg, e.key)
 		}
 	}
 
-	slices.SortFunc(f.keys, func(a, b histKeyEntry) int { return compareLogKeys(a.key, b.key) })
 	slices.SortFunc(f.endTimes, compareHistEndTimes)
 	f.depGroups = sortedHistPostings(depGroups)
 
@@ -735,34 +1119,51 @@ func (b *histFooterBuilder) footer(blocks []uint64, folded historyPos) *histFoot
 // histSegmentWriter writes one history segment, NNNNNNNN.hist.tmp, until seal
 // makes it NNNNNNNN.hist. Its records go into zstd blocks of at most
 // checkpointBlockBytes (64KiB) uncompressed, as a checkpoint's do (a record
-// bigger than that alone in its block), written through a backupCopyWriter so
-// that seal's fsync never sends the whole segment at once ahead of the log's
-// syncs, as a checkpoint's is paced.
+// bigger than that alone in its block), written through a backupCopyWriter
+// that paces their writeback, as a checkpoint's is paced. What is added is
+// pending until commit makes it durable, ending its block and writing a fold
+// frame of the footer changes it makes (see histFoldDelta), so that recovery
+// keeps the segment up to its last commit (see loadHistOpen); only then is it
+// in open, the segment's footer so far, which queries read.
 type histSegmentWriter struct {
 	dir  string
 	n    uint32
 	ch   codec.Handle
 	f    *os.File
 	cw   *checkpointWriter
-	foot histFooterBuilder
+	open *histOpen
+	pend histFoldDelta
 	rec  []byte
 	spec []byte
+
+	// raw is the uncompressed bytes of the records added, which the folder
+	// seals the segment at (see histSegmentBytes), and started when it was
+	// created, which it seals the segment by too (see histSegmentAge).
+	raw     int64
+	started time.Time
+
+	// renamed is set once seal has renamed the file to NNNNNNNN.hist, after
+	// which nothing more may be added.
+	renamed bool
 }
 
 // createHistSegment starts writing segment n in dir, encoding specs with ch.
+// It syncs dir once the file is created, so that the commits the file makes
+// durable survive a crash with it.
 func createHistSegment(dir string, n uint32, ch codec.Handle) (*histSegmentWriter, error) {
 	f, err := os.OpenFile(histSegmentPath(dir, n)+storeTmpExt, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, dbFilePermission)
 	if err != nil {
 		return nil, err
 	}
 
-	paced := &backupCopyWriter{f: f, syncEvery: backupCopySyncBytes, keepCached: true}
+	if err = syncDir(dir); err != nil {
+		return nil, errors.Join(err, f.Close())
+	}
 
-	return &histSegmentWriter{
-		dir: dir, n: n, ch: ch, f: f,
-		cw:   &checkpointWriter{w: bufio.NewWriter(paced), refFile: n},
-		foot: newHistFooterBuilder(),
-	}, nil
+	w := &histSegmentWriter{dir: dir, n: n, ch: ch, f: f, open: newHistOpen(dir, n), started: time.Now()}
+	w.cw = newHistSegmentCW(f, n, 0, nil)
+
+	return w, nil
 }
 
 // addCompletion adds c, a complete record with the job of its history entry,
@@ -788,7 +1189,9 @@ func (w *histSegmentWriter) addCompletion(c *historyFolded) error {
 		return err
 	}
 
-	w.foot.complete(c, uint32(len(w.cw.offsets)), ref.Idx) //nolint:gosec // block counts fit
+	w.raw += int64(len(w.rec))
+	block := uint32(len(w.cw.offsets)) //nolint:gosec // block counts fit
+	w.pend.complete = append(w.pend.complete, newHistFoldJob(c, block, ref.Idx))
 
 	return nil
 }
@@ -801,8 +1204,8 @@ func appendHistRecHeader(dst []byte, typ byte, seq uint64, k logKey) []byte {
 	return append(dst, k[:]...)
 }
 
-// addLookup adds an rglookup of key under repGroup, of seq, as an rglookup
-// record: [type][seq][key][rep group].
+// addLookup adds an rglookup of key under repGroup, a string of its own, of
+// seq, as an rglookup record: [type][seq][key][rep group].
 func (w *histSegmentWriter) addLookup(repGroup string, k logKey, seq uint64) error {
 	w.rec = append(appendHistRecHeader(w.rec[:0], histRecLookup, seq, k), repGroup...)
 
@@ -810,7 +1213,8 @@ func (w *histSegmentWriter) addLookup(repGroup string, k logKey, seq uint64) err
 		return err
 	}
 
-	w.foot.lookup(repGroup, k)
+	w.raw += int64(len(w.rec))
+	w.pend.lookups = append(w.pend.lookups, historyLookup{repGroup: repGroup, key: k, seq: seq})
 
 	return nil
 }
@@ -818,28 +1222,37 @@ func (w *histSegmentWriter) addLookup(repGroup string, k logKey, seq uint64) err
 // addDrop notes a modify, of seq, dropping every rglookup and reverse dep
 // group posting of k (see histFooterBuilder.drop).
 func (w *histSegmentWriter) addDrop(k logKey, seq uint64) {
-	w.foot.drop(k, seq)
+	w.pend.lookups = append(w.pend.lookups, historyLookup{key: k, seq: seq, dropped: true})
 }
 
-// addSamples adds learned-requirement samples to the footer, once each.
+// addSamples adds learned-requirement samples to the footer.
 func (w *histSegmentWriter) addSamples(samples ...histSample) {
-	for _, s := range samples {
-		w.foot.samples[s] = struct{}{}
-	}
+	w.pend.samples = append(w.pend.samples, samples...)
 }
 
-// seal writes the last block, the footer, covering the log up to folded, and
+// seal commits what was added since the last commit, if anything was or
+// nothing ever was, then writes the footer, covering the log up to folded, and
 // the trailer, makes the segment durable and renames it to NNNNNNNN.hist,
-// durably. On error it removes the .tmp file.
+// durably. If it fails before the rename, reset must be called before anything
+// more is added; once the file is renamed (w.renamed), only syncDir is left.
 func (w *histSegmentWriter) seal(folded historyPos) error {
+	if !w.pend.empty() || !w.open.committed() {
+		if err := w.commit(folded); err != nil {
+			return err
+		}
+	}
+
 	err := w.writeTail(folded)
 	if err = errors.Join(err, w.f.Close()); err != nil {
-		return errors.Join(err, os.Remove(w.f.Name()))
+		return err
 	}
 
-	if err = os.Rename(w.f.Name(), histSegmentPath(w.dir, w.n)); err != nil {
-		return errors.Join(err, os.Remove(w.f.Name()))
+	path := histSegmentPath(w.dir, w.n)
+	if err = os.Rename(path+storeTmpExt, path); err != nil {
+		return err
 	}
+
+	w.renamed = true
 
 	return syncDir(w.dir)
 }
@@ -849,13 +1262,9 @@ func histSegmentPath(dir string, n uint32) string {
 	return filepath.Join(dir, fmt.Sprintf("%0*x%s", walFileDigits, n, histFileExt))
 }
 
-// writeTail writes the last block, footer and trailer, and syncs the file.
+// writeTail writes the footer and trailer, and syncs the file.
 func (w *histSegmentWriter) writeTail(folded historyPos) error {
-	if err := w.cw.flush(); err != nil {
-		return err
-	}
-
-	footer := w.foot.footer(w.cw.offsets, folded)
+	footer := w.open.foot.footer(w.cw.offsets, folded)
 	footerOff := w.cw.off
 
 	if err := w.cw.frame(footer.encode()); err != nil {
@@ -907,6 +1316,53 @@ func parseHistJobRecord(rec []byte) (histJobRecord, error) {
 	copy(j.key[:], rec[9:histRecHeader])
 
 	return j, nil
+}
+
+// histSegmentNumber returns the number of the sealed segment named name,
+// NNNNNNNN.hist, and whether name is one.
+func histSegmentNumber(name string) (uint32, bool) {
+	hex, ok := strings.CutSuffix(name, histFileExt)
+	if !ok || len(hex) != walFileDigits {
+		return 0, false
+	}
+
+	n, err := strconv.ParseUint(hex, 16, 32)
+
+	return uint32(n), err == nil
+}
+
+// radixBucketStarts returns where each bucket of s's items by their keys' first
+// two bytes starts once they are spread into them in order, and, last, len(s).
+func radixBucketStarts[T any](s []T, key func(T) logKey) []int {
+	starts := make([]int, histRadixBuckets+1)
+
+	for _, item := range s {
+		k := key(item)
+		starts[int(binary.BigEndian.Uint16(k[:]))+1]++
+	}
+
+	for i := 1; i <= histRadixBuckets; i++ {
+		starts[i] += starts[i-1]
+	}
+
+	return starts
+}
+
+// insertionSortByLogKey sorts s by key: by insertion if it is a few items, as
+// a bucket of md5 keys is, else by comparison, as a bucket of keys that are
+// not spread evenly can be big.
+func insertionSortByLogKey[T any](s []T, key func(T) logKey) {
+	if len(s) > histInsertionMax {
+		slices.SortFunc(s, func(a, b T) int { return compareLogKeys(key(a), key(b)) })
+
+		return
+	}
+
+	for i := 1; i < len(s); i++ {
+		for j := i; j > 0 && compareLogKeys(key(s[j-1]), key(s[j])) > 0; j-- {
+			s[j-1], s[j] = s[j], s[j-1]
+		}
+	}
 }
 
 // parseHistNames reads a section of names.

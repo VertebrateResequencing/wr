@@ -105,243 +105,246 @@ func TestReliable4StatusLimitPushdown(t *testing.T) {
 	// the test's run time, so they are fetched on the first manager only.
 	var reference, zReference []*Job
 
-	Convey("Given a manager with a large archived history in two report groups", t, func() {
-		config, serverConfig, addr, reqs, clientConnectTime := jobqueueTestInit(true)
-		serverConfig.dontWipeDevDB = true
-		seedStatusLimitHistory(ctx, serverConfig)
+	for _, sealed := range []bool{false, true} {
+		Convey(fmt.Sprintf("Given a manager with a large archived history in two report groups, its open "+
+			"history segment sealed %t", sealed), t, func() {
+			config, serverConfig, addr, reqs, clientConnectTime := jobqueueTestInit(true)
+			serverConfig.dontWipeDevDB = true
+			seedStatusLimitHistory(ctx, serverConfig, sealed)
 
-		server, _, token, err := serve(ctx, serverConfig)
-		So(err, ShouldBeNil)
+			server, _, token, err := serve(ctx, serverConfig)
+			So(err, ShouldBeNil)
 
-		defer server.Stop(ctx, true)
+			defer server.Stop(ctx, true)
 
-		So(waitUntilRecovered(server), ShouldBeTrue)
+			So(waitUntilRecovered(server), ShouldBeTrue)
 
-		decodes := func() uint64 {
-			return server.archivedDecodeCount()
-		}
+			decodes := func() uint64 {
+				return server.archivedDecodeCount()
+			}
 
-		// the reference: the unlimited fetch this fix deliberately leaves alone,
-		// which is where "what wr status returned before" comes from. With no live
-		// jobs it is exactly the RepGroup's archived jobs, oldest-started first.
-		if reference == nil {
-			var refSrerr, zSrerr string
+			// the reference: the unlimited fetch this fix deliberately leaves alone,
+			// which is where "what wr status returned before" comes from. With no live
+			// jobs it is exactly the RepGroup's archived jobs, oldest-started first.
+			if reference == nil {
+				var refSrerr, zSrerr string
 
-			reference, refSrerr, _ = server.getJobsByRepGroup(ctx, statusLimitOpts(statusLimitRepGroup,
-				RepGroupMatchExact, limitJobsOptions{}))
-			So(refSrerr, ShouldBeEmpty)
+				reference, refSrerr, _ = server.getJobsByRepGroup(ctx, statusLimitOpts(statusLimitRepGroup,
+					RepGroupMatchExact, limitJobsOptions{}))
+				So(refSrerr, ShouldBeEmpty)
 
-			zReference, zSrerr, _ = server.getJobsByRepGroup(ctx, statusLimitOpts(statusLimitSubStr,
-				RepGroupMatchSubStr, limitJobsOptions{}))
-			So(zSrerr, ShouldBeEmpty)
-		}
+				zReference, zSrerr, _ = server.getJobsByRepGroup(ctx, statusLimitOpts(statusLimitSubStr,
+					RepGroupMatchSubStr, limitJobsOptions{}))
+				So(zSrerr, ShouldBeEmpty)
+			}
 
-		So(len(reference), ShouldEqual, statusLimitArchived)
-		So(reference[0].Cmd, ShouldEqual, statusLimitCmd(statusLimitRepGroup, statusLimitArchived-1))
-		So(len(zReference), ShouldEqual, statusLimitTotal)
+			So(len(reference), ShouldEqual, statusLimitArchived)
+			So(reference[0].Cmd, ShouldEqual, statusLimitCmd(statusLimitRepGroup, statusLimitArchived-1))
+			So(len(zReference), ShouldEqual, statusLimitTotal)
 
-		Convey("a limit of 1 on one report group decodes 1 archived job, not all of them", func() {
-			before := decodes()
-			jobs, srerr, _ := server.getJobsByRepGroup(ctx, statusLimitOpts(statusLimitRepGroup,
-				RepGroupMatchExact, limitJobsOptions{Limit: 1}))
-			used := decodes() - before
+			Convey("a limit of 1 on one report group decodes 1 archived job, not all of them", func() {
+				before := decodes()
+				jobs, srerr, _ := server.getJobsByRepGroup(ctx, statusLimitOpts(statusLimitRepGroup,
+					RepGroupMatchExact, limitJobsOptions{Limit: 1}))
+				used := decodes() - before
 
-			t.Logf("limit 1 over %d archived: %d jobs, %d archived decodes", statusLimitArchived, len(jobs), used)
+				t.Logf("limit 1 over %d archived: %d jobs, %d archived decodes", statusLimitArchived, len(jobs), used)
 
-			So(srerr, ShouldBeEmpty)
+				So(srerr, ShouldBeEmpty)
 
-			// the answer is unchanged: the same single job the unlimited fetch puts
-			// first, standing in for all the others.
-			So(len(jobs), ShouldEqual, 1)
-			So(statusLimitIdentity(jobs[0]), ShouldEqual, statusLimitIdentityWithSimilar(reference[0],
-				statusLimitArchived-1))
+				// the answer is unchanged: the same single job the unlimited fetch puts
+				// first, standing in for all the others.
+				So(len(jobs), ShouldEqual, 1)
+				So(statusLimitIdentity(jobs[0]), ShouldEqual, statusLimitIdentityWithSimilar(reference[0],
+					statusLimitArchived-1))
 
-			// and the fix: the work is bounded by the limit, not by the history.
-			So(used, ShouldEqual, 1)
+				// and the fix: the work is bounded by the limit, not by the history.
+				So(used, ShouldEqual, 1)
+			})
+
+			Convey("a limit of 1 with an offset decodes offset+1 archived jobs and pages identically", func() {
+				before := decodes()
+				jobs, srerr, _ := server.getJobsByRepGroup(ctx, statusLimitOpts(statusLimitRepGroup,
+					RepGroupMatchExact, limitJobsOptions{Limit: 1, Offset: 3}))
+				used := decodes() - before
+
+				t.Logf("limit 1 offset 3 over %d archived: %d jobs, %d archived decodes",
+					statusLimitArchived, len(jobs), used)
+
+				So(srerr, ShouldBeEmpty)
+				So(len(jobs), ShouldEqual, 1)
+
+				// the group keeps its first offset+limit members and counts the rest on
+				// the last of them, then the offset drops the first three: the answer is
+				// the 4th oldest job, carrying the 4996 it stands in for.
+				So(statusLimitIdentity(jobs[0]), ShouldEqual, statusLimitIdentityWithSimilar(reference[3],
+					statusLimitArchived-4))
+				So(used, ShouldEqual, 4)
+			})
+
+			Convey("a limit of 2 with an offset of 1 pages identically", func() {
+				before := decodes()
+				jobs, srerr, _ := server.getJobsByRepGroup(ctx, statusLimitOpts(statusLimitRepGroup,
+					RepGroupMatchExact, limitJobsOptions{Limit: 2, Offset: 1}))
+				used := decodes() - before
+
+				So(srerr, ShouldBeEmpty)
+				So(len(jobs), ShouldEqual, 2)
+				So(statusLimitIdentity(jobs[0]), ShouldEqual, statusLimitIdentityWithSimilar(reference[1], 0))
+				So(statusLimitIdentity(jobs[1]), ShouldEqual, statusLimitIdentityWithSimilar(reference[2],
+					statusLimitArchived-3))
+				So(used, ShouldEqual, 3)
+			})
+
+			Convey("the -z substring shape spends its limit ACROSS report groups, not per group", func() {
+				before := decodes()
+				jobs, srerr, _ := server.getJobsByRepGroup(ctx, statusLimitOpts(statusLimitSubStr,
+					RepGroupMatchSubStr, limitJobsOptions{Limit: 1}))
+				used := decodes() - before
+
+				t.Logf("-z limit 1 over %d archived in 2 report groups: %d jobs, %d archived decodes",
+					statusLimitTotal, len(jobs), used)
+
+				So(srerr, ShouldBeEmpty)
+				So(len(jobs), ShouldEqual, 1)
+				So(statusLimitIdentity(jobs[0]), ShouldEqual, statusLimitIdentityWithSimilar(zReference[0],
+					statusLimitTotal-1))
+
+				// 1, not 2: a budget applied per RepGroup would decode one from each.
+				So(used, ShouldEqual, 1)
+			})
+
+			Convey("a -z limit that spans the report groups returns and counts both", func() {
+				limit := statusLimitArchived + 1
+
+				before := decodes()
+				jobs, srerr, _ := server.getJobsByRepGroup(ctx, statusLimitOpts(statusLimitSubStr,
+					RepGroupMatchSubStr, limitJobsOptions{Limit: limit}))
+				used := decodes() - before
+
+				t.Logf("-z limit %d over %d archived in 2 report groups: %d jobs, %d archived decodes",
+					limit, statusLimitTotal, len(jobs), used)
+
+				So(srerr, ShouldBeEmpty)
+				So(len(jobs), ShouldEqual, limit)
+				So(statusLimitIdentity(jobs[0]), ShouldEqual, statusLimitIdentityWithSimilar(zReference[0], 0))
+				So(statusLimitIdentity(jobs[limit-1]), ShouldEqual,
+					statusLimitIdentityWithSimilar(zReference[limit-1], statusLimitTotal-limit))
+
+				// the whole of the first group plus one job from the second, and nothing
+				// more: a per-RepGroup budget would have decoded all 8000.
+				So(used, ShouldEqual, limit)
+			})
+
+			Convey("the whole `wr status -i <substr> -z -l 1` client request costs one decode", func() {
+				jq, errc := Connect(addr, config.ManagerCAFile, config.ManagerCertDomain, token, clientConnectTime)
+				So(errc, ShouldBeNil)
+
+				defer disconnect(jq)
+
+				before := decodes()
+				jobs, errg := jq.GetByRepGroup(statusLimitSubStr, true, 1, "", false, false)
+				used := decodes() - before
+
+				t.Logf("client -z limit 1: %d jobs, %d archived decodes", len(jobs), used)
+
+				So(errg, ShouldBeNil)
+				So(len(jobs), ShouldEqual, 1)
+				So(jobs[0].Cmd, ShouldEqual, statusLimitCmd(statusLimitRepGroup, statusLimitArchived-1))
+				So(jobs[0].Similar, ShouldEqual, statusLimitTotal-1)
+				So(used, ShouldEqual, 1)
+			})
+
+			Convey("live jobs in the same report group get their own group and their own limit", func() {
+				jq, errc := Connect(addr, config.ManagerCAFile, config.ManagerCertDomain, token, clientConnectTime)
+				So(errc, ShouldBeNil)
+
+				defer disconnect(jq)
+
+				addStatusLimitLiveJobs(jq, reqs)
+
+				before := decodes()
+				jobs, srerr, _ := server.getJobsByRepGroup(ctx, statusLimitOpts(statusLimitRepGroup,
+					RepGroupMatchExact, limitJobsOptions{Limit: 1}))
+				used := decodes() - before
+
+				t.Logf("limit 1 with %d live jobs: %d jobs, %d archived decodes", statusLimitLive, len(jobs), used)
+
+				So(srerr, ShouldBeEmpty)
+
+				// one representative of each group: the archived jobs and the ready ones.
+				So(len(jobs), ShouldEqual, 2)
+
+				complete, ready := statusLimitSplitByState(jobs)
+				So(len(complete), ShouldEqual, 1)
+				So(len(ready), ShouldEqual, 1)
+				So(statusLimitIdentity(complete[0]), ShouldEqual, statusLimitIdentityWithSimilar(reference[0],
+					statusLimitArchived-1))
+				So(ready[0].Similar, ShouldEqual, statusLimitLive-1)
+				So(used, ShouldEqual, 1)
+			})
+
+			Convey("an unlimited request still decodes and returns the whole history", func() {
+				before := decodes()
+				jobs, srerr, _ := server.getJobsByRepGroup(ctx, statusLimitOpts(statusLimitRepGroup,
+					RepGroupMatchExact, limitJobsOptions{}))
+				used := decodes() - before
+
+				So(srerr, ShouldBeEmpty)
+				So(used, ShouldEqual, statusLimitArchived)
+				So(len(jobs), ShouldEqual, statusLimitArchived)
+				So(statusLimitIdentity(jobs[0]), ShouldEqual, statusLimitIdentity(reference[0]))
+				So(statusLimitIdentity(jobs[len(jobs)-1]), ShouldEqual, statusLimitIdentity(reference[len(reference)-1]))
+			})
+
+			Convey("a fail-reason filter is pushed down as well, so an unmatchable one costs nothing", func() {
+				// matchesFailureFilter reads only FailReason and Exitcode, and both are
+				// facets, so archivedJobGrouper can decide it per record exactly as
+				// jobMatchesFilters does. markJobComplete clears FailReason, so none of
+				// these archived records can match - which is why the pre-pass discards
+				// all 5000 of them without decoding one, rather than why it must not try.
+				before := decodes()
+				jobs, srerr, _ := server.getJobsByRepGroup(ctx, statusLimitOpts(statusLimitRepGroup,
+					RepGroupMatchExact, limitJobsOptions{Limit: 1, FailReason: FailReasonExit, ExitCode: 1}))
+				used := decodes() - before
+
+				t.Logf("fail-reason filter over %d archived: %d jobs, %d archived decodes",
+					statusLimitArchived, len(jobs), used)
+
+				So(srerr, ShouldBeEmpty)
+				So(len(jobs), ShouldEqual, 0)
+				So(used, ShouldEqual, 0)
+			})
+
+			Convey("a waiting-for-dep-groups filter is NOT decidable from the facets, so it is refused", func() {
+				// matchesWaitingForDepGroupsFilter reads Job.WaitingForDepGroups, a
+				// variable-length []string archivedJobFacets deliberately does not carry
+				// (decoding one per record is the allocation this fix exists to remove),
+				// and nothing clears it when a job is archived - so it cannot be answered
+				// from the facets NOR assumed away, and the limit must not be pushed down.
+				before := decodes()
+				jobs, srerr, _ := server.getJobsByRepGroup(ctx, statusLimitOpts(statusLimitRepGroup,
+					RepGroupMatchExact, limitJobsOptions{Limit: 1, WaitingForDepGroups: true}))
+				used := decodes() - before
+
+				t.Logf("waiting-for-dep-groups filter over %d archived: %d jobs, %d archived decodes",
+					statusLimitArchived, len(jobs), used)
+
+				So(srerr, ShouldBeEmpty)
+				So(len(jobs), ShouldEqual, 0)
+				So(used, ShouldEqual, statusLimitArchived)
+			})
+
+			Convey("a state filter that cannot match an archived job still costs no decode", func() {
+				before := decodes()
+				jobs, srerr, _ := server.getJobsByRepGroup(ctx, statusLimitOpts(statusLimitRepGroup,
+					RepGroupMatchExact, limitJobsOptions{Limit: 1, State: JobStateIncomplete}))
+				So(srerr, ShouldBeEmpty)
+				So(decodes()-before, ShouldEqual, 0)
+				So(len(jobs), ShouldEqual, 0)
+			})
 		})
-
-		Convey("a limit of 1 with an offset decodes offset+1 archived jobs and pages identically", func() {
-			before := decodes()
-			jobs, srerr, _ := server.getJobsByRepGroup(ctx, statusLimitOpts(statusLimitRepGroup,
-				RepGroupMatchExact, limitJobsOptions{Limit: 1, Offset: 3}))
-			used := decodes() - before
-
-			t.Logf("limit 1 offset 3 over %d archived: %d jobs, %d archived decodes",
-				statusLimitArchived, len(jobs), used)
-
-			So(srerr, ShouldBeEmpty)
-			So(len(jobs), ShouldEqual, 1)
-
-			// the group keeps its first offset+limit members and counts the rest on
-			// the last of them, then the offset drops the first three: the answer is
-			// the 4th oldest job, carrying the 4996 it stands in for.
-			So(statusLimitIdentity(jobs[0]), ShouldEqual, statusLimitIdentityWithSimilar(reference[3],
-				statusLimitArchived-4))
-			So(used, ShouldEqual, 4)
-		})
-
-		Convey("a limit of 2 with an offset of 1 pages identically", func() {
-			before := decodes()
-			jobs, srerr, _ := server.getJobsByRepGroup(ctx, statusLimitOpts(statusLimitRepGroup,
-				RepGroupMatchExact, limitJobsOptions{Limit: 2, Offset: 1}))
-			used := decodes() - before
-
-			So(srerr, ShouldBeEmpty)
-			So(len(jobs), ShouldEqual, 2)
-			So(statusLimitIdentity(jobs[0]), ShouldEqual, statusLimitIdentityWithSimilar(reference[1], 0))
-			So(statusLimitIdentity(jobs[1]), ShouldEqual, statusLimitIdentityWithSimilar(reference[2],
-				statusLimitArchived-3))
-			So(used, ShouldEqual, 3)
-		})
-
-		Convey("the -z substring shape spends its limit ACROSS report groups, not per group", func() {
-			before := decodes()
-			jobs, srerr, _ := server.getJobsByRepGroup(ctx, statusLimitOpts(statusLimitSubStr,
-				RepGroupMatchSubStr, limitJobsOptions{Limit: 1}))
-			used := decodes() - before
-
-			t.Logf("-z limit 1 over %d archived in 2 report groups: %d jobs, %d archived decodes",
-				statusLimitTotal, len(jobs), used)
-
-			So(srerr, ShouldBeEmpty)
-			So(len(jobs), ShouldEqual, 1)
-			So(statusLimitIdentity(jobs[0]), ShouldEqual, statusLimitIdentityWithSimilar(zReference[0],
-				statusLimitTotal-1))
-
-			// 1, not 2: a budget applied per RepGroup would decode one from each.
-			So(used, ShouldEqual, 1)
-		})
-
-		Convey("a -z limit that spans the report groups returns and counts both", func() {
-			limit := statusLimitArchived + 1
-
-			before := decodes()
-			jobs, srerr, _ := server.getJobsByRepGroup(ctx, statusLimitOpts(statusLimitSubStr,
-				RepGroupMatchSubStr, limitJobsOptions{Limit: limit}))
-			used := decodes() - before
-
-			t.Logf("-z limit %d over %d archived in 2 report groups: %d jobs, %d archived decodes",
-				limit, statusLimitTotal, len(jobs), used)
-
-			So(srerr, ShouldBeEmpty)
-			So(len(jobs), ShouldEqual, limit)
-			So(statusLimitIdentity(jobs[0]), ShouldEqual, statusLimitIdentityWithSimilar(zReference[0], 0))
-			So(statusLimitIdentity(jobs[limit-1]), ShouldEqual,
-				statusLimitIdentityWithSimilar(zReference[limit-1], statusLimitTotal-limit))
-
-			// the whole of the first group plus one job from the second, and nothing
-			// more: a per-RepGroup budget would have decoded all 8000.
-			So(used, ShouldEqual, limit)
-		})
-
-		Convey("the whole `wr status -i <substr> -z -l 1` client request costs one decode", func() {
-			jq, errc := Connect(addr, config.ManagerCAFile, config.ManagerCertDomain, token, clientConnectTime)
-			So(errc, ShouldBeNil)
-
-			defer disconnect(jq)
-
-			before := decodes()
-			jobs, errg := jq.GetByRepGroup(statusLimitSubStr, true, 1, "", false, false)
-			used := decodes() - before
-
-			t.Logf("client -z limit 1: %d jobs, %d archived decodes", len(jobs), used)
-
-			So(errg, ShouldBeNil)
-			So(len(jobs), ShouldEqual, 1)
-			So(jobs[0].Cmd, ShouldEqual, statusLimitCmd(statusLimitRepGroup, statusLimitArchived-1))
-			So(jobs[0].Similar, ShouldEqual, statusLimitTotal-1)
-			So(used, ShouldEqual, 1)
-		})
-
-		Convey("live jobs in the same report group get their own group and their own limit", func() {
-			jq, errc := Connect(addr, config.ManagerCAFile, config.ManagerCertDomain, token, clientConnectTime)
-			So(errc, ShouldBeNil)
-
-			defer disconnect(jq)
-
-			addStatusLimitLiveJobs(jq, reqs)
-
-			before := decodes()
-			jobs, srerr, _ := server.getJobsByRepGroup(ctx, statusLimitOpts(statusLimitRepGroup,
-				RepGroupMatchExact, limitJobsOptions{Limit: 1}))
-			used := decodes() - before
-
-			t.Logf("limit 1 with %d live jobs: %d jobs, %d archived decodes", statusLimitLive, len(jobs), used)
-
-			So(srerr, ShouldBeEmpty)
-
-			// one representative of each group: the archived jobs and the ready ones.
-			So(len(jobs), ShouldEqual, 2)
-
-			complete, ready := statusLimitSplitByState(jobs)
-			So(len(complete), ShouldEqual, 1)
-			So(len(ready), ShouldEqual, 1)
-			So(statusLimitIdentity(complete[0]), ShouldEqual, statusLimitIdentityWithSimilar(reference[0],
-				statusLimitArchived-1))
-			So(ready[0].Similar, ShouldEqual, statusLimitLive-1)
-			So(used, ShouldEqual, 1)
-		})
-
-		Convey("an unlimited request still decodes and returns the whole history", func() {
-			before := decodes()
-			jobs, srerr, _ := server.getJobsByRepGroup(ctx, statusLimitOpts(statusLimitRepGroup,
-				RepGroupMatchExact, limitJobsOptions{}))
-			used := decodes() - before
-
-			So(srerr, ShouldBeEmpty)
-			So(used, ShouldEqual, statusLimitArchived)
-			So(len(jobs), ShouldEqual, statusLimitArchived)
-			So(statusLimitIdentity(jobs[0]), ShouldEqual, statusLimitIdentity(reference[0]))
-			So(statusLimitIdentity(jobs[len(jobs)-1]), ShouldEqual, statusLimitIdentity(reference[len(reference)-1]))
-		})
-
-		Convey("a fail-reason filter is pushed down as well, so an unmatchable one costs nothing", func() {
-			// matchesFailureFilter reads only FailReason and Exitcode, and both are
-			// facets, so archivedJobGrouper can decide it per record exactly as
-			// jobMatchesFilters does. markJobComplete clears FailReason, so none of
-			// these archived records can match - which is why the pre-pass discards
-			// all 5000 of them without decoding one, rather than why it must not try.
-			before := decodes()
-			jobs, srerr, _ := server.getJobsByRepGroup(ctx, statusLimitOpts(statusLimitRepGroup,
-				RepGroupMatchExact, limitJobsOptions{Limit: 1, FailReason: FailReasonExit, ExitCode: 1}))
-			used := decodes() - before
-
-			t.Logf("fail-reason filter over %d archived: %d jobs, %d archived decodes",
-				statusLimitArchived, len(jobs), used)
-
-			So(srerr, ShouldBeEmpty)
-			So(len(jobs), ShouldEqual, 0)
-			So(used, ShouldEqual, 0)
-		})
-
-		Convey("a waiting-for-dep-groups filter is NOT decidable from the facets, so it is refused", func() {
-			// matchesWaitingForDepGroupsFilter reads Job.WaitingForDepGroups, a
-			// variable-length []string archivedJobFacets deliberately does not carry
-			// (decoding one per record is the allocation this fix exists to remove),
-			// and nothing clears it when a job is archived - so it cannot be answered
-			// from the facets NOR assumed away, and the limit must not be pushed down.
-			before := decodes()
-			jobs, srerr, _ := server.getJobsByRepGroup(ctx, statusLimitOpts(statusLimitRepGroup,
-				RepGroupMatchExact, limitJobsOptions{Limit: 1, WaitingForDepGroups: true}))
-			used := decodes() - before
-
-			t.Logf("waiting-for-dep-groups filter over %d archived: %d jobs, %d archived decodes",
-				statusLimitArchived, len(jobs), used)
-
-			So(srerr, ShouldBeEmpty)
-			So(len(jobs), ShouldEqual, 0)
-			So(used, ShouldEqual, statusLimitArchived)
-		})
-
-		Convey("a state filter that cannot match an archived job still costs no decode", func() {
-			before := decodes()
-			jobs, srerr, _ := server.getJobsByRepGroup(ctx, statusLimitOpts(statusLimitRepGroup,
-				RepGroupMatchExact, limitJobsOptions{Limit: 1, State: JobStateIncomplete}))
-			So(srerr, ShouldBeEmpty)
-			So(decodes()-before, ShouldEqual, 0)
-			So(len(jobs), ShouldEqual, 0)
-		})
-	})
+	}
 }
 
 // seedStatusLimitHistory creates config's DB holding the two report groups'
@@ -351,7 +354,7 @@ func TestReliable4StatusLimitPushdown(t *testing.T) {
 // order is unrelated to the order the store keeps the jobs in (by key). A
 // pushdown that took the store's first `limit` records rather than the
 // oldest-started ones therefore returns visibly wrong jobs.
-func seedStatusLimitHistory(ctx context.Context, config ServerConfig) {
+func seedStatusLimitHistory(ctx context.Context, config ServerConfig, sealed bool) {
 	base := time.Date(2026, 8, 19, 12, 0, 0, 0, time.UTC)
 
 	jobs := make([]*Job, 0, statusLimitArchived+statusLimitOtherArchived)
@@ -365,7 +368,7 @@ func seedStatusLimitHistory(ctx context.Context, config ServerConfig) {
 		}
 	}
 
-	seedArchivedJobs(ctx, config, jobs, nil)
+	seedArchivedJobsSealing(ctx, config, jobs, nil, sealed)
 }
 
 // statusLimitArchivedJob returns the ith of count archived jobs for repGroup,

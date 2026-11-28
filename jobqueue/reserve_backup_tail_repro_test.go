@@ -144,7 +144,7 @@ func seedReserveTailHistory(ctx context.Context, dbFile string) {
 		So(archiveReserveTailJobs(s, jobs, 64), ShouldBeNil)
 	}
 
-	So(s.foldNow(), ShouldBeNil)
+	foldOverlay(s)
 	So(s.close(ctx), ShouldBeNil)
 }
 
@@ -162,7 +162,7 @@ func reserveTailRun(ctx context.Context, s *logStore) []time.Duration {
 		So(err, ShouldBeNil)
 	}
 
-	So(s.foldNow(), ShouldBeNil)
+	foldOverlay(s)
 
 	toReserve, toArchive := live[len(live)-reserved:], live[:len(live)-reserved]
 

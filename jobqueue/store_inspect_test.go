@@ -122,12 +122,8 @@ var boltOnlyTests = []string{ //nolint:gochecknoglobals
 	"server_startup_upgrade_bolt_test.go",
 
 	// history.bolt, the log store's Phase 1 history, checked against the
-	// bbolt store's history, the transactions its fold makes, its pending
-	// reverse rglookups, and the measures of its folds into a big copy.
-	"store_fold_bighistory_test.go",
-	"store_fold_lookups_test.go",
+	// bbolt store's history.
 	"store_history_bolt_test.go",
-	"store_history_reverse_test.go",
 
 	// a self-contained backup tar is not taken for a bbolt file.
 	"store_magic_test.go",
@@ -660,8 +656,15 @@ func rewriteStoredLiveJob(s *Server, key string, change func(*Job)) error {
 // store there, adds jobs, calls afterAdd (if not nil) to change any of them,
 // archives each of them as it then is, folds them into the log store's history
 // as its folder would soon after, so the history is an old one, and closes the
-// store.
+// store. The log store's open history segment holds them, not yet sealed.
 func seedArchivedJobs(ctx context.Context, config ServerConfig, jobs []*Job, afterAdd func()) {
+	seedArchivedJobsSealing(ctx, config, jobs, afterAdd, false)
+}
+
+// seedArchivedJobsSealing is seedArchivedJobs, also sealing the log store's
+// open history segment once it has folded them if seal, as its folder would in
+// time.
+func seedArchivedJobsSealing(ctx context.Context, config ServerConfig, jobs []*Job, afterAdd func(), seal bool) {
 	s, _, err := openStore(ctx, storeConfig{
 		dbFile: config.DBFile, dbBkFile: config.DBFileBackup, deployment: internal.Development,
 	})
@@ -676,8 +679,12 @@ func seedArchivedJobs(ctx context.Context, config ServerConfig, jobs []*Job, aft
 
 	So(archiveJobsInStore(s, jobs), ShouldBeNil)
 
-	if folder, ok := s.(interface{ foldNow() error }); ok {
+	if folder, ok := s.(*logStore); ok {
 		So(folder.foldNow(), ShouldBeNil)
+
+		if seal {
+			So(folder.sealNow(), ShouldBeNil)
+		}
 	}
 
 	So(s.close(ctx), ShouldBeNil)
