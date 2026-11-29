@@ -198,6 +198,8 @@ called ready, or explicitly deferred with the owner.
   released, then both incomplete jobs are restored and reservable and the
   complete rep group counts 2 complete. The fixture's constants and copy,
   key and reserve helpers moved to `store_convert_test.go`, which F5 keeps.
+  Kept 2026-11-29 in 2d.1: it passes unchanged on the conversion to
+  segments, the complete count read from the converted segment.
 - [x] (from 0b.1 review 5) More store-neutral behaviour that F5 would
   have deleted with its listed file now runs on every store: an env
   retrieved before it is stored is still stored (`TestStoreEnv`, from
@@ -701,7 +703,7 @@ called ready, or explicitly deferred with the owner.
   the index is almost all of the store's startup, and it grows with the
   number of completed jobs. Routed back to the spec as the next entry.
 
-- [ ] (from 1f.8) The log store's startup reads every key of
+- [x] (from 1f.8) The log store's startup reads every key of
   `completeSeq` into its history key index (spec "In-memory state of
   logStore"), which on a store converted from prod's database took 12s
   to 15s on NFS and held about 125MB of heap at 2.15M completed jobs,
@@ -723,8 +725,33 @@ called ready, or explicitly deferred with the owner.
   under today's recovery time, or grows the heap past the spec's
   50-100MB, take the spec's on-disk fallback or the lazy index above, with
   a spec change the owner approves.
+  Measured 2026-11-29 in 2d.1, on local disk, not NFS: `/nfs/hgi` was
+  full, and `1f8/prod-copy.db` is a converted Phase 1 store, which this
+  wr refuses, so a copy of `runstate-gate/fixtures/prod.db` (5.1GB bbolt,
+  2,273,367 jobs) went to local scratch disk. Logs are in the 2d.1
+  scratch directory (`impl2d1/logs`). `TestLogStoreStartupProbe`, new code
+  against b549ac83 (Phase 1 conversion) on the same copy:
 
-- [ ] (from 1f.8 review) `developers/soak/dbstart/testdata/store.tar.gz`,
+  | | 2d.1 segments | b549ac83 `history.bolt` |
+  | --- | --- | --- |
+  | conversion | 1m08s | 1m12s |
+  | conversion peak heap (gctrace) | 603MB | 1,294MB |
+  | conversion peak RSS | 4.7GB | 5.7GB |
+  | store on disk | 917MB, 8 segments | 4.3GB |
+  | key index load, warm | 0.52-0.61s | 1.00-1.08s |
+  | key index load, dropped from cache | 0.94-1.02s | 5.04-5.29s |
+  | key index heap | 75MB | 119-125MB |
+  | `openStore`, warm | 0.68-0.78s, 110-113MB | 1.21-1.34s, 159-161MB |
+  | probe RSS, 3 opens | 294MB | 454MB |
+
+  Both hold 2,155,154 history keys and 118,213 live jobs. Most of a
+  conversion's RSS is the read-only mapping of the 5.1GB bbolt file.
+  The index is 35 bytes a key, inside D2's 100MB at 2.15M keys, and the
+  open is far under today's bbolt recovery (about 36s), so no lazy index
+  is needed. Cold NFS numbers are left to phase2-gate (the 2d.1 entry at
+  the end).
+
+- [x] (from 1f.8 review) `developers/soak/dbstart/testdata/store.tar.gz`,
   the store `TestRunPrintsBboltColumns` reads, is a Phase 1 store (its
   history in `history.bolt`), made by `jobqueue`'s
   `TestWriteDBStartFixture` with `storeKindBolt` beside `storeKindLog`.
@@ -734,6 +761,12 @@ called ready, or explicitly deferred with the owner.
   (`golden.tsv` stays, since it is what the bbolt dbstart printed), or
   keep a bbolt fixture that the test converts, and update
   `TestWriteDBStartFixture` to match.
+  Done 2026-11-29 in 2d.1: `TestWriteDBStartFixture` folds and seals the
+  log store's completion before closing it, and `store.tar.gz` was
+  regenerated from its output: `VERSION`, `IDENTITY`, `00000001.wal` and
+  `00000001.hist`, the complete job in the sealed segment. `golden.tsv`
+  is unchanged. `TestRunPrintsBboltColumns` exited 1 on the old fixture
+  (`errStoreHistoryBolt`) and passes on the new.
 
 - [x] (from 1d.1 review) Folds were unbounded: a fold read the whole log
   from F to the durable end, so after a backlog (150,000 archives from 64
@@ -1922,7 +1955,7 @@ called ready, or explicitly deferred with the owner.
   with `WRDEV_PRODSIM_DBDIR` links `$PROD_RUN/db`, and it has made the
   target directory since 1g.3.
 
-- [ ] (from 1g.3) A `managerdbfile` that is a dangling symlink worked on
+- [x] (from 1g.3) A `managerdbfile` that is a dangling symlink worked on
   bbolt (the file was created at the link's target) but fails a log-store
   manager start: `createStoreDir`'s `os.MkdirAll` returns `mkdir <db>: file
   exists`. Seen in the 1g.3 smoke soak. Code reading (not run) shows a
@@ -1944,6 +1977,25 @@ called ready, or explicitly deferred with the owner.
   `store_open.go`): resolve the link and work at its target, or refuse a
   symlinked `managerdbfile` with a clear error; say which in spec E2; and
   add leaves to the open, conversion and restore tests.
+  Done 2026-11-29 in 2d.1, resolving it as bbolt did: `openStoreKind`
+  takes the lock beside `dbFile` as configured, then follows the link,
+  link by link (at most 40, else `ELOOP`), and opens, converts, restores
+  and wipes at the path the last link names (`resolveDBFile`,
+  `store_open.go`). A `.corrupt` beside the link is refused as beside any
+  `dbFile` that is not a store directory, so
+  `TestStoreOpenRestore`'s "a symlink to a directory" leaf keeps its
+  answer. Spec E2 says so. `TestStoreOpenSymlinkedDBFile` covers a
+  dangling link (the store made at the target, the link kept, a reopen
+  there), a relative link through another to a bbolt file (converted at
+  the target, the bbolt file kept beside it, both links kept), a link to
+  a corrupt store with a backup directory (restored at the target) and a
+  link to itself (`ELOOP`, nothing changed); with `resolveDBFile`
+  returning `dbFile` unresolved, it fails. The 2d.1 review found a
+  conversion's or bbolt restore's `.upgrade` sidecar written beside the
+  target, where `wr manager start` and `wr manager status` never look;
+  it now stays beside `dbFile` as configured (`storeConfig`'s
+  `configuredDBFile`), and the dangling-link and bbolt-file cases check
+  it there.
 
 - [ ] (from 1g.3) After a manager restart, `wr status -i portal -z --limit 1`
   took 71.6s after an injected restart and over 120s (client timeout; the
@@ -2067,7 +2119,7 @@ called ready, or explicitly deferred with the owner.
   ([bugfixes/261114-wrdev-scenarios-a9b41fdc.md](../../bugfixes/261114-wrdev-scenarios-a9b41fdc.md)).
   How long counting takes is unchanged; nothing in E1 bounds it.
 
-- [ ] (from 1g.6) No conversion test has a nested bucket under
+- [x] (from 1g.6) No conversion test has a nested bucket under
   `jobslive` or `jobscomplete`, so nothing checks that `countJobs`
   (`jobqueue/store_convert.go`) counts only values. 1g.6 review round
   3's mutant N3, `if counted && v != nil` changed to `if counted` (the
@@ -2079,6 +2131,11 @@ called ready, or explicitly deferred with the owner.
   method. Fix: give a conversion fixture a nested bucket under each and
   assert the counted total and the final Processed. Proposed owner:
   2d.1, with the other conversion follow-ups.
+  Done 2026-11-29 in 2d.1: `writeProgressFixture` nests a bucket holding
+  a value under `jobscomplete` and under `jobslive` (`nestBoltBuckets`),
+  so `TestStoreConvertProgress` (E1 test 5), which requires every
+  sidecar Total and the final Processed to be the job count, fails
+  mutant N3.
 
 - [x] (from 1g.6) `asl_cleanup` (`developers/wrdev.sh`) printed "jobs
   left in LSF" from every row `bjobs -J <prefix>*` lists, which includes
@@ -2132,7 +2189,7 @@ called ready, or explicitly deferred with the owner.
   Proposed owner was 2d.1; as one assertion, fix round 4 added it, and
   `TestStoreConvertSidecarShowsCounting` now checks that detail too.
 
-- [ ] (from 2a.1 review) With no backup, opening a log store whose
+- [x] (from 2a.1 review) With no backup, opening a log store whose
   checkpoint or segment is corrupt rewrites `history.bolt`'s meta page,
   against E2 step 8 (`dbFile` untouched). `openHistoryBolt`
   (`jobqueue/store_history_bolt.go`) always runs a bbolt `Update` to
@@ -2144,6 +2201,10 @@ called ready, or explicitly deferred with the owner.
   was but `history.bolt`'s sha256 changed. Owner: 2e.1 (F5), which
   retires bbolt history. If it must hold sooner, open `history.bolt`
   read-only first, or skip the `Update` when its buckets exist.
+  Resolved 2026-11-29 by 2d.1, ahead of its owner: no log store opens
+  `history.bolt` now. A store holding one is refused with
+  `errStoreHistoryBolt` before anything in it is written
+  (`TestStoreOpenRefusesHistoryBolt`), and no other store creates one.
 
 - [x] (from 2a.1 review) A segment footer's rep group posting section
   merges the segment's rglookups with its completions' own rep groups
@@ -2735,9 +2796,14 @@ called ready, or explicitly deferred with the owner.
   probe, unmeasured with many distinct rep groups. Owner: phase2-gate;
   measure on the converted production fixture, and share one copy of
   each name across segments if it matters.
-- [ ] (from 2b.3, 2026-11-28) A converted store answers a limited query
+- [x] (from 2b.3, 2026-11-28) A converted store answers a limited query
   of history that `history.bolt` holds by reading each entry's record
   there, as bbolt does, until 2d.1 converts into segments. Owner: 2d.1.
+  Done 2026-11-29 in 2d.1: a conversion writes segments, so a converted
+  store's limited queries read facets as any store's do, and the code
+  reading `history.bolt` entries is gone. `TestStoreConvert` compares
+  `retrieveOldestCompleteJobsByRepGroup` with bbolt's for every rep group,
+  with the history in one segment and with each record in its own.
 - [ ] (from 2b.3, 2026-11-28) Segments sealed before 2b.3 (footer
   version 1, rep group postings in the footer) are refused as corrupt,
   and an open segment's fold frames written before it are cut as torn,
@@ -2805,3 +2871,65 @@ called ready, or explicitly deferred with the owner.
   directories were left on the dev host, the newest from 07:31 that day,
   probably from aborted `openLogBackupFileInspector` runs. Find what
   leaks them and clean up on every path. Owner: phase2-gate.
+- [ ] (from 2d.1, 2026-11-29) The prod-scale numbers in the 1f.8 entry
+  were taken on local disk, as `/nfs/hgi` was full. Repeat them on NFS
+  with `TestLogStoreStartupProbe` on a copy of
+  `runstate-gate/fixtures/prod.db`: the conversion, which reads each
+  completed job through a `Get` in rep group order (a random read where
+  `jobscomplete` is not in the page cache), and the cold key index load.
+  Owner: phase2-gate.
+- [ ] (from 2d.1, 2026-11-29) Stores converted or folded by this branch's
+  builds before 2d.1 hold `history.bolt`, which the open now refuses
+  (`errStoreHistoryBolt`); no release wrote one. `1f8/prod-copy.db` (a
+  1.8GB Phase 1 store, kept only for the 1f.8 measurement) can be
+  deleted, and any soak or gate store still holding `history.bolt` must
+  be converted again from its bbolt file. Backup directories written by
+  those builds may hold `history.bolt` too: a backup no longer ships or
+  deletes it, and a restore from one is refused, so make a new backup
+  from the converted store. Owner: orchestrator.
+- [ ] (from 2d.1, 2026-11-29) `ReadStore` (`dbstart`) reads complete jobs
+  in key-sorted chunks of 1,000 (`readStoreChunk`), each chunk reading
+  every segment block one of its keys is in. A conversion orders records
+  by rep group and the folder by completion time, so on a converted
+  production store each chunk reads about as many blocks as keys, about
+  2,000 chunks of about 1,000 64KiB blocks. Not measured; reading in
+  segment and block order would read each block once. Owner:
+  phase2-gate, which runs `dbstart` on converted stores.
+- [ ] (from 2d.1 review round 3, 2026-11-29) `CompactDBFileStats`
+  (`jobqueue/store_compact.go`) takes `dbFile` unresolved: it stats,
+  locks and compacts the path as configured. When E6 makes it convert a
+  bbolt file before compacting, through `convertBoltDB`, it must resolve
+  a symbolic link at `dbFile` as `lockStoreResolving` does, keep the lock
+  beside the configured path, and report progress in the upgrade sidecar
+  beside the configured path, else the conversion renames the link
+  itself and leaves the bbolt file at its target. Owner: 2d.2 (E6
+  compact).
+- [ ] (from 2d.1 review round 3, 2026-11-29) `setLocalDBAside` and
+  `syncLocalDB` (`cmd/cloud.go`) rename a `ManagerDBFile` that is a
+  symbolic link itself to `dbFile + ".old"` and put the synced database at
+  the link's path, so the link is replaced, not its target. This predates
+  2d.1 and matches what bbolt's teardown did, so user-facing behaviour is
+  unchanged, but it differs from E2's rule that the store works at the
+  link's target. Recommend keeping it as it is, and saying so in the
+  spec if kept. Owner: phase2-gate (decide or keep).
+- [ ] (from 2d.1 review round 4, 2026-11-29) Tidy-ups left by 2d.1, none
+  blocking:
+  - `linkedPath` (`jobqueue/store_open.go`): the `base == "." || ".."`
+    branch is dead (mutant M32 equivalent); remove it.
+  - `unreadableOr(err, cfg.dbFile)` in `store_open.go` names the resolved
+    target in `ErrDBUnreadable`, where bbolt named the configured link.
+    Name the configured path, as the other 2d.1 messages do.
+  - The lock sits beside the configured path only, so two managers
+    configured through different links to one target do not exclude each
+    other, where bbolt's flock on the target did. Also take a lock at the
+    target, or state the limit in E2.
+  - `viewHistory` and `viewHistoryKeys` check `isClosed()` and then read
+    without `closeMu`, so a close racing a read can surface a closed-file
+    error instead of `errDBClosed`; bbolt's `View` serialised this.
+  - Stale comments describing `history.bolt` as live:
+    `store_segment.go` (about lines 130, 427, 724, 772, 1105-1115, 1170),
+    `store_fold.go:75` and `store_seal.go:32`.
+  - `jobqueue/store_history_bolt_test.go` now tests
+    `store_history_read.go`; consider a clearer name when F5 removes the
+    bbolt oracle.
+  Owner: 2d.2.

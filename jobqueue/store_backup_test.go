@@ -366,7 +366,6 @@ func TestLogStoreSelfContainedBackup(t *testing.T) {
 			members := backupMemberKinds(data)
 			So(members[storeVersionFile], ShouldEqual, 1)
 			So(members[checkpointFileExt], ShouldEqual, 1)
-			So(members[historyBoltFile], ShouldEqual, 1)
 			So(members[walFileExt], ShouldBeGreaterThan, 1)
 			openSegments := slices.DeleteFunc(slices.Collect(maps.Keys(members)), func(kind string) bool {
 				return !isOpenSegmentMember(kind)
@@ -435,7 +434,7 @@ func TestLogStoreSelfContainedBackup(t *testing.T) {
 			So(ckptDuringBackup, ShouldBeFalse)
 		})
 
-		Convey("a close during a backup waits for it, keeping the store's history and lock, and the backup "+
+		Convey("a close during a backup waits for it, keeping the store's lock, and the backup "+
 			"fails with errDBClosed", func() {
 			held, dbFile := openHeldLogStore(t, ctx)
 
@@ -444,9 +443,9 @@ func TestLogStoreSelfContainedBackup(t *testing.T) {
 			closeDone := make(chan error, 1)
 
 			var (
-				closedEarly         bool
-				historyErr, lockErr error
-				lockDuringBackup    *storeLock
+				closedEarly      bool
+				lockErr          error
+				lockDuringBackup *storeLock
 			)
 
 			hook := func() {
@@ -464,7 +463,6 @@ func TestLogStoreSelfContainedBackup(t *testing.T) {
 				case <-time.After(backupTestCheckpointWait):
 				}
 
-				_, historyErr = held.history.backup(tar.NewWriter(io.Discard))
 				lockDuringBackup, lockErr = lockStore(ctx, dbFile)
 			}
 			logBackupWALHook.Store(&hook)
@@ -476,7 +474,6 @@ func TestLogStoreSelfContainedBackup(t *testing.T) {
 			So(lockDuringBackup.release(), ShouldBeNil)
 			So(err, ShouldWrap, errDBClosed)
 			So(closedEarly, ShouldBeFalse)
-			So(historyErr, ShouldBeNil)
 			So(lockErr, ShouldNotBeNil)
 			So(lockErr, ShouldWrap, ErrDBLocked)
 			So(awaitBackupTestResult(closeDone), ShouldBeNil)
@@ -530,7 +527,7 @@ func TestLogStoreSelfContainedBackup(t *testing.T) {
 }
 
 // backupMemberKinds returns how many members of the tar data hold each kind of
-// store file: VERSION and history.bolt by name, checkpoints, wal files and
+// store file: VERSION by name, checkpoints, wal files and
 // sealed history segments by extension, and anything else, the open history
 // segment included, by its whole name. A member that is not a regular file at
 // the top level counts under its name with a "!" in front.
@@ -784,7 +781,7 @@ func TestLogStoreSelfContainedBackupSegments(t *testing.T) {
 		})
 	})
 
-	Convey("Given a log store converted from bbolt, whose history.bolt holds complete jobs, with more "+
+	Convey("Given a log store converted from bbolt, whose first sealed segment holds complete jobs, with more "+
 		"complete in a sealed segment and its open segment", t, func() {
 		pauseLogFolder()
 
@@ -797,8 +794,10 @@ func TestLogStoreSelfContainedBackupSegments(t *testing.T) {
 
 		Reset(func() { So(s.close(ctx), ShouldBeNil) })
 
-		inBolt := historyBoltCompletes(s)
-		So(inBolt, ShouldBeGreaterThan, 0)
+		So(len(s.segs().segs), ShouldEqual, 1)
+
+		converted := sealedCompletes(s)
+		So(converted, ShouldBeGreaterThan, 0)
 
 		start := time.Now()
 
@@ -818,24 +817,24 @@ func TestLogStoreSelfContainedBackupSegments(t *testing.T) {
 			}
 		}
 
-		So(len(s.segs().segs), ShouldEqual, 1)
+		So(len(s.segs().segs), ShouldEqual, 2)
 		So(s.segs().open, ShouldNotBeNil)
 
 		want := snapshotOf(s)
-		So(len(want.complete), ShouldEqual, inBolt+2*backupSegmentsBatch)
+		So(len(want.complete), ShouldEqual, converted+2*backupSegmentsBatch)
 
-		Convey("a backup holds history.bolt and the segments, and restores every live and complete job", func() {
+		Convey("a backup holds the converted and sealed segments and the open one, and restores every live and "+
+			"complete job", func() {
 			var buf bytes.Buffer
 			So(s.backup(&buf), ShouldBeNil)
 
 			members := backupMemberKinds(buf.Bytes())
-			So(members[historyBoltFile], ShouldEqual, 1)
-			So(members[histFileExt], ShouldEqual, 1)
+			So(members[histFileExt], ShouldEqual, 2)
 			So(members[filepath.Base(histSegmentPath("", s.segs().open.seg.n))+storeTmpExt], ShouldEqual, 1)
 
 			restored := restoredBackupBytes(t, buf.Bytes())
 			So(snapshotOf(restored), ShouldResemble, want)
-			So(historyBoltCompletes(restored), ShouldEqual, inBolt)
+			So(sealedCompletes(restored), ShouldEqual, converted+backupSegmentsBatch)
 		})
 	})
 }
@@ -1098,9 +1097,8 @@ func TestLogStoreSelfContainedBackupOpenSegment(t *testing.T) {
 }
 
 // isHistoryMemberKind reports whether kind, of backupMemberKinds, is a history
-// file: history.bolt, a sealed segment or the open one, NNNNNNNN.hist.tmp,
-// which the folder, folding every foldInterval, starts once a completion is
-// due to fold.
+// file: a sealed segment or the open one, NNNNNNNN.hist.tmp, which the folder,
+// folding every foldInterval, starts once a completion is due to fold.
 func isHistoryMemberKind(kind string) bool {
-	return kind == historyBoltFile || kind == histFileExt || isOpenSegmentMember(kind)
+	return kind == histFileExt || isOpenSegmentMember(kind)
 }

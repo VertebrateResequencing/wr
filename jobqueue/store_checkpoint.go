@@ -1375,17 +1375,14 @@ func (s *logStore) deleteRedundant(walFrom uint32) error {
 // checkpointForBackup returns the newest of ckpts, local checkpoints, below
 // walFrom, the newest's, whose histFrom is at or below the folded position of
 // the history incremental backups ship: the last sealed history segment's,
-// else history.bolt's. It returns 0 if there is none. Backups ship sealed
+// else the log's start. It returns 0 if there is none. Backups ship sealed
 // segments alone, so while the newest checkpoint's histFrom is past the last
 // seal, in the open segment, a backup can take this one instead (spec E4, step
 // 4), whose wal files from walFrom on it holds: the checkpoint made last before
 // a seal always qualifies, as no checkpoint's histFrom is past the folded
 // position, which the seal covers.
 func (s *logStore) checkpointForBackup(ckpts []uint32, walFrom uint32) (uint32, error) {
-	sealed, err := s.sealedFolded()
-	if err != nil {
-		return 0, err
-	}
+	sealed := s.sealedFolded()
 
 	for _, n := range slices.Backward(ckpts) {
 		if n >= walFrom {
@@ -1421,13 +1418,13 @@ func (s *logStore) keptForBackup(ckpts []uint32, walFrom uint32) (uint32, error)
 }
 
 // sealedFolded returns the folded position of the last sealed history
-// segment, else history.bolt's.
-func (s *logStore) sealedFolded() (historyPos, error) {
+// segment, else the log's start.
+func (s *logStore) sealedFolded() historyPos {
 	if segs := s.segs(); len(segs.segs) > 0 {
-		return segs.folded, nil
+		return segs.folded
 	}
 
-	return s.history.foldedPos()
+	return historyPos{}
 }
 
 // removeRecordFiles removes the record file of each of numbers that remove

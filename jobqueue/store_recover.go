@@ -66,11 +66,11 @@ const (
 	walTornHeaderLogMsg = "recovery removed a wal file with a torn header"
 
 	// walFoldedRewoundLogMsg is logged at warn when recovery finds the log's
-	// valid end before history.bolt's folded position, and moves it back.
+	// valid end before history's folded position, and moves it back.
 	walFoldedRewoundLogMsg = "recovery moved history's folded position back to the log's damaged end"
 
 	// walFromAbsentLogMsg is logged at warn when recovery finds no wal file
-	// from the checkpoint's walFrom on, with history.bolt's folded position at
+	// from the checkpoint's walFrom on, with history's folded position at
 	// that file's start: an earlier recovery removed the file as torn and moved
 	// the folded position back to it, and the store closed before writing it
 	// again.
@@ -652,7 +652,7 @@ func (s *logStore) jobsOf(keys []logKey, refs [][2]wal.Ref, found map[wal.Ref][]
 // number of a last file with a torn header, which the caller removes, or 0.
 //
 // A missing walFrom is errStoreCorrupt, unless no file from it on is there
-// and an earlier recovery removed it as torn, having first moved history.bolt's
+// and an earlier recovery removed it as torn, having first moved history's
 // folded position back to its start if it was past it, and noted the removal
 // (see noteRecoveryCut), and the store closed before its writer made the file
 // again (spec C5): the folded position is then at its start, or, as a
@@ -691,7 +691,7 @@ func (s *logStore) replay(ctx context.Context, from uint32) (uint32, historyPos,
 
 // walFromAbsent reports whether err, walFilesFrom's of files from walFrom
 // from, is the walFrom file found missing with no file after it and either
-// history.bolt's folded position at its start, or before it, where the
+// history's folded position at its start, or before it, where the
 // checkpoint's backlog holds the rest, with an earlier recovery's note that
 // it removed the file as torn (see replay).
 func (s *logStore) walFromAbsent(err error, files []uint32, from uint32) bool {

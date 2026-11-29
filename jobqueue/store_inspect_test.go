@@ -121,8 +121,7 @@ var boltOnlyTests = []string{ //nolint:gochecknoglobals
 	"reliable4_upgrade_log_test.go",
 	"server_startup_upgrade_bolt_test.go",
 
-	// history.bolt, the log store's Phase 1 history, checked against the
-	// bbolt store's history.
+	// the log store's history queries, checked against the bbolt store's.
 	"store_history_bolt_test.go",
 
 	// a self-contained backup tar is not taken for a bbolt file.

@@ -52,6 +52,10 @@ var histSampleBuckets = [histSampleKinds][]byte{ //nolint:gochecknoglobals // a 
 	bucketJobRAM, bucketJobDisk, bucketJobSecs,
 }
 
+// reqStatValueDigits is the width of the value in a sample's key (see
+// reqStatKey), wide enough for any int64.
+const reqStatValueDigits = 20
+
 // reqStatEntry is one ReqGroup's cached learned requirements and the state of
 // their loading.
 type reqStatEntry struct {
@@ -195,7 +199,7 @@ func (c *reqStatCache) putStat(tx *bolt.Tx, bucket []byte, reqGroup string, val 
 // has in its bucket, so that a req group's samples sort together, by value
 // for values that are not negative.
 func reqStatKey(reqGroup string, val int) []byte {
-	return fmt.Appendf(nil, "%s%s%20d", reqGroup, dbDelimiter, val)
+	return fmt.Appendf(nil, "%s%s%*d", reqGroup, dbDelimiter, reqStatValueDigits, val)
 }
 
 // cached returns reqGroup's last loaded learned requirements (nil if never

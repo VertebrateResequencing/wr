@@ -462,7 +462,7 @@ func (r *logRecord) keepBody(body []byte) error {
 // and not outranked in the history index becomes its key's overlay entry with
 // the spec it applied with, if it applied as one; an rglookup is added to the
 // overlay's; and a modify the reducer applied drops the overlay's rglookups of
-// its old key, which queries skip in history.bolt too until it is folded. The
+// its old key, which queries skip in history too until it is folded. The
 // reverse dep group index follows the specs, as the reducer's does: a spec
 // copy, the spec of a completion not yet folded, adds its key under the dep
 // groups it depends on, as its spec record did, since no record of the

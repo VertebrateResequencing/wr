@@ -423,6 +423,27 @@ func (b *histFooterBuilder) repGroupEnds() []histGroupEnd {
 	return ends
 }
 
+// noteRepGroup notes repGroup as a rep group ever added, with an empty posting
+// if it has no rglookup in the segment, as history.bolt's repgroups held every
+// rep group ever added, whether or not a modify since dropped its rglookups.
+func (b *histFooterBuilder) noteRepGroup(repGroup string) {
+	if _, ok := b.lookups[repGroup]; ok {
+		return
+	}
+
+	if _, ok := b.frozenLookups[repGroup]; !ok {
+		b.lookups[strings.Clone(repGroup)] = make(map[logKey]struct{})
+	}
+}
+
+// noteGroupEnd notes end, a unix time in seconds, as a completion end time of
+// repGroup, unless it noted a later one.
+func (b *histFooterBuilder) noteGroupEnd(repGroup string, end int64) {
+	if prev, ok := b.groupEnds[repGroup]; !ok || end > prev {
+		b.groupEnds[strings.Clone(repGroup)] = end
+	}
+}
+
 // addRemovedDeps notes a removed live job's reverse dep group postings, of a
 // removed deps record of seq: k under each of depDeps, as the bbolt store
 // keeps the postings of a job it removes (see histFooterBuilder.drop for a
@@ -524,6 +545,33 @@ func (w *histSegmentWriter) writeSections(footer *histFooter) error {
 			return err
 		}
 	}
+
+	return nil
+}
+
+// noteFooter calls fn with the footer w's commits have made so far, under its
+// lock, for a change no record or fold frame carries: a conversion's rep groups
+// and end times that no completed job it converts holds (see storeBuild). Such
+// a change is lost unless w is sealed before the store is opened, as recovery
+// rebuilds an open segment's footer from its fold frames.
+func (w *histSegmentWriter) noteFooter(fn func(b *histFooterBuilder)) {
+	w.open.mu.Lock()
+	defer w.open.mu.Unlock()
+
+	fn(&w.open.foot)
+}
+
+// addConvertedCompletion is addCompletion of a conversion's completed job,
+// noting no reverse dep group postings of its Dependencies: the bbolt store
+// keeps a job's postings in reverseDepgroupToKey alone, deleting them on a
+// modify while jobscomplete keeps the old Dependencies, so a conversion adds
+// that bucket's postings instead (see storeBuild.convertReverseDeps).
+func (w *histSegmentWriter) addConvertedCompletion(c *historyFolded) error {
+	if err := w.addCompletion(c); err != nil {
+		return err
+	}
+
+	w.pend.complete[len(w.pend.complete)-1].deps = nil
 
 	return nil
 }
@@ -1129,9 +1177,7 @@ func (b *histFooterBuilder) complete(j *histFoldJob) {
 		return
 	}
 
-	if end, ok := b.groupEnds[j.repGroup]; !ok || j.endSec > end {
-		b.groupEnds[strings.Clone(j.repGroup)] = j.endSec
-	}
+	b.noteGroupEnd(j.repGroup, j.endSec)
 
 	b.jobs[j.key] = histBuiltJob{seq: j.seq, block: j.block, idx: j.idx, end: j.endNano, start: j.startNano,
 		class: b.jobClass(j)}
@@ -1169,9 +1215,9 @@ func (b *histFooterBuilder) lookup(repGroup string, k logKey) {
 // drop notes a modify, of seq, dropping every rglookup and reverse dep group
 // posting of k: the rglookups noted before it go, as do the postings of
 // completions of k of a lower seq, and its key is in the footer's drops, so
-// that queries skip those of earlier segments and history.bolt too. A rep
-// group keeps its posting though it is left empty, as history.bolt's repgroups
-// keeps every rep group ever added. It visits every rep group with rglookups
+// that queries skip those of earlier segments. A rep group keeps its posting
+// though it is left empty, as the bbolt store's repgroups bucket kept every rep
+// group ever added. It visits every rep group with rglookups
 // noted since the last freeze, a cost per modify a reverse map of each
 // rglookup's key would remove at the price of memory per rglookup; modifies
 // are far fewer than rglookups.

@@ -803,20 +803,27 @@ func (j *histFoldJob) append(dst []byte) []byte {
 	return appendFlatStrings(dst, j.class.failReason)
 }
 
-// due reports whether w is to be sealed: it holds histSegmentBytes of records,
-// or its first is histSegmentAge old.
+// due reports whether w is to be sealed: it is full, or its first record is
+// histSegmentAge old.
 func (w *histSegmentWriter) due() bool {
-	maxBytes, maxAge := int64(histSegmentBytes), histSegmentAge
-
-	if n := logHistSegmentBytes.Load(); n > 0 {
-		maxBytes = n
-	}
+	maxAge := histSegmentAge
 
 	if n := logHistSegmentAge.Load(); n > 0 {
 		maxAge = time.Duration(n)
 	}
 
-	return w.raw >= maxBytes || time.Since(w.started) >= maxAge
+	return w.full() || time.Since(w.started) >= maxAge
+}
+
+// full reports whether w holds histSegmentBytes of records.
+func (w *histSegmentWriter) full() bool {
+	maxBytes := int64(histSegmentBytes)
+
+	if n := logHistSegmentBytes.Load(); n > 0 {
+		maxBytes = n
+	}
+
+	return w.raw >= maxBytes
 }
 
 // openSegmentFor returns the open segment, first finishing the seal of one
@@ -851,11 +858,11 @@ func (s *logStore) openSegmentFor() (*histSegmentWriter, error) {
 
 // appendCompletions adds each of complete not outranked by history (a
 // segment, sealed or open, holding a record of the same key of as high a
-// seq, as history.bolt's fold skipped one at or below its key's completeSeq)
+// seq, as Phase 1's fold skipped one at or below its key's completeSeq)
 // to w, returning the learned-requirement samples of those it adds. Each one
 // it adds outranks every earlier one of its key, as each write of a key claims
 // it until it has applied (spec "Write path"), so a key's complete records
-// reach the log in seq order, and history.bolt's fold recorded the samples of
+// reach the log in seq order, and Phase 1's fold recorded the samples of
 // each.
 func (s *logStore) appendCompletions(w *histSegmentWriter, complete []historyFolded) ([]histSample, error) {
 	segs := s.segs()
@@ -920,7 +927,7 @@ func (s *logStore) dropFolded(f *historyFold) {
 
 // openSamplesWith returns the update that publishes the open segment's
 // samples with samples: the req groups it makes stale are those of samples
-// that neither the open segment, the sealed segments nor history.bolt held.
+// that neither the open segment nor the sealed segments held.
 // It is nil if samples add none.
 func (s *logStore) openSamplesWith(samples []histSample) (*openSamplesUpdate, error) {
 	if len(samples) == 0 {
@@ -939,12 +946,7 @@ func (s *logStore) openSamplesWith(samples []histSample) (*openSamplesUpdate, er
 		return held
 	})
 
-	stale, err := s.newSampleReqGroups(added)
-	if err != nil {
-		return nil, err
-	}
-
-	return &openSamplesUpdate{published: published, stale: stale}, nil
+	return &openSamplesUpdate{published: published, stale: sampleReqGroups(added)}, nil
 }
 
 // raisePosition moves *pos, a position in the store's state, to to, unless it

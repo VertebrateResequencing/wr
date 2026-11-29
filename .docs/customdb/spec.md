@@ -57,7 +57,9 @@ lets every live job's spec be addressed by file and offset.
   - `store_records.go`: record types and their encoding.
   - `store_recover.go`, `store_checkpoint.go`, `store_fold.go`.
   - `store_history_bolt.go` (Phase 1 only), `store_history.go` and
-    `store_segment.go` (Phase 2).
+    `store_segment.go` (Phase 2). Amended 2026-11-29 (item 2d.1): the
+    history queries, which read segments alone, moved from
+    `store_history_bolt.go` to `store_history_read.go`.
   - `store_open.go`: location, lock, version, restore, dev wipe.
   - `store_convert.go`: bbolt to store converter.
   - `store_backup.go`: backup locations, `backup -p` archive;
@@ -349,7 +351,7 @@ from one counter (max existing + 1 at open):
 | `NNNNNNNN.wal` | log segment |
 | `NNNNNNNN.ckpt` | checkpoint, numbered by its `walFrom` |
 | `NNNNNNNN.hist` | sealed history segment (Phase 2) |
-| `history.bolt` | bbolt history (Phase 1 only) |
+| `history.bolt` | bbolt history (Phase 1 only; refused since 2d.1, E1) |
 | `*.tmp` | in-progress output, deleted at open |
 
 ### Records
@@ -677,7 +679,9 @@ per req group (sorted slices; Phase 2 only, as Phase 1 reads them from
 Phase 1 reads it from `history.bolt`'s `completeSeq` bucket, Phase 2 from the
 record its Ref points to; in Phase 2 a map holds only the keys of
 `history.bolt` and of the overlay, which leave it once a segment's key index,
-sealed or the open segment's, holds them), history overlay (completions not
+sealed or the open segment's, holds them; since 2026-11-29, item 2d.1, no
+Phase 2 store has `history.bolt`, so the map holds the overlay's keys alone),
+history overlay (completions not
 yet folded: key to spec Ref, `complete` record Ref, rep group and EndTime,
 and, until each folds, the entries a later `complete` of their key replaced,
 so that the folder pairs every `complete` with the spec it applied with
@@ -708,7 +712,8 @@ whether `openStore` (including E2's recovery of `.restoring`), E6 compact,
    hold a key's state record and an earlier block its spec.
 3. Open history and read its durable folded position F (file, offset):
    the open segment's last commit's, else the last sealed segment's, else
-   `history.bolt`'s. The open segment is `NNNNNNNN.hist.tmp` numbered after
+   `history.bolt`'s (Phase 1; in Phase 2, since item 2d.1, the log's start).
+   The open segment is `NNNNNNNN.hist.tmp` numbered after
    the last sealed segment (any other `.hist.tmp` is deleted): its frames
    are read in order, a block's CRC checked but its records not read, up to
    the last whole fold frame that follows only whole frames, whose footer
@@ -966,7 +971,9 @@ with `failures`; it never stops the manager.
 - Phase 2: history is sealed `.hist` segments (layout in D2), the open
   segment, and, for a converted store until 2d.1, `history.bolt` as the
   conversion wrote it, which the folder no longer changes and every segment
-  is newer than. The open segment, numbered after the last sealed one, is
+  is newer than. Since 2026-11-29 (item 2d.1) a conversion writes segments
+  (E1) and a store holding `history.bolt` is refused, so history is the
+  segments alone. The open segment, numbered after the last sealed one, is
   written as `NNNNNNNN.hist.tmp` and sealed (footer, fsync, rename) at
   `histSegmentBytes` (256MiB of records, uncompressed) or `histSegmentAge`
   (1h since it was started). Each fold (or chunk of one) that reads any
@@ -1169,7 +1176,10 @@ with `failures`; it never stops the manager.
      changes, so a store copies it at its first tick alone, with no re-copy
      to put off), then every sealed `.hist` not yet shipped, once each, in
      number order; F_b is then the folded position the last shipped segment
-     covers (`history.bolt`'s while there is none). The open segment is
+     covers (`history.bolt`'s while there is none). Amended 2026-11-29
+     (item 2d.1): no Phase 2 store has `history.bolt`, so the step ships
+     segments alone, and F_b is the log's start while there is none. The
+     open segment is
      not shipped, so F_b trails F by up to `histSegmentAge`, and C's
      `histFrom`, the open segment's commit when C was made, is mostly past
      F_b; step 4 then ships the checkpoint made last before the last seal,
@@ -1246,8 +1256,10 @@ with `failures`; it never stops the manager.
   in Phase 2 a sealed segment, whose records are at most about
   `histSegmentBytes` before compression, a checkpoint, `IDENTITY`,
   `VERSION`, or the wal bytes one tick ships of one wal file. The
-  exception is a converted store's first tick, which stages its whole
-  `history.bolt` until 2d.1 converts into segments.
+  exception was a converted store's first tick, which staged its whole
+  `history.bolt` until 2d.1 converted into segments (2026-11-29); a
+  conversion's largest file is now a segment, so the stage is bounded
+  the same way.
   `history.bolt` is mapped with `managerInitialMmapSize`'s headroom, as
   bbolt is, so a fold commit's remap, which would wait for a copy's read
   transaction while blocking every history read, comes only once it has
@@ -1346,7 +1358,7 @@ with `failures`; it never stops the manager.
 New sentinels in `jobqueue`: `errStoreCorrupt`, `errNotEnoughSpace`,
 `errBoltPreExists`, `errBoltUnconvertible`, `errBadConvertSource`,
 `errStoreVersionTooNew`, `errNotABackup`, `errBackupAhead`,
-`errCompactNotSupported` (Phase 1 only).
+`errCompactNotSupported` (Phase 1 only), `errStoreHistoryBolt` (2d.1, E1).
 `ErrDBLocked` and `ErrDBUnreadable` keep their meaning;
 `openErrorThatIsNotCorruption`'s errno list applies to the store directory
 and its files too. A failed durable write returns its error to the
@@ -2436,7 +2448,8 @@ holds the postings of every completion it holds but those of a lower seq than a
 modify of its key it also holds, as a fold of both into `history.bolt` puts them
 (`dropSeqs`). While a converted store's `history.bolt` holds history from before
 the first segment, a segment's drop of a key also hides that key's
-`repgroupToKey` and `reverseDepgroupToKey` entries there. Live keys are filtered
+`repgroupToKey` and `reverseDepgroupToKey` entries there (none since 2d.1,
+2026-11-29: a conversion writes segments). Live keys are filtered
 per query as listed under "Folder and history".
 
 **Package:** `jobqueue/`
@@ -2597,6 +2610,37 @@ nothing else is derived. Progress uses
 `internal.DBUpgradeConvertState = "convert database"` with Processed/Total
 in jobs; `IsDBUpgradeState` returns true for it.
 
+Amended 2026-11-29 (item 2d.1), step 4's history: sealed `.hist`
+segments, each sealed at `histSegmentBytes` of records and covering the
+start of wal file 1, the checkpoint's `histFrom`; a bbolt file with no
+history gets one empty segment. Each `repgroupToKey` entry, in its
+order, so rep group by rep group, is an rglookup, followed by its key's
+complete record (std dropped) unless an earlier entry's was; the complete
+records no rglookup names follow in key order. Then come each
+`reverseDepgroupToKey` posting, which takes no seq as no record holds it,
+and each sample of `jobRAM`, `jobDisk` and `jobSecs`. These postings are
+the only ones the segments get: a converted complete record puts none
+for the dep groups its job depends on, as a folded one does, since a
+modify before the upgrade deleted the job's postings while its
+`jobscomplete` record kept the old Dependencies, so deriving them would
+have an add to an old dep group put back a job bbolt would not. The last segment's
+footer also gets an empty posting for each `repgroups` rep group no
+rglookup names and each `repgroupEndTime` entry, which can be later than
+any complete record of its rep group holds. `depgroupToKey` and
+`endTimeToKey` are not copied: a segment derives both from its records,
+as the folder's do. Putting a rep group's records together keeps a query
+of it to few blocks and facets frames (D3), where key order would spread
+every large rep group over every block. Each complete record is read
+through a `Get`, a random read when jobscomplete is not cached; counting
+has read every record once by then. The build holds the set of keys it
+has converted (about 50MB at 2.27M jobs) and one segment's footer.
+
+A store holding `history.bolt`, which only this branch's builds before
+2026-11-29 wrote (no release did), is refused at open with
+`errStoreHistoryBolt` naming it, restoring and changing nothing: reading
+history from segments alone would lose what it holds. Its bbolt file,
+kept at a pre name, converts again once the store is moved aside.
+
 ```go
 func convertBoltDB(ctx context.Context, dbFile string,
 	upgrade *dbUpgradeReporter) error
@@ -2688,6 +2732,22 @@ new store.
    a backup that fails restore step 2, return the error as today with
    `dbFile` untouched.
 
+Amended 2026-11-29 (item 2d.1): a `dbFile` that is a symbolic link is
+followed, link by link (at most 40, as Linux follows, else `ELOOP`), to
+the path the last names, whether or not anything is there; a relative
+target is resolved from its link's directory, with that path's directory
+links followed before any `..` in it, as the kernel does. That is done
+once the lock is taken beside `dbFile` as configured. Every step above
+then works at that path, as the bbolt store opened or created its file
+at a link's target. The `.upgrade` sidecar, like the lock, stays beside
+`dbFile` as configured, where `wr manager start` and `wr manager status`
+read it and the bbolt store wrote it. A `.corrupt` beside a `dbFile`
+that is a link is refused as beside any `dbFile` that is not a store
+directory, since a restore leaves it at the target. Before this, a
+dangling link failed the open (`mkdir <db>: file exists`), and a
+conversion or restore renamed or replaced the link itself, building the
+store beside it.
+
 Wiping before the S3 missing-file download loses no dev-mode restore:
 today `initDB` downloads first and then wipes both copies, so the wipe
 already makes that download moot.
@@ -2728,7 +2788,8 @@ replaced that might be the only copy of data:
 - Only `errStoreCorrupt` routes to step 8: from recovery (step 7), from
   a corrupt bbolt source (step 6), or for an unrecognised regular file at
   `dbFile`. `errBoltUnconvertible`, `errBadConvertSource`,
-  `errStoreVersionTooNew`, `ErrDBLocked`, `ErrDBUnreadable` and a
+  `errStoreVersionTooNew`, `errStoreHistoryBolt` (2d.1), `ErrDBLocked`,
+  `ErrDBUnreadable` and a
   resumable conversion failure (which can leave no `dbFile`, the bbolt
   file being at its pre name) are returned with nothing restored. A read
   error at `dbFile` that `openErrorThatIsNotCorruption` claims, such as
@@ -3006,7 +3067,8 @@ versions fail the backup with an error rather than write part of one.
    `history.bolt` (until 2d.1), each sealed `.hist`, byte-identical to
    the store's, and at most one `NNNNNNNN.hist.tmp` holding the open
    segment's bytes to its last commit. A store converted from bbolt
-   restores the complete jobs of its `history.bolt` and its segments.
+   restores the complete jobs of its `history.bolt` and its segments
+   (since 2d.1, of the segments its conversion wrote and those after).
    A fold or seal during the backup changes what the tar holds, not
    what it restores: once folded, the restored store answers every read
    (live and complete jobs, rep-group pages with a limit, facets,

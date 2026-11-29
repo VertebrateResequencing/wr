@@ -48,7 +48,8 @@ import (
 )
 
 // logBackupWALHook, a test seam nil outside tests, is called by every backup
-// once it has copied history.bolt, before it seals and copies the wal files.
+// once it has copied the history segments, before it seals and copies the wal
+// files.
 var logBackupWALHook atomic.Pointer[func()] //nolint:gochecknoglobals // a test seam
 
 // newS3Objects returns the objects in the S3 bucket path (bucket and any
@@ -737,8 +738,10 @@ func backupTarHeader(name string, size int64) *tar.Header {
 // tarSegments writes to tw the sealed history segments, then the open one's
 // committed bytes (see tarOpenSegment), returning the folded position of the
 // history it wrote: the open segment's last commit's, else the last sealed
-// segment's, else folded, history.bolt's.
-func (s *logStore) tarSegments(tw *tar.Writer, folded historyPos) (historyPos, error) {
+// segment's, else the log's start.
+func (s *logStore) tarSegments(tw *tar.Writer) (historyPos, error) {
+	var folded historyPos
+
 	segs := s.segs()
 
 	for _, seg := range segs.segs {
@@ -755,7 +758,7 @@ func (s *logStore) tarSegments(tw *tar.Writer, folded historyPos) (historyPos, e
 }
 
 // backup writes a self-contained backup of the store to w (spec E5): a tar of
-// VERSION, the newest checkpoint, history.bolt, the sealed history segments,
+// VERSION, the newest checkpoint, the sealed history segments,
 // what the open one holds durably, and the wal files from the checkpoint's
 // walFrom, or the copied history's folded position's file if that is earlier,
 // through one it seals once history is copied, so that the backup holds every
@@ -796,7 +799,7 @@ func (s *logStore) startBackup() bool {
 	s.closeMu.RLock()
 	defer s.closeMu.RUnlock()
 
-	if s.closed {
+	if s.closed.Load() {
 		return false
 	}
 
@@ -813,12 +816,8 @@ func (s *logStore) writeBackup(tw *tar.Writer) error {
 		}
 	}
 
-	folded, err := s.history.backup(tw)
+	folded, err := s.tarSegments(tw)
 	if err != nil {
-		return err
-	}
-
-	if folded, err = s.tarSegments(tw, folded); err != nil {
 		return err
 	}
 

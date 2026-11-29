@@ -40,10 +40,10 @@ func TestStoreTarWithBoltAtPageOffsetIsNotBolt(t *testing.T) {
 		return
 	}
 
-	Convey("Given a self-contained backup tar whose history.bolt member's content starts at offset 4096, "+
+	Convey("Given a self-contained backup tar with a member whose content, a bbolt file's, starts at offset 4096, "+
 		"where a bbolt file's second meta page of 4096-byte pages is", t, func() {
 		dir := t.TempDir()
-		boltPath := filepath.Join(dir, historyBoltFile)
+		boltPath := filepath.Join(dir, "member")
 
 		db, err := bolt.Open(boltPath, dbFilePermission, &bolt.Options{PageSize: 4096})
 		So(err, ShouldBeNil)
@@ -57,7 +57,7 @@ func TestStoreTarWithBoltAtPageOffsetIsNotBolt(t *testing.T) {
 		So(err, ShouldBeNil)
 
 		// Headers of 512 bytes: VERSION's at 0 with 512 bytes of content, a
-		// checkpoint's at 1024 with 2048, then history.bolt's at 3584, so its
+		// checkpoint's at 1024 with 2048, then the bbolt file's at 3584, so its
 		// content starts at 4096.
 		tw := tar.NewWriter(f)
 
@@ -67,7 +67,7 @@ func TestStoreTarWithBoltAtPageOffsetIsNotBolt(t *testing.T) {
 		}{
 			{storeVersionFile, make([]byte, 512)},
 			{"00000002" + checkpointFileExt, make([]byte, 2048)},
-			{historyBoltFile, history},
+			{"00000001" + histFileExt, history},
 		} {
 			So(tw.WriteHeader(backupTarHeader(member.name, int64(len(member.data)))), ShouldBeNil)
 			_, err = tw.Write(member.data)

@@ -117,6 +117,10 @@ const (
 	storeTarMagic       = "ustar"
 )
 
+// storeMaxLinks is how many symbolic links resolveDBFile follows before it
+// gives up, as Linux's path lookup does.
+const storeMaxLinks = 40
+
 // restorePoint is a point in a restore (spec E2) that logRestoreHook is
 // called at.
 type restorePoint uint8
@@ -220,7 +224,7 @@ func openDBFileForm(ctx context.Context, cfg storeConfig, converted bool) (*logS
 		return openSelfContainedLogStore(ctx, cfg)
 	case form == dbFileUnrecognised:
 		return restoreCorruptLogStore(ctx, cfg, fmt.Errorf("%w: %s is not a store directory, bbolt file or "+
-			"self-contained backup", errStoreCorrupt, cfg.dbFile))
+			"self-contained backup", errStoreCorrupt, cfg.configuredDBFile))
 	}
 
 	s, err := openLogStoreFor(ctx, cfg)
@@ -248,12 +252,12 @@ func openMissingLogStore(ctx context.Context, cfg storeConfig) (*logStore, strin
 	if backup == nil {
 		s, erro := openLogStoreFor(ctx, cfg)
 
-		return s, "created new empty db file " + cfg.dbFile, erro
+		return s, "created new empty db file " + cfg.configuredDBFile, erro
 	}
 
-	msg := "recreated missing db file " + cfg.dbFile + " from " + backup.describe()
+	msg := "recreated missing db file " + cfg.configuredDBFile + " from " + backup.describe()
 
-	if err = restoreLogStore(ctx, cfg.dbFile, backup); err != nil {
+	if err = restoreLogStore(ctx, cfg, backup); err != nil {
 		return nil, msg, err
 	}
 
@@ -304,8 +308,8 @@ func openLogStoreFor(ctx context.Context, cfg storeConfig) (*logStore, error) {
 	return openBackedLogStore(ctx, cfg.dbFile, inc)
 }
 
-// restoreLogStore replaces dbFile with a store restored from backup (spec
-// E2), never touching dbFile until the restored store has recovered: it is
+// restoreLogStore replaces cfg.dbFile, dbFile below, with a store restored
+// from backup (spec E2), never touching dbFile until the restored store has recovered: it is
 // built and recovered in dbFile + ".restoring", which on any error is
 // removed, then dbFile, if there, is renamed to dbFile + ".corrupt", the
 // restored store renamed to dbFile, and ".corrupt" removed. A crash at any
@@ -313,10 +317,11 @@ func openLogStoreFor(ctx context.Context, cfg storeConfig) (*logStore, error) {
 // the next open renames back (see undoRestoreLeftovers), or the restored store;
 // the next open removes the rest of what this one left, and restores again if
 // it still needs to.
-func restoreLogStore(ctx context.Context, dbFile string, backup backupTarget) error {
+func restoreLogStore(ctx context.Context, cfg storeConfig, backup backupTarget) error {
+	dbFile := cfg.dbFile
 	restoring := dbFile + storeRestoringSuffix
 
-	if err := prepareRestore(ctx, dbFile, restoring, backup); err != nil {
+	if err := prepareRestore(ctx, cfg, restoring, backup); err != nil {
 		if !errors.Is(err, errRestoreHalted) {
 			err = errors.Join(err, os.RemoveAll(restoring))
 		}
@@ -329,7 +334,7 @@ func restoreLogStore(ctx context.Context, dbFile string, backup backupTarget) er
 
 // prepareRestore is restore steps 1 and 2: it fills restoring with a store
 // from backup, then recovers it, closes it and makes it durable.
-func prepareRestore(ctx context.Context, dbFile, restoring string, backup backupTarget) error {
+func prepareRestore(ctx context.Context, cfg storeConfig, restoring string, backup backupTarget) error {
 	if err := os.RemoveAll(restoring); err != nil {
 		return err
 	}
@@ -338,7 +343,7 @@ func prepareRestore(ctx context.Context, dbFile, restoring string, backup backup
 		return err
 	}
 
-	if err := fillRestoring(ctx, dbFile, restoring, backup); err != nil {
+	if err := fillRestoring(ctx, cfg, restoring, backup); err != nil {
 		return err
 	}
 
@@ -363,7 +368,7 @@ func prepareRestore(ctx context.Context, dbFile, restoring string, backup backup
 // fillRestoring copies backup's files into restoring: a store backup's files,
 // a self-contained backup's tar members, or a store built from an old bbolt
 // backup, read-only.
-func fillRestoring(ctx context.Context, dbFile, restoring string, backup backupTarget) error {
+func fillRestoring(ctx context.Context, cfg storeConfig, restoring string, backup backupTarget) error {
 	form, err := backup.form()
 	if err != nil {
 		return err
@@ -378,7 +383,7 @@ func fillRestoring(ctx context.Context, dbFile, restoring string, backup backupT
 		return err
 	}
 
-	return errors.Join(fillFromFile(ctx, dbFile, restoring, path), done())
+	return errors.Join(fillFromFile(ctx, cfg, restoring, path), done())
 }
 
 // copyStoreBackup copies every file of the store backup into restoring, then
@@ -532,8 +537,9 @@ func appendFileTo(out io.Writer, path string) error {
 
 // fillFromFile fills restoring from the one-file backup at path: the members
 // of a self-contained backup, or a store built from a bbolt file, once
-// dbFile's filesystem is known to have room for it.
-func fillFromFile(ctx context.Context, dbFile, restoring, path string) error {
+// cfg.dbFile's filesystem is known to have room for it, reporting the build's
+// progress in the upgrade sidecar of cfg.configuredDBFile.
+func fillFromFile(ctx context.Context, cfg storeConfig, restoring, path string) error {
 	isTar, err := hasTarMagic(path)
 	if err != nil {
 		return err
@@ -552,11 +558,11 @@ func fillFromFile(ctx context.Context, dbFile, restoring, path string) error {
 		return fmt.Errorf("%w: %s", errNotABackup, path)
 	}
 
-	if err = checkFreeSpaceFor(path, filepath.Dir(dbFile)); err != nil {
+	if err = checkFreeSpaceFor(path, filepath.Dir(cfg.dbFile)); err != nil {
 		return err
 	}
 
-	upgrade := newDBUpgradeReporter(ctx, dbFile)
+	upgrade := newDBUpgradeReporter(ctx, cfg.configuredDBFile)
 	err = buildStoreFromBolt(ctx, path, restoring, upgrade)
 	upgrade.finish(err)
 
@@ -740,13 +746,13 @@ func setAside(dbFile, corrupt string) error {
 // into a store directory there, removing the file, and opens it. If the file
 // cannot be restored it is left as it was.
 func openSelfContainedLogStore(ctx context.Context, cfg storeConfig) (*logStore, string, error) {
-	if err := restoreLogStore(ctx, cfg.dbFile, dirTarget{path: cfg.dbFile}); err != nil {
+	if err := restoreLogStore(ctx, cfg, dirTarget{path: cfg.dbFile}); err != nil {
 		return nil, "", err
 	}
 
 	s, err := openLogStoreFor(ctx, cfg)
 
-	return s, "restored db directory " + cfg.dbFile + " from self-contained backup file", err
+	return s, "restored db directory " + cfg.configuredDBFile + " from self-contained backup file", err
 }
 
 // restoreCorruptLogStore restores the log store at cfg.dbFile, which cause
@@ -759,15 +765,15 @@ func restoreCorruptLogStore(ctx context.Context, cfg storeConfig, cause error) (
 		return nil, "", errors.Join(cause, err)
 	}
 
-	if err = restoreLogStore(ctx, cfg.dbFile, backup); err != nil {
+	if err = restoreLogStore(ctx, cfg, backup); err != nil {
 		return nil, fmt.Sprintf("tried to recreate corrupt (?) db file %s from %s (error with original db file "+
-			"was: %s)", cfg.dbFile, backup.describe(), cause), errors.Join(cause, err)
+			"was: %s)", cfg.configuredDBFile, backup.describe(), cause), errors.Join(cause, err)
 	}
 
 	s, err := openLogStoreFor(ctx, cfg)
 
 	return s, fmt.Sprintf("recreated corrupt (?) db file %s from backup file %s (error with original db file "+
-		"was: %s)", cfg.dbFile, backup.location(), cause), err
+		"was: %s)", cfg.configuredDBFile, backup.location(), cause), err
 }
 
 // storeLock is a held flock on dbFile + storeLockSuffix.
@@ -844,7 +850,7 @@ func openLogStoreAt(ctx context.Context, cfg storeConfig) (*logStore, string, er
 		return nil, "", unreadableOr(err, cfg.dbFile)
 	}
 
-	converted, err := convertOnOpen(ctx, cfg.dbFile)
+	converted, err := convertOnOpen(ctx, cfg)
 	if errors.Is(err, errStoreCorrupt) {
 		return restoreCorruptLogStore(ctx, cfg, err)
 	}
@@ -972,7 +978,7 @@ func wipeDevStore(cfg storeConfig) error {
 	err := removeOwned(cfg.dbFile, storeConvertingSuffix, storeRestoringSuffix, storeCorruptSuffix,
 		SyncedDBSuffix)
 	if err != nil {
-		return fmt.Errorf("wipe development db %s: %w", cfg.dbFile, err)
+		return fmt.Errorf("wipe development db %s: %w", cfg.configuredDBFile, err)
 	}
 
 	if err = wipeDevBackup(cfg.dbBkFile, cfg.forceBackups); err != nil {
@@ -1087,7 +1093,7 @@ func prepareStoreDir(dir string) (string, error) {
 
 	switch {
 	case err == nil:
-		err = checkStoreVersion(dir, version)
+		err = errors.Join(checkStoreVersion(dir, version), refuseHistoryBolt(dir))
 	case errors.Is(err, fs.ErrNotExist):
 		err = createStoreDir(dir)
 	}
@@ -1117,6 +1123,25 @@ func checkStoreVersion(dir string, version []byte) error {
 	}
 
 	return nil
+}
+
+// refuseHistoryBolt returns errStoreHistoryBolt if the store directory dir
+// holds history.bolt, which only a wr built from this branch before
+// 2026-11-29 wrote: this wr reads history from segments alone, so opening the
+// store would lose the history history.bolt holds.
+func refuseHistoryBolt(dir string) error {
+	_, err := os.Lstat(filepath.Join(dir, historyBoltFile))
+
+	switch {
+	case err == nil:
+		return fmt.Errorf("%w: %s holds %s; convert the bbolt file kept beside it (%s%s*) again, after "+
+			"moving the store aside", errStoreHistoryBolt, dir, historyBoltFile, filepath.Base(dir),
+			storeBoltPreInfix)
+	case errors.Is(err, fs.ErrNotExist):
+		return nil
+	}
+
+	return err
 }
 
 // createStoreDir makes dir, creating it if it is absent, a new store by
@@ -1225,4 +1250,94 @@ func syncDir(dir string) error {
 	}
 
 	return errors.Join(d.Sync(), d.Close())
+}
+
+// resolveDBFile returns dbFile, or, if it is a symbolic link, the path the
+// last of the links it leads through names, whether or not anything is there
+// (spec E2): the store is opened, converted, restored and wiped there, as the
+// bbolt store opened or created its file at a link's target, while its lock
+// stays beside dbFile. Working at the link itself would rename or replace the
+// link, and build the store beside it rather than where it points. A ".corrupt"
+// beside a dbFile that is a link was not left by a restore, which works at the
+// target, so it is refused as beside any dbFile that is not a store directory
+// (see refuseCorruptBeside).
+func resolveDBFile(dbFile string) (string, error) {
+	path := dbFile
+
+	for followed := 0; ; followed++ {
+		target, err := linkTarget(path)
+		if err != nil || target == "" {
+			return path, err
+		}
+
+		if err = mayFollowLink(dbFile, followed); err != nil {
+			return "", err
+		}
+
+		if path, err = linkedPath(path, target); err != nil {
+			return "", err
+		}
+	}
+}
+
+// linkTarget returns the path the symbolic link at path names, as the link
+// holds it, or "" if path is not a link or does not exist.
+func linkTarget(path string) (string, error) {
+	info, err := os.Lstat(path)
+
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return "", nil
+	case err != nil:
+		return "", err
+	case info.Mode()&os.ModeSymlink == 0:
+		return "", nil
+	}
+
+	return os.Readlink(path)
+}
+
+// mayFollowLink returns ELOOP if resolveDBFile has followed storeMaxLinks
+// links from dbFile already, so as many as Linux follows, and before it follows
+// the first refuses a ".corrupt" beside dbFile (see resolveDBFile).
+func mayFollowLink(dbFile string, followed int) error {
+	switch followed {
+	case storeMaxLinks:
+		return fmt.Errorf("%s: %w", dbFile, syscall.ELOOP)
+	case 0:
+		return refuseCorruptBeside(dbFile, dbFile+storeCorruptSuffix)
+	default:
+		return nil
+	}
+}
+
+// linkedPath returns the path that target, read from the symbolic link at
+// link, names, as the kernel resolves it: relative to link's directory if it is
+// relative, with its directory's links followed before any ".." in it, so that
+// one goes up from where a linked directory leads rather than from the link.
+// Its last element is left unresolved, for resolveDBFile to follow if it is a
+// link (unless it is "." or ".."), as is all of it if its directory does not
+// exist, which no ".." then passes through.
+func linkedPath(link, target string) (string, error) {
+	if !filepath.IsAbs(target) {
+		target = filepath.Dir(link) + string(filepath.Separator) + target
+	}
+
+	i := strings.LastIndexByte(target, filepath.Separator) // target holds one now
+	dir, base := target[:i+1], target[i+1:]
+
+	if base == "" || base == "." || base == ".." {
+		dir, base = target, ""
+	}
+
+	resolved, err := filepath.EvalSymlinks(dir)
+	if errors.Is(err, fs.ErrNotExist) {
+		return filepath.Clean(target), nil
+	}
+
+	if err != nil {
+		return "", err
+	}
+
+	return filepath.Join(resolved, base), nil
 }

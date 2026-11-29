@@ -43,7 +43,6 @@ import (
 	"bytes"
 	"cmp"
 	"container/list"
-	"encoding/binary"
 	"errors"
 	"fmt"
 	"maps"
@@ -190,7 +189,7 @@ func (seg *histSegment) entry(k logKey) (histKeyEntry, bool) {
 }
 
 // histSamples are a req group's learned-requirement samples of each kind,
-// each sorted and distinct, as history.bolt's buckets hold them.
+// each sorted and distinct, as the bbolt store's buckets hold them.
 type histSamples [histSampleKinds][]int
 
 // histRef is where a key's history entry is: its segment and its key index
@@ -226,7 +225,7 @@ func (r *historyRead) segJob(ref histRef) (*Job, error) {
 
 // segRecent returns the archived jobs of r's segments that ended at or after
 // cutoff, but those live, those r's overlay copy has an entry of, and those
-// whose entry history.bolt or a later segment outranks.
+// whose entry a later segment outranks.
 func (r *historyRead) segRecent(cutoff time.Time) ([]historyRecent, error) {
 	ends := make(map[logKey]int64)
 
@@ -308,26 +307,13 @@ func (r *historyRead) jobs(keys []logKey) (map[logKey]*Job, error) {
 }
 
 // segRef returns where k's history entry is in r's segments, the open one
-// too, if r finds it there: k is not in r's overlay copy, which is newer, and
-// history.bolt holds no complete record of k of a higher seq. Phase 2 folds
-// into segments alone, so history.bolt then holds only what a conversion
-// wrote.
+// too, if r finds it there and k is not in r's overlay copy, which is newer.
 func (r *historyRead) segRef(k logKey) (histRef, bool) {
 	if _, ok := r.overlay[k]; ok {
 		return histRef{}, false
 	}
 
-	ref, ok := r.segs.lookup(k)
-	if !ok {
-		return histRef{}, false
-	}
-
-	v := r.tx.Bucket(bucketCompleteSeq).Get([]byte(k.String()))
-	if len(v) == historySeqLen && binary.BigEndian.Uint64(v) > ref.entry.seq {
-		return histRef{}, false
-	}
-
-	return ref, true
+	return r.segs.lookup(k)
 }
 
 // segJobs adds to jobs the job of the history entry each of refs names, by
@@ -466,13 +452,12 @@ type histIndex struct {
 	revDeps   map[string][]uint32
 
 	// groupEnds is each rep group's latest completion end time, as a unix
-	// time in seconds, as history.bolt's repgroupEndTime.
+	// time in seconds, as the bbolt store's repgroupEndTime.
 	groupEnds map[string]int64
 
 	// dropped is each key a modify dropped the rglookups and reverse dep
 	// group postings of to the number of the last segment it did so in: such
-	// a posting of the key in an earlier segment, or in history.bolt, which is
-	// older than every segment, is dropped.
+	// a posting of the key in an earlier segment is dropped.
 	dropped map[logKey]uint32
 
 	samples map[string]*histSamples
@@ -890,7 +875,7 @@ func (x *histIndex) posting(n uint32, section histSection, name string) ([]logKe
 
 // lookedUp calls fn with the key of each rglookup under repGroup in x's
 // segments, sealed or open, that no modify has dropped since, as
-// history.bolt's repgroupToKey would hold it: whichever segment holds its
+// the bbolt store's repgroupToKey would hold it: whichever segment holds its
 // key's record, if any. A key looked up in more than one segment is given more
 // than once.
 func (x *histIndex) lookedUp(repGroup string, fn func(k logKey)) error {
@@ -908,7 +893,7 @@ func (x *histIndex) lookedUp(repGroup string, fn func(k logKey)) error {
 }
 
 // reverseDeps calls fn with the key of each reverse dep group posting under
-// depGroup in x's segments that no modify has dropped since, as history.bolt's
+// depGroup in x's segments that no modify has dropped since, as bbolt's
 // reverseDepgroupToKey would hold it: valid as an rglookup is (spec D2),
 // whichever segment holds its key's record. A key with postings in more than
 // one segment is given more than once.
@@ -951,18 +936,6 @@ func (x *histIndex) validPostings(numbered []uint32, section histSection, name s
 // hold.
 func (x *histIndex) droppedSince(k logKey, n uint32) bool {
 	if d, ok := x.dropped[k]; ok && d > n {
-		return true
-	}
-
-	return x.open != nil && x.open.dropped(k)
-}
-
-// droppedAny reports whether a modify in any of x's segments, sealed or open,
-// dropped k's rglookups and reverse dep group postings, so those history.bolt
-// holds, as Phase 2's history.bolt, a conversion's, is older than every
-// segment.
-func (x *histIndex) droppedAny(k logKey) bool {
-	if _, ok := x.dropped[k]; ok {
 		return true
 	}
 
@@ -1200,10 +1173,7 @@ func (s *logStore) addSegment(n uint32) error {
 		return err
 	}
 
-	stale, err := s.newSampleReqGroups(added)
-	if err != nil {
-		return err
-	}
+	stale := sampleReqGroups(added)
 
 	// Publish before invalidating: a load of a stale req group's learned
 	// requirements between an invalidation and the publish would read the old

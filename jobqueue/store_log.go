@@ -325,24 +325,22 @@ func (d *logDependentsScan) notLive(keys []logKey, live []*Job) []logKey {
 	return others
 }
 
-// loadHistory loads history.bolt's key index and folded position, the index
-// of the sealed history segments and the folder's open segment, kept to its
-// last commit (see loadHistOpen), returning the folded position, the open
-// segment's if it has one, else the last sealed segment's if there is one,
-// else history.bolt's, and the highest complete seq history holds.
-// history.bolt, which only a conversion writes, is older than every segment.
+// loadHistory loads the index of the sealed history segments and the
+// folder's open segment, kept to its last commit (see loadHistOpen), returning
+// the folded position, the open segment's if it has one, else the last sealed
+// segment's if there is one, else the log's start, and the highest complete
+// seq history holds.
 func (s *logStore) loadHistory() (historyPos, uint64, error) {
-	folded, foldedSeq, err := s.history.load(s.state.history)
-	if err != nil {
-		return historyPos{}, 0, err
-	}
-
 	segments, err := loadHistIndex(s.dir)
 	if err != nil {
 		return historyPos{}, 0, err
 	}
 
-	var n uint32 = 1
+	var (
+		folded historyPos
+		n      uint32 = 1
+	)
+
 	if len(segments.segs) > 0 {
 		folded, n = segments.folded, segments.segs[len(segments.segs)-1].n+1
 	}
@@ -358,7 +356,7 @@ func (s *logStore) loadHistory() (historyPos, uint64, error) {
 
 	s.segments.Store(segments)
 
-	return folded, max(foldedSeq, segments.highestSeq()), nil
+	return folded, segments.highestSeq(), nil
 }
 
 // liveDepDeps returns the dep groups the live spec of each of keys, claimed,
@@ -499,20 +497,13 @@ func openBackedLogStore(ctx context.Context, dir string, inc *incBackup) (*logSt
 	s.inc = inc
 	s.identity = identity
 
-	history, err := openHistoryBolt(dir, s.ch)
-	if err != nil {
-		return nil, err
-	}
-
-	s.history = history
-
 	next, err := s.recover(ctx)
 	if err != nil {
-		return nil, errors.Join(err, s.closeFiles(), s.closeOpen(), s.history.close())
+		return nil, errors.Join(err, s.closeFiles(), s.closeOpen())
 	}
 
 	if s.w, err = wal.NewWriter(dir, next, walSegmentSize, s.writeFailed); err != nil {
-		return nil, errors.Join(err, s.closeFiles(), s.closeOpen(), s.history.close())
+		return nil, errors.Join(err, s.closeFiles(), s.closeOpen())
 	}
 
 	s.openNext = next
@@ -790,7 +781,7 @@ func (s *logStore) drainChanges() {
 	for {
 		s.closeMu.RLock()
 
-		if s.closed {
+		if s.closed.Load() {
 			s.failQueuedChanges()
 		} else {
 			s.appendQueuedChanges()
@@ -1113,7 +1104,7 @@ func (s *logStore) appendRemoval(build func(f *logFrames) error) (*logWrite, err
 	s.closeMu.RLock()
 	defer s.closeMu.RUnlock()
 
-	if s.closed {
+	if s.closed.Load() {
 		return nil, errDBClosed
 	}
 
@@ -1504,12 +1495,11 @@ func (s *logStore) addTransitionLocked(job *Job, k logKey, build func() bool) fu
 }
 
 // recover deletes files left being written, loads the wal file cuts an earlier
-// recovery noted for the backup (see readRecoveryCuts), history.bolt's key
-// index and folded position, the index of the sealed history segments and the
-// newest checkpoint, replays the log from the checkpoint's walFrom, resumes the
-// seq counter above every seq the checkpoint, the log, history.bolt and the
-// segments hold (spec "Recovery", steps 1 to 5),
-// and deletes the files the checkpoint made redundant that are left. It
+// recovery noted for the backup (see readRecoveryCuts), the index of the
+// history segments and their folded position and the newest checkpoint, replays
+// the log from the checkpoint's walFrom, resumes the seq counter above every
+// seq the checkpoint, the log and the segments hold (spec "Recovery", steps 1
+// to 5), and deletes the files the checkpoint made redundant that are left. It
 // returns the number the next wal file must have.
 func (s *logStore) recover(ctx context.Context) (uint32, error) {
 	if err := s.startRecovery(); err != nil {
@@ -1845,9 +1835,10 @@ type logStore struct {
 
 	// closeMu is read-held by every append until the writer has its record,
 	// and write-held by close to set closed, so no append reaches a closed
-	// writer.
+	// writer. closed is atomic so that a history read can check it without
+	// closeMu (see isClosed).
 	closeMu sync.RWMutex
-	closed  bool
+	closed  atomic.Bool
 
 	// mu guards state, which done funcs change once their records are durable.
 	mu    sync.RWMutex
@@ -1926,9 +1917,6 @@ type logStore struct {
 	// upgraded is whether opening the store converted a bbolt database into
 	// it.
 	upgraded bool
-
-	// history is history.bolt.
-	history *historyBolt
 
 	// segments is the index of the sealed history segments (Phase 2), loaded
 	// when the store opens, and replaced, never changed, as segments are
@@ -2026,7 +2014,7 @@ type logStore struct {
 }
 
 // openLogStore opens, creating if need be, the log store in dir: it checks its
-// VERSION, opens its history.bolt, replays the log there into memory and
+// VERSION, loads its history segments' index, replays the log into memory and
 // starts a writer on a new segment. The caller holds the store's lock (see
 // openLogStoreInOrder). It makes no incremental backups.
 func openLogStore(ctx context.Context, dir string) (*logStore, error) {
@@ -2145,7 +2133,7 @@ func (s *logStore) writeOpen(f *logFrames, after func()) (*logWrite, error) {
 	s.closeMu.RLock()
 	defer s.closeMu.RUnlock()
 
-	if s.closed {
+	if s.closed.Load() {
 		return nil, errDBClosed
 	}
 
@@ -2163,8 +2151,7 @@ func (s *logStore) close(ctx context.Context) error {
 	s.changes.wait()
 
 	s.closeMu.Lock()
-	already := s.closed
-	s.closed = true
+	already := s.closed.Swap(true)
 	s.closeMu.Unlock()
 
 	if already {
@@ -2185,7 +2172,7 @@ func (s *logStore) close(ctx context.Context) error {
 	s.foldStats.report(ctx, foldWriterName, s.statsEvery)
 	s.backups.Wait()
 
-	return errors.Join(err, s.closeFiles(), s.history.close(), s.lock.release())
+	return errors.Join(err, s.closeFiles(), s.lock.release())
 }
 
 // closeFiles closes the files opened to read records.
@@ -2693,7 +2680,7 @@ func (s *logStore) appendArchiveOpen(k logKey, key string, job *Job) (logArchive
 	s.closeMu.RLock()
 	defer s.closeMu.RUnlock()
 
-	if s.closed {
+	if s.closed.Load() {
 		return logArchive{}, errDBClosed
 	}
 
@@ -3135,8 +3122,8 @@ func (s *logStore) dependentJobs(depGroups, newKeys map[string]bool) (jobsToQueu
 }
 
 // reverseDepKeys returns, sorted, the keys of the jobs depending on depGroup:
-// those in the reverse dep group index, and those the postings of history.bolt
-// and the sealed segments hold (see foldedReverseDeps), but of a key a modify
+// those in the reverse dep group index, and those the postings of the
+// segments hold (see foldedReverseDeps), but of a key a modify
 // not yet folded dropped (unlooked). The index holds a key from its spec
 // record, but only while the log or a checkpoint does, and a checkpoint holds
 // the specs of live keys and of completions not yet folded alone, so a folded
@@ -3172,7 +3159,7 @@ func (s *logStore) appendAdd(f *logFrames, guard *rerunGuard, atRisk func() []st
 	s.closeMu.RLock()
 	defer s.closeMu.RUnlock()
 
-	if s.closed {
+	if s.closed.Load() {
 		return nil, logPutBacks{}, errDBClosed
 	}
 

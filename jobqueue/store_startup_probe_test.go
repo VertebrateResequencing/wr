@@ -36,8 +36,9 @@ package jobqueue
 //     ./jobqueue -run 'TestLogStoreStartupProbe' -v -timeout 4h
 //
 // Later runs time the opens alone. Before each open it times loading the
-// history key index alone, as recovery does. Each open takes history.bolt's flock, which
-// on NFS drops the client's cached pages for it, so each open reads it cold.
+// history key index alone, as recovery does: the sealed segments' footers
+// (amended 2026-11-29, item 2d.1: until then the index was history.bolt's
+// completeSeq bucket).
 
 import (
 	"context"
@@ -48,7 +49,6 @@ import (
 	"time"
 
 	"github.com/VertebrateResequencing/wr/internal"
-	"github.com/ugorji/go/codec"
 )
 
 const storeProbeDefaultOpens = 3
@@ -104,39 +104,30 @@ func TestLogStoreStartupProbe(t *testing.T) {
 	}
 }
 
-// storeProbeIndex returns how long opening the history.bolt of the store in
-// dir and loading its history key index, as recovery does, took, the heap the
-// index holds, and its number of keys.
+// storeProbeIndex returns how long loading the index of the sealed history
+// segments of the store in dir, as recovery does, took, the heap the index
+// holds, and the number of keys in its key index.
 func storeProbeIndex(t *testing.T, dir string) (time.Duration, uint64, int) {
 	t.Helper()
 
 	before := storeProbeHeap()
 	started := time.Now()
 
-	history, err := openHistoryBolt(dir, new(codec.BincHandle))
+	x, err := loadHistIndex(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	index := make(map[logKey]uint64)
-	if _, _, err = history.load(index); err != nil {
-		t.Fatal(err)
-	}
-
 	elapsed := time.Since(started)
-
-	if err = history.close(); err != nil {
-		t.Fatal(err)
-	}
 
 	var heap uint64
 	if after := storeProbeHeap(); after > before {
 		heap = after - before
 	}
 
-	runtime.KeepAlive(index)
+	runtime.KeepAlive(x)
 
-	return elapsed, heap, len(index)
+	return elapsed, heap, storeProbeKeys(x)
 }
 
 // storeProbeOpen opens and closes the store of cfg, returning how long the
@@ -166,7 +157,7 @@ func storeProbeOpen(ctx context.Context, t *testing.T, cfg storeConfig) (time.Du
 	}
 
 	ls.mu.RLock()
-	history, live := len(ls.state.history), len(ls.state.live)
+	history, live := len(ls.state.history)+storeProbeKeys(ls.segs()), len(ls.state.live)
 	ls.mu.RUnlock()
 
 	if err = s.close(ctx); err != nil {
@@ -185,4 +176,15 @@ func storeProbeHeap() uint64 {
 	runtime.ReadMemStats(&m)
 
 	return m.HeapInuse
+}
+
+// storeProbeKeys returns the number of keys in x's key index.
+func storeProbeKeys(x *histIndex) int {
+	n := 0
+
+	for _, seg := range x.segs {
+		n += len(seg.keys)
+	}
+
+	return n
 }

@@ -2261,8 +2261,8 @@ func (db *db) eachLiveJobTx(tx *bolt.Tx, rsr *runStateRecovery, fn func(key []by
 	return append(drop, runStates.orphans...), err
 }
 
-// decodeStoredJob is decodeJob with the codec handle ch, for history.bolt, whose
-// complete records are the same Binc encoding.
+// decodeStoredJob is decodeJob with the codec handle ch, for callers with no
+// *db, such as a conversion reading a bbolt file's records.
 func decodeStoredJob(encoded []byte, ch codec.Handle) (*Job, error) {
 	job := &Job{}
 
@@ -4441,13 +4441,33 @@ func compactBolt(dst, src *bolt.DB, stats *CompactStats) error {
 // the database (reads that the prefetch makes cheap on NFS); a clean close
 // writes the freelist once (see syncFreelist), so the next open just reads it.
 func openManagerBolt(ctx context.Context, path string) (*bolt.DB, error) {
-	return openBoltPrefetched(ctx, path, func() (*bolt.DB, error) {
-		return openBoltWithHeadroom(path, bolt.Options{
-			FreelistType:   bolt.FreelistMapType,
-			NoFreelistSync: true,
-			Timeout:        managerDBOpenTimeout,
-		})
-	})
+	return openBoltPrefetched(ctx, path, func() (*bolt.DB, error) { return openBoltWithHeadroom(path) })
+}
+
+// openBoltWithHeadroom opens the bbolt file at path with openManagerBolt's
+// options, mapped with managerInitialMmapSize's headroom for the file's size,
+// or with bbolt's default mapping if the process may not map that much.
+func openBoltWithHeadroom(path string) (*bolt.DB, error) {
+	var fileSize int64
+	if info, err := os.Stat(path); err == nil { //nolint:gosec // G703: path is one of the manager's own db files
+		fileSize = info.Size()
+	}
+
+	opts := bolt.Options{
+		FreelistType:    bolt.FreelistMapType,
+		NoFreelistSync:  true,
+		Timeout:         managerDBOpenTimeout,
+		InitialMmapSize: managerInitialMmapSize(fileSize),
+	}
+
+	bdb, err := bolt.Open(path, dbFilePermission, &opts)
+	if err == nil || opts.InitialMmapSize == 0 || !errors.Is(err, syscall.ENOMEM) {
+		return bdb, err
+	}
+
+	opts.InitialMmapSize = 0
+
+	return bolt.Open(path, dbFilePermission, &opts)
 }
 
 // managerInitialMmapSize returns the InitialMmapSize to open a manager database

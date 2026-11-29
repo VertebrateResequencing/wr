@@ -1446,24 +1446,10 @@ func TestStoreFoldWhileArchiving(t *testing.T) {
 		})
 }
 
-// historyBoltCompletes returns how many keys s's history.bolt holds a
-// history entry of.
-func historyBoltCompletes(s *logStore) int {
-	index := make(map[logKey]uint64)
-
-	_, _, err := s.history.load(index)
-	So(err, ShouldBeNil)
-
-	return len(index)
-}
-
-// sealedCompletes returns how many keys s's durable history, its sealed
-// segments and history.bolt, holds a history entry of.
+// sealedCompletes returns how many keys s's sealed segments hold a history
+// entry of.
 func sealedCompletes(s *logStore) int {
 	index := make(map[logKey]uint64)
-
-	_, _, err := s.history.load(index)
-	So(err, ShouldBeNil)
 
 	for _, seg := range s.segs().segs {
 		for _, e := range seg.keys {
@@ -3049,7 +3035,7 @@ func TestStoreFoldDamageBeforeDurable(t *testing.T) {
 		So(err, ShouldBeNil)
 		So(f.Close(), ShouldBeNil)
 
-		Convey("a fold fails with errStoreCorrupt and changes neither the folded position nor history.bolt", func() {
+		Convey("a fold fails with errStoreCorrupt and changes neither the folded position nor history", func() {
 			So(s.foldNow(), ShouldWrap, errStoreCorrupt)
 
 			s.mu.RLock()
@@ -3059,24 +3045,16 @@ func TestStoreFoldDamageBeforeDurable(t *testing.T) {
 			So(sealedFolded(s), ShouldResemble, folded)
 			So(sealedCompletes(s), ShouldEqual, 0)
 
-			samples, errs := s.sampleCount()
-			So(errs, ShouldBeNil)
+			samples := s.sampleCount()
 			So(samples, ShouldEqual, 0)
 		})
 	})
 }
 
 // sealedFolded returns s's durable folded position: its last sealed
-// segment's, else history.bolt's.
+// segment's, else the log's start.
 func sealedFolded(s *logStore) historyPos {
-	if segs := s.segs(); len(segs.segs) > 0 {
-		return segs.folded
-	}
-
-	pos, _, err := s.history.load(make(map[logKey]uint64))
-	So(err, ShouldBeNil)
-
-	return pos
+	return s.sealedFolded()
 }
 
 func TestStoreFoldChunks(t *testing.T) {
@@ -3348,8 +3326,7 @@ func TestStoreFoldRefoldAddsNoSample(t *testing.T) {
 		_, err = s.storeNewJobsGuarded(ctx, []*Job{again}, false, nil)
 		So(err, ShouldBeNil)
 
-		samples, err := s.sampleCount()
-		So(err, ShouldBeNil)
+		samples := s.sampleCount()
 		So(samples, ShouldBeGreaterThan, 0)
 
 		Convey("a fold that reads the archive again, as one from before the folded position would, adds no "+
@@ -3360,8 +3337,7 @@ func TestStoreFoldRefoldAddsNoSample(t *testing.T) {
 
 			foldOverlay(s)
 
-			refolded, errs := s.sampleCount()
-			So(errs, ShouldBeNil)
+			refolded := s.sampleCount()
 			So(refolded, ShouldEqual, samples)
 			So(s.refreshReqGroupRecs(foldSpecReqGroups[1]).RAM, ShouldEqual, 0)
 			So(s.refreshReqGroupRecs(foldSpecReqGroups[0]).RAM, ShouldEqual, foldTestMBRound)

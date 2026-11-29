@@ -43,11 +43,11 @@ import (
 const boltImportPath = "go.etcd.io/bbolt"
 
 // boltOnlyFiles are the non-test jobqueue files allowed to reach bbolt and the
-// *db type directly (spec A1 acceptance test 1), including the file of the log
-// store's Phase 1 bbolt history.
+// *db type directly (spec A1 acceptance test 1). store_history_bolt.go, the log
+// store's Phase 1 bbolt history, left the list with history.bolt (2d.1).
 var boltOnlyFiles = []string{ //nolint:gochecknoglobals
 	"dependency.go", "writeturns.go", "reqstat_cache.go", "archivefold.go", "store_bolt.go",
-	"store_history_bolt.go", "store_convert.go",
+	"store_convert.go",
 }
 
 func TestStoreInterface(t *testing.T) {

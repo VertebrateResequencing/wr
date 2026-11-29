@@ -624,8 +624,8 @@ func soStd(ctx context.Context, st *logStore, key, wantOut, wantErr string) {
 	So(string(stde), ShouldEqual, wantErr)
 }
 
-// foldOverlay folds everything in s's overlay into history.bolt, as the folder
-// does, up to the durable end of the log.
+// foldOverlay folds everything in s's overlay into a sealed segment, as the
+// folder does, up to the durable end of the log.
 func foldOverlay(s *logStore) {
 	So(s.foldNow(), ShouldBeNil)
 	So(s.sealNow(), ShouldBeNil)

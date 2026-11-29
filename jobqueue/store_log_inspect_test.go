@@ -193,7 +193,7 @@ func (s *logStore) count(kind recordKind) (int, error) {
 	case kindLimit:
 		return len(s.state.limits), nil
 	case kindStat:
-		return s.sampleCount()
+		return s.sampleCount(), nil
 	default:
 		return 0, fmt.Errorf("%w: %d", errLogStoreUnknownKind, kind)
 	}

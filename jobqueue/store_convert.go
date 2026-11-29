@@ -30,9 +30,9 @@ package jobqueue
 // dbFile in dbFile + ".converting", whose SOURCE file names where the bbolt
 // file is kept for rollback, and renamed into place once whole.
 //
-// Phase 1 form: the store is a checkpoint of the live jobs, envs, limits and
-// dep groups, and history.bolt holding the bbolt history buckets, stats
-// included.
+// The store is a checkpoint of the live jobs, envs, limits and dep groups,
+// and sealed history segments holding what the bbolt history buckets hold,
+// learned-requirement samples included (see storeBuild).
 
 import (
 	"bufio"
@@ -46,6 +46,7 @@ import (
 	"path/filepath"
 	"runtime/debug"
 	"slices"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"syscall"
@@ -55,7 +56,6 @@ import (
 	"github.com/VertebrateResequencing/wr/jobqueue/wal"
 	"github.com/ugorji/go/codec"
 	bolt "go.etcd.io/bbolt"
-	berrors "go.etcd.io/bbolt/errors"
 	"golang.org/x/sys/unix"
 )
 
@@ -77,8 +77,8 @@ const (
 	boltMaxPageSize = 16 << 20
 
 	// convertWalFrom is the cut of a converted store's checkpoint, and the
-	// wal file of its history.bolt's folded position: the store's first wal
-	// file, which its first open starts.
+	// wal file of its history segments' folded position: the store's first
+	// wal file, which its first open starts.
 	convertWalFrom uint32 = 1
 
 	// convertDevVersion is the version in a pre name when ServerVersion is
@@ -381,6 +381,13 @@ func checkFreeSpaceFor(boltFile, dir string) error {
 	return nil
 }
 
+// convertFolded is the folded position of a converted store's history
+// segments and its checkpoint's histFrom: the start of wal file
+// convertWalFrom, as the store holds no wal record yet.
+func convertFolded() historyPos {
+	return historyPos{file: convertWalFrom}
+}
+
 // countJobs returns how many values, not nested buckets, tx's jobslive and
 // jobscomplete hold. It also walks jobrunstate, counting nothing, so that
 // every bucket eachLiveJobTx walks has been read through eachSource first.
@@ -393,18 +400,8 @@ func (b *storeBuild) countJobs(tx *bolt.Tx) (int, error) {
 	n := 0
 
 	for _, name := range [][]byte{bucketJobsLive, bucketJobsComplete, bucketJobRunState} {
-		counted := !bytes.Equal(name, bucketJobRunState)
-
 		err := eachSource(tx, name, func(_, v []byte) error {
-			if !counted || v == nil {
-				return nil
-			}
-
-			n++
-
-			b.jobCounted(n)
-
-			return callConvertHook(convertAtCounted)
+			return b.countJob(name, v, &n)
 		})
 		if err != nil {
 			return 0, err
@@ -414,6 +411,25 @@ func (b *storeBuild) countJobs(tx *bolt.Tx) (int, error) {
 	return n, nil
 }
 
+// countJob is countJobs of v, a value of tx's bucket name: a job, counted in
+// *n, and in b.completes if it is complete, unless it is a nested bucket's
+// (nil) or of jobrunstate.
+func (b *storeBuild) countJob(name, v []byte, n *int) error {
+	if v == nil || bytes.Equal(name, bucketJobRunState) {
+		return nil
+	}
+
+	*n++
+
+	if bytes.Equal(name, bucketJobsComplete) {
+		b.completes++
+	}
+
+	b.jobCounted(*n)
+
+	return callConvertHook(convertAtCounted)
+}
+
 // jobCounted reports n, how many jobs countJobs has counted, when progress is
 // due.
 func (b *storeBuild) jobCounted(n int) {
@@ -421,6 +437,270 @@ func (b *storeBuild) jobCounted(n int) {
 		b.upgrade.writeProgress(internal.DBUpgradeConvertState,
 			fmt.Sprintf("counting the jobs to convert (%d counted)", n), n)
 	}
+}
+
+// segment returns the segment being written, starting the next if there is
+// none.
+func (b *storeBuild) segment() (*histSegmentWriter, error) {
+	if b.seg != nil {
+		return b.seg, nil
+	}
+
+	w, err := createHistSegment(b.dir, b.segN+1, b.ch)
+	if err != nil {
+		return nil, err
+	}
+
+	b.seg = w
+	b.segN++
+
+	return w, nil
+}
+
+// added counts one more thing added to the segment being written, sealing it
+// once it is full, else committing it every foldChunkRecords, as a fold
+// commits a chunk, so that what a commit holds in memory until it is written
+// stays small.
+func (b *storeBuild) added() error {
+	b.uncommitted++
+
+	switch {
+	case b.seg.full():
+		return b.sealSegment()
+	case b.uncommitted >= foldChunkRecords:
+		b.uncommitted = 0
+
+		return b.seg.commit(convertFolded())
+	}
+
+	return nil
+}
+
+// sealSegment seals the segment being written as covering convertFolded. The
+// build's last is the one convertRepGroups notes rep groups and end times in,
+// which it starts if the last record filled the one before (so then it holds
+// no record), and which is the build's only segment if there was nothing else
+// to convert, so that recovery reads its folded position from it.
+func (b *storeBuild) sealSegment() error {
+	if err := b.seg.seal(convertFolded()); err != nil {
+		return err
+	}
+
+	b.seg, b.uncommitted = nil, 0
+
+	return nil
+}
+
+// convertLookups converts each entry of tx's repgroupToKey, in its order, so
+// rep group by rep group, as an rglookup, followed by its key's completed job
+// if it has one that no rglookup before converted. An entry whose job key is
+// not a job's is skipped, as the bbolt store finds no job of it.
+func (b *storeBuild) convertLookups(tx *bolt.Tx) error {
+	complete, err := sourceBucket(tx, bucketJobsComplete)
+	if err != nil {
+		return err
+	}
+
+	return eachSource(tx, bucketRTK, func(entry, _ []byte) error {
+		return b.convertLookupEntry(complete, entry)
+	})
+}
+
+// convertLookupEntry is convertLookups of entry, a repgroupToKey key, whose
+// key's complete record is in complete, jobscomplete.
+func (b *storeBuild) convertLookupEntry(complete *bolt.Bucket, entry []byte) error {
+	jobKey := lookupEntryJobKey(entry)
+
+	k, err := parseLogKey(string(jobKey))
+	if err != nil {
+		return nil //nolint:nilerr // skipped, as the bbolt store finds no job of it
+	}
+
+	if err = b.convertLookup(string(entry[:len(entry)-len(jobKey)-len(dbDelimiter)]), k); err != nil {
+		return err
+	}
+
+	if _, done := b.looked[k]; done {
+		return nil
+	}
+
+	b.looked[k] = struct{}{}
+
+	v, err := sourceGet(complete, jobKey)
+	if err != nil || v == nil {
+		return err
+	}
+
+	return b.convertComplete(k, v)
+}
+
+// convertLookup adds an rglookup of k under repGroup to the segments.
+func (b *storeBuild) convertLookup(repGroup string, k logKey) error {
+	b.lookedGroups[repGroup] = struct{}{}
+
+	w, err := b.segment()
+	if err != nil {
+		return err
+	}
+
+	if err = w.addLookup(repGroup, k, b.nextSeq()); err != nil {
+		return err
+	}
+
+	return b.added()
+}
+
+// convertComplete adds the completed job of k, whose jobscomplete record is v,
+// to the segments, without its StdOutC and StdErrC (which wr before v0.37.3
+// kept, and which every schema drops), and without reverse dep group postings
+// of its Dependencies, which convertReverseDeps adds from reverseDepgroupToKey.
+func (b *storeBuild) convertComplete(k logKey, v []byte) error {
+	job, err := decodeStoredJob(v, b.ch)
+	if err != nil {
+		return fmt.Errorf("%w: %s record of %q cannot be decoded: %w", errBoltUnconvertible, bucketJobsComplete,
+			k.String(), err)
+	}
+
+	job.StdOutC, job.StdErrC = nil, nil
+
+	w, err := b.segment()
+	if err != nil {
+		return err
+	}
+
+	if err = w.addConvertedCompletion(&historyFolded{key: k, seq: b.nextSeq(), job: job}); err != nil {
+		return err
+	}
+
+	b.converted++
+
+	if err = b.added(); err != nil {
+		return err
+	}
+
+	return b.jobDone()
+}
+
+// convertUnlooked converts each completed job of tx's jobscomplete that
+// convertLookups did not, as no rglookup names its key, in key order. It reads
+// jobscomplete only if there is one, as every job wr adds has an rglookup.
+func (b *storeBuild) convertUnlooked(tx *bolt.Tx) error {
+	if b.converted == b.completes {
+		return nil
+	}
+
+	return eachSource(tx, bucketJobsComplete, func(key, v []byte) error {
+		if v == nil {
+			return nil
+		}
+
+		k, err := parseLogKey(string(key))
+		if err != nil {
+			return unconvertibleError(fmt.Errorf("%s key: %w", bucketJobsComplete, err))
+		}
+
+		if _, done := b.looked[k]; done {
+			return nil
+		}
+
+		return b.convertComplete(k, v)
+	})
+}
+
+// convertReverseDeps adds each posting of tx's reverseDepgroupToKey to the
+// segments, as a removed live job's are (see histSegmentWriter.addRemovedDeps):
+// the bbolt store keeps a posting from a job's add until a modify of it, live
+// or complete, and the segments keep one until a later modify too, whose seq
+// is above every converted record's. A posting is no record, so it takes no
+// seq. One whose key is not a job's is skipped, as the bbolt store finds no
+// job of it.
+func (b *storeBuild) convertReverseDeps(tx *bolt.Tx) error {
+	return eachSource(tx, bucketRDTK, func(posting, _ []byte) error {
+		jobKey := lookupEntryJobKey(posting)
+
+		k, err := parseLogKey(string(jobKey))
+		if err != nil {
+			return nil //nolint:nilerr // skipped, as the bbolt store finds no job of it
+		}
+
+		w, err := b.segment()
+		if err != nil {
+			return err
+		}
+
+		w.addRemovedDeps(k, 0, []string{string(posting[:len(posting)-len(jobKey)-len(dbDelimiter)])})
+
+		return b.added()
+	})
+}
+
+// convertSamples adds each learned-requirement sample of tx's jobRAM, jobDisk
+// and jobSecs buckets to the segments. Each is keyed by its req group and its
+// value (see reqStatKey), which it holds as a decimal string; one whose key or
+// value is not so is skipped, as no load of its req group could read it.
+func (b *storeBuild) convertSamples(tx *bolt.Tx) error {
+	for kind, bucket := range histSampleBuckets {
+		err := eachSource(tx, bucket, func(key, v []byte) error {
+			return b.convertSample(histSampleKind(kind), key, v) //nolint:gosec // kinds fit
+		})
+		if err != nil {
+			return err
+		}
+	}
+
+	return nil
+}
+
+// convertSample is convertSamples of the sample of kind keyed key, holding v.
+func (b *storeBuild) convertSample(kind histSampleKind, key, v []byte) error {
+	value, err := strconv.Atoi(string(v))
+	cut := len(key) - reqStatValueDigits - len(dbDelimiter)
+
+	if err != nil || cut < 0 {
+		return nil //nolint:nilerr // skipped: not a sample
+	}
+
+	w, err := b.segment()
+	if err != nil {
+		return err
+	}
+
+	w.addSamples(histSample{kind: kind, reqGroup: string(key[:cut]), value: value})
+
+	return b.added()
+}
+
+// convertRepGroups notes, in the segment being written, each rep group of tx's
+// repgroups that no rglookup names, so that retrieveRepGroups gives every rep
+// group ever added, as the bbolt store's does, and each rep group's latest end
+// time in repgroupEndTime, which can be later than any of its completed jobs
+// hold, when a job completed under it and then again under another.
+func (b *storeBuild) convertRepGroups(tx *bolt.Tx) error {
+	w, err := b.segment()
+	if err != nil {
+		return err
+	}
+
+	err = eachSource(tx, bucketRGs, func(name, _ []byte) error {
+		if _, looked := b.lookedGroups[string(name)]; !looked {
+			w.noteFooter(func(f *histFooterBuilder) { f.noteRepGroup(string(name)) })
+		}
+
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+
+	return eachSource(tx, bucketRGEndTime, func(name, v []byte) error {
+		if len(v) == rgEndTimeBytes {
+			w.noteFooter(func(f *histFooterBuilder) {
+				f.noteGroupEnd(string(name), int64(binary.BigEndian.Uint64(v))) //nolint:gosec // a unix time
+			})
+		}
+
+		return nil
+	})
 }
 
 // freeSpace returns how many bytes are free to this process on dir's
@@ -576,15 +856,16 @@ func convertBoltDB(ctx context.Context, dbFile string, upgrade *dbUpgradeReporte
 }
 
 // buildStoreFromBolt is step 4: it reads boltFile read-only and writes a
-// store into the empty directory dir: its VERSION, history.bolt from the
-// bbolt history buckets, a checkpoint of the live jobs, overlaid with their
+// store into the empty directory dir: its VERSION, sealed history segments of
+// the bbolt history buckets, a checkpoint of the live jobs, overlaid with their
 // run-state records, their std, and the envs, limits and dep groups, and the
 // first wal file, holding only its header.
-// Its records take seqs 1, 2, ..., completions first, so the store's first
-// open starts its counter above them. An error or panic of bbolt's reading
-// boltFile wraps errConvertSourceRead, and a record bbolt reads that the
-// build cannot errBoltUnconvertible; any other error is the build's own,
-// such as errConvertPanicked for a panic of its own reading boltFile.
+// Its records take seqs 1, 2, ..., history first, so the store's first open
+// starts its counter above them and a live job's records outrank its
+// completion. An error or panic of bbolt's reading boltFile wraps
+// errConvertSourceRead, and a record bbolt reads that the build cannot
+// errBoltUnconvertible; any other error is the build's own, such as
+// errConvertPanicked for a panic of its own reading boltFile.
 func buildStoreFromBolt(ctx context.Context, boltFile, dir string, upgrade *dbUpgradeReporter) (err error) {
 	src, err := openBoltSource(boltFile)
 	if err != nil {
@@ -632,31 +913,19 @@ func openBoltSource(path string) (src *bolt.DB, err error) {
 	return src, nil
 }
 
-// newStoreBuild opens history.bolt and the checkpoint in dir for writing.
+// newStoreBuild opens the checkpoint in dir for writing.
 func newStoreBuild(ctx context.Context, dir string, upgrade *dbUpgradeReporter) (*storeBuild, error) {
-	b := &storeBuild{ctx: ctx, upgrade: upgrade, ch: new(codec.BincHandle),
-		header: checkpointHeader{walFrom: convertWalFrom, histFrom: historyPos{file: convertWalFrom}}}
+	b := &storeBuild{ctx: ctx, upgrade: upgrade, ch: new(codec.BincHandle), dir: dir,
+		looked: make(map[logKey]struct{}), lookedGroups: make(map[string]struct{}),
+		header: checkpointHeader{walFrom: convertWalFrom, histFrom: convertFolded()}}
 
-	history, err := openHistoryBolt(dir, b.ch)
+	ckpt, err := os.OpenFile(checkpointPath(dir, convertWalFrom), os.O_WRONLY|os.O_CREATE|os.O_TRUNC,
+		dbFilePermission)
 	if err != nil {
 		return nil, err
 	}
 
-	b.history = history
-
-	tx, err := history.bolt.Begin(true)
-	if err != nil {
-		return nil, errors.Join(err, history.close())
-	}
-
-	b.hw = &stdStrippingCopier{dst: history.bolt, tx: tx, txMaxSize: compactTxMaxSize, ch: b.ch}
-
-	b.ckpt, err = os.OpenFile(checkpointPath(dir, convertWalFrom), os.O_WRONLY|os.O_CREATE|os.O_TRUNC,
-		dbFilePermission)
-	if err != nil {
-		return nil, errors.Join(err, tx.Rollback(), history.close())
-	}
-
+	b.ckpt = ckpt
 	b.cw = &checkpointWriter{w: bufio.NewWriter(b.ckpt), refFile: convertWalFrom | checkpointRefFlag}
 
 	if err = b.cw.frame(b.header.append(nil)); err != nil {
@@ -678,38 +947,57 @@ func startConvertedWAL(dir string) error {
 	return w.Close()
 }
 
-// storeBuild is buildStoreFromBolt's writing of a store: history.bolt,
-// through a copier that commits every compactTxMaxSize bytes and strips std
-// from complete records, and the checkpoint.
+// storeBuild is buildStoreFromBolt's writing of a store: the history segments,
+// each sealed at histSegmentBytes of records, and the checkpoint.
+//
+// Completed jobs go into the segments by rep group, in repgroupToKey's order
+// (see convertLookups), so that a query of one rep group reads few blocks and
+// facets frames, as it would of history the folder wrote as the rep group's
+// jobs completed together; in jobscomplete's key order every rep group of more
+// than a few thousand jobs would span every block. It reads each completed
+// job's record through a Get, which a store whose jobscomplete is not in the
+// page cache pays for with a random read; counting the jobs first has read
+// every record once (see countJobs).
 type storeBuild struct {
 	ctx     context.Context //nolint:containedctx // the build's, checked between jobs
 	upgrade *dbUpgradeReporter
 	ch      codec.Handle
+	dir     string
 
-	history *historyBolt
-	hw      *stdStrippingCopier
+	// seg is the segment being written, nil before the first and after each
+	// seal; segN is the number of the last one started; uncommitted counts
+	// what was added to seg since its last commit.
+	seg         *histSegmentWriter
+	segN        uint32
+	uncommitted int
 
-	ckpt    *os.File
-	cw      *checkpointWriter
-	header  checkpointHeader
-	seq     uint64
-	histSeq uint64
+	// looked holds the key of each rglookup converted, whose completed job,
+	// if it has one, is converted with its first; lookedGroups their rep
+	// groups. completes is how many completed jobs countJobs counted and
+	// converted how many have been converted.
+	looked               map[logKey]struct{}
+	lookedGroups         map[string]struct{}
+	completes, converted int
+
+	ckpt   *os.File
+	cw     *checkpointWriter
+	header checkpointHeader
+	seq    uint64
 
 	processed, total int
 }
 
-// close rolls back history.bolt's transaction if it was not committed, and
-// closes history.bolt and the checkpoint.
+// close closes the checkpoint, and the file of a segment left unsealed by a
+// failed build, which the next start removes with the rest of ".converting".
 func (b *storeBuild) close() error {
-	err := b.hw.tx.Rollback()
-	if errors.Is(err, berrors.ErrTxClosed) {
-		err = nil
+	if b.seg != nil {
+		_ = b.seg.f.Close() // a failed commit or seal may have closed it already
 	}
 
-	return errors.Join(err, b.history.close(), b.ckpt.Close())
+	return b.ckpt.Close()
 }
 
-// read reads src in one transaction, writing history.bolt then the
+// read reads src in one transaction, writing the history segments then the
 // checkpoint, after starting the conversion's phase, as counting the jobs
 // first takes most of a large conversion's time.
 //
@@ -766,12 +1054,15 @@ func (b *storeBuild) recoverPanic(err *error) {
 	}
 }
 
-// write writes history.bolt then the checkpoint from tx.
+// write writes the history segments then the checkpoint from tx.
 func (b *storeBuild) write(tx *bolt.Tx) error {
 	steps := []func() error{
-		func() error { return b.copyCompletes(tx) },
-		func() error { return b.copyHistory(tx) },
-		b.commitHistory,
+		func() error { return b.convertLookups(tx) },
+		func() error { return b.convertUnlooked(tx) },
+		func() error { return b.convertReverseDeps(tx) },
+		func() error { return b.convertSamples(tx) },
+		func() error { return b.convertRepGroups(tx) },
+		b.sealSegment,
 		func() error { return b.addLiveJobs(tx) },
 		func() error { return b.addUnreferenced(tx) },
 		b.writeCheckpoint,
@@ -814,21 +1105,6 @@ func (b *storeBuild) nextSeq() uint64 {
 	return b.seq
 }
 
-// copyCompletes copies each complete record into history.bolt, without its
-// StdOutC and StdErrC (which wr before v0.37.3 kept, and which every schema
-// drops, at the cost of decoding each record), with its key's completeSeq, the
-// seq of its complete record. Unlike compaction, it does not copy a record it
-// cannot decode as it is, as it could not then drop its std.
-func (b *storeBuild) copyCompletes(tx *bolt.Tx) error {
-	return eachSource(tx, bucketJobsComplete, func(k, v []byte) error {
-		if v == nil {
-			return nil
-		}
-
-		return b.copyComplete(k, v)
-	})
-}
-
 // eachSource calls fn with each key and value of tx's bucket name, tx being of
 // the bbolt file being converted, in key order, until fn returns an error;
 // none if tx has no such bucket. A panic of bbolt's finding or moving through
@@ -851,84 +1127,10 @@ func eachSource(tx *bolt.Tx, name []byte, fn func(k, v []byte) error) error {
 	return err
 }
 
-// copyComplete is copyCompletes of the complete record v of key k.
-func (b *storeBuild) copyComplete(k, v []byte) error {
-	if _, err := parseLogKey(string(k)); err != nil {
-		return unconvertibleError(fmt.Errorf("%s key: %w", bucketJobsComplete, err))
-	}
-
-	b.histSeq = b.nextSeq()
-
-	if err := b.hw.copyValue([][]byte{bucketJobsComplete}, k, v, true); err != nil {
-		return err
-	}
-
-	if b.hw.result.unreadable > 0 {
-		return fmt.Errorf("%w: %s record of %q cannot be decoded", errBoltUnconvertible, bucketJobsComplete, k)
-	}
-
-	if err := b.hw.put([][]byte{bucketCompleteSeq}, k, binary.BigEndian.AppendUint64(nil, b.histSeq)); err != nil {
-		return err
-	}
-
-	return b.jobDone()
-}
-
 // unconvertibleError wraps err, about a record of the bbolt file being
 // converted that the conversion cannot read, in errBoltUnconvertible.
 func unconvertibleError(err error) error {
 	return fmt.Errorf("%w: %w", errBoltUnconvertible, err)
-}
-
-// copyHistory copies the history buckets other than jobscomplete into
-// history.bolt, with keyRepgroups as repgroupToKey's reverse, and the dep
-// groups ever added (see depGroups).
-func (b *storeBuild) copyHistory(tx *bolt.Tx) error {
-	for _, name := range [][]byte{bucketRTK, bucketRGs, bucketDTK, bucketRDTK, bucketEndTimeToKey,
-		bucketRGEndTime, bucketJobRAM, bucketJobDisk, bucketJobSecs} {
-		if err := b.copyBucket(tx, name); err != nil {
-			return err
-		}
-	}
-
-	reversed, err := reverseLookups(tx)
-	if err != nil {
-		return err
-	}
-
-	if err = b.putKeys(bucketKeyRGs, reversed); err != nil {
-		return err
-	}
-
-	groups, err := depGroups(tx)
-	if err != nil {
-		return err
-	}
-
-	return b.putKeys(bucketDepGroups, groups)
-}
-
-// reverseLookups returns the keyRepgroups key, job key then rep group, of
-// each of tx's repgroupToKey keys, rep group then job key. It holds them all,
-// so that they can be put in key order, as bbolt puts in random order slowly;
-// a conversion of a production database of 2.27M jobs (7.9GB) peaked at
-// about 1.3GB of heap and RSS, once.
-func reverseLookups(tx *bolt.Tx) ([][]byte, error) {
-	var keys [][]byte
-
-	err := eachSource(tx, bucketRTK, func(k, _ []byte) error {
-		jobKey := lookupEntryJobKey(k)
-		if jobKey == nil {
-			return nil
-		}
-
-		repGroup := k[:len(k)-len(jobKey)-len(dbDelimiter)]
-		keys = append(keys, slices.Concat(jobKey, []byte(dbDelimiter), repGroup))
-
-		return nil
-	})
-
-	return keys, err
 }
 
 // depGroups returns the dep groups ever added: depgroups' keys, or, if tx
@@ -955,43 +1157,6 @@ func depGroups(tx *bolt.Tx) ([][]byte, error) {
 	})
 
 	return slices.CompactFunc(groups, bytes.Equal), err
-}
-
-// copyBucket copies the entries of tx's bucket name, which no wr nests
-// buckets in, into history.bolt's bucket name. A missing bucket copies
-// nothing.
-func (b *storeBuild) copyBucket(tx *bolt.Tx, name []byte) error {
-	path := [][]byte{name}
-
-	return eachSource(tx, name, func(k, v []byte) error {
-		return b.hw.put(path, k, v)
-	})
-}
-
-// putKeys puts each of keys, sorted, with no value, in history.bolt's bucket
-// name.
-func (b *storeBuild) putKeys(name []byte, keys [][]byte) error {
-	slices.SortFunc(keys, bytes.Compare)
-
-	path := [][]byte{name}
-
-	for _, k := range keys {
-		if err := b.hw.put(path, k, nil); err != nil {
-			return err
-		}
-	}
-
-	return nil
-}
-
-// commitHistory records history.bolt's folded position, convertWalFrom's
-// start, and its highest complete seq, and commits it.
-func (b *storeBuild) commitHistory() error {
-	if err := putHistoryMeta(b.hw.tx, historyPos{file: convertWalFrom}, b.histSeq); err != nil {
-		return err
-	}
-
-	return b.hw.tx.Commit()
 }
 
 // addLiveJobs adds to the checkpoint each live job, overlaid with its
@@ -1256,10 +1421,10 @@ func hasBoltMagic(path string) (bool, error) {
 		return true, nil
 	}
 
-	// A self-contained backup is a tar, whose history.bolt member can start
-	// at one of the offsets where hasSecondBoltMeta looks, as it does when
-	// the checkpoint before it is small; a bbolt file's first page holds no
-	// tar magic.
+	// A self-contained backup is a tar, a member of which can start at one
+	// of the offsets where hasSecondBoltMeta looks, as history.bolt's did
+	// when the checkpoint before it was small, and hold anything; a bbolt
+	// file's first page holds no tar magic.
 	if isTar, errt := hasTarMagic(path); errt != nil || isTar {
 		return false, errt
 	}
@@ -1301,12 +1466,13 @@ func boltMetaAt(path string, pageSize int64) (bool, error) {
 	return magic == boltMetaMagic && int64(size) == pageSize, nil
 }
 
-// convertOnOpen converts dbFile to a store if it is a bbolt file or a
+// convertOnOpen converts cfg.dbFile to a store if it is a bbolt file or a
 // conversion of one was interrupted (spec E2 order, steps 3 and 6), reporting
-// progress in its upgrade sidecar, and reports whether it converted.
-func convertOnOpen(ctx context.Context, dbFile string) (bool, error) {
-	upgrade := newDBUpgradeReporter(ctx, dbFile)
-	err := convertBoltDB(ctx, dbFile, upgrade)
+// progress in the upgrade sidecar of cfg.configuredDBFile, and reports whether
+// it converted.
+func convertOnOpen(ctx context.Context, cfg storeConfig) (bool, error) {
+	upgrade := newDBUpgradeReporter(ctx, cfg.configuredDBFile)
+	err := convertBoltDB(ctx, cfg.dbFile, upgrade)
 	converted := upgrade.active() && err == nil
 
 	upgrade.finish(err)

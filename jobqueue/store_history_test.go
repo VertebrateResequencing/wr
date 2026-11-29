@@ -321,6 +321,99 @@ func TestHistoryOpenSamplesPublishedBeforeInvalidate(t *testing.T) {
 	})
 }
 
+// TestHistoryQueriesAfterClose checks that a closed log store's history
+// queries fail with errDBClosed, as they did while reading history.bolt, which
+// close closed, rather than answering as if it were open; and that a history
+// read under closeMu's read lock, as an add's put-back of a complete dependent
+// is, still finishes while a close waits for closeMu, rather than waiting
+// behind it for the read lock the add holds.
+func TestHistoryQueriesAfterClose(t *testing.T) {
+	if runnermode || servermode {
+		return
+	}
+
+	ctx := context.Background()
+
+	Convey("Given a log store holding a completed job", t, func() {
+		cfg, _ := logStoreOpenConfig(t)
+		s, err := openLogStoreLocked(ctx, cfg)
+		So(err, ShouldBeNil)
+
+		job := testDBJob("echo history closed", "histClosed")
+		_, err = s.storeNewJobsGuarded(ctx, []*Job{job}, false, nil)
+		So(err, ShouldBeNil)
+
+		archiveTestJob(s, job, time.Unix(1_750_000_000, 0), time.Unix(1_750_000_001, 0))
+
+		k, err := parseLogKey(job.Key())
+		So(err, ShouldBeNil)
+
+		Convey("once it is closed, each history query fails with errDBClosed", func() {
+			So(s.close(ctx), ShouldBeNil)
+
+			_, err = s.retrieveCompleteJobsByKeys([]string{job.Key()})
+			So(err, ShouldEqual, errDBClosed)
+
+			_, err = s.retrieveCompleteJobsByRepGroup(job.RepGroup)
+			So(err, ShouldEqual, errDBClosed)
+
+			_, err = s.retrieveCompleteJobsRecent(time.Time{})
+			So(err, ShouldEqual, errDBClosed)
+
+			_, err = s.retrieveLastCompletionTimeByRepGroup([]string{job.RepGroup})
+			So(err, ShouldEqual, errDBClosed)
+
+			_, err = s.retrieveRepGroups()
+			So(err, ShouldEqual, errDBClosed)
+
+			So(s.repGroupHasHistory(job.RepGroup), ShouldBeFalse)
+
+			_, _, err = s.historyJob(k)
+			So(err, ShouldEqual, errDBClosed)
+		})
+
+		Convey("a history read under closeMu's read lock finishes while a close waits for closeMu", func() {
+			s.closeMu.RLock()
+
+			closed := make(chan error, 1)
+
+			go func() { closed <- s.close(ctx) }()
+
+			// TryRLock fails once a writer waits for the lock, which only
+			// close takes.
+			for s.closeMu.TryRLock() {
+				s.closeMu.RUnlock()
+				runtime.Gosched()
+			}
+
+			read := make(chan error, 1)
+
+			go func() {
+				_, _, errh := s.historyJob(k)
+				read <- errh
+			}()
+
+			// Reading one in-memory history entry takes milliseconds; a read
+			// waiting behind the close never finishes.
+			var readErr error
+
+			finished := false
+
+			select {
+			case readErr = <-read:
+				finished = true
+			case <-time.After(10 * time.Second):
+			}
+
+			s.closeMu.RUnlock()
+
+			So(<-closed, ShouldBeNil)
+			So(finished, ShouldBeTrue)
+			So(readErr, ShouldBeNil)
+		})
+	})
+}
+
 // histAddedSeen is what TestHistorySegmentAddedWhileQuerying's queries saw:
 // counts of segA's jobs and of segAdep's dependents, segA's latest end times,
 // as unix times, and how many times segA had no history.
@@ -477,30 +570,19 @@ func histAddedEnd(times map[string]time.Time, err error) int64 {
 }
 
 // durableFolded returns the folded position the closed store in dir holds:
-// its last sealed segment's, else its history.bolt's, else the log's start.
+// its last sealed segment's, else the log's start.
 func durableFolded(dir string) historyPos {
 	numbers, err := histSegmentNumbers(dir)
 	So(err, ShouldBeNil)
 
-	if len(numbers) > 0 {
-		footer, _, _, errf := readHistFooter(dir, numbers[len(numbers)-1])
-		So(errf, ShouldBeNil)
-
-		return footer.folded
-	}
-
-	if _, errs := os.Stat(filepath.Join(dir, historyBoltFile)); errs != nil {
+	if len(numbers) == 0 {
 		return historyPos{}
 	}
 
-	h, err := openHistoryBolt(dir, new(codec.BincHandle))
+	footer, _, _, err := readHistFooter(dir, numbers[len(numbers)-1])
 	So(err, ShouldBeNil)
 
-	folded, err := h.foldedPos()
-	So(err, ShouldBeNil)
-	So(h.close(), ShouldBeNil)
-
-	return folded
+	return footer.folded
 }
 
 func TestHistoryQueriesFromSegments(t *testing.T) {

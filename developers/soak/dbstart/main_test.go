@@ -42,9 +42,10 @@ import (
 const (
 	// testStoreFixture is a log store, as a gzipped tar of its files, holding
 	// one live psimjob reserved on host h1 as pid 7 and one complete psimjob
-	// that exited 0. testGolden is what dbstart printed, at 338eaed6 when it
-	// read bbolt, for a bbolt database holding the same two jobs. Both were
-	// made by jobqueue's TestWriteDBStartFixture (dbstart_fixture_test.go).
+	// that exited 0, in a sealed history segment. testGolden is what dbstart
+	// printed, at 338eaed6 when it read bbolt, for a bbolt database holding the
+	// same two jobs. Both were made by jobqueue's TestWriteDBStartFixture
+	// (dbstart_fixture_test.go).
 	testStoreFixture = "testdata/store.tar.gz"
 	testGolden       = "testdata/golden.tsv"
 

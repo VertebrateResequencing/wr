@@ -47,7 +47,6 @@ import (
 	"github.com/VertebrateResequencing/wr/internal"
 	"github.com/VertebrateResequencing/wr/jobqueue/wal"
 	. "github.com/smartystreets/goconvey/convey"
-	"github.com/ugorji/go/codec"
 )
 
 const (
@@ -604,7 +603,6 @@ func TestLogStoreIncrementalBackup(t *testing.T) {
 				So(key, ShouldStartWith, storeWipeS3Key+"/")
 			}
 
-			So(keys, ShouldContain, storeWipeS3Key+"/"+historyBoltFile)
 			So(keys, ShouldContain, storeWipeS3Key+"/"+storeVersionFile)
 			So(keys, ShouldContain, storeWipeS3Key+"/"+filepath.Base(checkpointPath("", s.checkpointFrom())))
 			So(filepath.Join(s.dir, backupUploadName), shouldNotExist)
@@ -845,17 +843,16 @@ func TestLogStoreIncrementalBackup(t *testing.T) {
 		archiveIncTestJobs(s, addIncTestJobs(ctx, s, "inc pace", 200))
 		foldOverlay(s)
 
-		Convey("a tick paces its copies of history.bolt and the sealed segment once a page, and a second with "+
-			"no seal between copies neither", func() {
+		Convey("a tick paces its copy of the sealed segment once a page, and a second with no seal between "+
+			"copies none", func() {
 			rec := recordBackupOps(s)
 
 			So(s.backupTick(), ShouldBeNil)
 
-			for _, name := range []string{historyBoltFile, filepath.Base(histSegmentPath("", 1))} {
-				n := rec.putBytes[name]
-				So(n, ShouldBeGreaterThan, 2*os.Getpagesize())
-				So(rec.paces[name], ShouldBeGreaterThanOrEqualTo, int(n)/os.Getpagesize()-1)
-			}
+			name := filepath.Base(histSegmentPath("", 1))
+			n := rec.putBytes[name]
+			So(n, ShouldBeGreaterThan, 2*os.Getpagesize())
+			So(rec.paces[name], ShouldBeGreaterThanOrEqualTo, int(n)/os.Getpagesize()-1)
 
 			rec.recorded()
 			So(s.backupTick(), ShouldBeNil)
@@ -1356,31 +1353,21 @@ func jobWALFiles(s *logStore, jobs []*Job) []uint32 {
 }
 
 // backupHistFolded returns the folded position of the history the backup
-// directory dir holds: its last sealed segment's, else its history.bolt's.
+// directory dir holds: its last sealed segment's, else the log's start.
 func backupHistFolded(t *testing.T, dir string) historyPos {
 	t.Helper()
 
 	numbers, err := histSegmentNumbers(dir)
 	So(err, ShouldBeNil)
 
-	if len(numbers) > 0 {
-		footer, _, _, errr := readHistFooter(dir, numbers[len(numbers)-1])
-		So(errr, ShouldBeNil)
-
-		return footer.folded
+	if len(numbers) == 0 {
+		return historyPos{}
 	}
 
-	copied := t.TempDir()
-	copyTestFile(filepath.Join(dir, historyBoltFile), filepath.Join(copied, historyBoltFile))
-
-	h, err := openHistoryBolt(copied, new(codec.BincHandle))
+	footer, _, _, err := readHistFooter(dir, numbers[len(numbers)-1])
 	So(err, ShouldBeNil)
 
-	folded, err := h.foldedPos()
-	So(err, ShouldBeNil)
-	So(h.close(), ShouldBeNil)
-
-	return folded
+	return footer.folded
 }
 
 // soBackupHoldsOneCheckpoint asserts that the backup directory dir holds one
@@ -1602,7 +1589,7 @@ func TestLogStoreIncrementalBackupOfConverted(t *testing.T) {
 					So(err, ShouldBeNil)
 
 					dir := filepath.Join(t.TempDir(), "restored")
-					So(restoreLogStore(ctx, dir, target), ShouldBeNil)
+					So(restoreLogStore(ctx, storeConfig{dbFile: dir, configuredDBFile: dir}, target), ShouldBeNil)
 
 					restored := openLogStoreIn(ctx, dir)
 
@@ -2173,7 +2160,7 @@ func TestLogStoreIncrementalBackupAfterRecoveryCut(t *testing.T) {
 				ops := crashEachOpHoldsOrRefuses(logCtx, t, cfg, held)
 				So(ops, ShouldNotBeEmpty)
 				So(ops[:min(3, len(ops))], ShouldResemble, []string{"remove " + storeVersionFile, incTestSyncOp,
-					"put " + historyBoltFile})
+					"put " + filepath.Base(histSegmentPath("", 1))})
 
 				lines := logLinesContaining(readLogFile(t, logPath), backupStartedAgainLogMsg)
 				So(lines, ShouldNotBeEmpty)

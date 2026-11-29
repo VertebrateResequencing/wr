@@ -25,11 +25,12 @@
 
 package jobqueue
 
-// Tests of the log store's history.bolt and overlay (spec "Folder and
-// history", Phase 1) beyond D1's acceptance tests: history queries answer as
-// the bbolt store's do however much of history is folded, and history.bolt
-// survives reopening. Phase 2 deletes history.bolt and the bbolt store, so this
-// file is in boltOnlyTests.
+// Tests of the log store's history and overlay (spec "Folder and history")
+// beyond D1's acceptance tests: history queries answer as the bbolt store's do
+// however much of history is folded, and folded history survives reopening.
+// They take the bbolt store, which Phase 2 deletes, as their oracle, so this
+// file is in boltOnlyTests. Until 2d.1 (2026-11-29) they also tested
+// history.bolt, which no store now holds.
 
 import (
 	"bytes"
@@ -37,7 +38,6 @@ import (
 	"encoding/binary"
 	"fmt"
 	"maps"
-	"math"
 	"os"
 	"path/filepath"
 	"slices"
@@ -47,26 +47,14 @@ import (
 	"testing"
 	"time"
 
-	"github.com/VertebrateResequencing/wr/internal"
 	"github.com/VertebrateResequencing/wr/jobqueue/wal"
 	. "github.com/smartystreets/goconvey/convey"
-	"github.com/ugorji/go/codec"
 	bolt "go.etcd.io/bbolt"
-	berrors "go.etcd.io/bbolt/errors"
 )
 
 const (
 	// historyNeverRepGroup is a rep group no job is ever added under.
 	historyNeverRepGroup = "never"
-
-	// histOutrankingSeq is the seq of a segment's completion that outranks
-	// one a fresh store folded into history.bolt.
-	histOutrankingSeq = 1000
-
-	// segHideGroup is the rep group of TestHistorySegmentDropsHideBolt's
-	// dependent, and segHideOtherGroup the other it is looked up under.
-	segHideGroup      = "segHide"
-	segHideOtherGroup = "segHideB"
 )
 
 const (
@@ -90,158 +78,6 @@ const (
 	// 300 RAM samples in value order, their 95th percentile.
 	histSamplesRAM = 100 + 7*284
 )
-
-// TestHistoryBoltBackupRemap checks that a fold commit growing history.bolt
-// past bbolt's default mapping, and a history read after it, do not wait for a
-// backup tick's copy of history.bolt, which holds one read transaction for the
-// whole copy (spec E4): a remap waits for every open read transaction while
-// blocking new reads, so without the headroom history.bolt is mapped with,
-// the fold and every history read would stall until the copy ended.
-func TestHistoryBoltBackupRemap(t *testing.T) {
-	if runnermode || servermode {
-		return
-	}
-
-	if math.MaxInt < managerMmapMaxSize {
-		t.Skip("no headroom is mapped on 32-bit platforms")
-	}
-
-	ctx := context.Background()
-
-	Convey("Given a log store in production deployment whose backup tick is held mid-way through copying "+
-		"history.bolt", t, func() {
-		withManualBackupTicks()
-
-		cfg := incBackupConfig(t, internal.Production)
-		s := openIncBackupStore(ctx, cfg)
-
-		info, err := os.Stat(filepath.Join(s.dir, historyBoltFile))
-		So(err, ShouldBeNil)
-
-		// bbolt's default mapping of a file this small is at most twice its
-		// size, so this value must extend history.bolt past it.
-		growValue := make([]byte, 2*info.Size()+1<<20)
-
-		origBytes, origHook := backupCopySyncBytes, backupPaceHook
-
-		Reset(func() { backupCopySyncBytes, backupPaceHook = origBytes, origHook })
-
-		inCopy := make(chan struct{})
-		release := make(chan struct{})
-
-		var holdOnce, releaseOnce sync.Once
-
-		releaseCopy := func() { releaseOnce.Do(func() { close(release) }) }
-
-		backupCopySyncBytes = int64(os.Getpagesize())
-		backupPaceHook = func() {
-			holdOnce.Do(func() {
-				close(inCopy)
-				<-release
-			})
-		}
-
-		var tickErr error
-
-		tickDone := make(chan struct{})
-
-		go func() {
-			defer close(tickDone)
-
-			tickErr = s.backupTick()
-		}()
-
-		Reset(func() {
-			releaseCopy()
-			<-tickDone
-		})
-
-		var copyHeld bool
-
-		select {
-		case <-inCopy:
-			copyHeld = true
-		case <-time.After(remapTestWait):
-		}
-
-		So(copyHeld, ShouldBeTrue)
-
-		Convey("a write growing it past its mapping, and a read after it, complete during the copy", func() {
-			writeDone := make(chan error, 1)
-
-			go func() {
-				writeDone <- s.history.bolt.Update(func(tx *bolt.Tx) error {
-					b, errc := tx.CreateBucketIfNotExists(remapTestBucket)
-					if errc != nil {
-						return errc
-					}
-
-					return b.Put([]byte("grow"), growValue)
-				})
-			}()
-
-			wrote := waitForRemapTestOp(writeDone)
-
-			readDone := make(chan error, 1)
-
-			go func() {
-				_, errf := s.history.foldedPos()
-				readDone <- errf
-			}()
-
-			read := waitForRemapTestOp(readDone)
-
-			releaseCopy()
-
-			So(wrote, ShouldBeTrue)
-			So(read, ShouldBeTrue)
-
-			select {
-			case <-tickDone:
-			case <-time.After(backupTestWarmWait):
-			}
-
-			So(tickErr, ShouldBeNil)
-		})
-	})
-}
-
-func TestReadStoreHistoryEntryMissing(t *testing.T) {
-	if runnermode || servermode {
-		return
-	}
-
-	ctx := context.Background()
-
-	Convey("Given a stopped log store whose history key index names a complete job history.bolt has no "+
-		"record of", t, func() {
-		dir := filepath.Join(t.TempDir(), "store")
-		So(openLogStoreIn(ctx, dir).close(ctx), ShouldBeNil)
-
-		history, err := openHistoryBolt(dir, new(codec.BincHandle))
-		So(err, ShouldBeNil)
-
-		var k logKey
-
-		k[logKeyLen-1] = 1
-
-		So(history.bolt.Update(func(tx *bolt.Tx) error {
-			return tx.Bucket(bucketCompleteSeq).Put([]byte(k.String()), binary.BigEndian.AppendUint64(nil, 1))
-		}), ShouldBeNil)
-		So(history.close(), ShouldBeNil)
-
-		Convey("ReadStore fails with errStoreCorrupt, calling fn for nothing", func() {
-			calls := 0
-
-			So(ReadStore(dir, func(bool, *Job) error {
-				calls++
-
-				return nil
-			}), ShouldWrap, errStoreCorrupt)
-			So(calls, ShouldEqual, 0)
-		})
-	})
-}
 
 func TestStoreArchivedDependentsFromSegments(t *testing.T) {
 	if runnermode || servermode {
@@ -360,7 +196,6 @@ func TestLogStoreHistoryFromSegmentsMatchesBolt(t *testing.T) {
 		h.stage1(ctx, &logReplayStore{logStore: s, flushEach: true, sealEach: true})
 
 		s = reopenFromSegments(ctx, s)
-		So(historyBoltCompletes(s), ShouldEqual, 0)
 
 		Convey("the log store answers every history query as bbolt does, from the segments alone, and from "+
 			"them and the overlay after more completions", func() {
@@ -372,47 +207,12 @@ func TestLogStoreHistoryFromSegmentsMatchesBolt(t *testing.T) {
 	})
 }
 
-// convertedStoreConfig returns the config of a closed log store converted
-// from a bbolt store in which steps were made, so that its history.bolt holds
-// the history they made, as only a conversion now writes history.bolt.
-func convertedStoreConfig(t *testing.T, ctx context.Context, steps func(st store)) storeConfig {
-	t.Helper()
-
-	cfg, _ := logStoreOpenConfig(t)
-
-	bdb := openStoreOf(ctx, cfg.dbFile, storeKindBolt)
-	steps(bdb)
-	So(bdb.close(ctx), ShouldBeNil)
-
-	s, err := openLogStoreLocked(ctx, cfg)
-	So(err, ShouldBeNil)
-	So(s.upgradedOnOpen(), ShouldBeTrue)
-	So(historyBoltCompletes(s), ShouldBeGreaterThan, 0)
-	So(s.close(ctx), ShouldBeNil)
-
-	return cfg
-}
-
 // reopenFromSegments closes s, whose folder has sealed its history into
-// segments, asserts that its history.bolt holds no completion, so that the
-// store answers from segments alone, and returns it opened again, closed when
-// the Convey block ends. Until 2b.2b the folder folded into history.bolt, and
-// this moved that history into segments by hand.
+// segments, asserts that it has a sealed segment, and returns it opened again,
+// closed when the Convey block ends. Until 2b.2b the folder folded into
+// history.bolt, and this moved that history into segments by hand.
 func reopenFromSegments(ctx context.Context, s *logStore) *logStore {
 	So(s.close(ctx), ShouldBeNil)
-
-	history, err := openHistoryBolt(s.dir, s.ch)
-	So(err, ShouldBeNil)
-
-	var complete []historyFolded
-
-	So(history.bolt.View(func(tx *bolt.Tx) error {
-		complete, _, err = boltHistoryOf(tx, s.ch)
-
-		return err
-	}), ShouldBeNil)
-	So(history.close(), ShouldBeNil)
-	So(complete, ShouldBeEmpty)
 
 	numbers, err := histSegmentNumbers(s.dir)
 	So(err, ShouldBeNil)
@@ -423,41 +223,6 @@ func reopenFromSegments(ctx context.Context, s *logStore) *logStore {
 	Reset(func() { So(reopened.close(ctx), ShouldBeNil) })
 
 	return reopened
-}
-
-// boltHistoryOf returns the completions, each with its completeSeq, and the
-// rglookups history.bolt holds in tx.
-func boltHistoryOf(tx *bolt.Tx, ch codec.Handle) ([]historyFolded, []historyLookup, error) {
-	var complete []historyFolded
-
-	seqs := tx.Bucket(bucketCompleteSeq)
-
-	err := tx.Bucket(bucketJobsComplete).ForEach(func(key, encoded []byte) error {
-		k, err := parseLogKey(string(key))
-		if err != nil {
-			return err
-		}
-
-		job, err := decodeStoredJob(encoded, ch)
-		complete = append(complete, historyFolded{key: k, seq: binary.BigEndian.Uint64(seqs.Get(key)), job: job})
-
-		return err
-	})
-	if err != nil {
-		return nil, nil, err
-	}
-
-	var lookups []historyLookup
-
-	err = tx.Bucket(bucketRTK).ForEach(func(entry, _ []byte) error {
-		cut := len(entry) - logKeyHexLen
-		k, errp := parseLogKey(string(entry[cut:]))
-		lookups = append(lookups, historyLookup{repGroup: string(entry[:cut-len(dbDelimiter)]), key: k, seq: 1})
-
-		return errp
-	})
-
-	return complete, lookups, err
 }
 
 // historyAnswers is every history query's answer about the scenario, with
@@ -655,33 +420,39 @@ func historyStatusSummary(status *RepGroupStatus) string {
 }
 
 func TestHistoryBoltRegroupedEnds(t *testing.T) {
-	Convey("Given a key completed under one rep group, then another, history.bolt keeps both end times", t, func() {
+	Convey("Given a key completed under one rep group, then another, bbolt's repgroupEndTime keeps both end "+
+		"times, as a segment does", t, func() {
 		first, second := segRegroupedCompletions()
 		So(boltRGEndTimes(t, first, second), ShouldResemble, segRegroupedEnds(first, second))
 	})
 }
 
-// boltRGEndTimes returns history.bolt's rep group end times after recording
-// each of complete's end time in order, as the bbolt store's archive and a
-// conversion do (updateRGEndTime).
+// boltRGEndTimes returns the rep group end times of a bbolt repgroupEndTime
+// bucket after recording each of complete's end time in order, as the bbolt
+// store's archive does (updateRGEndTime).
 func boltRGEndTimes(t *testing.T, complete ...historyFolded) []histGroupEnd {
 	t.Helper()
 
-	h, err := openHistoryBolt(t.TempDir(), new(codec.BincHandle))
+	bdb, err := bolt.Open(filepath.Join(t.TempDir(), "ends.db"), dbFilePermission, nil)
 	So(err, ShouldBeNil)
 
-	defer func() { So(h.close(), ShouldBeNil) }()
+	defer func() { So(bdb.Close(), ShouldBeNil) }()
 
 	var ends []histGroupEnd
 
-	So(h.bolt.Update(func(tx *bolt.Tx) error {
+	So(bdb.Update(func(tx *bolt.Tx) error {
+		bucket, errc := tx.CreateBucket(bucketRGEndTime)
+		if errc != nil {
+			return errc
+		}
+
 		for i := range complete {
-			if err := updateRGEndTime(tx.Bucket(bucketRGEndTime), complete[i].job); err != nil {
+			if err := updateRGEndTime(bucket, complete[i].job); err != nil {
 				return err
 			}
 		}
 
-		return tx.Bucket(bucketRGEndTime).ForEach(func(k, v []byte) error {
+		return bucket.ForEach(func(k, v []byte) error {
 			ends = append(ends, histGroupEnd{name: string(k), end: int64(binary.BigEndian.Uint64(v))}) //nolint:gosec
 
 			return nil
@@ -1041,48 +812,6 @@ func TestLogStoreHistoryFoldBeforeApply(t *testing.T) {
 	})
 }
 
-func TestHistorySegmentOutranksBoltRecent(t *testing.T) {
-	if runnermode || servermode {
-		return
-	}
-
-	ctx := context.Background()
-
-	Convey("Given a job completed in a converted store's history.bolt, then completed again in a segment of a "+
-		"higher seq, both ending after a cutoff", t, func() {
-		pauseLogFolder()
-
-		job := testDBJob("echo outranked", "segO")
-		boltEnd := segTestEnd
-		cfg := convertedStoreConfig(t, ctx, func(st store) {
-			_, err := st.storeNewJobsGuarded(ctx, []*Job{job}, false, nil)
-			So(err, ShouldBeNil)
-
-			archiveTestJob(st, job, boltEnd.Add(-time.Second), boltEnd)
-		})
-
-		k := logKeyOf(job)
-		segEnd := boltEnd.Add(time.Hour)
-		again := historyFolded{key: k, seq: histOutrankingSeq, job: testDBArchivedJob(job.Cmd, "segO", segEnd)}
-
-		writeSegmentOps(cfg.dbFile, 1, func(w *histSegmentWriter) {
-			So(w.addCompletion(&again), ShouldBeNil)
-		})
-
-		result := openLogStoreBounded(ctx, cfg)
-		So(result.err, ShouldBeNil)
-
-		s := result.s
-
-		Convey("retrieveCompleteJobsRecent gives it once, as the segment's completion", func() {
-			recent, errt := s.retrieveCompleteJobsRecent(boltEnd.Add(-time.Minute))
-			So(errt, ShouldBeNil)
-			So(jobKeys(recent), ShouldResemble, []string{k.String()})
-			So(recent[0].EndTime.Equal(segEnd), ShouldBeTrue)
-		})
-	})
-}
-
 func TestHistorySegmentRemovedReadd(t *testing.T) {
 	if runnermode || servermode {
 		return
@@ -1133,96 +862,6 @@ func TestHistorySegmentRemovedReadd(t *testing.T) {
 		})
 }
 
-func TestHistorySegmentDropsHideBolt(t *testing.T) {
-	if runnermode || servermode {
-		return
-	}
-
-	ctx := context.Background()
-
-	Convey("Given a converted log store whose history.bolt holds an archived member of grow and an archived "+
-		"dependent of grow of segHide, also looked up under segHideB", t, func() {
-		pauseLogFolder()
-
-		j := newArchivedDependentsJobs()
-		j.d.RepGroup = segHideGroup
-		cfg := convertedStoreConfig(t, ctx, func(st store) {
-			addAndArchive(ctx, st, j.m, j.d)
-			So(st.storeRepGroupLookups(ctx, []*Job{testDBJob(j.d.Cmd, segHideOtherGroup)}), ShouldBeNil)
-		})
-
-		var s *logStore
-
-		reopen := func() *logStore {
-			result := openLogStoreBounded(ctx, cfg)
-			So(result.err, ShouldBeNil)
-
-			return result.s
-		}
-
-		Convey("an open finds the dependent under segX and puts it back for a new member of grow", func() {
-			s = reopen()
-
-			byRG, errr := s.retrieveCompleteJobsByRepGroup(segHideGroup)
-			So(errr, ShouldBeNil)
-			So(jobKeys(byRG), ShouldResemble, []string{j.d.Key()})
-			So(planOfNewMember(ctx, s).queued, ShouldContain, j.d.Cmd)
-		})
-
-		Convey("and a segment holding a modify of the dependent, which drops its rglookups and postings, an "+
-			"open finds it under neither, as bbolt's modify deletes them", func() {
-			writeSegmentOps(cfg.dbFile, 1, func(w *histSegmentWriter) {
-				w.addDrop(logKeyOf(j.d), histOutrankingSeq)
-			})
-
-			s = reopen()
-
-			byRG, errr := s.retrieveCompleteJobsByRepGroup(segHideGroup)
-			So(errr, ShouldBeNil)
-			So(byRG, ShouldBeEmpty)
-
-			status, errs := s.retrieveCompleteJobStatusByRepGroup(segHideGroup, false)
-			So(errs, ShouldBeNil)
-			So(status.Counts[JobStateComplete], ShouldEqual, 0)
-
-			So(planOfNewMember(ctx, s).queued, ShouldNotContain, j.d.Cmd)
-		})
-
-		Convey("and a segment holding a modify of the dependent, adds of its command under segHideB and segHide "+
-			"find it complete under segHide alone, as a bbolt store's do once its modify deletes the rglookups",
-			func() {
-				writeSegmentOps(cfg.dbFile, 1, func(w *histSegmentWriter) {
-					w.addDrop(logKeyOf(j.d), histOutrankingSeq)
-				})
-
-				s = reopen()
-
-				got := segHideAdds(ctx, s, j.d.Cmd)
-				So(got, ShouldResemble, segHideBoltAdds(t, ctx, false))
-				So(got[0].CompleteSameRepGroup, ShouldEqual, 0)
-				So(got[0].OtherRepGroups, ShouldResemble, []DuplicateRepGroup{{RepGroup: segHideGroup, Count: 1}})
-			})
-
-		Convey("and a segment holding a modify of the dependent, then a new rglookup of it under segHideB, adds "+
-			"of its command find it complete under segHideB again, as a bbolt store's do once it is looked up "+
-			"there after its modify", func() {
-			k := logKeyOf(j.d)
-
-			writeSegmentOps(cfg.dbFile, 1, func(w *histSegmentWriter) {
-				w.addDrop(k, histOutrankingSeq)
-				So(w.addLookup(segHideOtherGroup, k, histOutrankingSeq+1), ShouldBeNil)
-			})
-
-			s = reopen()
-
-			got := segHideAdds(ctx, s, j.d.Cmd)
-			So(got, ShouldResemble, segHideBoltAdds(t, ctx, true))
-			So(got[0].CompleteSameRepGroup, ShouldEqual, 1)
-			So(got[0].OtherRepGroups, ShouldBeEmpty)
-		})
-	})
-}
-
 // foldOnly folds job's overlay entry alone into history.bolt, leaving the
 // folded position at the log's start.
 func foldOnly(s *logStore, job *Job) {
@@ -1243,60 +882,6 @@ func logKeyOf(job *Job) logKey {
 	So(err, ShouldBeNil)
 
 	return k
-}
-
-// segHideBoltAdds returns segHideAdds of a bbolt store holding what
-// TestHistorySegmentDropsHideBolt's log store holds: an archived member of
-// grow and an archived dependent of grow of segHide, looked up under
-// segHideB, then put back, modified keeping its key, which deletes its
-// rglookups, and archived again, then, if relookup, looked up under segHideB
-// again.
-func segHideBoltAdds(t *testing.T, ctx context.Context, relookup bool) []DuplicateBreakdown {
-	t.Helper()
-
-	st, _ := openTestStore(t, ctx, storeKindBolt)
-
-	j := newArchivedDependentsJobs()
-	j.d.RepGroup = segHideGroup
-	addAndArchive(ctx, st, j.m, j.d)
-	So(st.storeRepGroupLookups(ctx, []*Job{testDBJob(j.d.Cmd, segHideOtherGroup)}), ShouldBeNil)
-
-	j.d.State = JobStateReady
-	So(st.storeLiveForRerun([]*Job{j.d}), ShouldBeNil)
-
-	same := modifiedCopy(j.d, j.d.Cmd)
-	same.Priority = 7
-	So(st.modifyLiveJobs(ctx, []string{j.d.Key()}, []*Job{same}), ShouldBeNil)
-
-	_, err := st.archiveCompletion(same.Key(), same)
-	So(err, ShouldBeNil)
-
-	if relookup {
-		So(st.storeRepGroupLookups(ctx, []*Job{testDBJob(j.d.Cmd, segHideOtherGroup)}), ShouldBeNil)
-	}
-
-	return segHideAdds(ctx, st, j.d.Cmd)
-}
-
-// segHideAdds adds cmd to st with ignoreAdded under segHideB, then segHide,
-// returning what each found already added, without the end times, which
-// differ between stores.
-func segHideAdds(ctx context.Context, st modifyLookupStore, cmd string) []DuplicateBreakdown {
-	groups := []string{segHideOtherGroup, segHideGroup}
-	added := make([]DuplicateBreakdown, 0, len(groups))
-
-	for _, rg := range groups {
-		stored, err := st.storeNewJobsGuarded(ctx, []*Job{testDBJob(cmd, rg)}, true, nil)
-		So(err, ShouldBeNil)
-
-		for i := range stored.alreadyAdded.OtherRepGroups {
-			stored.alreadyAdded.OtherRepGroups[i].LastCompleted = time.Time{}
-		}
-
-		added = append(added, stored.alreadyAdded)
-	}
-
-	return added
 }
 
 func TestLogStoreHistoryConcurrentFolds(t *testing.T) {
@@ -1414,14 +999,12 @@ func foldConcurrently(s *logStore, to historyPos) {
 }
 
 // TestLogStoreFastStartupNoHistoryScan is TestReliable2FastStartupNoHistoryScan
-// for the log store, whose 250,000-job history is seeded straight into
-// history.bolt. The log store loads its history key index from completeSeq at
-// open (spec "In-memory state of logStore"), which costs about 0.25µs per
-// completed key, so unlike bbolt's its startup grows with the number of
-// completed keys, by about 60ms at this scale. What the bbolt test guards
-// still holds: startup reads no history record (each is undecodable here)
-// and seeds no complete count from one, and it stays well within the absolute
-// bound.
+// for the log store, whose 250,000-job history is seeded straight into a
+// sealed segment. The log store loads its history key index from the
+// segments' footers at open (spec "In-memory state of logStore", D2), so its
+// startup grows with the number of completed keys, unlike bbolt's. What the
+// bbolt test guards still holds: startup decodes no history record and seeds
+// no complete count from one, and it stays well within the absolute bound.
 func TestLogStoreFastStartupNoHistoryScan(t *testing.T) {
 	if runnermode || servermode {
 		return
@@ -1443,6 +1026,7 @@ func TestLogStoreFastStartupNoHistoryScan(t *testing.T) {
 				elapsed := time.Since(started)
 
 				So(inspectedCount(s, kindComplete), ShouldEqual, n)
+				So(s.archivedDecodes.Load(), ShouldEqual, 0)
 				So(s.close(ctx), ShouldBeNil)
 
 				if i == 0 || elapsed < fastest {
@@ -1460,44 +1044,34 @@ func TestLogStoreFastStartupNoHistoryScan(t *testing.T) {
 	})
 }
 
-// seedLogStoreHistory returns the directory of a closed log store whose
-// history.bolt holds n completed-only jobs, each under its own rep group, as a
-// fold of them would leave it, except that each history record is a byte no
-// decoder accepts.
+// seedLogStoreHistory returns the directory of a closed log store whose sealed
+// history segment holds n completed-only jobs, each under its own rep group,
+// as a fold of them would leave it.
 func seedLogStoreHistory(ctx context.Context, t *testing.T, n int) string {
 	t.Helper()
 
 	dir := filepath.Join(t.TempDir(), "store")
 	So(openLogStoreIn(ctx, dir).close(ctx), ShouldBeNil)
 
-	history, err := openHistoryBolt(dir, new(codec.BincHandle))
-	So(err, ShouldBeNil)
+	end := time.Unix(1_750_000_000, 0)
+	failed := 0
 
-	err = history.bolt.Update(func(tx *bolt.Tx) error {
+	writeSegmentOps(dir, 1, func(w *histSegmentWriter) {
 		for i := range n {
 			var k logKey
 
 			binary.BigEndian.PutUint64(k[logKeyLen-8:], uint64(i))
 
-			key, rg := k.String(), fmt.Sprintf("%s%08d", c2HistoryRepGroupPrefix, i)
+			rg := fmt.Sprintf("%s%08d", c2HistoryRepGroupPrefix, i)
+			done := historyFolded{key: k, seq: uint64(i + 1), job: testDBArchivedJob("echo seeded", rg, end)}
 
-			for _, put := range [][3][]byte{
-				{bucketJobsComplete, []byte(key), {0xff}},
-				{bucketRTK, []byte(rg + dbDelimiter + key), nil},
-				{bucketKeyRGs, []byte(key + dbDelimiter + rg), nil},
-				{bucketRGs, []byte(rg), nil},
-				{bucketCompleteSeq, []byte(key), binary.BigEndian.AppendUint64(nil, uint64(i+1))},
-			} {
-				if errp := tx.Bucket(put[0]).Put(put[1], put[2]); errp != nil {
-					return errp
-				}
+			if w.addLookup(rg, k, done.seq) != nil || w.addCompletion(&done) != nil {
+				failed++
 			}
 		}
-
-		return nil
 	})
-	So(err, ShouldBeNil)
-	So(history.close(), ShouldBeNil)
+
+	So(failed, ShouldEqual, 0)
 
 	return dir
 }
@@ -1509,17 +1083,17 @@ func TestHistorySegmentLearnedSamples(t *testing.T) {
 
 	ctx := context.Background()
 
-	Convey("Given learned-requirement samples of req groups q, qx and boltonly in history.bolt and of q in a "+
-		"segment, some of q's values in both", t, func() {
+	Convey("Given learned-requirement samples of req groups q, qx and boltonly in one segment and of q in a "+
+		"second, some of q's values in both", t, func() {
 		boltSamples, segSamples := histLearnedSamples()
 
 		cfg, _ := logStoreOpenConfig(t)
 		s, err := openLogStoreLocked(ctx, cfg)
 		So(err, ShouldBeNil)
-		So(putHistSamples(s.history.bolt, s.reqStats, boltSamples), ShouldBeNil)
 		So(s.close(ctx), ShouldBeNil)
 
-		writeSegment(cfg.dbFile, 1, nil, nil, segSamples, historyPos{})
+		writeSegment(cfg.dbFile, 1, nil, nil, boltSamples, historyPos{})
+		writeSegment(cfg.dbFile, 2, nil, nil, segSamples, historyPos{})
 
 		result := openLogStoreBounded(ctx, cfg)
 		So(result.err, ShouldBeNil)
@@ -1542,20 +1116,15 @@ func TestHistorySegmentLearnedSamples(t *testing.T) {
 			So(learnedReqsOf(s.refreshReqGroupRecs(histSamplesReqGroup)),
 				ShouldNotResemble, learnedReqsOf(s.refreshReqGroupRecs(histSamplesBoltGroup)))
 
-			n, errc := s.sampleCount()
-			So(errc, ShouldBeNil)
-			So(n, ShouldEqual, histOracleSampleCount(oracle))
+			So(s.sampleCount(), ShouldEqual, histOracleSampleCount(oracle))
 		})
 
-		Convey("q's samples of each kind, merged from history.bolt and the segment, are each once, in the "+
-			"order bbolt's keys of them all sort in, negative ones included", func() {
+		Convey("q's samples of each kind, merged from both segments, are each once, in the order bbolt's keys of "+
+			"them all sort in, negative ones included", func() {
 			wrong := 0
 
 			for kind, bucket := range histSampleBuckets {
-				values, errv := s.boltSampleValues(bucket, histSamplesReqGroup)
-				So(errv, ShouldBeNil)
-
-				merged := mergeReqStatValues(values, s.segs().sampleValues(histSamplesReqGroup, histSampleKind(kind)))
+				merged := mergeReqStatValues(s.segs().sampleValues(histSamplesReqGroup, histSampleKind(kind)))
 				if !slices.Equal(merged, histOracleValues(oracle, bucket, histSamplesReqGroup)) {
 					wrong++
 				}
@@ -1564,38 +1133,14 @@ func TestHistorySegmentLearnedSamples(t *testing.T) {
 			So(wrong, ShouldEqual, 0)
 		})
 
-		Convey("a sample in history.bolt that is not a number fails q's learned requirements", func() {
-			So(s.history.bolt.Update(func(tx *bolt.Tx) error {
-				return tx.Bucket(bucketJobSecs).Put(reqStatKey(histSamplesReqGroup, 99), []byte("x"))
-			}), ShouldBeNil)
-
-			_, errl := s.loadReqGroupRecs(histSamplesReqGroup)
-			So(errl, ShouldNotBeNil)
-		})
-
-		Convey("with history.bolt closed under it, adding a segment with a new sample fails, leaving the "+
-			"published index as it was, and so does a dependent scan", func() {
-			published := s.segs()
-
-			So(s.history.bolt.Close(), ShouldBeNil)
-
-			writeSegment(cfg.dbFile, 2, nil, nil, []histSample{{kind: histSampleRAM,
-				reqGroup: histSamplesReqGroup, value: 1}}, historyPos{})
-			So(s.addSegment(2), ShouldWrap, berrors.ErrDatabaseNotOpen)
-			So(s.segs(), ShouldEqual, published)
-
-			_, errd := s.reverseDepKeys(histSamplesReqGroup)
-			So(errd, ShouldWrap, berrors.ErrDatabaseNotOpen)
-		})
-
 		Convey("a segment added while it is open whose samples history holds already leaves q's learned "+
 			"requirements current", func() {
 			s.refreshReqGroupRecs(histSamplesReqGroup)
 			s.refreshReqGroupRecs(histSamplesBoltGroup)
 			before := s.reqStatChanges()
 
-			writeSegment(cfg.dbFile, 2, nil, nil, []histSample{boltSamples[0], segSamples[0]}, historyPos{})
-			So(s.addSegment(2), ShouldBeNil)
+			writeSegment(cfg.dbFile, 3, nil, nil, []histSample{boltSamples[0], segSamples[0]}, historyPos{})
+			So(s.addSegment(3), ShouldBeNil)
 
 			_, current := s.cachedReqGroupRecs(histSamplesReqGroup)
 			So(current, ShouldBeTrue)
@@ -1613,8 +1158,8 @@ func TestHistorySegmentLearnedSamples(t *testing.T) {
 						fresh = append(fresh, histSample{kind: kind, reqGroup: histSamplesReqGroup, value: 1})
 					}
 
-					writeSegment(cfg.dbFile, 3, nil, nil, fresh, historyPos{})
-					So(s.addSegment(3), ShouldBeNil)
+					writeSegment(cfg.dbFile, 4, nil, nil, fresh, historyPos{})
+					So(s.addSegment(4), ShouldBeNil)
 
 					for kind := range histSampleKinds {
 						So(before.sampleValues(histSamplesReqGroup, kind), ShouldResemble, held[kind])
@@ -1626,11 +1171,11 @@ func TestHistorySegmentLearnedSamples(t *testing.T) {
 				"another kind makes their learned requirements stale", func() {
 				So(slices.Contains(s.segs().sampleValues(histSamplesReqGroup, histSampleRAM), 107), ShouldBeTrue)
 
-				writeSegment(cfg.dbFile, 3, nil, nil, []histSample{
+				writeSegment(cfg.dbFile, 4, nil, nil, []histSample{
 					{kind: histSampleDisk, reqGroup: histSamplesReqGroup, value: 107},
 					{kind: histSampleDisk, reqGroup: histSamplesBoltGroup, value: 50},
 				}, historyPos{})
-				So(s.addSegment(3), ShouldBeNil)
+				So(s.addSegment(4), ShouldBeNil)
 
 				_, current = s.cachedReqGroupRecs(histSamplesReqGroup)
 				So(current, ShouldBeFalse)
@@ -1642,8 +1187,8 @@ func TestHistorySegmentLearnedSamples(t *testing.T) {
 			Convey("while one with a new sample of boltonly makes its learned requirements stale, and a load "+
 				"then counts it", func() {
 				fresh := histSample{kind: histSampleDisk, reqGroup: histSamplesBoltGroup, value: 50_000}
-				writeSegment(cfg.dbFile, 3, nil, nil, []histSample{fresh}, historyPos{})
-				So(s.addSegment(3), ShouldBeNil)
+				writeSegment(cfg.dbFile, 4, nil, nil, []histSample{fresh}, historyPos{})
+				So(s.addSegment(4), ShouldBeNil)
 
 				_, current = s.cachedReqGroupRecs(histSamplesBoltGroup)
 				So(current, ShouldBeFalse)
@@ -1663,13 +1208,13 @@ func TestHistorySegmentLearnedSamples(t *testing.T) {
 }
 
 // histLearnedSamples returns TestHistorySegmentLearnedSamples's samples for
-// history.bolt and for a segment: of q, RAM samples alternating between them,
+// its first segment and its second: of q, RAM samples alternating between them,
 // the highest in both, enough that the recommendation is not the highest; disk
 // samples, a 0 among them, in both; and time samples in the segment alone, but
 // for negative ones, as a clock stepped back during a job records: one in both,
 // and one in the segment wider than the rest, whose key sorts after theirs (see
-// reqStatKey); and of boltonly, RAM samples in history.bolt alone, 50 among
-// them; and of qx, RAM samples in history.bolt alone, higher than any of q's.
+// reqStatKey); and of boltonly, RAM samples in the first alone, 50 among
+// them; and of qx, RAM samples in the first alone, higher than any of q's.
 func histLearnedSamples() (inBolt, inSegment []histSample) {
 	add := func(to *[]histSample, kind histSampleKind, reqGroup string, value int) {
 		*to = append(*to, histSample{kind: kind, reqGroup: reqGroup, value: value})

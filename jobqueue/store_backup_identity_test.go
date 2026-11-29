@@ -631,8 +631,8 @@ func TestLogStoreIncrementalBackupIdentityEachTick(t *testing.T) {
 		})
 	})
 
-	Convey("Given a log store in production deployment converted from bbolt, whose history.bolt holds its "+
-		"complete jobs, that has made its first backup tick", t, func() {
+	Convey("Given a log store in production deployment converted from bbolt, whose first sealed segment holds "+
+		"its complete jobs, that has made its first backup tick", t, func() {
 		withManualBackupTicks()
 
 		boltFile, snapshot := boltRestoreBackup(ctx, t)
@@ -644,7 +644,7 @@ func TestLogStoreIncrementalBackupIdentityEachTick(t *testing.T) {
 		So(s.checkpoint(), ShouldBeNil)
 		So(s.backupTick(), ShouldBeNil)
 
-		Convey("when the backup's directory is removed, its next tick makes it again, history.bolt and all, so "+
+		Convey("when the backup's directory is removed, its next tick makes it again, segments and all, so "+
 			"that it restores every live and complete job", func() {
 			So(os.RemoveAll(cfg.dbBkFile), ShouldBeNil)
 			So(s.backupTick(), ShouldBeNil)
@@ -693,7 +693,7 @@ func TestLogStoreIncrementalBackupIdentityEachTick(t *testing.T) {
 				So(errt, ShouldBeNil)
 
 				dir := filepath.Join(t.TempDir(), "restored")
-				So(restoreLogStore(ctx, dir, target), ShouldBeNil)
+				So(restoreLogStore(ctx, storeConfig{dbFile: dir, configuredDBFile: dir}, target), ShouldBeNil)
 
 				restored := openLogStoreIn(ctx, dir)
 
@@ -820,14 +820,15 @@ func TestLogStoreIncrementalBackupRemadeMidRun(t *testing.T) {
 		So(s.backupTick(), ShouldBeNil)
 
 		Convey("when the backup's directory is removed and a checkpoint runs during the tick that makes it "+
-			"again, after it ships history.bolt, that tick leaves a backup that restores every job", func() {
+			"again, after its history step, as it ships its first wal part, that tick leaves a backup that "+
+			"restores every job", func() {
 			So(os.RemoveAll(cfg.dbBkFile), ShouldBeNil)
 
 			var ckptErr error
 
 			rec := recordBackupOps(s)
 			rec.afterPut = func(name string) {
-				if name != historyBoltFile {
+				if !isPart(name) {
 					return
 				}
 
@@ -836,6 +837,7 @@ func TestLogStoreIncrementalBackupRemadeMidRun(t *testing.T) {
 			}
 
 			So(s.backupTick(), ShouldBeNil)
+			So(rec.afterPut, ShouldBeNil)
 			So(ckptErr, ShouldBeNil)
 
 			restored := restoredBackup(cfg.dbBkFile)

@@ -53,8 +53,8 @@ dbstart's Phase 1 store fixture ([incidentals.md](incidentals.md)).
 Also resolve the 1g.3 incidental on a `managerdbfile` that is a symlink
 ([incidentals.md](incidentals.md)).
 
-- [ ] implemented
-- [ ] reviewed
+- [x] implemented
+- [x] reviewed
 
 ### Item 2d.2: E6 - Compact
 

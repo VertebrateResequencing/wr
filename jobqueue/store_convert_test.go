@@ -66,10 +66,24 @@ const (
 	convertDupRG   = "convert-rg-dup"
 	convertNeverRG = "convert-rg-never"
 
+	// convertMovedFromRG is the rep group the fixture's moved job completes
+	// under first, before a modify moves it to convertMovedToRG, where it
+	// completes again, leaving convertMovedFromRG an end time and no
+	// rglookup.
+	convertMovedFromRG = "convert-rg-moved-from"
+	convertMovedToRG   = "convert-rg-moved-to"
+
 	// convertDepGroup is the dep group of the fixture's parent job, which its
 	// child depends on, and convertNeverDepGroup one never added.
 	convertDepGroup      = "convert-dg"
 	convertNeverDepGroup = "convert-dg-never"
+
+	// convertOldDepGroup is the dep group the fixture's redepended jobs
+	// depended on when they completed, before modifies made one a job of
+	// another key depending on nothing and the other, keeping its key, depend
+	// on convertNewDepGroup instead.
+	convertOldDepGroup = "convert-dg-old"
+	convertNewDepGroup = "convert-dg-new"
 
 	// convertLimitGroup is the fixture's limit group.
 	convertLimitGroup = "convert-limit"
@@ -166,6 +180,10 @@ const (
 	dbcompatIncompleteCmd1 = "true 3"
 )
 
+// errNoDependentsQuery is storeDependentJobs' error for a store it does not
+// know the dependents query of.
+var errNoDependentsQuery = errors.New("no dependents query")
+
 func TestStoreDowngradedWrRefusesStoreDirectory(t *testing.T) {
 	if runnermode || servermode {
 		return
@@ -206,9 +224,11 @@ type convertFixture struct {
 // writeConvertFixture stores, through the bbolt store at dbFile, live jobs (a
 // dep group parent and its child, one reserved with a run-state record, one
 // running with a rerun mark, one failed with std), completed jobs (one kept
-// live to run again), an env, a limit, learned-requirement samples and rep
-// group lookups of a live and a complete job under another rep group, and
-// closes it.
+// live to run again, and one completed, moved to another rep group by a
+// modify and completed again), an env, a limit, learned-requirement samples
+// and rep group lookups of a live and a complete job under another rep group,
+// and closes it; then it puts in jobscomplete a completed job that no
+// rglookup names, as no wr writes but a conversion must keep.
 func writeConvertFixture(ctx context.Context, dbFile string) convertFixture {
 	s := openStoreOf(ctx, dbFile, storeKindBolt)
 	f := convertFixture{t0: time.Unix(1_750_000_000, 0)}
@@ -275,6 +295,9 @@ func writeConvertFixture(ctx context.Context, dbFile string) convertFixture {
 		testDBJob("echo convert parent", convertDupRG), testDBJob("echo convert done1", convertDupRG),
 	}), ShouldBeNil)
 
+	f.keys = append(f.keys, writeConvertMoved(ctx, s, f.t0))
+	f.keys = append(f.keys, writeConvertRedepended(ctx, s, f.t0)...)
+
 	envKey, err := s.storeEnv([]byte("convert env"))
 	So(err, ShouldBeNil)
 
@@ -283,6 +306,8 @@ func writeConvertFixture(ctx context.Context, dbFile string) convertFixture {
 	_, _, err = s.storeLimitGroups(map[string]*limiter.GroupData{convertLimitGroup: limiter.NewCountGroupData(3)})
 	So(err, ShouldBeNil)
 	So(s.close(ctx), ShouldBeNil)
+
+	f.keys = append(f.keys, writeConvertUnlooked(dbFile, f.t0.Add(50*time.Second)))
 
 	return f
 }
@@ -305,7 +330,7 @@ func TestStoreConvert(t *testing.T) {
 		Convey("when the manager starts, dbFile becomes a store answering every query as bbolt does, and the "+
 			"bbolt file is kept at its pre name unchanged (E1 tests 1 and 6)", func() {
 			So(convertedAnswers(ctx, dbFile, f), ShouldResemble, fromBolt)
-			soHistoryBucketsCopied(dbFile+convertPreSuffix, dbFile)
+			soConvertedToSegments(dbFile+convertPreSuffix, dbFile)
 
 			info, err := os.Stat(dbFile)
 			So(err, ShouldBeNil)
@@ -320,6 +345,19 @@ func TestStoreConvert(t *testing.T) {
 				So(convertedAnswers(ctx, dbFile, f), ShouldResemble, fromBolt)
 				So(sha256Of(dbFile+convertPreSuffix), ShouldEqual, original)
 			})
+		})
+
+		Convey("when converted with a segment sealed after each record, the store answers every query as bbolt "+
+			"does from many segments", func() {
+			logHistSegmentBytes.Store(1)
+			Reset(func() { logHistSegmentBytes.Store(0) })
+
+			So(convertedAnswers(ctx, dbFile, f), ShouldResemble, fromBolt)
+			soConvertedToSegments(dbFile+convertPreSuffix, dbFile)
+
+			numbers, err := histSegmentNumbers(dbFile)
+			So(err, ShouldBeNil)
+			So(len(numbers), ShouldBeGreaterThan, len(f.keys))
 		})
 
 		conveyUnlessRoot("when dbFile is read-only, the manager opens it read-only, converts it, and keeps it "+
@@ -694,7 +732,9 @@ func TestStoreConvert(t *testing.T) {
 			"fails with errBadConvertSource, not errStoreCorrupt, and changes nothing", func() {
 			converting := dbFile + storeConvertingSuffix
 			So(os.Mkdir(converting, logStoreDirPerm), ShouldBeNil)
-			So(os.WriteFile(filepath.Join(converting, historyBoltFile), []byte("a partial build"),
+
+			partial := filepath.Base(histSegmentPath("", 1))
+			So(os.WriteFile(filepath.Join(converting, partial), []byte("a partial build"),
 				dbFilePermission), ShouldBeNil)
 
 			for _, name := range []string{"../elsewhere", convertPreName + "/../elsewhere"} {
@@ -709,7 +749,7 @@ func TestStoreConvert(t *testing.T) {
 					So(sha256Of(dbFile), ShouldEqual, original)
 					So(besideDBFile(dbFile), ShouldResemble,
 						[]string{convertDBName, convertDBName + storeConvertingSuffix, convertLockName})
-					So(dirEntryNames(converting), ShouldResemble, []string{storeConvertSourceFile, historyBoltFile})
+					So(dirEntryNames(converting), ShouldResemble, []string{partial, storeConvertSourceFile})
 				}
 			}
 		})
@@ -770,6 +810,24 @@ func TestStoreConvert(t *testing.T) {
 			defer func() { So(reopened.close(ctx), ShouldBeNil) }()
 
 			soConvertedOutranked(reopened, f, again)
+		})
+
+		Convey("when converted, the redepended job kept live completes again, after which the dependents of "+
+			"its old and new dep groups are bbolt's after it completes again there", func() {
+			boltCopy := filepath.Join(t.TempDir(), convertDBName)
+			copyTestFile(dbFile, boltCopy)
+
+			sb := openStoreOf(ctx, boltCopy, storeKindBolt)
+			fromBoltAgain := redependedCompletedAgain(sb, f)
+			So(sb.close(ctx), ShouldBeNil)
+
+			So(fromBoltAgain[convertOldDepGroup], ShouldBeEmpty)
+			So(fromBoltAgain[convertNewDepGroup], ShouldResemble, []string{f.keys[len(f.keys)-2]})
+
+			s := openStoreOf(ctx, dbFile, storeKindLog)
+			defer func() { So(s.close(ctx), ShouldBeNil) }()
+
+			So(redependedCompletedAgain(s, f), ShouldResemble, fromBoltAgain)
 		})
 
 		Convey("when converted, the sidecar's Processed reaches its Total, which counts the live and complete "+
@@ -973,33 +1031,52 @@ func sha256Of(path string) string {
 	return hex.EncodeToString(sum[:])
 }
 
-// soHistoryBucketsCopied asserts that the history.bolt of the closed store at
-// dbFile holds the entries of the history buckets of the bbolt file at
-// boltFile (other than jobscomplete, whose std a conversion drops), and
-// keyRepgroups holds repgroupToKey's reversed.
-func soHistoryBucketsCopied(boltFile, dbFile string) {
-	history := filepath.Join(dbFile, historyBoltFile)
+// soConvertedToSegments asserts that the closed store at dbFile, converted
+// from the bbolt file at boltFile, holds its history in sealed segments and no
+// other history file: every key of boltFile's jobscomplete has an entry in
+// them, as many as there are, every repgroupToKey entry is an rglookup there
+// and every rglookup one, every reverseDepgroupToKey posting is a posting
+// there, every learned-requirement sample is a sample there, and each rep
+// group's end time in repgroupEndTime is its end time there.
+func soConvertedToSegments(boltFile, dbFile string) {
+	others := slices.DeleteFunc(dirEntryNames(dbFile), func(name string) bool {
+		ext := filepath.Ext(name)
 
-	for _, name := range [][]byte{bucketRTK, bucketRGs, bucketDTK, bucketRDTK, bucketEndTimeToKey,
-		bucketRGEndTime, bucketJobRAM, bucketJobDisk, bucketJobSecs} {
-		So(string(name)+": "+fmt.Sprint(boltBucketEntries(history, name)), ShouldEqual,
-			string(name)+": "+fmt.Sprint(boltBucketEntries(boltFile, name)))
+		return name == storeVersionFile || name == storeIdentityFile || ext == checkpointFileExt ||
+			ext == walFileExt || ext == histFileExt
+	})
+	So(others, ShouldBeEmpty)
+
+	x, err := loadHistIndex(dbFile)
+	So(err, ShouldBeNil)
+	So(x.segs, ShouldNotBeEmpty)
+
+	complete := boltBucketKeys(boltFile, bucketJobsComplete)
+	indexed := 0
+
+	for _, seg := range x.segs {
+		indexed += len(seg.keys)
 	}
 
-	lookups := boltBucketKeys(boltFile, bucketRTK)
-	reversed := make([]string, 0, len(lookups))
+	So(indexed, ShouldEqual, len(complete))
 
-	for _, lookup := range lookups {
-		rg, key, _ := strings.Cut(lookup, dbDelimiter)
-		reversed = append(reversed, key+dbDelimiter+rg)
-	}
+	missing := slices.DeleteFunc(slices.Clone(complete), func(key string) bool {
+		k, err := parseLogKey(key)
+		if err != nil {
+			return false
+		}
 
-	slices.Sort(reversed)
-	So(boltBucketKeys(history, bucketKeyRGs), ShouldResemble, reversed)
+		_, found := x.lookup(k)
 
-	if seen := boltBucketKeys(boltFile, bucketDepGroups); len(seen) > 0 {
-		So(boltBucketKeys(history, bucketDepGroups), ShouldResemble, seen)
-	}
+		return found
+	})
+	So(missing, ShouldBeEmpty)
+	So(segmentPostings(x.lookedUp, boltBucketKeys(boltFile, bucketRTK)), ShouldResemble,
+		boltBucketKeys(boltFile, bucketRTK))
+	So(segmentPostings(x.reverseDeps, boltBucketKeys(boltFile, bucketRDTK)), ShouldResemble,
+		boltBucketKeys(boltFile, bucketRDTK))
+	soSamplesConverted(boltFile, x)
+	soGroupEndsConverted(boltFile, x)
 }
 
 // boltBucketEntries returns the key=value entries of the bucket name in the
@@ -1044,6 +1121,80 @@ func boltBucketKeys(path string, name []byte) []string {
 	}
 
 	return keys
+}
+
+// segmentPostings returns, sorted as a bbolt bucket's keys, an entry
+// (name, delimiter, key) of each key read calls back with for each name an
+// entry of entries starts with.
+func segmentPostings(read func(name string, fn func(k logKey)) error, entries []string) []string {
+	names := make(map[string]bool)
+
+	for _, entry := range entries {
+		cut := len(entry) - logKeyHexLen - len(dbDelimiter)
+		names[entry[:cut]] = true
+	}
+
+	postings := []string{}
+
+	for name := range names {
+		So(read(name, func(k logKey) { postings = append(postings, name+dbDelimiter+k.String()) }), ShouldBeNil)
+	}
+
+	slices.Sort(postings)
+
+	return slices.Compact(postings)
+}
+
+// soSamplesConverted asserts that x holds every learned-requirement sample of
+// the closed bbolt file at boltFile, and no other.
+func soSamplesConverted(boltFile string, x *histIndex) {
+	n := 0
+
+	for kind, bucket := range histSampleBuckets {
+		for _, entry := range boltBucketEntries(boltFile, bucket) {
+			quoted, value, _ := strings.Cut(entry, "=")
+			key, err := strconv.Unquote(quoted)
+			So(err, ShouldBeNil)
+
+			unquoted, err := strconv.Unquote(value)
+			So(err, ShouldBeNil)
+
+			v, err := strconv.Atoi(unquoted)
+			So(err, ShouldBeNil)
+
+			reqGroup := key[:len(key)-reqStatValueDigits-len(dbDelimiter)]
+			So(x.sampleValues(reqGroup, histSampleKind(kind)), ShouldContain, v)
+
+			n++
+		}
+	}
+
+	held := 0
+
+	for _, samples := range x.samples {
+		for kind := range histSampleKinds {
+			held += len(samples[kind])
+		}
+	}
+
+	So(held, ShouldEqual, n)
+}
+
+// soGroupEndsConverted asserts that each rep group's end time in the closed
+// bbolt file at boltFile's repgroupEndTime is its end time in x.
+func soGroupEndsConverted(boltFile string, x *histIndex) {
+	for _, entry := range boltBucketEntries(boltFile, bucketRGEndTime) {
+		quoted, value, _ := strings.Cut(entry, "=")
+		rg, err := strconv.Unquote(quoted)
+		So(err, ShouldBeNil)
+
+		unquoted, err := strconv.Unquote(value)
+		So(err, ShouldBeNil)
+
+		end, ok := x.groupEnd(rg)
+		So(ok, ShouldBeTrue)
+		So(end, ShouldEqual, int64(binary.BigEndian.Uint64([]byte(unquoted)))) //nolint:gosec // a unix time
+	}
 }
 
 // besideDBFile returns the names of the entries in dbFile's directory that
@@ -1226,9 +1377,9 @@ func dirEntryNames(dir string) []string {
 }
 
 // convertedSeqs returns the seq of each record of the checkpoint of the
-// converted store in dir and of each of its history.bolt completeSeqs, sorted,
-// asserting the checkpoint header's max seq is the highest and its counts of
-// live jobs and records are its spec records and records.
+// converted store in dir and of each record of its sealed history segments,
+// sorted, asserting the checkpoint header's max seq is the highest and its
+// counts of live jobs and records are its spec records and records.
 func convertedSeqs(dir string) []uint64 {
 	header, offsets, f, err := openCheckpoint(dir, convertWalFrom)
 	So(err, ShouldBeNil)
@@ -1254,25 +1405,40 @@ func convertedSeqs(dir string) []uint64 {
 	So(header.live, ShouldEqual, specs)
 	So(header.records, ShouldEqual, len(seqs))
 
-	b, err := bolt.Open(filepath.Join(dir, historyBoltFile), dbFilePermission, &bolt.Options{ReadOnly: true})
-	So(err, ShouldBeNil)
-
-	defer func() { So(b.Close(), ShouldBeNil) }()
-
-	So(b.View(func(tx *bolt.Tx) error {
-		So(historyMaxSeq(tx), ShouldBeGreaterThan, 0)
-
-		return tx.Bucket(bucketCompleteSeq).ForEach(func(_, v []byte) error {
-			seqs = append(seqs, binary.BigEndian.Uint64(v))
-
-			return nil
-		})
-	}), ShouldBeNil)
+	for _, rec := range convertedSegmentRecords(dir) {
+		seqs = append(seqs, binary.LittleEndian.Uint64(rec[1:]))
+	}
 
 	slices.Sort(seqs)
 	So(header.maxSeq, ShouldEqual, seqs[len(seqs)-1])
 
 	return seqs
+}
+
+// convertedSegmentRecords returns each record of the sealed history segments
+// of the store in dir, in order: completed-job and rglookup records.
+func convertedSegmentRecords(dir string) [][]byte {
+	numbers, err := histSegmentNumbers(dir)
+	So(err, ShouldBeNil)
+
+	var recs [][]byte
+
+	for _, n := range numbers {
+		footer, _, _, errf := readHistFooter(dir, n)
+		So(errf, ShouldBeNil)
+
+		f, erro := os.Open(histSegmentPath(dir, n))
+		So(erro, ShouldBeNil)
+
+		So(eachCheckpointRecord(f, footer.blocks, n, func(_ wal.Ref, rec []byte) error {
+			recs = append(recs, slices.Clone(rec))
+
+			return nil
+		}), ShouldBeNil)
+		So(f.Close(), ShouldBeNil)
+	}
+
+	return recs
 }
 
 // openStoreOf opens the store of kind at dbFile, with no development wipe, and
@@ -1484,7 +1650,7 @@ func convertAnswers(ctx context.Context, s store, f convertFixture) map[string][
 	byKeys, err := s.retrieveCompleteJobsByKeys(f.keys)
 	a["retrieveCompleteJobsByKeys"] = storeDigest(byKeys, err)
 
-	rgs := []string{convertRG1, convertRG2, convertDupRG, convertNeverRG}
+	rgs := []string{convertRG1, convertRG2, convertDupRG, convertNeverRG, convertMovedFromRG, convertMovedToRG}
 	for _, rg := range rgs {
 		convertRepGroupAnswers(s, rg, a)
 	}
@@ -1514,6 +1680,11 @@ func convertAnswers(ctx context.Context, s store, f convertFixture) map[string][
 
 	seen, err := s.depGroupsEverSeen([]string{convertDepGroup, convertNeverDepGroup})
 	a["depGroupsEverSeen"] = storeDigest(seen, err)
+
+	for _, dg := range []string{convertDepGroup, convertOldDepGroup, convertNewDepGroup, convertNeverDepGroup} {
+		queue, update, errd := storeDependentJobs(s, map[string]bool{dg: true})
+		a["dependentJobs "+dg] = storeDigest(queue, update, errd)
+	}
 
 	for _, reqGroup := range f.reqGroups {
 		a["refreshReqGroupRecs "+reqGroup] = storeDigest(s.refreshReqGroupRecs(reqGroup))
@@ -1555,6 +1726,20 @@ func convertRepGroupAnswers(s store, rg string, a map[string][32]byte) {
 func historyStatusSummaryOf(status *RepGroupStatus) string {
 	return fmt.Sprintf("%v %+v %+v %+v %+v %d %d", status.Counts, status.Memory, status.Disk, status.Walltime,
 		status.CPUtime, status.StartTime.UnixNano(), status.EndTime.UnixNano())
+}
+
+// storeDependentJobs is s's dependents query, which is no read of the store
+// interface: the bbolt store's retrieveDependentJobs or the log store's
+// dependentJobs, of depGroups and no new keys.
+func storeDependentJobs(s store, depGroups map[string]bool) ([]*Job, []*Job, error) {
+	switch st := s.(type) {
+	case *db:
+		return st.retrieveDependentJobs(depGroups, map[string]bool{})
+	case *logStore:
+		return st.dependentJobs(depGroups, map[string]bool{})
+	default:
+		return nil, nil, fmt.Errorf("%w: %T", errNoDependentsQuery, s)
+	}
 }
 
 // convertedOutranked changes the state of f's reserved job, which s converted
@@ -1603,6 +1788,38 @@ func soConvertedOutranked(s store, f convertFixture, again *Job) {
 	So(err, ShouldBeNil)
 	So(complete, ShouldHaveLength, 1)
 	So(complete[0].EndTime.Equal(f.t0.Add(2*time.Minute)), ShouldBeTrue)
+}
+
+// redependedCompletedAgain archives again, in s, the redepended job of f that
+// kept its key, and returns, by dep group, the sorted keys of the archived
+// jobs depending on convertOldDepGroup and convertNewDepGroup, which an add to
+// it would put back.
+func redependedCompletedAgain(s store, f convertFixture) map[string][]string {
+	jobs, _, err := s.recoverIncompleteJobs()
+	So(err, ShouldBeNil)
+
+	var kept *Job
+
+	for _, job := range jobs {
+		if job.Cmd == "echo convert redepended kept" {
+			kept = job
+		}
+	}
+
+	So(kept, ShouldNotBeNil)
+
+	archiveTestJob(s, kept, f.t0.Add(time.Minute), f.t0.Add(2*time.Minute))
+
+	queued := make(map[string][]string)
+
+	for _, dg := range []string{convertOldDepGroup, convertNewDepGroup} {
+		queue, _, errd := storeDependentJobs(s, map[string]bool{dg: true})
+		So(errd, ShouldBeNil)
+
+		queued[dg] = slices.Sorted(slices.Values(jobKeys(queue)))
+	}
+
+	return queued
 }
 
 func TestServeReportsPostConversionStartupUntilTokenReady(t *testing.T) {
@@ -1743,7 +1960,7 @@ func TestStoreConvertSchemas(t *testing.T) {
 
 				So(s.close(ctx), ShouldBeNil)
 
-				records := historyBoltRecords(dbFile)
+				records := segmentJobRecords(dbFile)
 				So(records, ShouldHaveLength, len(complete))
 
 				for _, job := range records {
@@ -1781,9 +1998,7 @@ func TestStoreConvertSchemas(t *testing.T) {
 				"x" + dbDelimiter + "y": false})
 			So(s.close(ctx), ShouldBeNil)
 
-			soHistoryBucketsCopied(dbFile+convertPreSuffix, dbFile)
-			So(boltBucketKeys(filepath.Join(dbFile, historyBoltFile), bucketDepGroups), ShouldResemble,
-				[]string{"d", "e", "x"})
+			soConvertedToSegments(dbFile+convertPreSuffix, dbFile)
 		})
 	})
 }
@@ -1833,24 +2048,24 @@ func writeRawBoltDB(path string, stamp []byte, buckets map[string]map[string][]b
 	So(b.Close(), ShouldBeNil)
 }
 
-// historyBoltRecords returns the decoded records of history.bolt's
-// jobscomplete in the closed store at dbFile.
-func historyBoltRecords(dbFile string) []*Job {
-	b, err := bolt.Open(filepath.Join(dbFile, historyBoltFile), dbFilePermission, &bolt.Options{ReadOnly: true})
-	So(err, ShouldBeNil)
-
-	defer func() { So(b.Close(), ShouldBeNil) }()
-
+// segmentJobRecords returns the jobs of the completed-job records of the
+// sealed history segments of the closed store at dbFile.
+func segmentJobRecords(dbFile string) []*Job {
 	var jobs []*Job
 
-	So(b.View(func(tx *bolt.Tx) error {
-		return tx.Bucket(bucketJobsComplete).ForEach(func(_, v []byte) error {
-			job, errd := decodeStoredJob(v, new(codec.BincHandle))
-			jobs = append(jobs, job)
+	for _, rec := range convertedSegmentRecords(dbFile) {
+		if rec[0] != histRecJob {
+			continue
+		}
 
-			return errd
-		})
-	}), ShouldBeNil)
+		parsed, err := parseHistJobRecord(rec)
+		So(err, ShouldBeNil)
+
+		job, err := jobOfFlat(parsed.spec, parsed.state, new(codec.BincHandle))
+		So(err, ShouldBeNil)
+
+		jobs = append(jobs, job)
+	}
 
 	return jobs
 }
@@ -1981,7 +2196,8 @@ func TestStoreConvertProgress(t *testing.T) {
 
 	ctx := context.Background()
 
-	Convey("Given a conversion of a bbolt DB of many jobs in progress (E1 test 5)", t, func() {
+	Convey("Given a conversion of a bbolt DB of many jobs, and a bucket nested in jobscomplete and in jobslive, "+
+		"in progress (E1 test 5)", t, func() {
 		dbFile := filepath.Join(t.TempDir(), convertDBName)
 		writeProgressFixture(dbFile)
 
@@ -2191,7 +2407,32 @@ func writeProgressFixture(dbFile string) {
 	}
 
 	writeRawBoltDB(dbFile, schemaStamp(currentDBSchemaVersion),
-		map[string]map[string][]byte{string(bucketJobsComplete): complete})
+		map[string]map[string][]byte{string(bucketJobsComplete): complete, string(bucketJobsLive): {}})
+	nestBoltBuckets(dbFile, bucketJobsComplete, bucketJobsLive)
+}
+
+// nestBoltBuckets creates a bucket holding a value in each of the buckets
+// names of the closed bbolt file at path, which no wr writes, so that a count
+// of the jobs in them that took a nested bucket for a job would be wrong.
+func nestBoltBuckets(path string, names ...[]byte) {
+	b, err := bolt.Open(path, dbFilePermission, nil)
+	So(err, ShouldBeNil)
+
+	So(b.Update(func(tx *bolt.Tx) error {
+		for _, name := range names {
+			nested, errc := tx.Bucket(name).CreateBucket([]byte("nested"))
+			if errc != nil {
+				return errc
+			}
+
+			if errp := nested.Put([]byte("not"), []byte("a job")); errp != nil {
+				return errp
+			}
+		}
+
+		return nil
+	}), ShouldBeNil)
+	So(b.Close(), ShouldBeNil)
 }
 
 // openStoreLoggingAsManager opens the log store at dbFile with logging as a
@@ -2522,6 +2763,29 @@ func TestStoreConvertKeyChangingModify(t *testing.T) {
 			droppedFromA(ls)
 			droppedFromA(reopenLogStore(ctx, ls))
 		})
+
+		Convey("modified keeping its key to depend on dep group B instead, then completed again, once folded "+
+			"and sealed dep group A no longer finds it and dep group B does", func() {
+			redepended := modifiedCopy(job, job.Cmd)
+			redepended.Dependencies = Dependencies{NewDepGroupDependency("convert-dgB")}
+			So(ls.modifyLiveJobs(ctx, []string{job.Key()}, []*Job{redepended}), ShouldBeNil)
+
+			archiveTestJob(ls, redepended, time.Now(), time.Now())
+			foldOverlay(ls)
+
+			dependsOnBAlone := func(st *logStore) {
+				onA, erra := st.reverseDepKeys("convert-dgA")
+				So(erra, ShouldBeNil)
+				So(onA, ShouldBeEmpty)
+
+				onB, errb := st.reverseDepKeys("convert-dgB")
+				So(errb, ShouldBeNil)
+				So(onB, ShouldResemble, []logKey{mustLogKey(job)})
+			}
+
+			dependsOnBAlone(ls)
+			dependsOnBAlone(reopenLogStore(ctx, ls))
+		})
 	})
 }
 
@@ -2812,4 +3076,86 @@ func recordLoggedArgs(lines *[]string, msg string) func(string, ...any) {
 
 		*lines = append(*lines, line.String())
 	}
+}
+
+// writeConvertUnlooked puts in the closed bbolt file at dbFile a job completed
+// at end with no rglookup, with the end time entries an archive of it writes
+// (endTimeToKey, repgroupEndTime), returning its key.
+func writeConvertUnlooked(dbFile string, end time.Time) string {
+	unlooked := completedTestJob("echo convert unlooked", end)
+	putBoltValue(dbFile, bucketJobsComplete, unlooked.Key(), encodedTestJob(unlooked))
+
+	b, err := bolt.Open(dbFile, dbFilePermission, nil)
+	So(err, ShouldBeNil)
+
+	So(b.Update(func(tx *bolt.Tx) error {
+		ends := endTimeIndexKey(endTimeToBytes(end.UnixNano()), []byte(unlooked.Key()))
+
+		return errors.Join(tx.Bucket(bucketEndTimeToKey).Put(ends, nil),
+			updateRGEndTime(tx.Bucket(bucketRGEndTime), unlooked))
+	}), ShouldBeNil)
+	So(b.Close(), ShouldBeNil)
+
+	return unlooked.Key()
+}
+
+// writeConvertRedepended adds to s two jobs depending on convertOldDepGroup,
+// archives them and puts them back, then modifies one into a job of another
+// key depending on nothing, and the other, keeping its key, to depend on
+// convertNewDepGroup instead, returning the three keys. The bbolt store's
+// modifies delete the old reverse dep group postings, but jobscomplete keeps
+// the completions' old Dependencies, so a conversion that derived postings
+// from them would have an add to convertOldDepGroup put an old job back.
+func writeConvertRedepended(ctx context.Context, s store, t0 time.Time) []string {
+	away := testDBJob("echo convert redepended away", convertRG1)
+	kept := testDBJob("echo convert redepended kept", convertRG1)
+	jobs := []*Job{away, kept}
+
+	for _, job := range jobs {
+		job.Dependencies = Dependencies{NewDepGroupDependency(convertOldDepGroup)}
+	}
+
+	_, err := s.storeNewJobsGuarded(ctx, jobs, false, nil)
+	So(err, ShouldBeNil)
+
+	for i, job := range jobs {
+		archiveTestJob(s, job, t0.Add(time.Duration(5+i)*time.Second), t0.Add(45*time.Second))
+
+		job.State = JobStateReady
+	}
+
+	So(s.storeLiveForRerun(jobs), ShouldBeNil)
+
+	replacement := testDBJob("echo convert redepended replacement", convertRG1)
+	redepended := modifiedCopy(kept, kept.Cmd)
+	redepended.Dependencies = Dependencies{NewDepGroupDependency(convertNewDepGroup)}
+	So(redepended.Key(), ShouldEqual, kept.Key())
+	So(s.modifyLiveJobs(ctx, []string{away.Key(), kept.Key()}, []*Job{replacement, redepended}), ShouldBeNil)
+
+	return []string{away.Key(), replacement.Key(), kept.Key()}
+}
+
+// writeConvertMoved adds a job under convertMovedFromRG to s, archives it,
+// puts it back, moves it to convertMovedToRG with a modify that keeps its key,
+// which deletes its rglookups, and archives it again, returning its key.
+func writeConvertMoved(ctx context.Context, s store, t0 time.Time) string {
+	moved := testDBJob("echo convert moved", convertMovedFromRG)
+	moved.PeakRAM = 123
+
+	_, err := s.storeNewJobsGuarded(ctx, []*Job{moved}, false, nil)
+	So(err, ShouldBeNil)
+
+	archiveTestJob(s, moved, t0.Add(3*time.Second), t0.Add(40*time.Second))
+
+	moved.State = JobStateReady
+	So(s.storeLiveForRerun([]*Job{moved}), ShouldBeNil)
+
+	again := modifiedCopy(moved, moved.Cmd)
+	again.RepGroup = convertMovedToRG
+	So(again.Key(), ShouldEqual, moved.Key())
+	So(s.modifyLiveJobs(ctx, []string{moved.Key()}, []*Job{again}), ShouldBeNil)
+
+	archiveTestJob(s, again, t0.Add(4*time.Second), t0.Add(35*time.Second))
+
+	return moved.Key()
 }

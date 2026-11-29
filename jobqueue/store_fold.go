@@ -441,7 +441,7 @@ func frameIdxs(refs iter.Seq[wal.Ref]) (map[wal.Ref]map[uint32]bool, int) {
 }
 
 // mergeReqStatValues returns the distinct values of each of values, in the
-// order history.bolt's keys of samples sort in (see reqStatKey).
+// order the bbolt store's keys of samples sort in (see reqStatKey).
 func mergeReqStatValues(values ...[]int) []int {
 	merged := slices.SortedFunc(slices.Values(slices.Concat(values...)), compareReqStatValues)
 
@@ -753,10 +753,9 @@ func (s *logStore) setRecRounding(secRound, mbRound int) {
 }
 
 // loadReqGroupRecs reads reqGroup's learned requirements from the samples
-// history holds: those a conversion copied into history.bolt (or Phase 1's
-// folder folded there), those of the sealed segments and those the folder has
-// published of the open one, each distinct value once, in the order
-// history.bolt's keys sort them in.
+// history holds: those of the sealed segments and those the folder has
+// published of the open one, each distinct value once, in the order the
+// bbolt store's keys sort them in (see reqStatKey).
 func (s *logStore) loadReqGroupRecs(reqGroup string) (*scheduler.Requirements, error) {
 	secRound := recommendationRound(s.recSecRound, RecSecRound)
 	mbRound := recommendationRound(s.recMBRound, RecMBRound)
@@ -767,17 +766,8 @@ func (s *logStore) loadReqGroupRecs(reqGroup string) (*scheduler.Requirements, e
 		// then, as the invalidation that made it due expects
 		segs, open := s.segs(), s.openSampled()
 
-		if segs.samples[reqGroup] == nil && open[reqGroup] == nil {
-			return recommendedReqGroupStat(s.history.bolt, histSampleBuckets[kind], reqGroup, round)
-		}
-
-		values, err := s.boltSampleValues(histSampleBuckets[kind], reqGroup)
-		if err != nil {
-			return 0, err
-		}
-
 		w := newReqStatWindow()
-		for _, v := range mergeReqStatValues(values, segs.sampleValues(reqGroup, kind), open.values(reqGroup, kind)) {
+		for _, v := range mergeReqStatValues(segs.sampleValues(reqGroup, kind), open.values(reqGroup, kind)) {
 			w.add(v)
 		}
 

@@ -308,7 +308,7 @@ func TestLogStoreCloseWaitsForQueuedChanges(t *testing.T) {
 				s.closeMu.RLock()
 				defer s.closeMu.RUnlock()
 
-				return s.closed
+				return s.closed.Load()
 			})
 			So(refusing, ShouldBeFalse)
 

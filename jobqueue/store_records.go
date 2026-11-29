@@ -162,20 +162,20 @@ type logState struct {
 	reverseDeps map[string]map[logKey]struct{}
 	keyDeps     map[logKey][]string
 
-	// history is the history key index: every key with a history entry in
-	// history.bolt or the overlay to its last applied complete record's seq;
+	// history is the history key index of the overlay: every key with an
+	// entry in it to its last applied complete record's seq;
 	// segments, if not nil, is the store's index of its history segments,
 	// sealed and open, whose key indexes the reducer reads too (see
 	// hasHistoryEntry and historyOutranks).
 	history  map[logKey]uint64
 	segments *atomic.Pointer[histIndex]
 
-	// overlay is the history entries not yet folded into history.bolt, and
+	// overlay is the history entries not yet folded into segments, and
 	// repGroupKeys the rglookup records not yet folded, rep group to keys,
 	// each with the seq of its latest such record, with keyRepGroups its
 	// inverse, key to rep groups. overlayEnds is the latest EndTime, as a unix
 	// time, of the completions that made overlay entries under each rep group,
-	// kept, as history.bolt's repgroupEndTime keeps it, when an entry is
+	// kept, as bbolt's repgroupEndTime keeps it, when an entry is
 	// replaced, until a fold commits one as late.
 	overlay      map[logKey]*logHistory
 	repGroupKeys map[string]map[logKey]uint64
@@ -191,7 +191,7 @@ type logState struct {
 
 	// lookedUpRGs is the rep groups of rglookup records not yet folded, each
 	// with the Ref of its latest applied one: the rep groups ever added that
-	// history.bolt may not hold yet. A fold drops a rep group once the folded
+	// history may not hold yet. A fold drops a rep group once the folded
 	// position covers that Ref, so that it is what a replay of the log from
 	// the folded position rebuilds. That is the Ref, not the seq, as records
 	// can reach the log out of seq order. It is kept when a modify drops the
@@ -199,13 +199,13 @@ type logState struct {
 	lookedUpRGs map[string]wal.Ref
 
 	// unlooked is the keys a modify record not yet folded moved away, each
-	// with that record's seq: history.bolt still holds the rglookups of the
+	// with that record's seq: history still holds the rglookups of the
 	// key folded before it, which the modify dropped, so queries skip them
 	// until the folder folds the modify and deletes them.
 	unlooked map[logKey]uint64
 
-	// folded is history.bolt's folded position: a complete, rglookup or
-	// modify record before it is one history.bolt holds, whether replay or a
+	// folded is history's folded position: a complete, rglookup or modify
+	// record before it is one history holds, whether replay or a
 	// done func that a fold overtook applies it.
 	folded historyPos
 
@@ -454,7 +454,7 @@ func refAfter(a, b wal.Ref) bool {
 	return cmp.Or(cmp.Compare(a.File, b.File), cmp.Compare(a.Off, b.Off), cmp.Compare(a.Idx, b.Idx)) > 0
 }
 
-// unlookUp removes key from repGroup's rglookups, now that history.bolt holds
+// unlookUp removes key from repGroup's rglookups, now that history holds
 // its rglookup record of seq, unless a later one applied: that one is not
 // folded yet, and a modify folded with it may have dropped the earlier.
 func (st *logState) unlookUp(repGroup string, key logKey, seq uint64) {
@@ -466,7 +466,7 @@ func (st *logState) unlookUp(repGroup string, key logKey, seq uint64) {
 	removeFromKeyIndex(st.keyRepGroups, key, repGroup)
 }
 
-// relook stops queries skipping the rglookups history.bolt holds of key, a
+// relook stops queries skipping the rglookups history holds of key, a
 // modify's old key, now that it has folded the modify of seq and deleted them,
 // unless a later modify of key applied, which is not folded yet.
 func (st *logState) relook(key logKey, seq uint64) {
@@ -523,7 +523,7 @@ func noteLatest(latest map[string]int64, rg string, end int64) {
 }
 
 // unfold drops k's overlay entry, and each of k's replaced entries, that
-// history.bolt now holds: one whose seq is at most seq, the folded one.
+// history now holds: one whose seq is at most seq, the folded one.
 func (st *logState) unfold(k logKey, seq uint64) {
 	if replaced := slices.DeleteFunc(st.replaced[k], func(h *logHistory) bool { return h.seq <= seq }); len(replaced) > 0 {
 		st.replaced[k] = replaced
@@ -684,7 +684,7 @@ func (st *logState) applyEnv(op *logOp) {
 	st.envs[op.name] = op.blob
 }
 
-// applyRGLookup records a key under a rep group, unless history.bolt holds
+// applyRGLookup records a key under a rep group, unless history holds
 // the record.
 func (st *logState) applyRGLookup(op *logOp) {
 	if !st.folded.covers(op.ref) {
@@ -765,8 +765,8 @@ func (st *logState) applyDelete(op *logOp) {
 // does nothing if the key's live spec is later than op. A modify keeping its
 // key leaves it live, and the new spec, rglookup and std records after it in
 // its block put back its new spec, lookup, dep groups and std. The old key's
-// rglookups history.bolt holds are skipped by queries until the folder folds
-// op and deletes them (unlooked), unless history.bolt already holds op.
+// rglookups history holds are skipped by queries until the folder folds op
+// and drops them (unlooked), unless history already holds op.
 func (st *logState) applyModify(op *logOp) {
 	e := st.live[op.key]
 	if e != nil && op.seq <= e.specSeq {
@@ -812,12 +812,10 @@ func (st *logState) applyStd(op *logOp) {
 // (logStore.decideArchive), so its complete record always finds a spec. The
 // live spec it finds may be later than it: a put-back's of the job it
 // archives, whose spec is the same. A record before the folded position,
-// which history.bolt holds, changes only the live plane, clearing the key's
-// std. So does one at or below its key's seq in the history index: a later
-// complete record applied first, or history.bolt holding this record or a
-// later one past the folded position, as recovery can find after a fold
-// split into several transactions committed some of a chunk's completions
-// but not its folded position (historyBolt.fold). clearStd is the same
+// which history holds, changes only the live plane, clearing the key's std.
+// So does one at or below its key's seq in the history index: a later
+// complete record applied first, or a segment holding this record or a later
+// one past the folded position. clearStd is the same
 // whichever order complete records apply in.
 func (st *logState) applyComplete(op *logOp) {
 	e := st.live[op.key]
@@ -974,7 +972,7 @@ func (st *logState) dropFoldedLive() int {
 	return dropped
 }
 
-// unlookUpRG drops repGroup from lookedUpRGs, now that history.bolt holds an
+// unlookUpRG drops repGroup from lookedUpRGs, now that history holds an
 // rglookup of it, if the folded position covers its latest one too.
 func (st *logState) unlookUpRG(repGroup string) {
 	if latest, ok := st.lookedUpRGs[repGroup]; ok && st.folded.covers(latest) {
@@ -983,7 +981,7 @@ func (st *logState) unlookUpRG(repGroup string) {
 }
 
 // unfoldEnd drops repGroup's overlayEnds entry if it is no later than end, the
-// EndTime of a completion under repGroup that history.bolt now holds.
+// EndTime of a completion under repGroup that history now holds.
 func (st *logState) unfoldEnd(repGroup string, end time.Time) {
 	if latest, ok := st.overlayEnds[repGroup]; ok && latest <= end.Unix() {
 		delete(st.overlayEnds, repGroup)

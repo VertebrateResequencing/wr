@@ -35,7 +35,9 @@ package jobqueue
 //   CGO_ENABLED=1 WR_DBSTART_FIXTURE=<new dir> go test -tags "netgo reliability_repro" \
 //     ./jobqueue -run 'TestWriteDBStartFixture' -v
 //
-// writes <dir>/bolt.db and the log store <dir>/store.
+// writes <dir>/bolt.db and the log store <dir>/store, whose complete job is in
+// a sealed history segment (until 2026-11-29, item 2d.1, it was a Phase 1
+// store, its history in history.bolt, which this wr refuses to open).
 
 import (
 	"context"
@@ -75,7 +77,8 @@ func TestWriteDBStartFixture(t *testing.T) {
 }
 
 // writeDBStartFixture writes to a new store of kind at dbFile one live psimjob
-// reserved on host h1 as pid 7, and one complete psimjob that exited 0.
+// reserved on host h1 as pid 7, and one complete psimjob that exited 0, which
+// a log store folds into a sealed history segment.
 func writeDBStartFixture(ctx context.Context, dbFile string, kind storeKind) {
 	s, _, err := openStore(ctx, storeConfig{dbFile: dbFile, dbBkFile: dbFile + ".bk",
 		deployment: internal.Development, kind: kind})
@@ -99,6 +102,11 @@ func writeDBStartFixture(ctx context.Context, dbFile string, kind storeKind) {
 	complete.StartTime, complete.EndTime = time.UnixMilli(dbstartFixtureStartMs), time.UnixMilli(dbstartFixtureEndMs)
 	_, err = s.archiveCompletion(complete.Key(), complete)
 	So(err, ShouldBeNil)
+
+	if ls, ok := s.(*logStore); ok {
+		So(ls.foldNow(), ShouldBeNil)
+		So(ls.sealNow(), ShouldBeNil)
+	}
 
 	So(s.close(ctx), ShouldBeNil)
 }

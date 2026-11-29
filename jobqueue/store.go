@@ -180,12 +180,12 @@ func openStoreKind(ctx context.Context, cfg storeConfig) (s store, msg string, e
 
 	defer func() {
 		if err == nil {
-			clog.Warn(ctx, "recovering: opened database", "db", cfg.dbFile,
+			clog.Warn(ctx, "recovering: opened database", "db", cfg.configuredDBFile,
 				"elapsed", time.Since(started).Round(time.Millisecond))
 		}
 	}()
 
-	lock, err := lockStore(ctx, cfg.dbFile)
+	lock, err := lockStoreResolving(ctx, &cfg)
 	if err != nil {
 		return nil, "", err
 	}
@@ -211,6 +211,29 @@ func openStoreKind(ctx context.Context, cfg storeConfig) (s store, msg string, e
 // storeConfig is what openStore needs to open a store.
 type storeConfig struct {
 	dbFile, dbBkFile, deployment string
-	wipeDevDB, forceBackups      bool
-	kind                         storeKind
+	// configuredDBFile is dbFile as configured, before lockStoreResolving
+	// follows any symbolic link at it. The ".upgrade" sidecar that `wr manager
+	// start` and `wr manager status` read is beside it, as bbolt's was, and
+	// the open's messages and logs name it, as initDB's did.
+	configuredDBFile        string
+	wipeDevDB, forceBackups bool
+	kind                    storeKind
+}
+
+// lockStoreResolving takes the lock of the store cfg names, beside its dbFile
+// as configured, which it records in cfg.configuredDBFile, then, for a log
+// store, sets cfg.dbFile to the path that resolveDBFile gives it.
+func lockStoreResolving(ctx context.Context, cfg *storeConfig) (*storeLock, error) {
+	cfg.configuredDBFile = cfg.dbFile
+
+	lock, err := lockStore(ctx, cfg.dbFile)
+	if err != nil || cfg.kind != storeKindLog {
+		return lock, err
+	}
+
+	if cfg.dbFile, err = resolveDBFile(cfg.dbFile); err != nil {
+		return nil, errors.Join(err, lock.release())
+	}
+
+	return lock, nil
 }

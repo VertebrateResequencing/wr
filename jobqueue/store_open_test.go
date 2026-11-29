@@ -1605,6 +1605,294 @@ func TestStoreOpenRestoreBoltDBFile(t *testing.T) {
 	})
 }
 
+func TestStoreOpenSymlinkedDBFile(t *testing.T) {
+	if runnermode || servermode {
+		return
+	}
+
+	ctx := context.Background()
+
+	Convey("Given a db file that is a symbolic link to a path in another directory with nothing at it", t, func() {
+		cfg, dir := logStoreOpenConfig(t)
+		target := filepath.Join(t.TempDir(), "target.db")
+		So(os.Symlink(target, cfg.dbFile), ShouldBeNil)
+
+		Convey("an open creates the store at the target, leaving the link, and a reopen opens it there", func() {
+			s, job := seededLogStore(ctx, cfg)
+			So(s.close(ctx), ShouldBeNil)
+
+			soLinkTo(cfg.dbFile, target)
+			So(filepath.Join(target, storeVersionFile), shouldExist)
+			So(besideDBFile(cfg.dbFile), ShouldResemble,
+				[]string{filepath.Base(cfg.dbFile), filepath.Base(cfg.dbFile) + storeLockSuffix})
+			So(besideDBFile(target), ShouldResemble, []string{filepath.Base(target)})
+
+			reopened, err := openLogStoreLocked(ctx, cfg)
+			So(err, ShouldBeNil)
+
+			defer func() { So(reopened.close(ctx), ShouldBeNil) }()
+
+			soLogStoreHolds(reopened, job)
+			So(dir, ShouldNotEqual, filepath.Dir(target))
+		})
+
+		Convey("an open names the db file as configured, not the target, in its message and its log", func() {
+			logs := clog.ToBufferAtLevel("warn")
+
+			defer clog.ToDefault()
+
+			result := openRestoring(ctx, cfg)
+			So(result.err, ShouldBeNil)
+			So(result.msg, ShouldEqual, "created new empty db file "+cfg.dbFile)
+			So(logs.String(), ShouldContainSubstring, `msg="recovering: opened database" db=`+cfg.dbFile+" ")
+		})
+
+		Convey("with jobs stored at the target, a development open that wipes empties the store at the target, "+
+			"keeping the link", func() {
+			s, _ := seededLogStore(ctx, cfg)
+			So(s.close(ctx), ShouldBeNil)
+
+			cfg.wipeDevDB = true
+			result := openRestoring(ctx, cfg)
+			So(result.err, ShouldBeNil)
+			soStoreHoldsNoJobs(result.s)
+			So(result.msg, ShouldEqual, "created new empty db file "+cfg.dbFile)
+			soLinkTo(cfg.dbFile, target)
+			So(filepath.Join(target, storeVersionFile), shouldExist)
+		})
+
+		conveyUnlessRoot("with the target's directory unlistable, a development open that wipes fails naming "+
+			"the db file as configured", func() {
+			So(os.WriteFile(target+storeWipeBoltPre, []byte("bbolt"), dbFilePermission), ShouldBeNil)
+
+			targetDir := filepath.Dir(target)
+
+			Reset(func() { So(os.Chmod(targetDir, dbUnreadableDirMode), ShouldBeNil) })
+
+			So(os.Chmod(targetDir, storeWipeUnlistableDirMode), ShouldBeNil)
+
+			cfg.wipeDevDB = true
+			_, _, err := openStore(ctx, cfg)
+			So(err, ShouldWrap, fs.ErrPermission)
+			So(err.Error(), ShouldStartWith, "wipe development db "+cfg.dbFile+": ")
+		})
+
+		Convey("with an old bbolt backup, an open restores it at the target, reporting the conversion's "+
+			"progress beside the db file as configured", func() {
+			backup, want := boltRestoreBackup(ctx, t)
+			cfg.dbBkFile = backup
+
+			var (
+				status  internal.DBUpgradeStatus
+				errRead error
+			)
+
+			setConvertHook(func(at convertPoint) error {
+				if at == convertAtJob {
+					status, _, errRead = internal.ReadDBUpgradeStatus(cfg.dbFile)
+				}
+
+				return nil
+			})
+
+			result := openRestoring(ctx, cfg)
+			soRestored(result, want)
+			So(result.msg, ShouldStartWith, "recreated missing db file "+cfg.dbFile+" from backup file ")
+			soLinkTo(cfg.dbFile, target)
+			So(errRead, ShouldBeNil)
+			So(status.State, ShouldEqual, internal.DBUpgradeConvertState)
+			So(internal.DBUpgradeStatusPath(cfg.dbFile), shouldNotExist)
+			So(internal.DBUpgradeStatusPath(target), shouldNotExist)
+		})
+	})
+
+	Convey("Given a db file that is a relative symbolic link, through another, to a bbolt database", t, func() {
+		cfg, dir := logStoreOpenConfig(t)
+		targetDir := filepath.Join(dir, "elsewhere")
+		So(os.Mkdir(targetDir, logStoreDirPerm), ShouldBeNil)
+
+		target := filepath.Join(targetDir, convertDBName)
+		f := writeConvertFixture(ctx, target)
+		original := sha256Of(target)
+		fromBolt := boltAnswersOfCopy(t, ctx, target, f)
+
+		So(os.Symlink(filepath.Join("elsewhere", convertDBName), filepath.Join(dir, "middle.db")), ShouldBeNil)
+		So(os.Symlink("middle.db", cfg.dbFile), ShouldBeNil)
+
+		Convey("an open converts it at the target, keeping the bbolt file beside it, and leaves the links", func() {
+			s, _, err := openStore(ctx, cfg)
+			So(err, ShouldBeNil)
+			So(convertAnswers(ctx, s, f), ShouldResemble, fromBolt)
+			So(s.close(ctx), ShouldBeNil)
+
+			soLinkTo(cfg.dbFile, "middle.db")
+			soLinkTo(filepath.Join(dir, "middle.db"), filepath.Join("elsewhere", convertDBName))
+			So(sha256Of(target+convertPreSuffix), ShouldEqual, original)
+			So(besideDBFile(target), ShouldResemble, []string{convertDBName, convertPreName, convertLockName})
+			soConvertedToSegments(target+convertPreSuffix, target)
+		})
+
+		Convey("an open reports the conversion's progress beside the db file as configured, where "+
+			"`wr manager start` and `wr manager status` read it", func() {
+			var (
+				status  internal.DBUpgradeStatus
+				errRead error
+			)
+
+			setConvertHook(func(at convertPoint) error {
+				if at == convertAtBuilt {
+					status, _, errRead = internal.ReadDBUpgradeStatus(cfg.dbFile)
+				}
+
+				return nil
+			})
+
+			s, _, err := openStore(ctx, cfg)
+			So(err, ShouldBeNil)
+			So(s.close(ctx), ShouldBeNil)
+			So(errRead, ShouldBeNil)
+			So(status.State, ShouldEqual, internal.DBUpgradeConvertState)
+			So(internal.DBUpgradeStatusPath(cfg.dbFile), shouldNotExist)
+		})
+	})
+
+	Convey("Given a db file that is a symbolic link to a corrupt log store, and a backup directory", t, func() {
+		f := newRestoreFixture(ctx, t)
+		f.corrupt()
+
+		target := f.cfg.dbFile
+		f.cfg.dbFile = filepath.Join(f.dir, "link.db")
+		f.cfg.dbBkFile = f.backupDir
+		So(os.Symlink(target, f.cfg.dbFile), ShouldBeNil)
+
+		Convey("an open restores the backup at the target, leaving the link", func() {
+			result := openRestoring(ctx, f.cfg)
+			soRestored(result, f.backup)
+			So(result.msg, ShouldStartWith, "recreated corrupt (?) db file "+f.cfg.dbFile+" from backup file ")
+			soLinkTo(f.cfg.dbFile, target)
+			So(filepath.Join(target, storeRestoreMarker), shouldNotExist)
+			soNoRestoreLeftovers(target)
+		})
+	})
+
+	Convey("Given a db file that is a symbolic link to a self-contained backup file", t, func() {
+		f := newRestoreFixture(ctx, t)
+		target := filepath.Join(f.dir, "self-contained.db")
+		So(os.Rename(f.backupTar, target), ShouldBeNil)
+
+		link := filepath.Join(f.dir, "link.db")
+		So(os.Symlink(target, link), ShouldBeNil)
+		f.cfg.dbFile = link
+
+		Convey("an open restores it into a store directory at the target, naming the link", func() {
+			result := openRestoring(ctx, f.cfg)
+			soRestored(result, f.backup)
+			So(result.msg, ShouldEqual, "restored db directory "+link+" from self-contained backup file")
+			soLinkTo(link, target)
+			So(filepath.Join(target, storeVersionFile), shouldExist)
+		})
+	})
+
+	Convey("Given a db file that is a symbolic link to a file that is not a store, with no backup", t, func() {
+		cfg, dir := logStoreOpenConfig(t)
+		target := filepath.Join(dir, "unrecognised.db")
+		So(os.WriteFile(target, []byte("not a store"), dbFilePermission), ShouldBeNil)
+		So(os.Symlink(target, cfg.dbFile), ShouldBeNil)
+
+		Convey("an open fails, naming the link", func() {
+			result := openRestoring(ctx, cfg)
+			So(result.err, ShouldWrap, errStoreCorrupt)
+			So(result.err.Error(), ShouldContainSubstring, cfg.dbFile+" is not a store directory")
+		})
+	})
+
+	Convey("Given a db file that is a relative symbolic link to a path in a directory that does not exist", t,
+		func() {
+			cfg, dir := logStoreOpenConfig(t)
+			So(os.Symlink("absent/../absent/target.db", cfg.dbFile), ShouldBeNil)
+
+			Convey("an open creates the store there, with its directory", func() {
+				s, _ := seededLogStore(ctx, cfg)
+				So(s.close(ctx), ShouldBeNil)
+				So(filepath.Join(dir, "absent", "target.db", storeVersionFile), shouldExist)
+			})
+		})
+
+	Convey("Given a db file that is the first of a chain of 40 symbolic links, as many as Linux follows, to a "+
+		"path with nothing at it", t, func() {
+		cfg, dir := logStoreOpenConfig(t)
+		target := filepath.Join(t.TempDir(), "target.db")
+		linkChain(cfg.dbFile, dir, storeMaxLinks, target)
+
+		Convey("an open creates the store at the target", func() {
+			s, _ := seededLogStore(ctx, cfg)
+			So(s.close(ctx), ShouldBeNil)
+			So(filepath.Join(target, storeVersionFile), shouldExist)
+		})
+
+		Convey("with one more link in the chain, an open fails with ELOOP", func() {
+			longer := filepath.Join(dir, "longer.db")
+			So(os.Symlink(cfg.dbFile, longer), ShouldBeNil)
+
+			cfg.dbFile = longer
+			_, _, err := openStore(ctx, cfg)
+			So(err, ShouldWrap, syscall.ELOOP)
+			So(target, shouldNotExist)
+		})
+	})
+
+	Convey("Given a db file that is a relative symbolic link whose target goes up out of a symbolically linked "+
+		"directory", t, func() {
+		cfg, dir := logStoreOpenConfig(t)
+		realDir := t.TempDir()
+		So(os.Mkdir(filepath.Join(realDir, "inner"), logStoreDirPerm), ShouldBeNil)
+		So(os.Symlink(filepath.Join(realDir, "inner"), filepath.Join(dir, "sub")), ShouldBeNil)
+		So(os.Symlink("sub/../target.db", cfg.dbFile), ShouldBeNil) // not cleaned, as Join would
+
+		Convey("an open creates the store where the link leads, as the kernel resolves it, beside the "+
+			"linked directory's target rather than the link", func() {
+			s, _ := seededLogStore(ctx, cfg)
+			So(s.close(ctx), ShouldBeNil)
+			So(filepath.Join(realDir, "target.db", storeVersionFile), shouldExist)
+			So(filepath.Join(dir, "target.db"), shouldNotExist)
+		})
+	})
+
+	Convey("Given a db file that is a symbolic link to itself, an open fails with ELOOP, changing nothing", t,
+		func() {
+			cfg, _ := logStoreOpenConfig(t)
+			So(os.Symlink(filepath.Base(cfg.dbFile), cfg.dbFile), ShouldBeNil)
+
+			_, _, err := openStore(ctx, cfg)
+			So(err, ShouldWrap, syscall.ELOOP)
+			soLinkTo(cfg.dbFile, filepath.Base(cfg.dbFile))
+			So(besideDBFile(cfg.dbFile), ShouldResemble,
+				[]string{filepath.Base(cfg.dbFile), filepath.Base(cfg.dbFile) + storeLockSuffix})
+		})
+}
+
+// soLinkTo asserts that path is a symbolic link naming target.
+func soLinkTo(path, target string) {
+	got, err := os.Readlink(path)
+	So(err, ShouldBeNil)
+	So(got, ShouldEqual, target)
+}
+
+// linkChain makes first a symbolic link to a link in dir, and so on, n links
+// in all, the last naming target.
+func linkChain(first, dir string, n int, target string) {
+	next := target
+
+	for i := n - 1; i > 0; i-- {
+		link := filepath.Join(dir, fmt.Sprintf("chain%d.db", i))
+		So(os.Symlink(next, link), ShouldBeNil)
+
+		next = link
+	}
+
+	So(os.Symlink(next, first), ShouldBeNil)
+}
+
 // soRestored asserts that result opened a store holding want.
 func soRestored(result storeOpenResult, want storeSnapshot) {
 	So(result.err, ShouldBeNil)
@@ -1629,4 +1917,31 @@ func (f restoreFixture) corrupt() {
 	So(os.Remove(filepath.Join(f.cfg.dbFile, storeVersionFile)), ShouldBeNil)
 	So(os.WriteFile(filepath.Join(f.cfg.dbFile, storeRestoreMarker), []byte("corrupt"), dbFilePermission),
 		ShouldBeNil)
+}
+
+func TestStoreOpenRefusesHistoryBolt(t *testing.T) {
+	if runnermode || servermode {
+		return
+	}
+
+	ctx := context.Background()
+
+	Convey("Given a closed log store holding history.bolt, as a pre-release wr's conversion left it, and a "+
+		"backup directory", t, func() {
+		cfg, _ := logStoreOpenConfig(t)
+		closedLogStoreWithBackup(ctx, cfg)
+		So(os.WriteFile(filepath.Join(cfg.dbFile, historyBoltFile), []byte("old history"), dbFilePermission),
+			ShouldBeNil)
+
+		before := storeDirIdentity(t, cfg.dbFile)
+
+		Convey("an open fails with errStoreHistoryBolt naming it, restores nothing and changes nothing", func() {
+			_, _, err := openStore(ctx, cfg)
+			So(err, ShouldWrap, errStoreHistoryBolt)
+			So(errors.Is(err, errStoreCorrupt), ShouldBeFalse)
+			So(err.Error(), ShouldContainSubstring, historyBoltFile)
+			So(storeDirIdentity(t, cfg.dbFile), ShouldResemble, before)
+			soNoRestoreLeftovers(cfg.dbFile)
+		})
+	})
 }
