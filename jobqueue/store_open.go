@@ -26,14 +26,17 @@
 package jobqueue
 
 // This file holds what openStore does before it reads a store: the lock beside
-// dbFile that keeps two managers off one store and the VERSION check that
-// refuses a store written by a newer wr (spec C7), the development wipe (E3),
+// dbFile that keeps two managers off one store, the VERSION check that refuses
+// a store written by a newer wr (spec C7), the store's identity that tells its
+// incremental backup from another store's (E4), the development wipe (E3),
 // and the open order and restore from backup (E2).
 
 import (
 	"archive/tar"
 	"bytes"
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -71,6 +74,15 @@ const (
 
 	// storeVersion is the store format this wr reads and writes.
 	storeVersion = 1
+
+	// storeIdentityFile names the file in a store directory, and in its
+	// incremental backup, holding the store's identity: storeIdentityBytes
+	// random bytes in hex and a newline. A store gets a new one when it is
+	// made, converted or restored from a self-contained backup, which does
+	// not hold it, and keeps the one a restore from its incremental backup
+	// copies (spec E4).
+	storeIdentityFile  = "IDENTITY"
+	storeIdentityBytes = 16
 
 	// storeVersionQuoted is how many bytes of a VERSION naming no store format
 	// its errStoreCorrupt quotes, so a large garbage file makes a short error.
@@ -1068,18 +1080,23 @@ func lockFailure(err error, path, dbFile string) error {
 
 // prepareStoreDir makes sure dir is a store this wr can read before anything
 // in it is read or changed: its VERSION is checked, or, for an absent or
-// empty dir, written, making a new store.
-func prepareStoreDir(dir string) error {
+// empty dir, written, making a new store. It returns the store's identity
+// (see storeIdentity).
+func prepareStoreDir(dir string) (string, error) {
 	version, err := os.ReadFile(filepath.Join(dir, storeVersionFile))
-	if err == nil {
-		return checkStoreVersion(dir, version)
+
+	switch {
+	case err == nil:
+		err = checkStoreVersion(dir, version)
+	case errors.Is(err, fs.ErrNotExist):
+		err = createStoreDir(dir)
 	}
 
-	if !errors.Is(err, fs.ErrNotExist) {
-		return err
+	if err != nil {
+		return "", err
 	}
 
-	return createStoreDir(dir)
+	return storeIdentity(dir)
 }
 
 // checkStoreVersion returns errStoreVersionTooNew for a VERSION naming a
@@ -1133,6 +1150,44 @@ func createStoreDir(dir string) error {
 func writeStoreVersion(dir string) error {
 	return writeFileDurably(filepath.Join(dir, storeVersionFile), fmt.Appendf(nil, "%s%d\n", storeVersionPrefix,
 		storeVersion))
+}
+
+// storeIdentity returns the identity of the store in dir, from its
+// storeIdentityFile, first writing a new random one there, durably, if the
+// file is absent or holds none, as a store made before stores had identities,
+// or restored from a self-contained backup, has.
+func storeIdentity(dir string) (string, error) {
+	path := filepath.Join(dir, storeIdentityFile)
+
+	data, err := os.ReadFile(path)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return "", err
+	}
+
+	if id, ok := parseStoreIdentity(data); ok {
+		return id, nil
+	}
+
+	raw := make([]byte, storeIdentityBytes)
+	_, _ = rand.Read(raw) // crypto/rand.Read never returns an error
+	id := hex.EncodeToString(raw)
+
+	return id, writeFileDurably(path, []byte(id+"\n"))
+}
+
+// parseStoreIdentity returns the identity data, a storeIdentityFile's content,
+// holds, and whether it holds one.
+func parseStoreIdentity(data []byte) (string, bool) {
+	id, ok := bytes.CutSuffix(data, []byte("\n"))
+	if !ok || len(id) != hex.EncodedLen(storeIdentityBytes) {
+		return "", false
+	}
+
+	if _, err := hex.DecodeString(string(id)); err != nil {
+		return "", false
+	}
+
+	return string(id), true
 }
 
 // writeFileDurably writes content to path through a .tmp file, fsynced then

@@ -1,0 +1,1004 @@
+/*******************************************************************************
+ * Copyright (c) 2026 Genome Research Ltd.
+ *
+ * Author: Sendu Bala <sb10@sanger.ac.uk>
+ *
+ * Permission is hereby granted, free of charge, to any person obtaining
+ * a copy of this software and associated documentation files (the
+ * "Software"), to deal in the Software without restriction, including
+ * without limitation the rights to use, copy, modify, merge, publish,
+ * distribute, sublicense, and/or sell copies of the Software, and to
+ * permit persons to whom the Software is furnished to do so, subject to
+ * the following conditions:
+ *
+ * The above copyright notice and this permission notice shall be included
+ * in all copies or substantial portions of the Software.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
+ * EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+ * MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
+ * IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+ * CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,
+ * TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
+ * SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+ ******************************************************************************/
+
+package jobqueue
+
+// Tests of the store identity that tells a log store's incremental backup
+// from another store's (spec E4).
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"slices"
+	"testing"
+
+	"github.com/VertebrateResequencing/wr/internal"
+	. "github.com/smartystreets/goconvey/convey"
+)
+
+// identityTestBatch is how many jobs TestLogStoreIncrementalBackupIdentity
+// adds at a time while it waits for a store's writer to pass a wal file.
+const identityTestBatch = 50
+
+// errIdentityTestDownload is the failure of a download of a backup's IDENTITY
+// that TestLogStoreIncrementalBackupIdentityEachTick injects.
+var errIdentityTestDownload = errors.New("identity download failed")
+
+// errIdentityTestList is the failure of a listing of a backup that
+// TestLogStoreIncrementalBackupIdentityEachTick injects.
+var errIdentityTestList = errors.New("backup listing failed")
+
+// identityTestSealBatch is how many jobs TestLogStoreIncrementalBackupIdentity
+// completes for each history segment it seals.
+const identityTestSealBatch = 5
+
+// unreadableDownloadTarget is a backupTarget whose downloads succeed but leave
+// a file that cannot be read.
+type unreadableDownloadTarget struct {
+	backupTarget
+}
+
+// download downloads name to local, then makes local unreadable.
+func (t unreadableDownloadTarget) download(name, local string) error {
+	if err := t.backupTarget.download(name, local); err != nil {
+		return err
+	}
+
+	return os.Chmod(local, 0)
+}
+
+func TestLogStoreIncrementalBackupIdentity(t *testing.T) {
+	if runnermode || servermode {
+		return
+	}
+
+	ctx := context.Background()
+
+	Convey("Given a closed log store in production deployment whose backup holds, in a sealed history "+
+		"segment, 10 jobs completed after a self-contained backup of it was taken", t, func() {
+		withManualBackupTicks()
+		smallWALSegments()
+		pauseLogFolder()
+
+		cfg := incBackupConfig(t, internal.Production)
+		s, err := openLogStoreLocked(ctx, cfg)
+		So(err, ShouldBeNil)
+
+		kept := addIncTestJobs(ctx, s, "identity kept", 10)
+		So(s.checkpoint(), ShouldBeNil)
+		So(s.backupTick(), ShouldBeNil)
+		So(backupNames(cfg.dbBkFile), ShouldContain, storeVersionFile)
+
+		tarPath := filepath.Join(t.TempDir(), "self-contained.tar")
+		f, err := os.Create(tarPath)
+		So(err, ShouldBeNil)
+		So(s.backup(f), ShouldBeNil)
+		So(f.Close(), ShouldBeNil)
+
+		lost := addIncTestJobs(ctx, s, "identity lost", 10)
+		archiveIncTestJobs(s, lost)
+		foldOverlay(s)
+		So(s.backupTick(), ShouldBeNil)
+
+		sealed := len(s.segs().segs)
+		So(sealed, ShouldBeGreaterThan, 0)
+
+		original := s.identity
+		So(readIdentity(cfg.dbBkFile), ShouldEqual, original)
+		closeAsCrashed(ctx, s)
+
+		files, err := walFileNumbers(cfg.dbFile)
+		So(err, ShouldBeNil)
+
+		lastShipped := files[len(files)-1]
+		backupCkpts := backupCheckpoints(cfg.dbBkFile)
+
+		Convey("restored from its incremental backup, it keeps its identity, and its first tick continues "+
+			"the backup, deleting nothing from it", func() {
+			So(os.RemoveAll(cfg.dbFile), ShouldBeNil)
+
+			r := openIncBackupStore(ctx, cfg)
+			So(r.identity, ShouldEqual, original)
+
+			rec := recordBackupOps(r)
+			So(r.backupTick(), ShouldBeNil)
+			So(opsNamed(rec.recorded(), "remove", func(string) bool { return true }), ShouldBeEmpty)
+		})
+
+		Convey("with the backup's IDENTITY damaged, its first tick after it reopens counts the backup another "+
+			"store's: it deletes VERSION, durably, before anything else, and makes the backup again, which "+
+			"restores every job it made", func() {
+			So(os.WriteFile(filepath.Join(cfg.dbBkFile, storeIdentityFile), []byte("garbage\n"), dbFilePermission),
+				ShouldBeNil)
+
+			reopened := openIncBackupStore(ctx, cfg)
+			rec := recordBackupOps(reopened)
+			So(reopened.backupTick(), ShouldBeNil)
+
+			ops := rec.recorded()
+			So(ops[:min(2, len(ops))], ShouldResemble, []string{"remove " + storeVersionFile, incTestSyncOp})
+			So(readIdentity(cfg.dbBkFile), ShouldEqual, original)
+
+			So(reopened.backupTick(), ShouldBeNil)
+			So(backupNames(cfg.dbBkFile), ShouldContain, storeVersionFile)
+
+			restored := restoredBackup(cfg.dbBkFile)
+			all := slices.Concat(kept, lost)
+			So(heldIn(restored, all), ShouldResemble, sortedKeys(all...))
+		})
+
+		Convey("with the backup's IDENTITY unreadable, its first tick after it reopens fails, changing nothing "+
+			"in the backup", func() {
+			before := backupSums(cfg.dbBkFile)
+
+			path := filepath.Join(cfg.dbBkFile, storeIdentityFile)
+			So(os.Chmod(path, 0), ShouldBeNil)
+			Reset(func() { So(os.Chmod(path, dbFilePermission), ShouldBeNil) })
+
+			reopened := openIncBackupStore(ctx, cfg)
+			rec := recordBackupOps(reopened)
+
+			So(reopened.backupTick(), ShouldWrap, fs.ErrPermission)
+			So(rec.recorded(), ShouldBeEmpty)
+
+			So(os.Chmod(path, dbFilePermission), ShouldBeNil)
+			So(backupSums(cfg.dbBkFile), ShouldResemble, before)
+		})
+
+		Convey("with the download of the backup's IDENTITY unreadable, its first tick after it reopens fails, "+
+			"changing nothing in the backup and leaving no download behind", func() {
+			before := backupSums(cfg.dbBkFile)
+
+			reopened := openIncBackupStore(ctx, cfg)
+			retargetBackup(reopened, unreadableDownloadTarget{reopened.inc.target})
+			rec := recordBackupOps(reopened)
+
+			So(reopened.backupTick(), ShouldWrap, fs.ErrPermission)
+			So(rec.recorded(), ShouldBeEmpty)
+			So(backupSums(cfg.dbBkFile), ShouldResemble, before)
+
+			_, errs := os.Stat(filepath.Join(cfg.dbFile, backupIdentityDownloadName))
+			So(errs, ShouldWrap, fs.ErrNotExist)
+		})
+
+		Convey("with its own IDENTITY unreadable, it fails to open, leaving the file as it was", func() {
+			path := filepath.Join(cfg.dbFile, storeIdentityFile)
+			before := sha256Of(path)
+
+			So(os.Chmod(path, 0), ShouldBeNil)
+			Reset(func() { So(os.Chmod(path, dbFilePermission), ShouldBeNil) })
+
+			_, erro := openLogStoreLocked(ctx, cfg)
+			So(erro, ShouldWrap, fs.ErrPermission)
+
+			So(os.Chmod(path, dbFilePermission), ShouldBeNil)
+			So(sha256Of(path), ShouldEqual, before)
+			So(readIdentity(cfg.dbFile), ShouldEqual, original)
+		})
+
+		Convey("restored from the self-contained backup, it gets a new identity", func() {
+			restoreSelfContained(cfg, tarPath)
+
+			unbacked := cfg
+			unbacked.dbBkFile = ""
+
+			r, errr := openLogStoreLocked(ctx, unbacked)
+			So(errr, ShouldBeNil)
+			So(r.identity, ShouldNotEqual, original)
+
+			Convey("and run without backups past the backup's wal files, keeping them all as it makes no "+
+				"checkpoint, and sealing as many segments as the backup holds, then backed up to it again, "+
+				"its first tick deletes the backup's files and makes it again, so it restores to the store's "+
+				"own history, not the 10 it never completed", func() {
+				made := slices.Concat(addIncTestJobs(ctx, r, "identity made", identityTestSealBatch*sealed),
+					addUntilWritingPast(ctx, r, lastShipped))
+
+				for i := range sealed {
+					archiveIncTestJobs(r, made[i*identityTestSealBatch:(i+1)*identityTestSealBatch])
+					foldOverlay(r)
+				}
+
+				So(len(r.segs().segs), ShouldEqual, sealed)
+				So(r.checkpointFrom(), ShouldBeLessThanOrEqualTo, slices.Max(backupCkpts))
+				So(r.close(ctx), ShouldBeNil)
+
+				reopened := openIncBackupStore(ctx, cfg)
+				rec := recordBackupOps(reopened)
+				So(reopened.backupTick(), ShouldBeNil)
+
+				ops := rec.recorded()
+				So(ops[:min(2, len(ops))], ShouldResemble, []string{"remove " + storeVersionFile, incTestSyncOp})
+				So(ops, ShouldContain, "put "+storeIdentityFile)
+				So(readIdentity(cfg.dbBkFile), ShouldEqual, reopened.identity)
+
+				So(reopened.backupTick(), ShouldBeNil)
+				So(backupNames(cfg.dbBkFile), ShouldContain, storeVersionFile)
+
+				restored := restoredBackup(cfg.dbBkFile)
+				all := slices.Concat(kept, made)
+				So(heldIn(restored, all), ShouldResemble, sortedKeys(all...))
+				So(heldIn(restored, lost), ShouldBeEmpty)
+			})
+
+			Convey("and backed up to it again with no run between, its first tick fails with errBackupAhead, "+
+				"leaving the backup as it was", func() {
+				So(r.close(ctx), ShouldBeNil)
+
+				before := backupSums(cfg.dbBkFile)
+				reopened := openIncBackupStore(ctx, cfg)
+
+				So(reopened.backupTick(), ShouldWrap, errBackupAhead)
+				So(backupSums(cfg.dbBkFile), ShouldResemble, before)
+			})
+		})
+	})
+
+	Convey("Given a log store in production deployment whose backup another store made", t, func() {
+		withManualBackupTicks()
+		smallWALSegments()
+
+		cfgA := incBackupConfig(t, internal.Production)
+		a, err := openLogStoreLocked(ctx, cfgA)
+		So(err, ShouldBeNil)
+
+		other := addIncTestJobs(ctx, a, "identity other", 100)
+		archiveIncTestJobs(a, other[:50])
+		foldOverlay(a)
+		So(a.checkpoint(), ShouldBeNil)
+		So(a.backupTick(), ShouldBeNil)
+		So(a.close(ctx), ShouldBeNil)
+
+		cfgB := incBackupConfig(t, internal.Production)
+		cfgB.dbBkFile = ""
+		b, err := openLogStoreLocked(ctx, cfgB)
+		So(err, ShouldBeNil)
+
+		mine := addUntilWritingPast(ctx, b, lastWALFile(cfgA.dbFile))
+		So(b.checkpoint(), ShouldBeNil)
+		So(b.close(ctx), ShouldBeNil)
+
+		cfgB.dbBkFile = cfgA.dbBkFile
+
+		Convey("its first two ticks leave in the backup only files they put, none of the other store's, and "+
+			"only its own checkpoint", func() {
+			s := openIncBackupStore(ctx, cfgB)
+			rec := recordBackupOps(s)
+			So(s.backupTick(), ShouldBeNil)
+			So(s.backupTick(), ShouldBeNil)
+
+			put := opsNamed(rec.recorded(), "put", func(string) bool { return true })
+			notPut := slices.DeleteFunc(backupNames(cfgB.dbBkFile), func(name string) bool {
+				return slices.Contains(put, name)
+			})
+			So(notPut, ShouldBeEmpty)
+			So(backupCheckpoints(cfgB.dbBkFile), ShouldResemble, []uint32{s.checkpointFrom()})
+		})
+
+		Convey("with a crash at each op of its first tick in turn, each crash leaves a backup that restores "+
+			"the other store's jobs or refuses to restore, saying to move it aside, and the next tick makes it a "+
+			"backup of this store alone", func() {
+			restoredOther, refused := 0, 0
+
+			crashes := crashAtEachFirstTickOp(ctx, t, cfgB, func(*logStore) {},
+				func(s *logStore, crashCfg storeConfig, _ []string, done bool) {
+					if done {
+						return
+					}
+
+					if backupHoldsOrRefuses(crashCfg.dbBkFile, other) {
+						refused++
+					} else {
+						restoredOther++
+					}
+
+					retargetBackup(s, dirTarget{path: crashCfg.dbBkFile})
+					So(s.backupTick(), ShouldBeNil)
+					So(s.backupTick(), ShouldBeNil)
+
+					restored := restoredBackup(crashCfg.dbBkFile)
+					So(heldIn(restored, mine), ShouldResemble, sortedKeys(mine...))
+					So(heldIn(restored, other), ShouldBeEmpty)
+					So(readIdentity(crashCfg.dbBkFile), ShouldEqual, s.identity)
+				})
+
+			So(crashes, ShouldBeGreaterThan, 3)
+			So(restoredOther, ShouldBeGreaterThan, 0)
+			So(refused, ShouldBeGreaterThan, 0)
+		})
+	})
+
+	Convey("Given a closed log store in production deployment whose backup holds no identity, as one made "+
+		"before stores had identities", t, func() {
+		withManualBackupTicks()
+
+		cfg := incBackupConfig(t, internal.Production)
+		s, err := openLogStoreLocked(ctx, cfg)
+		So(err, ShouldBeNil)
+
+		jobs := addIncTestJobs(ctx, s, "identity none", 10)
+		So(s.checkpoint(), ShouldBeNil)
+		So(s.backupTick(), ShouldBeNil)
+		So(s.close(ctx), ShouldBeNil)
+		So(os.Remove(filepath.Join(cfg.dbBkFile, storeIdentityFile)), ShouldBeNil)
+
+		Convey("its first tick after it reopens gives the backup its identity and continues it, deleting "+
+			"nothing", func() {
+			reopened := openIncBackupStore(ctx, cfg)
+			more := addIncTestJobs(ctx, reopened, "identity none more", 10)
+
+			rec := recordBackupOps(reopened)
+			So(reopened.backupTick(), ShouldBeNil)
+
+			So(opsNamed(rec.recorded(), "remove", func(string) bool { return true }), ShouldBeEmpty)
+			So(readIdentity(cfg.dbBkFile), ShouldEqual, reopened.identity)
+
+			restored := restoredBackup(cfg.dbBkFile)
+			all := slices.Concat(jobs, more)
+			So(heldIn(restored, all), ShouldResemble, sortedKeys(all...))
+		})
+	})
+}
+
+// readIdentity returns the identity the storeIdentityFile in dir holds, "" if
+// none.
+func readIdentity(dir string) string {
+	data, err := os.ReadFile(filepath.Join(dir, storeIdentityFile))
+	if err != nil {
+		return ""
+	}
+
+	id, _ := parseStoreIdentity(data)
+
+	return id
+}
+
+// restoreSelfContained puts the self-contained backup at tarPath in place of
+// cfg's store directory, for the next open to restore from.
+func restoreSelfContained(cfg storeConfig, tarPath string) {
+	So(os.RemoveAll(cfg.dbFile), ShouldBeNil)
+	So(os.Rename(tarPath, cfg.dbFile), ShouldBeNil)
+}
+
+// addUntilWritingPast adds jobs to s until its writer is past wal file n, and
+// returns them.
+func addUntilWritingPast(ctx context.Context, s *logStore, n uint32) []*Job {
+	var added []*Job
+
+	for i := 0; ; i++ {
+		if durFile, _ := s.w.Durable(); durFile > n {
+			return added
+		}
+
+		So(i, ShouldBeLessThan, 1000)
+
+		added = append(added, addIncTestJobs(ctx, s, fmt.Sprintf("identity past %d", i), identityTestBatch)...)
+		So(s.flush(), ShouldBeNil)
+	}
+}
+
+// lastWALFile returns the number of the last wal file in dir.
+func lastWALFile(dir string) uint32 {
+	files, err := walFileNumbers(dir)
+	So(err, ShouldBeNil)
+	So(files, ShouldNotBeEmpty)
+
+	return files[len(files)-1]
+}
+
+func TestLogStoreIncrementalBackupIdentityEachTick(t *testing.T) {
+	if runnermode || servermode {
+		return
+	}
+
+	ctx := context.Background()
+
+	Convey("Given a log store in production deployment that has made its first backup tick, and more jobs "+
+		"since", t, func() {
+		withManualBackupTicks()
+
+		cfg := incBackupConfig(t, internal.Production)
+		s := openIncBackupStore(ctx, cfg)
+
+		first := addIncTestJobs(ctx, s, "identity each tick", 10)
+		So(s.checkpoint(), ShouldBeNil)
+		So(s.backupTick(), ShouldBeNil)
+
+		jobs := slices.Concat(first, addIncTestJobs(ctx, s, "identity each tick more", 10))
+		shippedCkpt := s.checkpointFrom()
+		path := filepath.Join(cfg.dbBkFile, storeIdentityFile)
+
+		for _, gone := range []struct {
+			how    string
+			remove func()
+		}{
+			{"directory is removed", func() { So(os.RemoveAll(cfg.dbBkFile), ShouldBeNil) }},
+			{"directory is emptied", func() { emptyDir(cfg.dbBkFile) }},
+		} {
+			Convey("when the backup's "+gone.how+", as when it is moved or deleted, its next tick makes it again "+
+				"as a first backup, logging at warn, so that it restores every job", func() {
+				gone.remove()
+				So(s.checkpoint(), ShouldBeNil)
+
+				capture := captureLogsAtLevel("warn")
+
+				So(s.backupTick(), ShouldBeNil)
+				So(logLinesContaining(capture.String(), backupGoneLogMsg), ShouldHaveLength, 1)
+				So(readIdentity(cfg.dbBkFile), ShouldEqual, s.identity)
+
+				restored := restoredBackup(cfg.dbBkFile)
+				So(heldIn(restored, jobs), ShouldResemble, sortedKeys(jobs...))
+			})
+		}
+
+		Convey("when the backup's directory is removed and the tick making it again fails at its first op, the "+
+			"store no longer counts the backup as holding the checkpoint it shipped, and the next tick makes "+
+			"the backup again", func() {
+			So(s.inc.holdsCheckpointFrom(shippedCkpt), ShouldBeTrue)
+			So(os.RemoveAll(cfg.dbBkFile), ShouldBeNil)
+
+			rec := recordBackupOps(s)
+			rec.failFromNextOp()
+			So(s.backupTick(), ShouldWrap, errIncTestCrash)
+			So(s.inc.holdsCheckpointFrom(shippedCkpt), ShouldBeFalse)
+
+			rec.mu.Lock()
+			rec.failAt = -1
+			rec.mu.Unlock()
+
+			So(s.checkpoint(), ShouldBeNil)
+			So(s.backupTick(), ShouldBeNil)
+
+			restored := restoredBackup(cfg.dbBkFile)
+			So(heldIn(restored, jobs), ShouldResemble, sortedKeys(jobs...))
+		})
+
+		Convey("when the backup's IDENTITY is unreadable, its next tick fails, wrapping the failure, and changes "+
+			"nothing in the backup; once it is readable again, the next tick ships the new jobs", func() {
+			before := backupSums(cfg.dbBkFile)
+
+			So(os.Chmod(path, 0), ShouldBeNil)
+			Reset(func() { So(os.Chmod(path, dbFilePermission), ShouldBeNil) })
+
+			rec := recordBackupOps(s)
+			So(s.backupTick(), ShouldWrap, fs.ErrPermission)
+			So(rec.recorded(), ShouldBeEmpty)
+
+			So(os.Chmod(path, dbFilePermission), ShouldBeNil)
+			So(backupSums(cfg.dbBkFile), ShouldResemble, before)
+
+			So(s.backupTick(), ShouldBeNil)
+			So(opsNamed(rec.recorded(), "put", isPart), ShouldNotBeEmpty)
+		})
+
+		Convey("when the download of the backup's IDENTITY is unreadable, its next tick fails, wrapping the "+
+			"failure, changing nothing in the backup and leaving no download behind", func() {
+			before := backupSums(cfg.dbBkFile)
+
+			setBackupTarget(s, unreadableDownloadTarget{s.inc.target})
+			rec := recordBackupOps(s)
+
+			So(s.backupTick(), ShouldWrap, fs.ErrPermission)
+			So(rec.recorded(), ShouldBeEmpty)
+			So(backupSums(cfg.dbBkFile), ShouldResemble, before)
+
+			_, errs := os.Stat(filepath.Join(cfg.dbFile, backupIdentityDownloadName))
+			So(errs, ShouldWrap, fs.ErrNotExist)
+		})
+
+		Convey("when a download of the backup's IDENTITY fails once, its next tick fails, wrapping the failure, "+
+			"and changes nothing in the backup, and the tick after ships the new jobs", func() {
+			before := backupSums(cfg.dbBkFile)
+
+			setBackupTarget(s, &failOnceDownloadTarget{backupTarget: s.inc.target})
+			rec := recordBackupOps(s)
+
+			So(s.backupTick(), ShouldWrap, errIdentityTestDownload)
+			So(rec.recorded(), ShouldBeEmpty)
+			So(backupSums(cfg.dbBkFile), ShouldResemble, before)
+
+			So(s.backupTick(), ShouldBeNil)
+			So(opsNamed(rec.recorded(), "put", isPart), ShouldNotBeEmpty)
+		})
+
+		Convey("when the backup's IDENTITY is deleted and the backup cannot be listed, its next tick fails, "+
+			"wrapping both failures, and changes nothing in the backup", func() {
+			So(os.Remove(path), ShouldBeNil)
+
+			before := backupSums(cfg.dbBkFile)
+
+			So(os.Chmod(cfg.dbBkFile, 0o300), ShouldBeNil)
+			Reset(func() { So(os.Chmod(cfg.dbBkFile, logStoreDirPerm), ShouldBeNil) })
+
+			rec := recordBackupOps(s)
+			err := s.backupTick()
+			So(err, ShouldWrap, fs.ErrNotExist)
+			So(err, ShouldWrap, fs.ErrPermission)
+			So(rec.recorded(), ShouldBeEmpty)
+
+			So(os.Chmod(cfg.dbBkFile, logStoreDirPerm), ShouldBeNil)
+			So(backupSums(cfg.dbBkFile), ShouldResemble, before)
+		})
+
+		Convey("when the backup's IDENTITY names another store, then this one again, then another again, its "+
+			"ticks fail, ship, then fail, logging at warn each time it finds another's", func() {
+			otherDir := filepath.Join(t.TempDir(), "other")
+			So(createStoreDir(otherDir), ShouldBeNil)
+
+			other, err := storeIdentity(otherDir)
+			So(err, ShouldBeNil)
+
+			capture := captureLogsAtLevel("warn")
+
+			So(os.WriteFile(path, []byte(other+"\n"), dbFilePermission), ShouldBeNil)
+			So(s.backupTick(), ShouldWrap, errBackupClaimed)
+
+			So(os.WriteFile(path, []byte(s.identity+"\n"), dbFilePermission), ShouldBeNil)
+			So(s.backupTick(), ShouldBeNil)
+
+			So(os.WriteFile(path, []byte(other+"\n"), dbFilePermission), ShouldBeNil)
+			So(s.backupTick(), ShouldWrap, errBackupClaimed)
+			So(s.backupTick(), ShouldWrap, errBackupClaimed)
+
+			So(logLinesContaining(capture.String(), backupClaimedLogMsg), ShouldHaveLength, 2)
+		})
+
+		Convey("when another store's identity replaces the backup's, as that store's first tick ships it, its "+
+			"next ticks fail with errBackupClaimed, logging at warn once, and change nothing in the backup", func() {
+			otherDir := filepath.Join(t.TempDir(), "other")
+			So(createStoreDir(otherDir), ShouldBeNil)
+
+			other, err := storeIdentity(otherDir)
+			So(err, ShouldBeNil)
+			So(os.WriteFile(path, []byte(other+"\n"), dbFilePermission), ShouldBeNil)
+
+			soTicksRefused(s, cfg)
+		})
+
+		Convey("when the backup's IDENTITY is damaged, its next ticks fail with errBackupClaimed, logging at "+
+			"warn once, and change nothing in the backup", func() {
+			So(os.WriteFile(path, []byte("garbage\n"), dbFilePermission), ShouldBeNil)
+
+			soTicksRefused(s, cfg)
+		})
+
+		Convey("when only the backup's IDENTITY is deleted, its VERSION and the rest left, its next tick makes "+
+			"it again as a first backup, so that it holds this store's IDENTITY and restores every job", func() {
+			So(os.Remove(path), ShouldBeNil)
+
+			So(s.backupTick(), ShouldBeNil)
+			So(readIdentity(cfg.dbBkFile), ShouldEqual, s.identity)
+
+			restored := restoredBackup(cfg.dbBkFile)
+			So(heldIn(restored, jobs), ShouldResemble, sortedKeys(jobs...))
+		})
+
+		Convey("when the backup names another store, then is removed and made again, then names another store "+
+			"again, its ticks fail, ship, then fail, logging at warn each time it finds another's", func() {
+			otherDir := filepath.Join(t.TempDir(), "other")
+			So(createStoreDir(otherDir), ShouldBeNil)
+
+			other, err := storeIdentity(otherDir)
+			So(err, ShouldBeNil)
+
+			capture := captureLogsAtLevel("warn")
+
+			So(os.WriteFile(path, []byte(other+"\n"), dbFilePermission), ShouldBeNil)
+			So(s.backupTick(), ShouldWrap, errBackupClaimed)
+
+			So(os.RemoveAll(cfg.dbBkFile), ShouldBeNil)
+			So(s.backupTick(), ShouldBeNil)
+			So(readIdentity(cfg.dbBkFile), ShouldEqual, s.identity)
+
+			So(os.WriteFile(path, []byte(other+"\n"), dbFilePermission), ShouldBeNil)
+			So(s.backupTick(), ShouldWrap, errBackupClaimed)
+
+			So(logLinesContaining(capture.String(), backupClaimedLogMsg), ShouldHaveLength, 2)
+		})
+
+		Convey("when the backup's IDENTITY is still its own, its next tick ships the new jobs", func() {
+			rec := recordBackupOps(s)
+			So(s.backupTick(), ShouldBeNil)
+			So(opsNamed(rec.recorded(), "put", isPart), ShouldNotBeEmpty)
+		})
+	})
+
+	Convey("Given a log store in production deployment converted from bbolt, whose history.bolt holds its "+
+		"complete jobs, that has made its first backup tick", t, func() {
+		withManualBackupTicks()
+
+		boltFile, snapshot := boltRestoreBackup(ctx, t)
+
+		cfg := incBackupConfig(t, internal.Production)
+		copyTestFile(boltFile, cfg.dbFile)
+
+		s := openIncBackupStore(ctx, cfg)
+		So(s.checkpoint(), ShouldBeNil)
+		So(s.backupTick(), ShouldBeNil)
+
+		Convey("when the backup's directory is removed, its next tick makes it again, history.bolt and all, so "+
+			"that it restores every live and complete job", func() {
+			So(os.RemoveAll(cfg.dbBkFile), ShouldBeNil)
+			So(s.backupTick(), ShouldBeNil)
+
+			So(snapshotOf(restoredBackup(cfg.dbBkFile)), ShouldResemble, snapshot)
+		})
+	})
+
+	Convey("Given a closed log store with forced backups to S3 in development deployment that has made a "+
+		"backup tick", t, func() {
+		withManualBackupTicks()
+
+		fake := withFakeS3Objects()
+		cfg := incBackupConfig(t, internal.Development)
+		cfg.dbBkFile = storeWipeS3Backup
+		cfg.forceBackups = true
+
+		s, err := openLogStoreLocked(ctx, cfg)
+		So(err, ShouldBeNil)
+
+		first := addIncTestJobs(ctx, s, "identity s3", 10)
+		So(s.checkpoint(), ShouldBeNil)
+		So(s.backupTick(), ShouldBeNil)
+		So(s.close(ctx), ShouldBeNil)
+
+		identityKey := storeWipeS3Key + "/" + storeIdentityFile
+		So(fake.keys(), ShouldContain, identityKey)
+
+		Convey("reopened, after its first tick and more jobs", func() {
+			reopened := openIncBackupStore(ctx, cfg)
+			So(reopened.backupTick(), ShouldBeNil)
+
+			jobs := slices.Concat(first, addIncTestJobs(ctx, reopened, "identity s3 more", 10))
+
+			Convey("with every object of the backup deleted, its next tick makes it again as a first backup, "+
+				"so that it restores every job", func() {
+				fake.mu.Lock()
+				clear(fake.objects)
+				fake.mu.Unlock()
+
+				So(reopened.checkpoint(), ShouldBeNil)
+				So(reopened.backupTick(), ShouldBeNil)
+				So(fake.keys(), ShouldContain, identityKey)
+
+				target, errt := backupTargetAt(storeWipeS3Backup, internal.Development)
+				So(errt, ShouldBeNil)
+
+				dir := filepath.Join(t.TempDir(), "restored")
+				So(restoreLogStore(ctx, dir, target), ShouldBeNil)
+
+				restored := openLogStoreIn(ctx, dir)
+
+				Reset(func() { So(restored.close(ctx), ShouldBeNil) })
+
+				So(heldIn(restored, jobs), ShouldResemble, sortedKeys(jobs...))
+			})
+
+			Convey("a failed download of the backup's IDENTITY fails its next tick, wrapping the failure, and "+
+				"changes nothing", func() {
+				before := fake.keys()
+				fake.failDownloading(errIdentityTestDownload, identityKey)
+
+				rec := recordBackupOps(reopened)
+				So(reopened.backupTick(), ShouldWrap, errIdentityTestDownload)
+				So(rec.recorded(), ShouldBeEmpty)
+				So(fake.keys(), ShouldResemble, before)
+			})
+
+			Convey("with the backup's IDENTITY deleted and listing failing, its next tick fails, wrapping the "+
+				"listing's failure, and changes nothing", func() {
+				So(fake.DeleteFile(identityKey), ShouldBeNil)
+
+				before := fake.keys()
+				fake.failListing(errIdentityTestList)
+
+				rec := recordBackupOps(reopened)
+				So(reopened.backupTick(), ShouldWrap, errIdentityTestList)
+				So(rec.recorded(), ShouldBeEmpty)
+				So(fake.keys(), ShouldResemble, before)
+			})
+		})
+
+		Convey("a failed download of the backup's IDENTITY fails its first tick after it reopens, wrapping the "+
+			"failure, and deletes nothing", func() {
+			before := fake.keys()
+			errDownload := errIdentityTestDownload
+			fake.failDownloading(errDownload, identityKey)
+
+			reopened := openIncBackupStore(ctx, cfg)
+			rec := recordBackupOps(reopened)
+
+			So(reopened.backupTick(), ShouldWrap, errDownload)
+			So(rec.recorded(), ShouldBeEmpty)
+			So(fake.keys(), ShouldResemble, before)
+		})
+	})
+}
+
+// emptyDir deletes everything in dir, keeping dir.
+func emptyDir(dir string) {
+	entries, err := os.ReadDir(dir)
+	So(err, ShouldBeNil)
+
+	for _, entry := range entries {
+		So(os.RemoveAll(filepath.Join(dir, entry.Name())), ShouldBeNil)
+	}
+}
+
+// setBackupTarget makes s's ticks ship to target, keeping what s noted the
+// backup holds.
+func setBackupTarget(s *logStore, target backupTarget) {
+	s.inc.tickMu.Lock()
+	defer s.inc.tickMu.Unlock()
+
+	s.inc.target = target
+}
+
+// soTicksRefused asserts that s's next two ticks fail with errBackupClaimed,
+// logging backupClaimedLogMsg at warn once, and change nothing in the backup
+// directory cfg names.
+func soTicksRefused(s *logStore, cfg storeConfig) {
+	before := backupSums(cfg.dbBkFile)
+	capture := captureLogsAtLevel("warn")
+	rec := recordBackupOps(s)
+
+	So(s.backupTick(), ShouldWrap, errBackupClaimed)
+	So(s.backupTick(), ShouldWrap, errBackupClaimed)
+	So(rec.recorded(), ShouldBeEmpty)
+	So(backupSums(cfg.dbBkFile), ShouldResemble, before)
+	So(logLinesContaining(capture.String(), backupClaimedLogMsg), ShouldHaveLength, 1)
+}
+
+// failOnceDownloadTarget is a backupTarget whose first download fails with
+// errIdentityTestDownload.
+type failOnceDownloadTarget struct {
+	backupTarget
+
+	failed bool
+}
+
+// download fails with errIdentityTestDownload the first time, then downloads
+// name to local.
+func (t *failOnceDownloadTarget) download(name, local string) error {
+	if !t.failed {
+		t.failed = true
+
+		return errIdentityTestDownload
+	}
+
+	return t.backupTarget.download(name, local)
+}
+
+func TestLogStoreIncrementalBackupRemadeMidRun(t *testing.T) {
+	if runnermode || servermode {
+		return
+	}
+
+	ctx := context.Background()
+
+	Convey("Given a log store in production deployment whose second backup tick found it held every wal file "+
+		"from its checkpoint's on", t, func() {
+		withManualBackupTicks()
+		smallWALSegments()
+
+		cfg := incBackupConfig(t, internal.Production)
+		s := openIncBackupStore(ctx, cfg)
+
+		first := addIncTestJobs(ctx, s, "remade mid-run", 10)
+		So(s.checkpoint(), ShouldBeNil)
+		So(s.backupTick(), ShouldBeNil)
+
+		jobs := slices.Concat(first, addUntilWritingPast(ctx, s, lastWALFile(cfg.dbFile)+2))
+		So(s.backupTick(), ShouldBeNil)
+
+		Convey("when the backup's directory is removed and a checkpoint runs during the tick that makes it "+
+			"again, after it ships history.bolt, that tick leaves a backup that restores every job", func() {
+			So(os.RemoveAll(cfg.dbBkFile), ShouldBeNil)
+
+			var ckptErr error
+
+			rec := recordBackupOps(s)
+			rec.afterPut = func(name string) {
+				if name != historyBoltFile {
+					return
+				}
+
+				rec.afterPut = nil
+				ckptErr = s.checkpoint()
+			}
+
+			So(s.backupTick(), ShouldBeNil)
+			So(ckptErr, ShouldBeNil)
+
+			restored := restoredBackup(cfg.dbBkFile)
+			So(heldIn(restored, jobs), ShouldResemble, sortedKeys(jobs...))
+		})
+	})
+
+	Convey("Given a log store in production deployment whose second backup tick kept back a checkpoint whose "+
+		"histFrom was past the sealed history, then a seal", t, func() {
+		withManualBackupTicks()
+		smallWALSegments()
+		pauseLogFolder()
+
+		cfg := incBackupConfig(t, internal.Production)
+		s := openIncBackupStore(ctx, cfg)
+
+		first := addIncTestJobs(ctx, s, "remade kept back", 20)
+		So(s.checkpoint(), ShouldBeNil)
+		So(s.backupTick(), ShouldBeNil)
+
+		archiveIncTestJobs(s, first[:5])
+		So(s.foldNow(), ShouldBeNil)
+		So(s.checkpoint(), ShouldBeNil)
+
+		keptBack := s.checkpointFrom()
+		jobs := slices.Concat(first, addUnsealedUntilWritingPast(ctx, s, lastWALFile(cfg.dbFile)+2))
+
+		So(s.backupTick(), ShouldBeNil)
+		So(backupCheckpoints(cfg.dbBkFile), ShouldNotContain, keptBack)
+		So(s.sealNow(), ShouldBeNil)
+
+		Convey("when the backup's directory is removed, then a checkpoint whose histFrom is past the sealed "+
+			"history deletes the wal files the kept-back one needs, the next tick leaves a backup that "+
+			"restores every job", func() {
+			So(os.RemoveAll(cfg.dbBkFile), ShouldBeNil)
+
+			archiveIncTestJobs(s, first[5:10])
+			So(s.foldNow(), ShouldBeNil)
+			So(s.checkpoint(), ShouldBeNil)
+
+			So(s.backupTick(), ShouldBeNil)
+
+			restored := restoredBackup(cfg.dbBkFile)
+			So(heldIn(restored, jobs), ShouldResemble, sortedKeys(jobs...))
+		})
+	})
+
+	Convey("Given a log store in production deployment that has made its first backup tick", t, func() {
+		withManualBackupTicks()
+
+		cfg := incBackupConfig(t, internal.Production)
+		s := openIncBackupStore(ctx, cfg)
+
+		addIncTestJobs(ctx, s, "version guard", 10)
+		So(s.checkpoint(), ShouldBeNil)
+		So(s.backupTick(), ShouldBeNil)
+
+		Convey("when the backup lacks VERSION and the walFrom wal file of the checkpoint it holds, VERSION is "+
+			"not shipped, so restore refuses the backup", func() {
+			ckpt := s.checkpointFrom()
+			b := s.inc
+
+			So(os.Remove(filepath.Join(cfg.dbBkFile, storeVersionFile)), ShouldBeNil)
+
+			for _, part := range b.parts[ckpt] {
+				So(os.Remove(filepath.Join(cfg.dbBkFile, part.name)), ShouldBeNil)
+			}
+
+			delete(b.parts, ckpt)
+			b.versionPending, b.versionFrom = true, 0
+
+			So(s.shipVersion(ckpt), ShouldBeNil)
+			So(backupNames(cfg.dbBkFile), ShouldNotContain, storeVersionFile)
+
+			_, _, err := openLogBackupFileInspector(cfg.dbBkFile)
+			So(err, ShouldWrap, errNotABackup)
+		})
+	})
+}
+
+// addUnsealedUntilWritingPast is addUntilWritingPast without sealing the open
+// history segment.
+func addUnsealedUntilWritingPast(ctx context.Context, s *logStore, n uint32) []*Job {
+	var added []*Job
+
+	for i := 0; ; i++ {
+		if durFile, _ := s.w.Durable(); durFile > n {
+			return added
+		}
+
+		So(i, ShouldBeLessThan, 1000)
+
+		added = append(added, addIncTestJobs(ctx, s, fmt.Sprintf("unsealed past %d", i), identityTestBatch)...)
+	}
+}
+
+func TestStoreIdentity(t *testing.T) {
+	Convey("Given a new store directory", t, func() {
+		dir := filepath.Join(t.TempDir(), "store")
+		So(createStoreDir(dir), ShouldBeNil)
+
+		id, err := storeIdentity(dir)
+		So(err, ShouldBeNil)
+		So(id, ShouldHaveLength, 2*storeIdentityBytes)
+
+		Convey("its identity is kept by a later read", func() {
+			again, errs := storeIdentity(dir)
+			So(errs, ShouldBeNil)
+			So(again, ShouldEqual, id)
+		})
+
+		Convey("another store gets another identity", func() {
+			otherDir := filepath.Join(t.TempDir(), "other")
+			So(createStoreDir(otherDir), ShouldBeNil)
+
+			other, errs := storeIdentity(otherDir)
+			So(errs, ShouldBeNil)
+			So(other, ShouldNotEqual, id)
+		})
+
+		Convey("an identity file holding no identity is replaced by a new identity", func() {
+			for _, content := range []string{
+				"abcd\n",
+				"0123456789abcdefghijklmnopqrstuv\n",
+				"0123456789abcdef0123456789abcdef",
+				"0123456789abcdef0123456789abcdef0\n",
+				"",
+			} {
+				So(os.WriteFile(filepath.Join(dir, storeIdentityFile), []byte(content), dbFilePermission),
+					ShouldBeNil)
+
+				replaced, errs := storeIdentity(dir)
+				So(errs, ShouldBeNil)
+				So(replaced, ShouldHaveLength, 2*storeIdentityBytes)
+				So(replaced+"\n", ShouldNotEqual, content)
+				So(replaced, ShouldNotEqual, content)
+				So(replaced, ShouldNotEqual, id)
+
+				data, errr := os.ReadFile(filepath.Join(dir, storeIdentityFile))
+				So(errr, ShouldBeNil)
+				So(string(data), ShouldEqual, replaced+"\n")
+			}
+		})
+
+		Convey("an unreadable identity file fails the read, leaving the file as it was", func() {
+			path := filepath.Join(dir, storeIdentityFile)
+
+			So(os.Chmod(path, 0), ShouldBeNil)
+			Reset(func() { So(os.Chmod(path, dbFilePermission), ShouldBeNil) })
+
+			_, errs := storeIdentity(dir)
+			So(errs, ShouldWrap, fs.ErrPermission)
+
+			So(os.Chmod(path, dbFilePermission), ShouldBeNil)
+			So(readIdentity(dir), ShouldEqual, id)
+		})
+
+		Convey("a damaged identity file is replaced by a new identity", func() {
+			So(os.WriteFile(filepath.Join(dir, storeIdentityFile), []byte("not an identity\n"), dbFilePermission),
+				ShouldBeNil)
+
+			replaced, errs := storeIdentity(dir)
+			So(errs, ShouldBeNil)
+			So(replaced, ShouldHaveLength, 2*storeIdentityBytes)
+			So(replaced, ShouldNotEqual, id)
+			So(readIdentity(dir), ShouldEqual, replaced)
+		})
+	})
+}

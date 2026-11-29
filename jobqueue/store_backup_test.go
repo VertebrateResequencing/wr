@@ -327,7 +327,7 @@ func TestLogStoreSelfContainedBackup(t *testing.T) {
 		archiveTestJob(s, logged[0], start, start.Add(time.Second))
 
 		Convey("a backup made while 4 goroutines keep writing is a tar of VERSION, one checkpoint, wal files and "+
-			"history.bolt that holds every write acknowledged before it was called", func() {
+			"history files that holds every write acknowledged before it was called", func() {
 			writers := startBackupTestWriters(ctx, s)
 			Reset(writers.stop)
 
@@ -354,8 +354,12 @@ func TestLogStoreSelfContainedBackup(t *testing.T) {
 			So(members[checkpointFileExt], ShouldEqual, 1)
 			So(members[historyBoltFile], ShouldEqual, 1)
 			So(members[walFileExt], ShouldBeGreaterThan, 1)
-			So(slices.Sorted(maps.Keys(members)), ShouldResemble,
-				[]string{checkpointFileExt, walFileExt, storeVersionFile, historyBoltFile})
+			openSegments := slices.DeleteFunc(slices.Collect(maps.Keys(members)), func(kind string) bool {
+				return !isOpenSegmentMember(kind)
+			})
+			So(len(openSegments), ShouldBeLessThanOrEqualTo, 1)
+			So(slices.DeleteFunc(slices.Sorted(maps.Keys(members)), isHistoryMemberKind), ShouldResemble,
+				[]string{checkpointFileExt, walFileExt, storeVersionFile})
 
 			// opened as spec E2 opens it: restored as a missing db file's
 			// backup.
@@ -512,9 +516,10 @@ func TestLogStoreSelfContainedBackup(t *testing.T) {
 }
 
 // backupMemberKinds returns how many members of the tar data hold each kind of
-// store file: VERSION and history.bolt by name, checkpoints and wal files by
-// extension, and anything else by its whole name. A member that is not a
-// regular file at the top level counts under its name with a "!" in front.
+// store file: VERSION and history.bolt by name, checkpoints, wal files and
+// sealed history segments by extension, and anything else, the open history
+// segment included, by its whole name. A member that is not a regular file at
+// the top level counts under its name with a "!" in front.
 func backupMemberKinds(data []byte) map[string]int {
 	kinds := make(map[string]int)
 
@@ -537,6 +542,11 @@ func backupMemberKinds(data []byte) map[string]int {
 	So(err, ShouldWrap, io.EOF)
 
 	return kinds
+}
+
+// isOpenSegmentMember reports whether name is the open history segment's.
+func isOpenSegmentMember(name string) bool {
+	return strings.HasSuffix(name, histFileExt+storeTmpExt)
 }
 
 // openBackupBytes opens the self-contained backup data as a store, through
@@ -706,4 +716,12 @@ func TestLogStoreSelfContainedBackupOpenSegment(t *testing.T) {
 			So(segmentHolding(ls, jobs), ShouldEqual, 10)
 		})
 	})
+}
+
+// isHistoryMemberKind reports whether kind, of backupMemberKinds, is a history
+// file: history.bolt, a sealed segment or the open one, NNNNNNNN.hist.tmp,
+// which the folder, folding every foldInterval, starts once a completion is
+// due to fold.
+func isHistoryMemberKind(kind string) bool {
+	return kind == historyBoltFile || kind == histFileExt || isOpenSegmentMember(kind)
 }

@@ -803,6 +803,39 @@ func TestHistRepGroupPostingRefused(t *testing.T) {
 	})
 }
 
+func TestHistIndexSegmentNotIndexed(t *testing.T) {
+	Convey("Given a segment index of sealed segments 1 and 3, each holding an rglookup", t, func() {
+		dir := t.TempDir()
+
+		for _, n := range []uint32{1, 3} {
+			c := segCompletion(int(n), segTestRepGroup, uint64(n))
+
+			w, err := createHistSegment(dir, n, new(codec.BincHandle))
+			So(err, ShouldBeNil)
+			So(w.addCompletion(&c), ShouldBeNil)
+			So(w.addLookup(segTestLookupGroup, c.key, uint64(n)), ShouldBeNil)
+			So(w.seal(historyPos{}), ShouldBeNil)
+		}
+
+		x, err := loadHistIndex(dir)
+		So(err, ShouldBeNil)
+
+		Convey("reading segment 3's rglookups finds its key", func() {
+			keys, errp := x.repGroupPosting(3, segTestLookupGroup)
+			So(errp, ShouldBeNil)
+			So(keys, ShouldHaveLength, 1)
+		})
+
+		Convey("reading those of segment 2 or 4, which it does not hold, fails with errHistSegmentNotIndexed",
+			func() {
+				for _, n := range []uint32{2, 4} {
+					_, errp := x.repGroupPosting(n, segTestLookupGroup)
+					So(errp, ShouldWrap, errHistSegmentNotIndexed)
+				}
+			})
+	})
+}
+
 // readFooterPostings reads into footer, read from sealed segment n of dir, the
 // keys of each of its rep group postings, from their frames.
 func readFooterPostings(dir string, n uint32, footer *histFooter) {
@@ -1382,6 +1415,21 @@ func TestHistSegmentOpen(t *testing.T) {
 			So(result.s, ShouldBeNil)
 			So(result.err, ShouldWrap, errStoreVersionTooNew)
 			So(errors.Is(result.err, errStoreCorrupt), ShouldBeFalse)
+		})
+
+		Convey("with a whole footer of version 1, which no released wr wrote, an open fails as corrupt", func() {
+			damageSegment(cfg.dbFile, 1, func(data []byte) []byte {
+				_, footer := segTrailer(data)
+				old := slices.Clone(footer)
+				old[0] = 1
+
+				return withFooter(data, old)
+			})
+
+			result := openLogStoreBounded(ctx, cfg)
+			So(result.s, ShouldBeNil)
+			So(result.err, ShouldWrap, errStoreCorrupt)
+			So(result.err.Error(), ShouldContainSubstring, "history segment 00000001")
 		})
 
 		Convey("with an unreadable segment, an open fails with ErrDBUnreadable, not as corrupt", func() {

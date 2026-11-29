@@ -25,10 +25,11 @@
 
 package jobqueue
 
-// This file holds the log store's incremental backups (spec E4, Phase 1 form):
-// ticks that copy to the backup only what is new since the last, history.bolt
-// whole whenever its folded position moved, the newest checkpoint once, and
-// wal bytes as parts, never shipping a byte twice.
+// This file holds the log store's incremental backups (spec E4): ticks that
+// copy to the backup only what is new since the last, never shipping a byte
+// twice: a converted store's history.bolt at its first tick, each sealed
+// history segment once, the newest checkpoint once, and wal bytes as parts. A
+// backup names the store that ships to it by the store's identity.
 
 import (
 	"cmp"
@@ -74,6 +75,31 @@ const (
 	backupStartedAgainLogMsg = "incremental backup started again as a first backup: the store no longer has " +
 		"the wal files that would continue it"
 
+	// backupOtherStoreLogMsg is logged at warn by a store's first tick when
+	// the backup holds another store's identity, so it deletes the backup's
+	// files and makes it again as a first backup (see wipeOtherStoresBackup).
+	backupOtherStoreLogMsg = "incremental backup started again as a first backup: it was made from another " +
+		"store, or from this one before it was restored from a self-contained backup, so its files were deleted"
+
+	// backupGoneLogMsg is logged at warn by a tick that finds the backup no
+	// longer holds an identity after the store's first tick read it, as when
+	// it was moved or deleted, so it makes it again as a first backup (see
+	// startAgainIfIdentityGone).
+	backupGoneLogMsg = "incremental backup started again as a first backup: the backup no longer holds " +
+		"this store's identity, as when it is moved or deleted"
+
+	// backupClaimedLogMsg is logged at warn by a tick that finds the backup's
+	// identity is no longer this store's after its first tick read it, so
+	// another store is shipping to it too: by the first such tick, and again
+	// by the first after a tick found the identity this store's again.
+	backupClaimedLogMsg = "incremental backup refused: another store is shipping to this backup; give each " +
+		"manager its own backup location"
+
+	// backupIdentityDownloadName is the name in a store's directory that a
+	// tick downloads the backup's storeIdentityFile to, to read it; recovery
+	// deletes it, as a .tmp file, if a crash leaves it.
+	backupIdentityDownloadName = "backup-identity" + storeTmpExt
+
 	// recoveryCutsFile names the file in a store directory in which recovery
 	// notes, durably and before it cuts a wal file, the end it leaves it at, so
 	// that the first incremental backup tick after, in this run or a later one,
@@ -96,6 +122,12 @@ var logBackupTickHook atomic.Pointer[func()] //nolint:gochecknoglobals // a test
 // store's files.
 var errBackupAhead = errors.New("the backup holds a checkpoint, history segment or wal file this store has not " +
 	"reached, so it was not made from this store; it has been left untouched: move it aside to let backups resume")
+
+// errBackupClaimed is a tick's error for a backup whose identity changed
+// since the store's first tick read it, so another store is shipping to it.
+var errBackupClaimed = errors.New("the backup no longer holds this store's identity, so another store is " +
+	"shipping to it; this store ships nothing to it while it holds another's: give each manager its own " +
+	"backup location")
 
 // readRecoveryCuts returns the cuts recoveryCutsFile in dir notes, by wal file
 // number; none if it is not there.
@@ -143,28 +175,94 @@ func (p backupPart) end() int64 {
 	return p.off + p.size
 }
 
-// prepareBackup reads what the backup holds before the store's first tick. A
-// one-file bbolt backup is first moved aside (see backupTarget.moveAside), as
-// E1 keeps a converted bbolt file. A backup that holds what this store has not
-// reached is errBackupAhead, decided before anything in it is changed. Then
-// leftover .tmp files are deleted, and so are parts that follow a gap or hold
-// bytes past where recovery cut their wal file, so that each wal file's parts
-// are a prefix of its local file. A backup the store's local wal files do not
-// continue, as after a run without backups deleted the files it needs, is made
-// again as a first backup (see startBackupAgain). A backup with no VERSION gets
-// it last of all (see shipVersion).
-func (s *logStore) prepareBackup() error {
-	b := s.inc
+// removeDurably deletes the files of the backup named names, then makes the
+// deletes durable.
+func (b *incBackup) removeDurably(names ...string) error {
+	if err := b.removeAll(names); err != nil {
+		return err
+	}
+
+	return b.target.sync()
+}
+
+// forgetContents notes that the backup holds nothing: no VERSION, checkpoint,
+// history or wal part, so that it needs every byte of each local wal file, and
+// gets VERSION only once it holds a checkpoint whose walFrom is at or past
+// first, the store's first local wal file, as it can hold no file before that
+// (see shipVersion). The caller holds tickMu.
+func (b *incBackup) forgetContents(first uint32) {
 	b.ckpts, b.parts, b.hists = nil, make(map[uint32][]backupPart), make(map[uint32]bool)
+	b.versionPending, b.versionFrom, b.histShipped, b.segShipped = true, first, false, false
+
+	b.mu.Lock()
+	defer b.mu.Unlock()
+
+	b.shippedCkpt = 0
+	clear(b.done)
+}
+
+// readBackupAfresh forgets what the tick noted the backup holds (see
+// forgetBackupContents), then lists the backup's files (see backupEntries) and
+// notes what they are (see noteEntries), returning them and the names of the
+// leftover .tmp files among them.
+func (s *logStore) readBackupAfresh() ([]backupEntry, []string, error) {
+	if err := s.forgetBackupContents(); err != nil {
+		return nil, nil, err
+	}
 
 	entries, err := s.backupEntries()
+	if err != nil {
+		return nil, nil, err
+	}
+
+	return entries, s.inc.noteEntries(entries), nil
+}
+
+// forgetBackupContents is forgetContents from the store's first local wal
+// file.
+func (s *logStore) forgetBackupContents() error {
+	files, err := walFileNumbers(s.dir)
 	if err != nil {
 		return err
 	}
 
-	tmps := b.noteEntries(entries)
+	var first uint32
+	if len(files) > 0 {
+		first = files[0]
+	}
+
+	s.inc.forgetContents(first)
+
+	return nil
+}
+
+// prepareBackup reads what the backup holds before the store's first tick, and
+// again before one that finds it holds no identity (see
+// startAgainIfIdentityGone). A one-file bbolt backup is first moved aside (see
+// backupTarget.moveAside), as E1 keeps a converted bbolt file. A backup that
+// holds what this store has not reached is errBackupAhead, decided before
+// anything in it is changed. A backup holding another store's identity is
+// deleted, to be made again as a first backup, and one holding none gets this
+// store's (see claimBackup). Then leftover .tmp files are deleted, and so are
+// parts that follow a gap or hold bytes past where recovery cut their wal
+// file, so that each wal file's parts are a prefix of its local file. A backup
+// the store's local wal files do not continue, as after a run without backups
+// deleted the files it needs, is made again as a first backup (see
+// startBackupAgain). A backup with no VERSION gets it last of all (see
+// shipVersion).
+func (s *logStore) prepareBackup() error {
+	b := s.inc
+
+	entries, tmps, err := s.readBackupAfresh()
+	if err != nil {
+		return err
+	}
 
 	if err = s.checkBackupNotAhead(); err != nil {
+		return err
+	}
+
+	if tmps, err = s.claimBackup(entries, tmps); err != nil {
 		return err
 	}
 
@@ -310,21 +408,24 @@ type incBackup struct {
 	exited   chan struct{}
 
 	// tickMu makes ticks one at a time, and guards what the rest say the
-	// backup holds: whether a tick has read that (prepared), whether this
-	// store has shipped wal bytes to it (shippedWAL), whether it lacks
-	// VERSION (versionPending) and the least walFrom of a checkpoint it must
-	// hold before it gets it (versionFrom), its checkpoints, the folded
-	// position of the history.bolt copy it holds (if histShipped), the
-	// sealed history segments it holds (hists) and, once a tick has shipped
-	// every sealed segment (segShipped), the folded position the last covers
-	// (segFolded), and the parts of each wal file, which tile it from 0.
-	// sealedEnds caches the durable end of each sealed local wal file. A
-	// store reads what the backup holds only before it ships anything, so
-	// shippedWAL is false whenever that read checks it; it keeps the check
-	// right should the backup be read again later, as the tests'
-	// retargetBackup does.
+	// backup holds: whether a tick has read that (prepared), whether the last
+	// tick found another store's identity in it (claimed), whether it holds a
+	// store's identity (hasIdentity), whether this store has shipped wal bytes
+	// to it (shippedWAL), whether it lacks VERSION (versionPending) and the
+	// least walFrom of a checkpoint it must hold before it gets it
+	// (versionFrom), its checkpoints, the folded position of the history.bolt
+	// copy it holds (if histShipped), the sealed history segments it holds
+	// (hists) and, once a tick has shipped every sealed segment (segShipped),
+	// the folded position the last covers (segFolded), and the parts of each
+	// wal file, which tile it from 0. sealedEnds caches the durable end of each
+	// sealed local wal file. A store reads what the backup holds before it
+	// ships anything, so shippedWAL is false then, and again if a later tick
+	// finds the backup holds no identity (see startAgainIfIdentityGone), when
+	// shippedWAL keeps the check of what it holds right.
 	tickMu         sync.Mutex
 	prepared       bool
+	claimed        bool
+	hasIdentity    bool
 	shippedWAL     bool
 	versionPending bool
 	versionFrom    uint32
@@ -537,12 +638,12 @@ func (b *incBackup) forgetBelow(n uint32) {
 }
 
 // noteEntries notes the backup's checkpoints, the parts of each wal file and
-// whether it lacks VERSION, changing nothing. It returns the names of the
-// leftover .tmp files it holds.
+// whether it lacks VERSION or an identity, changing nothing. It returns the
+// names of the leftover .tmp files it holds.
 func (b *incBackup) noteEntries(entries []backupEntry) []string {
 	var tmps []string
 
-	b.versionPending = true
+	b.versionPending, b.hasIdentity = true, false
 
 	for _, entry := range entries {
 		switch {
@@ -550,6 +651,8 @@ func (b *incBackup) noteEntries(entries []backupEntry) []string {
 			tmps = append(tmps, entry.name)
 		case entry.name == storeVersionFile:
 			b.versionPending = false
+		case entry.name == storeIdentityFile:
+			b.hasIdentity = true
 		default:
 			b.noteEntry(entry)
 		}
@@ -678,9 +781,16 @@ func (b *incBackup) removePartsFrom(n uint32, end int64) error {
 }
 
 // wholeFrom reports whether the backup holds a checkpoint whose walFrom is at
-// or past first, and no part of a wal file before first.
+// or past first, and that walFrom wal file, which restore needs, and no part of
+// a wal file before first.
 func (b *incBackup) wholeFrom(first uint32) bool {
-	return len(b.ckpts) > 0 && b.newestCheckpoint() >= first && !b.holdsPartsBefore(first)
+	if len(b.ckpts) == 0 {
+		return false
+	}
+
+	newest := b.newestCheckpoint()
+
+	return newest >= first && len(b.parts[newest]) > 0 && !b.holdsPartsBefore(first)
 }
 
 // needsNoneBefore reports whether the backup needs no wal file before first:
@@ -750,6 +860,36 @@ func backupTickInterval() time.Duration {
 	}
 
 	return minimumTimeBetweenBackups
+}
+
+// wipeOtherStoresBackup deletes the files of a backup, entries, made from
+// another store's files: VERSION first, durably, so that restore refuses the
+// backup, saying to move it aside, until a tick has made it again as a first
+// backup, then the rest but its identity, which claimBackup replaces last, so
+// that a crash leaves the backup naming the other store until nothing of it is
+// left. It notes that the backup holds nothing.
+func (s *logStore) wipeOtherStoresBackup(entries []backupEntry) error {
+	b := s.inc
+
+	clog.Warn(s.ctx, backupOtherStoreLogMsg, "backup", b.target.describe())
+
+	if err := b.removeDurably(storeVersionFile); err != nil {
+		return err
+	}
+
+	rest := make([]string, 0, len(entries))
+
+	for _, entry := range entries {
+		if entry.name != storeVersionFile && entry.name != storeIdentityFile {
+			rest = append(rest, entry.name)
+		}
+	}
+
+	if err := b.removeDurably(rest...); err != nil {
+		return err
+	}
+
+	return s.forgetBackupContents()
 }
 
 // matchLocalFiles makes the backup match the store's local wal files: it
@@ -893,18 +1033,94 @@ func (s *logStore) backupTick() error {
 }
 
 // prepareBackupOnce reads what the backup holds, at a store's first tick (see
-// prepareBackup), then seals the open history segment if the backup lacks
-// VERSION (see sealForVersion).
+// prepareBackup), or at a later one checks the backup still holds the store's
+// identity (see checkBackupStillOurs), reading it again if it holds none, then
+// seals the open history segment if the backup lacks VERSION (see
+// sealForVersion).
 func (s *logStore) prepareBackupOnce() error {
-	if !s.inc.prepared {
+	b := s.inc
+
+	if b.prepared {
+		if err := s.checkBackupStillOurs(); err != nil {
+			return err
+		}
+	}
+
+	if !b.prepared {
 		if err := s.prepareBackup(); err != nil {
 			return err
 		}
 
-		s.inc.prepared = true
+		b.prepared = true
 	}
 
 	return s.sealForVersion()
+}
+
+// checkBackupStillOurs returns errBackupClaimed if the backup's identity is no
+// longer this store's, as when a second manager was mistakenly given this
+// store's backup location: its first tick deleted the backup's files and
+// shipped its own identity, and the two stores' files would otherwise
+// interleave. It logs at warn at the first tick to find that, and again at the
+// first to find it after one found the identity this store's again. It deletes
+// nothing, so the two stores never delete each other's backup tick after tick;
+// the other store's backup is left to it. A backup holding no identity is made
+// again (see startAgainIfIdentityGone). It costs one read of the small
+// identity file a tick.
+func (s *logStore) checkBackupStillOurs() error {
+	b := s.inc
+
+	id, err := s.readBackupIdentity()
+	if err != nil {
+		return s.startAgainIfIdentityGone(err)
+	}
+
+	if id == s.identity {
+		b.claimed = false
+
+		return nil
+	}
+
+	if !b.claimed {
+		clog.Warn(s.ctx, backupClaimedLogMsg, "backup", b.target.describe(), "identity", s.identity,
+			"backup_identity", id)
+	}
+
+	b.claimed = true
+
+	return fmt.Errorf("%w: %s", errBackupClaimed, b.target.describe())
+}
+
+// startAgainIfIdentityGone, for a tick that failed with readErr to read the
+// backup's identity, makes the tick read what the backup holds again (see
+// prepareBackup), logging at warn, if the backup no longer holds an identity,
+// as when it was moved or deleted mid-run: the tick then makes it again as a
+// first backup, where shipping on would leave a backup holding only what the
+// store shipped since, which does not restore, and failing every tick would
+// keep every local wal file until a restart. Otherwise it returns readErr,
+// joined with the failure to list the backup if there is one, so that a
+// failure to read an identity that may be there fails the tick. It lists the
+// backup only after a failed read, so a tick's check still costs one read. The
+// listing is backupEntries', so a one-file bbolt backup now at the backup's
+// location is moved aside first, as at a first tick, and the backup made again
+// beside it.
+func (s *logStore) startAgainIfIdentityGone(readErr error) error {
+	b := s.inc
+
+	entries, err := s.backupEntries()
+	if err != nil {
+		return errors.Join(readErr, err)
+	}
+
+	if slices.ContainsFunc(entries, func(e backupEntry) bool { return e.name == storeIdentityFile }) {
+		return readErr
+	}
+
+	clog.Warn(s.ctx, backupGoneLogMsg, "backup", b.target.describe(), "err", readErr)
+
+	b.prepared, b.claimed = false, false
+
+	return nil
 }
 
 // sealForVersion seals the folder's open history segment if the backup lacks
@@ -1000,12 +1216,13 @@ func (s *logStore) shipBackup(ckpt, next uint32) error {
 }
 
 // shipVersion ships VERSION to a backup lacking it once the backup is whole:
-// it holds a checkpoint whose walFrom is at or past versionFrom, and no part of
-// a wal file before that, or the store has none (ckpt, the one the tick holds,
-// is 0), so the wal files it holds from the first on have every record. As
-// restore (E2) refuses a backup with no VERSION, a store's first backup that a
-// crash cuts short, or that no checkpoint could yet be shipped to, is never
-// restored as a store missing what the checkpoint holds.
+// it holds a checkpoint whose walFrom is at or past versionFrom, that walFrom
+// wal file, and no part of a wal file before versionFrom, or the store has none
+// (ckpt, the one the tick holds, is 0), so the wal files it holds from the
+// first on have every record. As restore (E2) refuses a backup with no
+// VERSION, a store's first backup that a crash cuts short, or that no
+// checkpoint could yet be shipped to, is never restored as a store missing
+// what the checkpoint holds or a wal file it replays from.
 func (s *logStore) shipVersion(ckpt uint32) error {
 	b := s.inc
 	if !b.versionPending || (ckpt != 0 && !b.wholeFrom(b.versionFrom)) {
@@ -1019,6 +1236,82 @@ func (s *logStore) shipVersion(ckpt uint32) error {
 	b.versionPending, b.versionFrom = false, 0
 
 	return nil
+}
+
+// claimBackup makes the backup, whose files are entries and whose leftover .tmp
+// files are tmps, this store's. One holding another store's identity was not
+// made from this store's files, but by another store, or by this one before it
+// was restored from a self-contained backup, which gives it a new identity
+// (see storeIdentity): its wal files, checkpoint and segments may be another
+// history's of the same numbers, so it is deleted and made again as a first
+// backup (see wipeOtherStoresBackup). One holding no identity, as a new backup
+// or one made before stores had identities, is taken as this store's. Either
+// then gets this store's identity, durably, before anything is shipped to it,
+// so a tick that a crash cuts short never leaves this store's files in a
+// backup that names another. It returns the .tmp files left to delete.
+func (s *logStore) claimBackup(entries []backupEntry, tmps []string) ([]string, error) {
+	b := s.inc
+
+	other, err := s.backupOfOtherStore()
+
+	switch {
+	case err != nil:
+		return nil, err
+	case other:
+		if err = s.wipeOtherStoresBackup(entries); err != nil {
+			return nil, err
+		}
+
+		tmps = nil
+	case b.hasIdentity:
+		return tmps, nil
+	}
+
+	if err = b.target.put(storeIdentityFile, copyFileTo(filepath.Join(s.dir, storeIdentityFile), 0, -1)); err != nil {
+		return nil, err
+	}
+
+	b.hasIdentity = true
+
+	return tmps, nil
+}
+
+// backupOfOtherStore reports whether the backup holds an identity, in its
+// storeIdentityFile, that is not this store's, read through a download into
+// the store's directory. One that holds no identity, as damage would leave it,
+// is another's.
+func (s *logStore) backupOfOtherStore() (bool, error) {
+	if !s.inc.hasIdentity {
+		return false, nil
+	}
+
+	id, err := s.readBackupIdentity()
+	if err != nil {
+		return false, err
+	}
+
+	return id != s.identity, nil
+}
+
+// readBackupIdentity returns the identity the backup's storeIdentityFile holds,
+// "" if it holds none, read through a download into the store's directory. A
+// failure to read it is an error, never "", so that it never counts as
+// another store's.
+func (s *logStore) readBackupIdentity() (string, error) {
+	local := filepath.Join(s.dir, backupIdentityDownloadName)
+
+	if err := s.inc.target.download(storeIdentityFile, local); err != nil {
+		return "", err
+	}
+
+	data, err := os.ReadFile(local)
+	if err = errors.Join(err, os.Remove(local)); err != nil {
+		return "", err
+	}
+
+	id, _ := parseStoreIdentity(data)
+
+	return id, nil
 }
 
 // startAgainIfNotContinued makes the backup again as a first backup (see

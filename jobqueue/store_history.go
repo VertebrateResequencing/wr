@@ -73,6 +73,10 @@ var (
 	logSamplesPublishedHook atomic.Pointer[func()] //nolint:gochecknoglobals // a test seam
 )
 
+// errHistSegmentNotIndexed is the error of a read of a sealed history segment
+// that the segment index it read through does not hold.
+var errHistSegmentNotIndexed = errors.New("history segment is not in the segment index")
+
 // histFooterCacheBytes is the most memory the footers the history index caches
 // may take (see histFooter.memSize). A var so tests can shrink it.
 var histFooterCacheBytes int64 = 64 << 20 //nolint:gochecknoglobals // tuning knob, varied by tests
@@ -819,7 +823,10 @@ func (x *histIndex) section(n uint32, section histSection) (*histFooter, error) 
 // repGroupPosting returns the keys of the rglookups under repGroup in x's
 // segment n, sorted, from its postings frame through x's footer cache.
 func (x *histIndex) repGroupPosting(n uint32, repGroup string) ([]logKey, error) {
-	seg := x.segment(n)
+	seg, found := x.segment(n)
+	if !found {
+		return nil, fmt.Errorf("%w: %08x", errHistSegmentNotIndexed, n)
+	}
 
 	off, ok := seg.postings[repGroup]
 	if !ok {
@@ -847,11 +854,16 @@ func (x *histIndex) repGroupPosting(n uint32, repGroup string) ([]logKey, error)
 	return footer.repGroups[0].keys, nil
 }
 
-// segment returns x's sealed segment n, which x must hold.
-func (x *histIndex) segment(n uint32) *histSegment {
-	i, _ := slices.BinarySearchFunc(x.segs, n, func(seg *histSegment, n uint32) int { return cmp.Compare(seg.n, n) })
+// segment returns x's sealed segment n, and whether x holds it.
+func (x *histIndex) segment(n uint32) (*histSegment, bool) {
+	i, found := slices.BinarySearchFunc(x.segs, n, func(seg *histSegment, n uint32) int {
+		return cmp.Compare(seg.n, n)
+	})
+	if !found {
+		return nil, false
+	}
 
-	return x.segs[i]
+	return x.segs[i], true
 }
 
 // posting returns the keys under name in section, a postings section, of x's

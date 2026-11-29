@@ -345,6 +345,7 @@ from one counter (max existing + 1 at open):
 | Name | What |
 | --- | --- |
 | `VERSION` | `wr-store 1\n` |
+| `IDENTITY` | the store's identity, 32 hex digits and `\n` (E4) |
 | `NNNNNNNN.wal` | log segment |
 | `NNNNNNNN.ckpt` | checkpoint, numbered by its `walFrom` |
 | `NNNNNNNN.hist` | sealed history segment (Phase 2) |
@@ -567,24 +568,24 @@ checkpoint:
 - Keys of an add in flight sit in a pending set; a concurrent add that
   meets a pending key waits for that add's commit, then dedups against the
   result.
-- Claims. Every write of a key's spec, rglookup or removal puts the key in
-  the pending set (claims it) from before it decides until it has applied:
-  an add (its jobs' keys, and each archived dependent it puts back), a
-  delete, a modify (old and new keys), an archive, `storeLiveForRerun` and
+- Claims. Every write of a key's spec, rglookup or removal puts the key in the
+  pending set (claims it) from before it decides until it has applied: an add
+  (its jobs' keys, and each archived dependent it puts back), a delete, a
+  modify (old and new keys), an archive, `storeLiveForRerun` and
   `storeRepGroupLookups`. So each decides and takes its seqs after any other
-  of them has applied. A write waits for each holder of a key it needs
-  with none of its own claimed; an add finding a dependent's key claimed releases its claim
-  and plans again claiming that key with the rest, so no write waits holding
-  a claim. A guarded add's put-backs (Rerun guard, below) claim nothing:
-  they decide, take their seqs and append under `guardMu`, and rely on
-  deletes, modifies and archives doing so too, so whichever appends first
-  applies first (it has its Refs by then, and its batch is durable first).
-  So no removal applies before a lower-seq spec, `complete` or rglookup
-  record of its key. An archive decides its outcome and takes its seqs
-  under the job's read lock, so a rerun mark set after the decision is
-  followed by a put-back (`storeLiveForRerun`) with later seqs, which waits
-  for the archive's claim, and the job is live after both, as with bbolt's
-  archive, which decides and writes in one transaction.
+  of them has applied. A write waits for each holder of a key it needs with
+  none of its own claimed; an add finding a dependent's key claimed releases
+  its claim and plans again claiming that key with the rest, so no write waits
+  holding a claim. A guarded add's put-backs (Rerun guard, below) claim
+  nothing: they decide, take their seqs and append under `guardMu`, and rely
+  on deletes, modifies and archives doing so too, so whichever appends first
+  applies first (it has its Refs by then, and its batch is durable first). So
+  no removal applies before a lower-seq spec, `complete` or rglookup record of
+  its key. An archive decides its outcome and takes its seqs under the job's
+  read lock, so a rerun mark set after the decision is followed by a put-back
+  (`storeLiveForRerun`) with later seqs, which waits for the archive's claim,
+  and the job is live after both, as with bbolt's archive, which decides and
+  writes in one transaction.
 - Reviving. A write making a key live that the server already knows (a
   modify's new key, which the server rekeys its queue to before the modify,
   and every put-back: `storeLiveForRerun`, an add's archived dependents and
@@ -1073,6 +1074,8 @@ with `failures`; it never stops the manager.
   made from this store's files: the tick changes nothing in it, ships
   nothing and fails wrapping `errBackupAhead`. Parts that recovery's cuts
   (below) will delete do not count, as a torn file's number is reused.
+  Next the tick checks the backup's identity (below), and may delete the
+  backup's files to make it again as a first backup.
   Otherwise the tick deletes leftover `.tmp` files and every part after a
   gap in a wal file's parts, takes a whole `NNNNNNNN.wal` (as a copy of a
   store directory holds) for a part at offset 0, and makes the parts of
@@ -1118,9 +1121,13 @@ with `failures`; it never stops the manager.
   newest checkpoint as a first backup does. In Phase 2 it ships every
   sealed segment again too, once (2026-11-28), as the backup's segment of
   a number can be another history's, after a restore from an older point
-  and a run without backups that sealed past it. It deletes the old checkpoint
-  and the old parts before that first file. Only then does `VERSION` go
-  back. Until then restore refuses the backup and says to move it aside.
+  and a run without backups that sealed past it. Since store identities
+  (2026-11-29) that holds only for a backup made before them, as a restore
+  from a self-contained backup gets a new identity, so its first tick
+  deletes the backup's files instead (Store identity, below). It deletes
+  the old checkpoint and the old parts before that first file. Only then
+  does `VERSION` go back. Until then restore refuses the backup and says to
+  move it aside.
   Moving it aside does not recover the old backup's data once the tick
   has shipped `history.bolt`, which replaces the old copy; before that,
   the old content is intact but lacks `VERSION`.
@@ -1133,10 +1140,18 @@ with `failures`; it never stops the manager.
   has none, so its wal files from the first on hold every record). For a
   backup started again, that checkpoint's `walFrom` must be at or past
   the store's first local wal file, and the backup must hold no part of a
-  file before that. As restore refuses a backup without `VERSION`, a
-  first backup that a crash cut short, or that could not yet take a
-  checkpoint, never restores as a store lacking what the checkpoint
-  holds. A tick, in order:
+  file before that. Amended 2026-11-29 (item 2c.1 review): that holds
+  for every backup a tick reads afresh (a first tick's, one made again
+  mid-run, one wiped as another store's), and the backup must also hold
+  that checkpoint's `walFrom` wal file before it gets `VERSION`. Such a
+  tick also forgets which local wal files the backup had all the bytes
+  of, so the store keeps each until the tick ships it again. Otherwise a
+  backup removed mid-run lets a checkpoint delete wal files the new
+  backup needs, and the tick ships `VERSION` with a checkpoint whose
+  `walFrom` file is gone, which restore refuses as corrupt. As restore
+  refuses a backup without `VERSION`, a first backup that a crash cut
+  short, or that could not yet take a checkpoint, never restores as a
+  store lacking what the checkpoint holds. A tick, in order:
   1. Picks the newest local checkpoint C and holds it, so the store keeps
      it until the tick ends.
   2. Ships history not yet shipped. Phase 1: `history.bolt` copied whole,
@@ -1226,7 +1241,13 @@ with `failures`; it never stops the manager.
   `store_backup.go` when Phase 2 deletes `db.go`. An S3 ship is first
   written, so paced, to a `.tmp` file in the store directory and uploaded
   whole, as the bbolt store's S3 backup went through a local cache: an
-  upload of unknown length buffers a 537MiB part in memory.
+  upload of unknown length buffers a 537MiB part in memory. A stage holds
+  one file at a time, the one a put ships (checked 2026-11-29, item 2c.1):
+  in Phase 2 a sealed segment, whose records are at most about
+  `histSegmentBytes` before compression, a checkpoint, `IDENTITY`,
+  `VERSION`, or the wal bytes one tick ships of one wal file. The
+  exception is a converted store's first tick, which stages its whole
+  `history.bolt` until 2d.1 converts into segments.
   `history.bolt` is mapped with `managerInitialMmapSize`'s headroom, as
   bbolt is, so a fold commit's remap, which would wait for a copy's read
   transaction while blocking every history read, comes only once it has
@@ -1237,6 +1258,59 @@ with `failures`; it never stops the manager.
   after the writer's last commit when anything is unshipped, as today's
   `finaliseBackup` writes a final backup on close; a failure is logged at
   error, however recently a periodic tick's was, not returned.
+- Store identity (amended 2026-11-29, item 2c.1). The checks above miss a
+  backup made from another store's files whose numbers the store has
+  passed. A store restored from an older self-contained backup, then run
+  without backups past the numbers of the newer incremental backup beside
+  it, would ship over that backup, leaving it the other history's sealed
+  segments and wal parts of the numbers both have. So each store directory
+  holds `IDENTITY`: 16 random bytes in hex and a newline, written durably
+  by the first open that finds it absent or holding no identity. That is
+  the open of a new store, a converted one, one restored from a
+  self-contained backup or a bbolt file (neither holds `IDENTITY`), and one
+  made before identities. A restore from an incremental backup copies the
+  backup's `IDENTITY`, so the store goes on backing up to it. A backup
+  holds the identity of the store that ships to it. A store's first tick,
+  once the checks above pass, reads the backup's `IDENTITY`. If there is
+  none, as in a new backup or one made before identities, the tick ships
+  the store's before anything else, so no crash leaves this store's files
+  in a backup naming none. If it names another store (or holds no
+  identity, as damage leaves it), the backup was made from another store's
+  files, or from this store's before a restore from a self-contained
+  backup. The tick logs at warn, deletes `VERSION`, durably, then every
+  other file but `IDENTITY`, durably, then ships the store's `IDENTITY`,
+  and makes the backup again as a first backup. A crash before that ship
+  leaves the other identity, so the next tick deletes what is left. The
+  deleted backup's data is gone, as a bbolt backup was overwritten by the
+  first backup after a restore; a backup holding what the store has not
+  reached is still refused, as above, and kept for the operator. Refusing
+  every backup of another identity was rejected: a cloud teardown and a
+  start from a `wr manager backup -p` file each restore from a
+  self-contained backup, and backups would then stop until an operator
+  moved the backup aside. Amended 2026-11-29 (item 2c.1 review): every
+  later tick of the run reads the backup's `IDENTITY` again first (one
+  small read or GET). If it no longer names this store, as when a second
+  manager was given the same backup location and its first tick claimed
+  the backup, or it is damaged, the tick ships and deletes nothing, and
+  fails with an error saying another store is shipping to the backup and
+  to give each manager its own backup location. It logs at warn the first
+  tick that finds this, and again at the first after a tick found the
+  store's identity again, not at every tick that fails. Without this
+  check the two stores' files would interleave in one backup. The tick
+  deletes nothing because a wipe mid-run would let two stores delete each
+  other's backup tick after tick; only a first tick wipes. A failure to
+  read the backup's or the store's `IDENTITY` fails the tick or the open,
+  and never counts as another store's identity. Amended 2026-11-29
+  (item 2c.1 review): a backup absent mid-run is made again as a first
+  backup. A tick that fails to read the backup's `IDENTITY` lists the
+  backup; if it holds no `IDENTITY`, as when it was moved or deleted, the
+  tick logs at warn and reads what the backup holds as a first tick does,
+  so it ships `IDENTITY`, the history, the wal files and a checkpoint,
+  then `VERSION`. Failing every tick instead would stop backups until a
+  restart and keep every local wal file; shipping on would leave a backup
+  that does not restore. If the listing fails, or lists `IDENTITY`, the
+  tick fails, changing nothing. Only a failed read lists the backup, so a
+  tick's check still costs one read.
 - An S3 `dbBkFile` in development deployment (forced backups) keeps
   today's `"." + deployment` suffix (`initDB`), so the prefix is
   `<dbBkFile>.development/`.
@@ -2330,28 +2404,30 @@ group's latest end time, each dropped key's last dropping segment, the samples,
 and each sealed segment's map of rep group to the offset of its rglookups frame
 and the offset of each of its facets frames. A sealed segment is added to a
 copy of the in-memory index, which replaces it, so a query reads the index it
-took throughout without a lock. The index also holds the open segment (Folder and history), whose footer so far is in memory
-(its key index, rglookup and reverse dep group postings, drops, end times, rep
-group end times and samples), which the folder adds each commit to under a lock
-of its own, once the commit is durable, so that a query reads its records,
-through the same lookups as a sealed segment's, from the moment its fold has
-dropped them from the overlay; the fold frames that commits append, between
-the blocks, are passed over by a sealed segment's readers, who go by the
-footer's block offsets. The keys and rglookups a commit adds go into maps, which
-the folder merges, once they hold an eighth as many as the rest and at least
-4,096, into sorted slices, as a sealed segment's footer holds them (40 bytes a
-key and 16 an rglookup): an hour of production's completions and rglookups,
-about 300,000 and 1.2 million, would take about three times as much in maps
-alone. Footer sections
-are read on demand through a 64MiB LRU of sections, not whole footers: a rep
-group's rglookups and a facets frame are each read alone, so a query of a rep
-group reads its own rglookups, not every rep group's (amended 2026-11-28, item
-2b.3: with every rep group's rglookups in one footer section, a `--limit 1`
-query of a rep group in every segment of 2 million completions read every
-segment's whole footer on every call once their rglookups outgrew the cache,
-790-980ms against 230-345ms on `history.bolt`). A posting
-is valid only while the key index maps its key to that segment's record, so a
-superseded record drops out without rewriting segments; but an rglookup posting
+took throughout without a lock. The index also holds the open segment
+(Folder and history), whose footer so far is in memory (its key index,
+rglookup and reverse dep group postings, drops, end times, rep group end
+times and samples), which the folder adds each commit to under a lock of its
+own, once the commit is durable, so that a query reads its records, through
+the same lookups as a sealed segment's, from the moment its fold has dropped
+them from the overlay; the fold frames that commits append, between the
+blocks, are passed over by a sealed segment's readers, who go by the
+footer's block offsets. The keys and rglookups a commit adds go into maps,
+which the folder merges, once they hold an eighth as many as the rest and at
+least 4,096, into sorted slices, as a sealed segment's footer holds them (56
+bytes a key, 40 until item 2b.3 added each key's start time and class, and
+16 an rglookup; amended 2026-11-29): an hour of production's completions and
+rglookups, about 300,000 and 1.2 million, would take about three times as
+much in maps alone. Footer sections are read on demand through a 64MiB LRU
+of sections, not whole footers: a rep group's rglookups and a facets frame
+are each read alone, so a query of a rep group reads its own rglookups,
+not every rep group's (amended 2026-11-28, item 2b.3: with every rep group's
+rglookups in one footer section, a `--limit 1` query of a rep group in every
+segment of 2 million completions read every segment's whole footer on every
+call once their rglookups outgrew the cache, 790-980ms against 230-345ms on
+`history.bolt`). A posting is valid only while the key index maps its key
+to that segment's record, so a superseded record drops out without rewriting
+segments; but an rglookup posting
 is valid whichever segment holds its key's record, until a later segment drops
 its key. A reverse dep group posting, which the add's dependent scan reads as
 Phase 1 reads `reverseDepgroupToKey`, is valid the same way, as bbolt keeps a
@@ -2791,6 +2867,7 @@ never stalls the manager or rewrites gigabytes.
 **File:** `jobqueue/store_backup.go`, `jobqueue/store_backup_tick.go`,
 `cmd/root.go`
 **Test file:** `jobqueue/store_backup_tick_test.go`,
+`jobqueue/store_backup_identity_test.go`,
 `cmd/manager_stop_shutdown_test.go`
 
 **Acceptance tests:**
@@ -2861,6 +2938,34 @@ never stalls the manager or rewrites gigabytes.
     next run's first tick crashes at any of its operations, then the
     backup either fails to restore, saying to move it aside, or restores
     with all 2100 jobs live or complete and every history entry complete.
+15. (Added 2026-11-29, item 2c.1.) Given a store restored from a
+    self-contained backup taken before 10 jobs completed into a sealed
+    segment of the incremental backup beside it, then run without backups,
+    with no checkpoint, until it has as many sealed segments and writes
+    past the backup's wal files: when its first tick ships, then it deletes
+    the backup's `VERSION`, durably, before its other files, and after
+    the next tick restoring the backup yields the store's jobs and none of
+    the 10. A crash at any op of such a tick leaves a backup that restores
+    the other store's jobs or fails to restore, saying to move it aside,
+    and the next tick leaves a backup of this store alone, holding its
+    `IDENTITY`. A store restored from its incremental backup keeps its
+    identity, and its first tick deletes nothing from the backup.
+    (Amended 2026-11-29.) A later tick in the same run, finding the
+    backup's `IDENTITY` replaced by another store's or damaged, fails,
+    logs at warn once however many ticks fail, and changes nothing in
+    the backup. A failure to read either `IDENTITY` fails the tick or
+    the open, changing nothing. (Amended 2026-11-29, item 2c.1 review.)
+    The warning comes again if the backup names another store after a
+    tick found it naming this one. A later tick finding the backup
+    removed, emptied, or (on S3) every object deleted leaves a backup
+    that restores every job; one that fails to read the backup's
+    `IDENTITY` while the backup still lists it, or fails to list the
+    backup, fails, changing nothing. (Amended 2026-11-29, item 2c.1
+    review.) The backup restores every job straight after the tick that
+    makes it again, with a checkpoint run during that tick, or with one
+    run while the backup was gone that deleted the wal files of a
+    checkpoint the last tick kept back. A backup lacking `VERSION` and
+    its checkpoint's `walFrom` wal file does not get `VERSION`.
 
 ### E5: Self-contained backup
 

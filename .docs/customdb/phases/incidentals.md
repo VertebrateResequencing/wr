@@ -1521,7 +1521,7 @@ called ready, or explicitly deferred with the owner.
   `TestStoreOpenRestore` opens a tar holding each, requiring
   `errNotSelfContainedBackup` and an error ending `holds "<name>"`.
 
-- [ ] (from 1f.5) An incremental backup cannot tell that a backup at
+- [x] (from 1f.5) An incremental backup cannot tell that a backup at
   `dbBkFile` was made from another store's files when their wal file
   numbers overlap. The first tick refuses (`errBackupAhead`) a backup
   holding a checkpoint after the store's newest or parts of a wal file the
@@ -1534,6 +1534,24 @@ called ready, or explicitly deferred with the owner.
   created and shipped with it, and refuse a backup whose identity differs,
   then test a restore from an older self-contained file beside a newer
   incremental backup.
+  Resolved 2026-11-29 in 2c.1, with the identity in a file of its own,
+  `IDENTITY`, not in `VERSION`, which a backup gets last: a store
+  directory holds 16 random bytes in hex, written by the first open that
+  finds none (a new, converted or pre-identity store, or one restored from
+  a self-contained backup or a bbolt file, neither of which holds it); a
+  restore from an incremental backup copies the backup's. A store's first
+  tick ships its `IDENTITY` to a backup holding none before anything else.
+  A backup naming another store, once the `errBackupAhead` checks pass, is
+  deleted, `VERSION` first and durably, then made again as a first backup
+  with the store's `IDENTITY`; one holding what the store has not reached
+  is still refused. Refusing every other identity was rejected: a cloud
+  teardown and a start from a `backup -p` file restore from a
+  self-contained file, so backups would stop until an operator moved the
+  backup aside (spec "Location, lock, ...", "Store identity"; E4 test 15).
+  `TestLogStoreIncrementalBackupIdentity` restores from an older
+  self-contained file beside a newer backup whose sealed segment holds 10
+  completions the restored store never made; without the identity check
+  the restored backup holds those 10.
 
 - [x] (from 1f.5 review round 5) No real-process crash test covers
   incremental backup. `TestStoreCrash` opens its stores as a restarting
@@ -1561,7 +1579,7 @@ called ready, or explicitly deferred with the owner.
   and a copy of the store to recover every ack; the store itself goes on
   to the next round's child.
 
-- [ ] (from 1f.5 review round 7) Mutant E12, `wholeFrom`
+- [x] (from 1f.5 review round 7) Mutant E12, `wholeFrom`
   (`store_backup_tick.go`) without `!b.holdsPartsBefore(first)`, is
   equivalent only in Phase 1. `shipVersion` runs only after
   `dropUnneededParts` succeeded in the same tick, and that deletes every
@@ -1585,8 +1603,23 @@ called ready, or explicitly deferred with the owner.
   then wholly folded and unneeded. Phase 2's `histFrom` may precede the
   cut, so 2c.1 must re-check N03 too, and add a test that kills it if it
   is no longer equivalent.
+  Re-checked 2026-11-29 in 2c.1. N03 is no longer a mutant: since
+  678f1274 and 2b.2b a checkpoint carries its fold backlog from `histFrom`,
+  so the backup needs no wal file below its checkpoint's `walFrom`, and
+  `neededFrom` is that alone, as spec E4 step 3 says. E12 is still
+  equivalent: `neededFrom` is the backup's newest checkpoint once
+  `histShipped`, which the tick's history step sets before `shipVersion`
+  runs, and `dropUnneededParts` has then deleted every part below it, so
+  `newestCheckpoint() >= first` leaves no part below `first` for the guard
+  to see; `wipeOtherStoresBackup` clears `histShipped` but the same tick's
+  history step sets it again. The mutant ran green through every
+  incremental backup, self-contained backup, restore, open and crash test
+  (`TestLogStoreIncrementalBackup|TestLogStoreSelfContainedBackup|`
+  `TestStoreOpen|TestLogStoreRestore|TestStoreCrash`), as the argument
+  says. The guard is kept, as it costs nothing and states the spec's
+  condition.
 
-- [ ] (from 1f.5 review round 11) An S3 backup stages each object it ships
+- [x] (from 1f.5 review round 11) An S3 backup stages each object it ships
   in the store directory before uploading it whole (`s3Target.put`,
   `store_backup.go`), `history.bolt` included, so a tick shipping a
   multi-GB `history.bolt` to S3 briefly doubles the store's local disk
@@ -1595,6 +1628,13 @@ called ready, or explicitly deferred with the owner.
   sealed `.hist` segments, each shipped once, replace whole `history.bolt`
   shipping): check that a stage is then at most one segment, and say so in
   spec E4.
+  Checked 2026-11-29 in 2c.1: `s3Target.put` stages one file at a time
+  under one name, removed after each upload, so a stage is the largest
+  file one put ships: a sealed segment (records at most about
+  `histSegmentBytes`, 256MiB, before compression), a checkpoint, the wal
+  bytes a tick ships of one file, `IDENTITY` or `VERSION`. A converted
+  store's first tick still stages its whole `history.bolt` until 2d.1
+  converts into segments. Spec E4 ("Location, lock, ...") now says so.
 
 - [x] (from 1f.5 review round 12) Three small backup-tick gaps, each
   non-blocking. First, `backupContinued` (`store_backup_tick.go`) follows
@@ -2632,7 +2672,7 @@ called ready, or explicitly deferred with the owner.
   5MB; RSS 462MB / 216MB. What is left grows with the rep group in memory
   only: about 3us a key, mostly looking each key up in every segment's key
   index (see the new entry below).
-- [ ] (from 2b.2b review fix, 2026-11-28) A backup whose content came from
+- [x] (from 2b.2b review fix, 2026-11-28) A backup whose content came from
   another history can still count as continued. `startBackupAgain` now
   re-ships every sealed segment once, but it fires only when the store's
   local wal files do not continue the backup. If the store's first local
@@ -2642,6 +2682,15 @@ called ready, or explicitly deferred with the owner.
   continued and its checkpoint, wal and segments can mix two histories,
   as Phase 1's could. Detecting this needs a store or history identity
   recorded in the backup. Owner: 2c.1 (E4).
+  Resolved 2026-11-29 in 2c.1 by the store identity (see the 1f.5 entry
+  above): a store restored from an older point through a self-contained
+  backup gets a new identity, so its first tick deletes the backup's files
+  and makes it again whatever `needsNoneBefore` says;
+  `TestLogStoreIncrementalBackupIdentity` builds that case, with the
+  restored store's first local wal file at or below the backup's
+  checkpoint, as many sealed segments as the backup and no
+  `errBackupAhead`. `startBackupAgain`'s re-ship of every segment now
+  matters only for a backup made before identities.
 - [x] (from 2b.2b review round 6, 2026-11-28) `errBackupAhead`'s base
   text (`jobqueue/store_backup_tick.go`) says the backup "holds a
   checkpoint or wal file this store has not reached", but it now also
@@ -2696,14 +2745,22 @@ called ready, or explicitly deferred with the owner.
   either, but stores built by this branch's earlier commits, such as soak
   or gate stores, cannot be reopened by it. Owner: orchestrator (rebuild
   any such store with this commit or later).
-- [ ] (from 2b.3 review round 2, 2026-11-29) `TestLogStoreSelfContainedBackup`
+- [x] (from 2b.3 review round 2, 2026-11-29) `TestLogStoreSelfContainedBackup`
   failed once (store_backup_test.go:357: the tar held `00000001.hist.tmp`)
   under load about 9; a load-matched A/B gave 0/15 failures on both
   80a45034 and the 2b.3 tree. Likely cause, from 2b.2b: the folder folds
   every `foldInterval` (1s), so setup slower than that leaves an open
   segment the test does not expect. Stop the folder in the test or allow
   the `.hist.tmp`, after reproducing it. Owner: 2c.1.
-- [ ] (from 2b.3 review round 2, 2026-11-29) Spec and code tidy-ups:
+  Resolved 2026-11-29 in 2c.1. Reproduced every time by waiting
+  3 x `foldInterval` after the writers warm up: the folder folds the
+  writers' archives into an open segment, which the tar holds as
+  `00000001.hist.tmp`. Spec E5 test 1 allows history files there, and the
+  open segment is one, so the test now requires `VERSION`, one checkpoint,
+  wal files, `history.bolt` and at most one open segment, plus any sealed
+  ones, and passes with and without the wait. Stopping the folder was
+  rejected: the test is of a backup while writes go on.
+- [x] (from 2b.3 review round 2, 2026-11-29) Spec and code tidy-ups:
   spec.md's "40 bytes a key" for the open segment's sorted key index is
   now 56 (`histBuiltEntry` gained `start` and `class`; about 4.8MB more
   an hour of production completions); one spec line near the D2 layout
@@ -2711,3 +2768,22 @@ called ready, or explicitly deferred with the owner.
   `found` result (safe while `repGroups` only names indexed segments, but
   a miss would return the wrong segment); no test pins that a version-1
   footer is refused. Owner: 2c.1.
+  Resolved 2026-11-29 in 2c.1: spec D2 says 56 bytes a key (16 key, 8
+  seq, 8 block and index, 16 end and start, 4 class and 4 padding) and its
+  long lines are rewrapped, as is one in C3's "Claims"; `histIndex.segment`
+  reports whether it found the segment and `repGroupPosting` fails with
+  `errHistSegmentNotIndexed` on a miss (`TestHistIndexSegmentNotIndexed`,
+  red when the miss returned a neighbour); `TestHistSegmentOpen` opens a
+  segment whose footer says version 1 and requires `errStoreCorrupt` (red
+  when version 1 was read).
+- [ ] (from 2c.1 review round 4, 2026-11-29) No test pins that
+  `wipeOtherStoresBackup` keeps the other store's `IDENTITY` until last
+  (spec E4 test 15: a crash leaves the backup "naming the other store
+  until nothing of it is left"); mutant M29, deleting it with the rest,
+  survives. Assert in the crash-at-each-op case that no `remove` of
+  `IDENTITY` is recorded. Owner: 2c.2.
+- [ ] (from 2c.1 review round 4, 2026-11-29) `forgetContents` keeps
+  `segShipped` without a test noticing (mutant M5), which is equivalent
+  only while no code deletes sealed segments locally. If compaction (E6)
+  ever deletes them, reset it there and add a test. Owner: 2d.2 (E6
+  compact).

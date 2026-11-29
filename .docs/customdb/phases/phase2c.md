@@ -59,8 +59,8 @@ on an S3 ship staging a whole `history.bolt` in the store directory
 ([incidentals.md](incidentals.md)).
 Depends on 2b.
 
-- [ ] implemented
-- [ ] reviewed
+- [x] implemented
+- [x] reviewed
 
 ### Item 2c.2: E5 - Self-contained backup with segments
 

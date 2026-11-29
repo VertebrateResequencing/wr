@@ -369,6 +369,14 @@ func TestLogStoreIncrementalBackup(t *testing.T) {
 			addIncTestJobs(ctx, s, "inc more", 100)
 			So(s.checkpoint(), ShouldBeNil)
 
+			// The folder, once its interval passes, as it does when a slow
+			// run takes over a second to get here, folds and drops the
+			// archives before the checkpoint, so its histFrom is past the
+			// last seal and the tick would rightly keep it back (spec E4,
+			// step 4). Sealing now lets the tick ship it whichever way the
+			// folder ran.
+			So(s.sealNow(), ShouldBeNil)
+
 			newCkpt := filepath.Base(checkpointPath("", s.checkpointFrom()))
 			rec := recordBackupOps(s)
 

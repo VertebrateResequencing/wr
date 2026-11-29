@@ -490,12 +490,14 @@ func (q *logChangeQueue) wait() {
 // incremental backups (spec E4) from before recovery, so that recovery keeps
 // the wal files the backup may still need, and its ticker started if periodic.
 func openBackedLogStore(ctx context.Context, dir string, inc *incBackup) (*logStore, error) {
-	if err := prepareStoreDir(dir); err != nil {
+	identity, err := prepareStoreDir(dir)
+	if err != nil {
 		return nil, err
 	}
 
 	s := newLogStore(ctx, dir)
 	s.inc = inc
+	s.identity = identity
 
 	history, err := openHistoryBolt(dir, s.ch)
 	if err != nil {
@@ -1831,6 +1833,11 @@ type logArchive struct {
 // logStore is the store over the log in one directory.
 type logStore struct {
 	dir string
+
+	// identity tells this store's incremental backup from another store's
+	// (see storeIdentity).
+	identity string
+
 	ctx context.Context //nolint:containedctx // for the store's own log lines
 	ch  codec.Handle
 	w   *wal.Writer
