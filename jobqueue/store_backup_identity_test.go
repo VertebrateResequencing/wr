@@ -301,12 +301,15 @@ func TestLogStoreIncrementalBackupIdentity(t *testing.T) {
 		})
 
 		Convey("with a crash at each op of its first tick in turn, each crash leaves a backup that restores "+
-			"the other store's jobs or refuses to restore, saying to move it aside, and the next tick makes it a "+
-			"backup of this store alone", func() {
+			"the other store's jobs or refuses to restore, saying to move it aside, having removed none of its "+
+			"IDENTITY, and the next tick makes it a backup of this store alone", func() {
 			restoredOther, refused := 0, 0
 
 			crashes := crashAtEachFirstTickOp(ctx, t, cfgB, func(*logStore) {},
-				func(s *logStore, crashCfg storeConfig, _ []string, done bool) {
+				func(s *logStore, crashCfg storeConfig, ops []string, done bool) {
+					identity := func(name string) bool { return name == storeIdentityFile }
+					So(opsNamed(ops, "remove", identity), ShouldBeEmpty)
+
 					if done {
 						return
 					}

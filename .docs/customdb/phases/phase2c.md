@@ -69,5 +69,5 @@ spec.md section: E5
 Make the self-contained tar carry `.hist` segments as its history files.
 Cover both acceptance tests from E5 on the final store.
 
-- [ ] implemented
-- [ ] reviewed
+- [x] implemented
+- [x] reviewed

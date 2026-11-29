@@ -3002,6 +3002,15 @@ versions fail the backup with an error rather than write part of one.
    goroutines keep writing, then the bytes are a tar whose members are
    `VERSION`, one `.ckpt`, `.wal` files and history files, and opening it
    (E2) yields every job acknowledged before `backup` was called.
+   (Amended 2026-11-29, item 2c.2.) The history files are
+   `history.bolt` (until 2d.1), each sealed `.hist`, byte-identical to
+   the store's, and at most one `NNNNNNNN.hist.tmp` holding the open
+   segment's bytes to its last commit. A store converted from bbolt
+   restores the complete jobs of its `history.bolt` and its segments.
+   A fold or seal during the backup changes what the tar holds, not
+   what it restores: once folded, the restored store answers every read
+   (live and complete jobs, rep-group pages with a limit, facets,
+   reverse deps, learned requirements) as the store does.
 2. Given `Client.BackupDB(path)`, when called, then `path` is one regular
    file and starting a manager with it as `dbFile` restores it (E2 test 3).
 3. Given a store whose backup is over 128 chunks, when `Client.BackupDB`

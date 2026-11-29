@@ -31,6 +31,8 @@ import (
 	"archive/tar"
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -88,6 +90,18 @@ const (
 // errBackupTestNoResult is what awaitBackupTestResult returns when no result
 // arrives within backupTestWarmWait.
 var errBackupTestNoResult = errors.New("did not finish within backupTestWarmWait")
+
+// backupSegmentsBatch is how many jobs backupSegmentsStore completes in each
+// place, and adds live.
+const backupSegmentsBatch = 6
+
+const (
+	// tarBlockLen is the length of a tar block, which a header fills.
+	tarBlockLen = 512
+
+	// tarNameLen is the length of a tar header's name field, at its start.
+	tarNameLen = 100
+)
 
 func TestClientBackupDBSelfContained(t *testing.T) {
 	if runnermode || servermode {
@@ -672,6 +686,371 @@ func openHeldLogStore(t *testing.T, ctx context.Context) (*logStore, string) {
 	Reset(func() { So(s.close(ctx), ShouldBeNil) })
 
 	return s, cfg.dbFile
+}
+
+// backupSegmentsGroups are the rep, dep and req groups of the jobs
+// TestLogStoreSelfContainedBackupSegments makes.
+type backupSegmentsGroups struct {
+	rgs, dgs, reqGroups []string
+}
+
+func TestLogStoreSelfContainedBackupSegments(t *testing.T) {
+	if runnermode || servermode {
+		return
+	}
+
+	ctx := context.Background()
+
+	Convey("Given a log store with completions in a sealed history segment, in its open segment and in its wal "+
+		"alone, learned-requirement samples, and live jobs depending on the complete ones", t, func() {
+		pauseLogFolder()
+
+		s, _ := openTestLogStore(t, ctx)
+		groups := backupSegmentsGroups{
+			rgs:       []string{"backup-seg-rg1", "backup-seg-rg2"},
+			dgs:       []string{"backup-seg-dg1", "backup-seg-dg2", "backup-seg-dg3"},
+			reqGroups: []string{"backup-seg-q1", "backup-seg-q2", "backup-seg-q3"},
+		}
+		jobs, walOnly := backupSegmentsStore(ctx, s, groups)
+
+		want := backupSegmentsAnswers(ctx, s, jobs, groups)
+
+		// soFoldedAsStore asserts that restored, once it and s have folded
+		// what they hold, answers every query as s does.
+		soFoldedAsStore := func(restored *logStore) {
+			So(restored.foldNow(), ShouldBeNil)
+			So(s.foldNow(), ShouldBeNil)
+			So(differingAnswers(backupSegmentsAnswers(ctx, restored, jobs, groups),
+				backupSegmentsAnswers(ctx, s, jobs, groups)), ShouldBeEmpty)
+		}
+
+		Convey("a backup holds each sealed segment as the store's file and the open one's committed bytes, and "+
+			"restores to a store answering every query as it does", func() {
+			var buf bytes.Buffer
+			So(s.backup(&buf), ShouldBeNil)
+
+			members := backupMembers(buf.Bytes())
+
+			for _, seg := range s.segs().segs {
+				path := histSegmentPath(s.dir, seg.n)
+				So(members[filepath.Base(path)], ShouldEqual, sha256Of(path))
+			}
+
+			open := s.segs().open
+			openPath := histSegmentPath(s.dir, open.seg.n) + storeTmpExt
+			So(members[filepath.Base(openPath)], ShouldEqual, sha256OfPrefix(openPath, open.mark().end))
+
+			restored := restoredBackupBytes(t, buf.Bytes())
+			So(len(restored.segs().segs), ShouldEqual, 1)
+			So(segmentHolding(restored, jobs), ShouldEqual, backupSegmentsBatch)
+			So(differingAnswers(backupSegmentsAnswers(ctx, restored, jobs, groups), want), ShouldBeEmpty)
+			soFoldedAsStore(restored)
+		})
+
+		Convey("a backup during which the folder folds the wal's completions and seals the open segment, once "+
+			"the backup has read which segments there are, restores to a store answering every query as it "+
+			"does", func() {
+			var buf bytes.Buffer
+
+			w := &tarMemberWriter{w: &buf, suffix: histFileExt, hook: func() {
+				So(s.foldNow(), ShouldBeNil)
+				So(s.sealNow(), ShouldBeNil)
+			}}
+			So(s.backup(w), ShouldBeNil)
+			So(w.fired, ShouldBeTrue)
+			So(len(s.segs().segs), ShouldEqual, 2)
+
+			restored := restoredBackupBytes(t, buf.Bytes())
+			So(len(restored.segs().segs), ShouldEqual, 1)
+			So(segmentHolding(restored, walOnly), ShouldEqual, len(walOnly))
+			soFoldedAsStore(restored)
+		})
+
+		Convey("a backup during which the folder folds the wal's completions into the open segment as the "+
+			"backup copies it restores to a store answering every query as it does", func() {
+			var buf bytes.Buffer
+
+			w := &tarMemberWriter{w: &buf, suffix: histFileExt + storeTmpExt, hook: func() {
+				So(s.foldNow(), ShouldBeNil)
+			}}
+			So(s.backup(w), ShouldBeNil)
+			So(w.fired, ShouldBeTrue)
+			So(segmentHolding(s, walOnly), ShouldEqual, len(walOnly))
+
+			restored := restoredBackupBytes(t, buf.Bytes())
+			So(segmentHolding(restored, walOnly), ShouldEqual, 0)
+			So(differingAnswers(backupSegmentsAnswers(ctx, restored, jobs, groups), want), ShouldBeEmpty)
+			soFoldedAsStore(restored)
+		})
+	})
+
+	Convey("Given a log store converted from bbolt, whose history.bolt holds complete jobs, with more "+
+		"complete in a sealed segment and its open segment", t, func() {
+		pauseLogFolder()
+
+		boltFile, _ := boltRestoreBackup(ctx, t)
+		dbFile := filepath.Join(t.TempDir(), "converted")
+		copyTestFile(boltFile, dbFile)
+
+		s, ok := openStoreOf(ctx, dbFile, storeKindLog).(*logStore)
+		So(ok, ShouldBeTrue)
+
+		Reset(func() { So(s.close(ctx), ShouldBeNil) })
+
+		inBolt := historyBoltCompletes(s)
+		So(inBolt, ShouldBeGreaterThan, 0)
+
+		start := time.Now()
+
+		for i, name := range []string{"into a sealed segment", "into the open segment"} {
+			jobs := testLogJobs("backup converted "+name, storeRestoreRepGroup, backupSegmentsBatch)
+			_, err := s.storeNewJobsGuarded(ctx, jobs, false, nil)
+			So(err, ShouldBeNil)
+
+			for _, job := range jobs {
+				archiveTestJob(s, job, start, start.Add(time.Second))
+			}
+
+			So(s.foldNow(), ShouldBeNil)
+
+			if i == 0 {
+				So(s.sealNow(), ShouldBeNil)
+			}
+		}
+
+		So(len(s.segs().segs), ShouldEqual, 1)
+		So(s.segs().open, ShouldNotBeNil)
+
+		want := snapshotOf(s)
+		So(len(want.complete), ShouldEqual, inBolt+2*backupSegmentsBatch)
+
+		Convey("a backup holds history.bolt and the segments, and restores every live and complete job", func() {
+			var buf bytes.Buffer
+			So(s.backup(&buf), ShouldBeNil)
+
+			members := backupMemberKinds(buf.Bytes())
+			So(members[historyBoltFile], ShouldEqual, 1)
+			So(members[histFileExt], ShouldEqual, 1)
+			So(members[filepath.Base(histSegmentPath("", s.segs().open.seg.n))+storeTmpExt], ShouldEqual, 1)
+
+			restored := restoredBackupBytes(t, buf.Bytes())
+			So(snapshotOf(restored), ShouldResemble, want)
+			So(historyBoltCompletes(restored), ShouldEqual, inBolt)
+		})
+	})
+}
+
+// differingAnswers returns, sorted, the queries whose answers in got and want
+// differ, or that only one holds.
+func differingAnswers(got, want map[string][32]byte) []string {
+	var differ []string
+
+	for query, answer := range want {
+		if g, ok := got[query]; !ok || g != answer {
+			differ = append(differ, query)
+		}
+	}
+
+	for query := range got {
+		if _, ok := want[query]; !ok {
+			differ = append(differ, query)
+		}
+	}
+
+	slices.Sort(differ)
+
+	return differ
+}
+
+// backupMembers returns the sha256 of each member of the tar data, by name.
+func backupMembers(data []byte) map[string]string {
+	sums := make(map[string]string)
+
+	tr := tar.NewReader(bytes.NewReader(data))
+
+	hdr, err := tr.Next()
+	for ; err == nil; hdr, err = tr.Next() {
+		h := sha256.New()
+		_, err = io.CopyN(h, tr, hdr.Size)
+		So(err, ShouldBeNil)
+
+		sums[hdr.Name] = hex.EncodeToString(h.Sum(nil))
+	}
+
+	So(err, ShouldWrap, io.EOF)
+
+	return sums
+}
+
+// sha256OfPrefix returns the sha256 of the first n bytes of the file at path,
+// as sha256Of returns a whole file's.
+func sha256OfPrefix(path string, n int64) string {
+	f, err := os.Open(path)
+	So(err, ShouldBeNil)
+
+	defer func() { So(f.Close(), ShouldBeNil) }()
+
+	h := sha256.New()
+	_, err = io.CopyN(h, f, n)
+	So(err, ShouldBeNil)
+
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+// restoredBackupBytes is openBackupBytes as the log store it restores.
+func restoredBackupBytes(t *testing.T, data []byte) *logStore {
+	t.Helper()
+
+	restored, ok := openBackupBytes(t, data).(*logStore)
+	So(ok, ShouldBeTrue)
+
+	return restored
+}
+
+// backupSegmentsStore makes, in s, jobs of groups' rep groups whose completions
+// are in a sealed history segment, in the open segment, and in the wal alone,
+// with learned-requirement samples in both segments, live jobs depending on
+// the dep groups of the complete ones, and a checkpoint before the last
+// completions, and returns them all with those in the wal alone.
+func backupSegmentsStore(ctx context.Context, s *logStore, groups backupSegmentsGroups) ([]*Job, []*Job) {
+	start := time.Now()
+	batch := func(name string, i int) []*Job {
+		jobs := testLogJobs("backup segments "+name, "", backupSegmentsBatch)
+		for j, job := range jobs {
+			job.RepGroup = groups.rgs[j%len(groups.rgs)]
+			job.ReqGroup = groups.reqGroups[i%len(groups.reqGroups)]
+			job.DepGroups = []string{groups.dgs[i%len(groups.dgs)]}
+		}
+
+		_, err := s.storeNewJobsGuarded(ctx, jobs, false, nil)
+		So(err, ShouldBeNil)
+
+		for j, job := range jobs {
+			began := start.Add(time.Duration(i*backupSegmentsBatch+j) * time.Second)
+			archiveTestJobWith(s, job, began, began.Add(time.Minute), func(job *Job) {
+				job.PeakRAM = 100 * (i + j + 1)
+			})
+		}
+
+		return jobs
+	}
+
+	sealed := batch("folded and sealed", 0)
+
+	So(s.foldNow(), ShouldBeNil)
+	So(s.sealNow(), ShouldBeNil)
+
+	open := batch("folded", 1)
+
+	So(s.foldNow(), ShouldBeNil)
+	So(s.checkpoint(), ShouldBeNil)
+
+	walOnly := batch("logged", 2)
+
+	dependents := make([]*Job, 0, len(groups.dgs))
+
+	for _, dg := range groups.dgs {
+		job := testDBJob("echo backup segments depends on "+dg, groups.rgs[0])
+		job.Dependencies = Dependencies{NewDepGroupDependency(dg)}
+		dependents = append(dependents, job)
+	}
+
+	plain := testLogJobs("backup segments live", groups.rgs[1], backupSegmentsBatch)
+
+	_, err := s.storeNewJobsGuarded(ctx, slices.Concat(dependents, plain), false, nil)
+	So(err, ShouldBeNil)
+
+	So(len(s.segs().segs), ShouldEqual, 1)
+	So(s.segs().open, ShouldNotBeNil)
+	So(segmentHolding(s, open), ShouldEqual, len(open))
+
+	return slices.Concat(sealed, open, walOnly, dependents, plain), walOnly
+}
+
+// backupSegmentsAnswers asks s every read of the store interface about jobs
+// and groups, a new job depending on each dep group among them, and returns
+// each answer's storeDigest by query, with how many complete jobs and
+// learned-requirement samples s holds.
+func backupSegmentsAnswers(ctx context.Context, s *logStore, jobs []*Job,
+	groups backupSegmentsGroups,
+) map[string][32]byte {
+	a := make(map[string][32]byte)
+
+	live, _, err := s.recoverIncompleteJobs()
+	a["recoverIncompleteJobs"] = storeDigest(sortedByKey(live), err)
+
+	keys := jobKeys(jobs)
+	for _, key := range keys {
+		isLive, errl := s.checkIfLive(key)
+		complete, errc := s.checkIfComplete(key)
+		stdo, stde := s.retrieveJobStd(ctx, key)
+		a["key "+key] = storeDigest(isLive, errl, complete, errc, stdo, stde)
+	}
+
+	byKeys, err := s.retrieveCompleteJobsByKeys(keys)
+	a["retrieveCompleteJobsByKeys"] = storeDigest(sortedByKey(byKeys), err)
+
+	for _, rg := range groups.rgs {
+		convertRepGroupAnswers(s, rg, a)
+	}
+
+	recent, err := s.retrieveCompleteJobsRecent(time.Time{})
+	a["retrieveCompleteJobsRecent"] = storeDigest(sortedByKey(recent), err)
+
+	last, err := s.retrieveLastCompletionTimeByRepGroup(groups.rgs)
+	a["retrieveLastCompletionTimeByRepGroup"] = storeDigest(last, err)
+
+	rgs, err := s.retrieveRepGroups()
+	slices.Sort(rgs)
+	a["retrieveRepGroups"] = storeDigest(rgs, err)
+
+	seen, err := s.depGroupsEverSeen(groups.dgs)
+	a["depGroupsEverSeen"] = storeDigest(seen, err)
+
+	for _, dg := range groups.dgs {
+		reverse, errr := s.reverseDepKeys(dg)
+		a["reverseDepKeys "+dg] = storeDigest(reverse, errr)
+
+		job := testDBJob("echo backup segments new dependent of "+dg, groups.rgs[0])
+		job.Dependencies = Dependencies{NewDepGroupDependency(dg)}
+
+		resolved, errd := s.resolveDependencies(ctx, []*Job{job}, newDepGroupMembers())
+		So(errd, ShouldBeNil)
+		So(resolved, ShouldHaveLength, 1)
+
+		a["resolveDependencies "+dg] = storeDigest(slices.Sorted(slices.Values(resolved[0].deps)),
+			job.WaitingForDepGroups)
+	}
+
+	for _, reqGroup := range groups.reqGroups {
+		a["refreshReqGroupRecs "+reqGroup] = storeDigest(s.refreshReqGroupRecs(reqGroup))
+	}
+
+	a["counts"] = storeDigest(inspectedCount(s, kindComplete), inspectedCount(s, kindStat))
+
+	return a
+}
+
+// tarMemberWriter passes what it is written to w, first calling hook, once,
+// when it is written the tar header of a member whose name ends with suffix.
+// A tar.Writer writes each header in one Write of one block.
+type tarMemberWriter struct {
+	w      io.Writer
+	suffix string
+	hook   func()
+	fired  bool
+}
+
+// Write implements io.Writer.
+func (t *tarMemberWriter) Write(p []byte) (int, error) {
+	if !t.fired && len(p) == tarBlockLen && string(p[tarMagicOffset:tarMagicOffset+len(tarMagic)]) == tarMagic {
+		if name, _, _ := strings.Cut(string(p[:tarNameLen]), "\x00"); strings.HasSuffix(name, t.suffix) {
+			t.fired = true
+			t.hook()
+		}
+	}
+
+	return t.w.Write(p)
 }
 
 func TestLogStoreSelfContainedBackupOpenSegment(t *testing.T) {

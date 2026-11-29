@@ -2776,14 +2776,32 @@ called ready, or explicitly deferred with the owner.
   red when the miss returned a neighbour); `TestHistSegmentOpen` opens a
   segment whose footer says version 1 and requires `errStoreCorrupt` (red
   when version 1 was read).
-- [ ] (from 2c.1 review round 4, 2026-11-29) No test pins that
+- [x] (from 2c.1 review round 4, 2026-11-29) No test pins that
   `wipeOtherStoresBackup` keeps the other store's `IDENTITY` until last
   (spec E4 test 15: a crash leaves the backup "naming the other store
   until nothing of it is left"); mutant M29, deleting it with the rest,
   survives. Assert in the crash-at-each-op case that no `remove` of
   `IDENTITY` is recorded. Owner: 2c.2.
+  Resolved 2026-11-29 in 2c.2: the crash-at-each-op case of
+  `TestLogStoreIncrementalBackupIdentity` now requires that the ops
+  recorded up to each crash, and those of the tick that completes,
+  include no `remove IDENTITY`. M29 fails it (`[IDENTITY]` recorded).
 - [ ] (from 2c.1 review round 4, 2026-11-29) `forgetContents` keeps
   `segShipped` without a test noticing (mutant M5), which is equivalent
   only while no code deletes sealed segments locally. If compaction (E6)
   ever deletes them, reset it there and add a test. Owner: 2d.2 (E6
   compact).
+- [ ] (from 2c.2 review, 2026-11-29) Test-strength follow-ups for E5:
+  (1) `TestClientBackupDBSelfContained` (E5 test 2) runs on a live-only
+  store; add a variant with a sealed and an open segment (a probe showed
+  the product restores them); (2) in
+  `TestLogStoreSelfContainedBackupSegments`' fold-and-seal case, assert
+  the `.hist.tmp` member equals the open file's prefix to its mark (a
+  mutant copying the whole file survives, though restore cuts it back);
+  (3) the tar's wal range `min(ckptFrom, folded.file)` survives a mutant
+  using `ckptFrom` alone across the package: argue it redundant in the
+  spec or add the test that needs it. Owner: phase2-gate.
+- [ ] (from 2c.2 review, 2026-11-29) Sixteen `/tmp/wr-store-backup-*`
+  directories were left on the dev host, the newest from 07:31 that day,
+  probably from aborted `openLogBackupFileInspector` runs. Find what
+  leaks them and clean up on every path. Owner: phase2-gate.
