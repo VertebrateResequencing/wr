@@ -1,0 +1,590 @@
+/*******************************************************************************
+ * Copyright (c) 2026 Genome Research Ltd.
+ *
+ * Author: Sendu Bala <sb10@sanger.ac.uk>
+ *
+ * Permission is hereby granted, free of charge, to any person obtaining
+ * a copy of this software and associated documentation files (the
+ * "Software"), to deal in the Software without restriction, including
+ * without limitation the rights to use, copy, modify, merge, publish,
+ * distribute, sublicense, and/or sell copies of the Software, and to
+ * permit persons to whom the Software is furnished to do so, subject to
+ * the following conditions:
+ *
+ * The above copyright notice and this permission notice shall be included
+ * in all copies or substantial portions of the Software.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
+ * EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+ * MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
+ * IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+ * CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,
+ * TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
+ * SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+ ******************************************************************************/
+
+package jobqueue
+
+// Item 2b.3's tests: a limited history status query reads only the records it
+// returns, however much history its rep group has.
+
+import (
+	"context"
+	"encoding/binary"
+	"fmt"
+	"math"
+	"slices"
+	"testing"
+	"time"
+
+	. "github.com/smartystreets/goconvey/convey"
+	"github.com/ugorji/go/codec"
+)
+
+const (
+	// histGrowRepGroup is the rep group whose history the limit tests grow,
+	// from histGrowSmall to histGrowSmall*histGrowFactor completions, beside
+	// histGrowOtherRepGroup's.
+	histGrowRepGroup      = "grow"
+	histGrowOtherRepGroup = "grow-other"
+	histGrowSmall         = 300
+	histGrowFactor        = 10
+)
+
+const (
+	// histSpreadSegments is how many sealed segments the cache test spreads
+	// histGrowRepGroup's histSpreadJobs completions a segment over, beside
+	// histSpreadNoise rglookups a segment of other rep groups.
+	histSpreadSegments = 8
+	histSpreadJobs     = 40
+	histSpreadNoise    = 5000
+
+	// histSpreadCacheBytes is the footer cache the cache test gives the
+	// store: less than two segments' rglookups of every rep group, but more
+	// than what histGrowRepGroup's limited query needs of all of them.
+	histSpreadCacheBytes = 128 << 10
+)
+
+const (
+	// histEqRepGroup is the rep group of the equivalence test, histEqJobs how
+	// many jobs complete in it, and histEqOtherRepGroup the rep group every
+	// histEqAlsoEvery'th of them is added under again once complete.
+	histEqRepGroup      = "eq"
+	histEqOtherRepGroup = "eq-also"
+	histEqJobs          = 90
+	histEqAlsoEvery     = 4
+)
+
+func TestHistFacetsFromRecordKeyChecked(t *testing.T) {
+	Convey("Given a sealed segment of 2 completions started at the zero time, which have no facets", t, func() {
+		dir := t.TempDir()
+		complete := []historyFolded{segCompletion(0, segTestRepGroup, 1), segCompletion(1, segTestRepGroup, 2)}
+
+		for i := range complete {
+			complete[i].job.StartTime = time.Time{}
+		}
+
+		writeSegment(dir, 1, complete, nil, nil, historyPos{})
+
+		facetsOf := func(k logKey) (archivedJobFacets, error) {
+			x, err := loadHistIndex(dir)
+			So(err, ShouldBeNil)
+
+			ref, found := x.lookup(k)
+			So(found, ShouldBeTrue)
+
+			return newHistFacetReader(x).facets(ref)
+		}
+
+		Convey("a key's facets are read from its record", func() {
+			facets, err := facetsOf(complete[1].key)
+			So(err, ShouldBeNil)
+			So(facets.StartTime.IsZero(), ShouldBeTrue)
+			So(facets.EndTime.Equal(complete[1].job.EndTime), ShouldBeTrue)
+		})
+
+		Convey("a footer naming the other key's record as a key's makes reading its facets corrupt", func() {
+			damageSegment(dir, 1, func(data []byte) []byte {
+				footer, _, _, err := readHistFooter(dir, 1)
+				So(err, ShouldBeNil)
+				So(footer.keys, ShouldHaveLength, 2)
+
+				a, b := &footer.keys[0], &footer.keys[1]
+				a.block, a.idx, b.block, b.idx = b.block, b.idx, a.block, a.idx
+
+				return withFooter(data, footer.encode())
+			})
+
+			_, err := facetsOf(complete[0].key)
+			So(err, ShouldWrap, errStoreCorrupt)
+		})
+	})
+}
+
+// histLimitCost is what one limited query of histGrowRepGroup read: the record
+// blocks it read and the jobs it decoded in full, and what it answered.
+type histLimitCost struct {
+	blocks, decodes int64
+	keys            []string
+	counted         map[string]int
+}
+
+// histLimitQuery runs a query of histGrowRepGroup on s with limit, grouping
+// by FailReason and keeping only those without one if cleanOnly, returning
+// what it cost and answered.
+func histLimitQuery(s *logStore, limit int, cleanOnly bool) histLimitCost {
+	query := completeJobsQuery{
+		group: func(f *archivedJobFacets) (string, bool) {
+			return f.FailReason, !cleanOnly || f.FailReason == ""
+		},
+		limit: func(string) int { return limit },
+	}
+
+	blocks, decodes := s.segs().blockReads.Load(), s.archivedDecodeCount()
+
+	page, err := s.retrieveOldestCompleteJobsByRepGroup(histGrowRepGroup, query)
+	So(err, ShouldBeNil)
+
+	return histLimitCost{
+		blocks:  s.segs().blockReads.Load() - blocks,
+		decodes: int64(s.archivedDecodeCount() - decodes), //nolint:gosec // a small count
+		keys:    jobKeys(page.jobs),
+		counted: page.counted,
+	}
+}
+
+func TestHistoryLimitQueryIndependentOfHistory(t *testing.T) {
+	if runnermode || servermode {
+		return
+	}
+
+	ctx := context.Background()
+
+	for _, seal := range []bool{false, true} {
+		Convey(fmt.Sprintf("Given rep group %s with %d completions, then %d times as many (sealed: %v)",
+			histGrowRepGroup, histGrowSmall, histGrowFactor, seal), t, func() {
+			small := histGrowStore(ctx, t, histGrowSmall, seal)
+			big := histGrowStore(ctx, t, histGrowSmall*histGrowFactor, seal)
+
+			Convey("a limit 1 query, of each of its two groups, reads and decodes only the 2 jobs it returns "+
+				"at both sizes", func() {
+				s, b := histLimitQuery(small, 1, false), histLimitQuery(big, 1, false)
+
+				So(s.keys, ShouldHaveLength, 2)
+				So(b.keys, ShouldHaveLength, 2)
+				So(s.counted[""]+s.counted[FailReasonRAM], ShouldEqual, histGrowSmall)
+				So(b.counted[""]+b.counted[FailReasonRAM], ShouldEqual, histGrowSmall*histGrowFactor)
+				So(s.decodes, ShouldEqual, 2)
+				So(b.decodes, ShouldEqual, 2)
+				So(s.blocks, ShouldBeBetweenOrEqual, 1, 2)
+				So(b.blocks, ShouldBeBetweenOrEqual, 1, 2)
+			})
+
+			Convey("a filtered query with a limit of 3, as an offset of 2 asks, reads and decodes only the 3 "+
+				"jobs it returns at both sizes", func() {
+				s, b := histLimitQuery(small, 3, true), histLimitQuery(big, 3, true)
+
+				So(s.keys, ShouldHaveLength, 3)
+				So(b.keys, ShouldHaveLength, 3)
+				So(b.counted, ShouldHaveLength, 1)
+				So(s.decodes, ShouldEqual, 3)
+				So(b.decodes, ShouldEqual, 3)
+				So(s.blocks, ShouldBeBetweenOrEqual, 1, 3)
+				So(b.blocks, ShouldBeBetweenOrEqual, 1, 3)
+			})
+
+			Convey("the jobs it returns are the oldest-started", func() {
+				b := histLimitQuery(big, 1, false)
+				n := histGrowSmall * histGrowFactor
+				oldest := []string{
+					testDBJob(fmt.Sprintf("echo grow %d", n-1), histGrowRepGroup).Key(),
+					testDBJob(fmt.Sprintf("echo grow %d", n-1-(n-1)%7), histGrowRepGroup).Key(),
+				}
+
+				slices.Sort(oldest)
+
+				got := slices.Clone(b.keys)
+				slices.Sort(got)
+
+				So(got, ShouldResemble, oldest)
+			})
+		})
+	}
+}
+
+// histGrowStore returns a log store holding n completions under
+// histGrowRepGroup and 2n under histGrowOtherRepGroup, archived interleaved,
+// folded, and sealed if seal. Job i of histGrowRepGroup started n-i seconds
+// after start, so the oldest is its last; every 7th failed to exit 0 cleanly
+// in the past, as its FailReason says.
+func histGrowStore(ctx context.Context, t *testing.T, n int, seal bool) *logStore {
+	t.Helper()
+
+	s := openLogStoreIn(ctx, t.TempDir())
+
+	Reset(func() { So(s.close(ctx), ShouldBeNil) })
+
+	start := time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
+	jobs := make([]*Job, 0, 3*n)
+
+	for i := range n {
+		for o := range 2 {
+			other := testDBJob(fmt.Sprintf("echo grow other %d %d", i, o), histGrowOtherRepGroup)
+			other.StartTime = start.Add(time.Duration(i) * time.Second)
+			jobs = append(jobs, other)
+		}
+
+		job := testDBJob(fmt.Sprintf("echo grow %d", i), histGrowRepGroup)
+		job.StartTime = start.Add(time.Duration(n-i) * time.Second)
+
+		if i%7 == 0 {
+			job.FailReason = FailReasonRAM
+		}
+
+		jobs = append(jobs, job)
+	}
+
+	_, err := s.storeNewJobsGuarded(ctx, jobs, false, nil)
+	So(err, ShouldBeNil)
+
+	for _, job := range jobs {
+		job.State, job.Exited = JobStateComplete, true
+		job.EndTime = job.StartTime.Add(time.Minute)
+	}
+
+	So(archiveJobsInStore(s, jobs), ShouldBeNil)
+	So(s.foldNow(), ShouldBeNil)
+
+	if seal {
+		So(s.sealNow(), ShouldBeNil)
+	}
+
+	return s
+}
+
+func TestHistoryLimitQueryFooterCache(t *testing.T) {
+	if runnermode || servermode {
+		return
+	}
+
+	ctx := context.Background()
+
+	Convey("Given a rep group in every one of many sealed segments, and a footer cache too small for every "+
+		"segment's rglookups", t, func() {
+		old := histFooterCacheBytes
+		histFooterCacheBytes = histSpreadCacheBytes
+
+		Reset(func() { histFooterCacheBytes = old })
+
+		cfg, _ := logStoreOpenConfig(t)
+		s, err := openLogStoreLocked(ctx, cfg)
+		So(err, ShouldBeNil)
+		So(s.close(ctx), ShouldBeNil)
+
+		writeSpreadSegments(cfg.dbFile)
+
+		result := openLogStoreBounded(ctx, cfg)
+		So(result.err, ShouldBeNil)
+
+		s = result.s
+
+		Convey("a limited query repeated reads no footer section from disk the second time", func() {
+			first := histLimitQuery(s, 1, false)
+			So(first.counted[""], ShouldEqual, histSpreadSegments*histSpreadJobs)
+			So(first.keys, ShouldResemble, []string{testDBJob("echo spread 0 0", histGrowRepGroup).Key()})
+
+			reads := s.segs().footers.reads.Load()
+			again := histLimitQuery(s, 1, false)
+
+			So(again.keys, ShouldResemble, first.keys)
+			So(s.segs().footers.reads.Load()-reads, ShouldEqual, 0)
+		})
+	})
+}
+
+// writeSpreadSegments writes sealed segments 1 to histSpreadSegments into dir,
+// each holding histSpreadJobs completions under histGrowRepGroup, started
+// later in each later segment, and histSpreadNoise rglookups of keys under
+// other rep groups.
+func writeSpreadSegments(dir string) {
+	start := time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
+	seq := uint64(0)
+	failed := 0
+
+	for n := range histSpreadSegments {
+		w, err := createHistSegment(dir, uint32(n+1), new(codec.BincHandle))
+		So(err, ShouldBeNil)
+
+		for i := range histSpreadNoise {
+			seq++
+			noise := testDBJob(fmt.Sprintf("echo noise %d %d", n, i), histGrowOtherRepGroup)
+
+			k, errk := parseLogKey(noise.Key())
+			if errk != nil || w.addLookup(fmt.Sprintf("noise%d", i%50), k, seq) != nil {
+				failed++
+			}
+		}
+
+		for i := range histSpreadJobs {
+			seq++
+			job := testDBArchivedJob(fmt.Sprintf("echo spread %d %d", n, i), histGrowRepGroup, start)
+			job.StartTime = start.Add(time.Duration(n*histSpreadJobs+i) * time.Second)
+			job.EndTime = job.StartTime.Add(time.Second)
+
+			k, errk := parseLogKey(job.Key())
+			c := historyFolded{key: k, seq: seq, job: job}
+
+			if errk != nil || w.addLookup(histGrowRepGroup, k, seq) != nil || w.addCompletion(&c) != nil {
+				failed++
+			}
+		}
+
+		So(failed, ShouldEqual, 0)
+		So(w.seal(historyPos{}), ShouldBeNil)
+	}
+}
+
+func TestHistoryLimitQueryMatchesBolt(t *testing.T) {
+	if runnermode || servermode {
+		return
+	}
+
+	ctx := context.Background()
+
+	Convey("Given jobs of varied facets archived in a bbolt store", t, func() {
+		bdb, _ := openTestStore(t, ctx, storeKindBolt)
+		histEqSeed(ctx, bdb, func() {})
+
+		want := histEqAnswers(bdb)
+
+		for _, variant := range []string{"open", "sealed", "half sealed", "reopened open"} {
+			Convey("a log store holding the same in an "+variant+" segment answers every limited query the "+
+				"same", func() {
+				dir := t.TempDir()
+				s := openLogStoreIn(ctx, dir)
+				closed := false
+
+				Reset(func() {
+					if !closed {
+						So(s.close(ctx), ShouldBeNil)
+					}
+				})
+
+				histEqSeed(ctx, s, func() {
+					So(s.foldNow(), ShouldBeNil)
+
+					if variant == "half sealed" {
+						So(s.sealNow(), ShouldBeNil)
+					}
+				})
+
+				So(s.foldNow(), ShouldBeNil)
+
+				if variant == "sealed" {
+					So(s.sealNow(), ShouldBeNil)
+				}
+
+				if variant == "reopened open" {
+					closed = true
+
+					So(s.close(ctx), ShouldBeNil)
+
+					s = openLogStoreIn(ctx, dir)
+					closed = false
+				}
+
+				So(histEqAnswers(s), ShouldResemble, want)
+			})
+		}
+	})
+}
+
+// histEqSeed adds and archives the equivalence test's jobs in s in halves,
+// calling between after the first, then adds every histEqAlsoEvery'th under
+// histEqOtherRepGroup.
+func histEqSeed(ctx context.Context, s store, between func()) {
+	jobs := histEqJobsOf()
+
+	for half, part := range [][]*Job{jobs[:histEqJobs/2], jobs[histEqJobs/2:]} {
+		_, err := s.storeNewJobsGuarded(ctx, part, false, nil)
+		So(err, ShouldBeNil)
+
+		for _, job := range part {
+			job.State, job.Exited = JobStateComplete, true
+		}
+
+		So(archiveJobsInStore(s, part), ShouldBeNil)
+
+		if half == 0 {
+			between()
+		}
+	}
+
+	also := make([]*Job, 0, histEqJobs/histEqAlsoEvery+1)
+
+	for i := 0; i < histEqJobs; i += histEqAlsoEvery {
+		also = append(also, testDBJob(fmt.Sprintf("echo eq %d", i), histEqOtherRepGroup))
+	}
+
+	_, err := s.storeNewJobsGuarded(ctx, also, false, nil)
+	So(err, ShouldBeNil)
+}
+
+// histEqJobsOf returns the equivalence test's jobs: of varied classes, many
+// starting at the same time, one starting in 2300, one lost job starting at the
+// zero time and one ending in 2300 that shares its StartTime with two others,
+// whose times UnixNano cannot hold.
+func histEqJobsOf() []*Job {
+	start := time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
+	reasons := []string{"", FailReasonRAM, FailReasonTime}
+	jobs := make([]*Job, histEqJobs)
+
+	for i := range jobs {
+		job := testDBJob(fmt.Sprintf("echo eq %d", i), histEqRepGroup)
+		job.StartTime = start.Add(time.Duration(i/3) * time.Second)
+		job.EndTime = job.StartTime.Add(time.Duration(i%5) * time.Second)
+		job.FailReason = reasons[i%len(reasons)]
+		job.Exitcode = i % 2
+		job.Lost = i%7 == 0
+		jobs[i] = job
+	}
+
+	jobs[10].StartTime = time.Date(2300, 1, 1, 0, 0, 0, 0, time.UTC)
+	jobs[11].StartTime = time.Time{}
+	jobs[11].Lost = true
+	jobs[13].EndTime = time.Date(2300, 1, 1, 0, 0, 0, 0, time.UTC)
+
+	return jobs
+}
+
+// histEqAnswers returns s's answer to each equivalence query of each rep group
+// and limit, as text.
+func histEqAnswers(s historyQuerier) map[string]string {
+	answers := make(map[string]string)
+
+	for name, group := range histEqQueries() {
+		for _, rg := range []string{histEqRepGroup, histEqOtherRepGroup} {
+			for _, limit := range []int{0, 1, 2, 5, histEqJobs} {
+				page, err := s.retrieveOldestCompleteJobsByRepGroup(rg, completeJobsQuery{
+					group: group,
+					limit: func(string) int { return limit },
+				})
+
+				key := fmt.Sprintf("%s %s %d", name, rg, limit)
+				answers[key] = fmt.Sprint(jobKeys(page.jobs), page.counted, page.fetched, err)
+			}
+		}
+	}
+
+	return answers
+}
+
+// histEqQueries are the equivalence test's groupers, by name.
+func histEqQueries() map[string]func(*archivedJobFacets) (string, bool) {
+	return map[string]func(*archivedJobFacets) (string, bool){
+		"one group": func(*archivedJobFacets) (string, bool) { return allCompleteGroup, true },
+		"by fail reason and exit code": func(f *archivedJobFacets) (string, bool) {
+			return fmt.Sprintf("%s.%d.%s.%v", f.State, f.Exitcode, f.FailReason, f.Lost), true
+		},
+		"clean only": func(f *archivedJobFacets) (string, bool) {
+			return allCompleteGroup, f.FailReason == "" && f.Exitcode == 0
+		},
+	}
+}
+
+func TestHistFacetClusterParse(t *testing.T) {
+	Convey("A facets frame parses back to what was encoded, and gives each entry's facets", t, func() {
+		c := testFacetCluster()
+
+		got, err := parseHistFacetCluster(c.encode())
+		So(err, ShouldBeNil)
+		So(got, ShouldResemble, c)
+
+		facets, ok := got.facets(16, 0)
+		So(ok, ShouldBeTrue)
+		So(facets, ShouldResemble, archivedJobFacets{StartTime: time.Unix(0, -5).UTC(), EndTime: time.Unix(0, 7).UTC(),
+			State: JobStateBuried, Exitcode: -3, FailReason: FailReasonRAM, Lost: true})
+
+		_, ok = got.facets(16, 4)
+		So(ok, ShouldBeFalse)
+
+		_, ok = got.facets(16, 1)
+		So(ok, ShouldBeFalse)
+	})
+
+	Convey("A facets frame is refused as malformed", t, func() {
+		malformed := map[string]func(c *histFacetCluster){
+			"with entries out of order":        func(c *histFacetCluster) { c.entries[0].block = 40 },
+			"with an entry twice":              func(c *histFacetCluster) { c.entries[1] = c.entries[0] },
+			"with a class it lacks":            func(c *histFacetCluster) { c.entries[2].class = 2 },
+			"with no type byte":                nil,
+			"with a byte after its end":        nil,
+			"cut short":                        nil,
+			"claiming too many entries":        nil,
+			"of a fold frame's type":           nil,
+			"with fewer classes than it names": func(c *histFacetCluster) { c.classes = c.classes[:1] },
+		}
+
+		encoded := testFacetCluster().encode()
+		raw := map[string][]byte{
+			"with no type byte":         encoded[1:],
+			"with a byte after its end": append(slices.Clone(encoded), 0),
+			"cut short":                 encoded[:len(encoded)-1],
+			"claiming too many entries": binary.AppendUvarint([]byte{histRecFacets, 0}, 1<<40),
+			"of a fold frame's type":    append([]byte{histRecFold}, encoded[1:]...),
+		}
+
+		for name, change := range malformed {
+			b := raw[name]
+
+			if change != nil {
+				c := testFacetCluster()
+				change(c)
+				b = c.encode()
+			}
+
+			_, err := parseHistFacetCluster(b)
+			So(fmt.Sprintf("%s: %v", name, err), ShouldEqual, name+": "+errHistFacetsMalformed.Error())
+		}
+	})
+}
+
+// FuzzHistFacetCluster: parsing any bytes never panics, and a facets frame
+// that parses encodes back to bytes that parse to it.
+func FuzzHistFacetCluster(f *testing.F) {
+	encoded := testFacetCluster().encode()
+
+	f.Add(encoded)
+	f.Add((&histFacetCluster{}).encode())
+	f.Add(encoded[:len(encoded)/2])
+	f.Add([]byte{})
+	f.Add(binary.AppendUvarint([]byte{histRecFacets, 0}, 1<<40))
+
+	f.Fuzz(func(t *testing.T, b []byte) {
+		c, err := parseHistFacetCluster(b)
+		if err != nil {
+			return
+		}
+
+		again, err := parseHistFacetCluster(c.encode())
+		if err != nil || fmt.Sprint(again) != fmt.Sprint(c) {
+			t.Fatalf("facets frame %v did not round-trip: %v, %v", c, again, err)
+		}
+	})
+}
+
+// testFacetCluster returns a facets frame with two classes, an entry of each
+// and one of no class.
+func testFacetCluster() *histFacetCluster {
+	return &histFacetCluster{
+		classes: []histClass{
+			{state: JobStateComplete},
+			{state: JobStateBuried, exitcode: -3, failReason: FailReasonRAM, lost: true},
+		},
+		entries: []histFacetEntry{
+			{block: 16, idx: 0, class: 1, start: -5, end: 7},
+			{block: 16, idx: 4, class: histClassUnknown, start: 1, end: 2},
+			{block: 31, idx: 2, class: 0, start: math.MaxInt64, end: math.MinInt64},
+		},
+	}
+}

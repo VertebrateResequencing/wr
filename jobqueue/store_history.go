@@ -95,6 +95,9 @@ const (
 
 	// histSectionRevDeps is the reverse dep group postings section.
 	histSectionRevDeps
+
+	// histSectionFacets is a facets frame (see store_facets.go).
+	histSectionFacets
 )
 
 // only returns a footer holding only f's section, with nothing aliasing the
@@ -104,12 +107,12 @@ func (f *histFooter) only(section histSection) (*histFooter, int64) {
 	names := 0
 
 	switch section {
-	case histSectionRepGroups:
-		only.repGroups, names = clonedHistPostings(f.repGroups)
 	case histSectionEndTimes:
 		only.endTimes = f.endTimes
 	case histSectionRevDeps:
 		only.revDeps, names = clonedHistPostings(f.revDeps)
+	case histSectionRepGroups, histSectionFacets:
+		// each is in frames of its own (see histFooter)
 	}
 
 	return only, only.memSize(names)
@@ -131,9 +134,10 @@ func clonedHistPostings(postings []histPosting) ([]histPosting, int) {
 
 // histSegment is what the history index holds of one sealed segment: its
 // number, block offsets, the offset of its footer, its key index, sorted by
-// key, its highest complete seq, and the range of its completions' end times,
-// as UnixNano. The folder's open segment is one too, whose open holds what
-// its others would (see histOpen).
+// key, its highest complete seq, the range of its completions' end times, as
+// UnixNano, and the offsets of its rep group postings frames, by rep group,
+// and of its facets frames (see histFooter). The folder's open segment is one
+// too, whose open holds what its others would (see histOpen).
 type histSegment struct {
 	n              uint32
 	blocks         []uint64
@@ -141,7 +145,23 @@ type histSegment struct {
 	keys           []histKeyEntry
 	maxSeq         uint64
 	endMin, endMax int64
+	postings       map[string]uint64
+	facetOffs      []uint64
 	open           *histOpen
+}
+
+// newHistSegment returns what the history index holds of sealed segment n,
+// whose footer at off is footer, but the offsets of its rep group postings
+// frames, which add notes.
+func newHistSegment(n uint32, off uint64, footer *histFooter) *histSegment {
+	seg := &histSegment{n: n, blocks: footer.blocks, footerOff: off, keys: footer.keys, maxSeq: footer.maxSeq,
+		postings: make(map[string]uint64, len(footer.repGroups)), facetOffs: footer.facetOffs}
+
+	if len(footer.endTimes) > 0 {
+		seg.endMin, seg.endMax = footer.endTimes[0].end, footer.endTimes[len(footer.endTimes)-1].end
+	}
+
+	return seg
 }
 
 // blockOff returns the offset of seg's block i.
@@ -319,10 +339,13 @@ func (r *historyRead) segJobs(refs []histRef, jobs map[logKey]*Job) error {
 	})
 }
 
-// histSectionKey names one segment's footer section.
+// histSectionKey names one segment's footer section: of a rep group postings
+// frame, the rep group's, and of a facets frame, which.
 type histSectionKey struct {
 	n       uint32
 	section histSection
+	name    string
+	cluster uint32
 }
 
 // histCachedFooter is a cached footer section, as a footer holding only it,
@@ -334,14 +357,18 @@ type histCachedFooter struct {
 }
 
 // histFooterCache is an LRU of parsed footer sections by segment number and
-// section, holding at most histFooterCacheBytes of them (see
-// histFooter.only). A section bigger than that is not cached. It holds
-// sections rather than whole footers as a whole footer of a production-sized
-// segment, 200,000 completions, takes about 46MB, so that the cache would hold
-// one, and a query of a rep group in several segments would read every one of
-// their footers each time; queries read only the rep group postings and end
-// times, the key index already holds the key section, and a footer's other
-// sections are read only when the store opens.
+// section, and of a rep group's postings by rep group and of a facets frame by
+// which, holding at most histFooterCacheBytes of them (see histFooter.only). A
+// section bigger than that is not cached. It holds sections rather than whole
+// footers as a whole footer of a production-sized segment, 200,000
+// completions, took about 46MB, so that the cache would hold one, and a query
+// of a rep group in several segments would read every one of their footers
+// each time; queries read only a rep group's postings, the facets of its
+// records, end times and reverse dep group postings, the key index already
+// holds the key section, and a footer's other sections are read only when the
+// store opens. A rep group's postings and facets frames are cached apart from
+// the rest of their segment's, as every rep group's postings in a segment of
+// 2 million completions' history outgrew the cache (spec D2).
 type histFooterCache struct {
 	mu    sync.Mutex
 	max   int64
@@ -570,14 +597,14 @@ func (x *histIndex) ownSamples(from *histIndex, reqGroup string) {
 // footer's key index, but nothing of footer that aliases the bytes it was
 // parsed from.
 func (x *histIndex) add(n uint32, off uint64, footer *histFooter) {
-	seg := &histSegment{n: n, blocks: footer.blocks, footerOff: off, keys: footer.keys, maxSeq: footer.maxSeq}
+	seg := newHistSegment(n, off, footer)
+	x.segs = append(x.segs, seg)
 
-	if len(footer.endTimes) > 0 {
-		seg.endMin, seg.endMax = footer.endTimes[0].end, footer.endTimes[len(footer.endTimes)-1].end
+	for i, p := range footer.repGroups {
+		name := addHistGroupSegment(x.repGroups, p.name, n)
+		seg.postings[name] = footer.repGroupOffs[i]
 	}
 
-	x.segs = append(x.segs, seg)
-	addHistGroupSegments(x.repGroups, footer.repGroups, n)
 	addHistGroupSegments(x.depGroups, footer.depGroups, n)
 	addHistGroupSegments(x.revDeps, footer.revDeps, n)
 
@@ -599,14 +626,22 @@ func (x *histIndex) add(n uint32, off uint64, footer *histFooter) {
 	x.folded = footer.folded
 }
 
+// addHistGroupSegment is addHistGroupSegments of one group, name, returning
+// the name the map holds, which the caller may keep.
+func addHistGroupSegment(groups map[string][]uint32, name string, n uint32) string {
+	name = strings.Clone(name)
+	groups[name] = append(groups[name], n)
+
+	return name
+}
+
 // addHistGroupSegments notes that segment n holds each of postings' groups. It
 // clones each name, as a map assignment stores its key even when the map
 // already has it, and postings' names alias their footer's bytes, which the
 // index must not keep.
 func addHistGroupSegments(groups map[string][]uint32, postings []histPosting, n uint32) {
 	for _, p := range postings {
-		name := strings.Clone(p.name)
-		groups[name] = append(groups[name], n)
+		addHistGroupSegment(groups, p.name, n)
 	}
 }
 
@@ -782,32 +817,63 @@ func (x *histIndex) section(n uint32, section histSection) (*histFooter, error) 
 }
 
 // repGroupPosting returns the keys of the rglookups under repGroup in x's
-// segment n, sorted.
+// segment n, sorted, from its postings frame through x's footer cache.
 func (x *histIndex) repGroupPosting(n uint32, repGroup string) ([]logKey, error) {
-	return x.posting(n, histSectionRepGroups, repGroup)
+	seg := x.segment(n)
+
+	off, ok := seg.postings[repGroup]
+	if !ok {
+		return nil, nil
+	}
+
+	// cloned, as the cache keeps its key, and repGroup can alias a record
+	name := strings.Clone(repGroup)
+	key := histSectionKey{n: n, section: histSectionRepGroups, name: name}
+
+	footer, err := x.footers.get(key, func() (*histFooter, int64, error) {
+		keys, err := readHistPosting(x.dir, n, off)
+		if err != nil {
+			return nil, 0, err
+		}
+
+		only := &histFooter{repGroups: []histPosting{{name: name, keys: keys}}}
+
+		return only, only.memSize(len(repGroup)), nil
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	return footer.repGroups[0].keys, nil
+}
+
+// segment returns x's sealed segment n, which x must hold.
+func (x *histIndex) segment(n uint32) *histSegment {
+	i, _ := slices.BinarySearchFunc(x.segs, n, func(seg *histSegment, n uint32) int { return cmp.Compare(seg.n, n) })
+
+	return x.segs[i]
 }
 
 // posting returns the keys under name in section, a postings section, of x's
 // segment n, sorted.
 func (x *histIndex) posting(n uint32, section histSection, name string) ([]logKey, error) {
+	if section == histSectionRepGroups {
+		return x.repGroupPosting(n, name)
+	}
+
 	footer, err := x.section(n, section)
 	if err != nil {
 		return nil, err
 	}
 
-	postings := footer.repGroups
-	if section == histSectionRevDeps {
-		postings = footer.revDeps
-	}
-
-	i, found := slices.BinarySearchFunc(postings, name, func(p histPosting, name string) int {
+	i, found := slices.BinarySearchFunc(footer.revDeps, name, func(p histPosting, name string) int {
 		return strings.Compare(p.name, name)
 	})
 	if !found {
 		return nil, nil
 	}
 
-	return postings[i].keys, nil
+	return footer.revDeps[i].keys, nil
 }
 
 // lookedUp calls fn with the key of each rglookup under repGroup in x's
@@ -1053,48 +1119,6 @@ func ownedJobState(state JobState) JobState {
 	}
 
 	return JobState(strings.Clone(string(state)))
-}
-
-// segOffer is what selectOldest offers its scan of the history entry in r's
-// segments of one of its keys: the group query put it in, unless query
-// discarded it, and the times its selector orders it by. ok is whether the
-// key's entry is in r's segments.
-type segOffer struct {
-	start, end time.Time
-	group      string
-	keep, ok   bool
-}
-
-// segOffers returns the segOffer of each of keys, sorted, by position, reading
-// each segment block once and decoding no spec, or nil if r has no segments.
-// It puts each entry in its group as it reads it, so that it holds only its
-// times and its group, one string of each name, rather than its run state,
-// which on a rep group of millions of completions would be gigabytes: query's
-// group func must therefore not depend on the order it is asked in. The
-// facets it is given own their strings, as the bbolt store's do.
-func (r *historyRead) segOffers(keys []logKey, query completeJobsQuery) ([]segOffer, error) {
-	if r.segs.empty() {
-		return nil, nil
-	}
-
-	offers := make([]segOffer, len(keys))
-	groups := make(map[string]string)
-
-	err := r.eachSegRunState(keys, func(i int, rs *logRunState) {
-		facets := archivedJobFacets{StartTime: rs.StartTime, EndTime: rs.EndTime, State: ownedJobState(rs.State),
-			Exitcode: rs.Exitcode, FailReason: strings.Clone(rs.FailReason), Lost: rs.Lost}
-		group, keep := query.group(&facets)
-
-		if interned, ok := groups[group]; ok {
-			group = interned
-		} else {
-			groups[group] = group
-		}
-
-		offers[i] = segOffer{start: rs.StartTime, end: rs.EndTime, group: group, keep: keep, ok: true}
-	})
-
-	return offers, err
 }
 
 // segUsage is the usage addStatus adds of the history entry in r's segments of

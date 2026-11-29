@@ -2313,20 +2313,24 @@ that history never rewrites pages and backup copies only new files.
 Segment layout: zstd blocks of at most 64KiB uncompressed (a record bigger
 than that alone in a block of its own, as in a checkpoint), each holding
 completed-job records (key, `complete` seq, flat spec, flat final state)
-and rglookup entries; then a footer frame holding the block offsets, the
-folded position it covers, the highest `complete` seq in it, and sorted
-sections equivalent to today's history buckets for the jobs in it: key to
-Ref, rep group to keys (its rglookups, as `repgroupToKey`), dep group to
-keys, reverse dep group to keys, dep groups seen, end time to Ref, rep group
-end time, new learned-requirement samples, and the keys whose rglookups and
-reverse dep group postings a modify dropped; then a trailer (footer offset,
-CRC, magic `WRHIST01`). In memory: the key index (key to Ref, about 50-100MB at
+and rglookup entries; then a plain frame for each rep group holding the keys
+of its rglookups (as `repgroupToKey`), and a facets frame for each 16 blocks
+holding the facets of the records the key index names in them (D3); then a
+footer frame holding the block offsets, the folded position it covers, the
+highest `complete` seq in it, and sorted sections equivalent to today's
+history buckets for the jobs in it: key to Ref, rep group to the offset of
+its rglookups frame, dep group to keys, reverse dep group to keys, dep groups
+seen, end time to Ref, rep group end time, new learned-requirement samples,
+the keys whose rglookups and reverse dep group postings a modify dropped,
+and the offset of each facets frame; then a trailer (footer offset, CRC,
+magic `WRHIST01`). In memory: the key index (key to Ref, about 50-100MB at
 2.15M jobs), rep group to segment numbers, dep group to segment numbers,
 reverse dep group to segment numbers, each segment's end-time range, each rep
-group's latest end time, each dropped key's last dropping segment, the samples.
-A sealed segment is added to a copy of the in-memory index, which replaces it,
-so a query reads the index it took throughout without a lock. The index also
-holds the open segment (Folder and history), whose footer so far is in memory
+group's latest end time, each dropped key's last dropping segment, the samples,
+and each sealed segment's map of rep group to the offset of its rglookups frame
+and the offset of each of its facets frames. A sealed segment is added to a
+copy of the in-memory index, which replaces it, so a query reads the index it
+took throughout without a lock. The index also holds the open segment (Folder and history), whose footer so far is in memory
 (its key index, rglookup and reverse dep group postings, drops, end times, rep
 group end times and samples), which the folder adds each commit to under a lock
 of its own, once the commit is durable, so that a query reads its records,
@@ -2339,7 +2343,13 @@ the folder merges, once they hold an eighth as many as the rest and at least
 key and 16 an rglookup): an hour of production's completions and rglookups,
 about 300,000 and 1.2 million, would take about three times as much in maps
 alone. Footer sections
-are read on demand through a 64MiB LRU of sections, not whole footers. A posting
+are read on demand through a 64MiB LRU of sections, not whole footers: a rep
+group's rglookups and a facets frame are each read alone, so a query of a rep
+group reads its own rglookups, not every rep group's (amended 2026-11-28, item
+2b.3: with every rep group's rglookups in one footer section, a `--limit 1`
+query of a rep group in every segment of 2 million completions read every
+segment's whole footer on every call once their rglookups outgrew the cache,
+790-980ms against 230-345ms on `history.bolt`). A posting
 is valid only while the key index maps its key to that segment's record, so a
 superseded record drops out without rewriting segments; but an rglookup posting
 is valid whichever segment holds its key's record, until a later segment drops
@@ -2390,9 +2400,27 @@ uncompressed flat length of its spec and `complete` records, times
 `archivedFlatScale` (unexported, per mille, fixed by test 4), so the guard
 trips where today's Binc pricing does.
 
+`retrieveOldestCompleteJobsByRepGroup`, which serves every limited status
+query (`wr status` with `--limit`, `-z` across rep groups, offsets and
+state, exit code and fail reason filters, and the status web page's job
+lists), groups and orders each history entry by its facets (State,
+Exitcode, FailReason and Lost, its class, and StartTime and EndTime) and
+decodes only the entries it returns. It reads the facets of an entry in a
+segment from the segment's facets (D2): a sealed segment's facets frame of
+the entry's block, or what memory holds of the open segment's footer, which
+each fold frame adds the facets of its completions to. So it reads no
+record block of an entry it does not return, and the bytes it reads are
+its rep group's rglookups and the facets frames of the blocks holding its
+entries, not the records. An entry whose StartTime or EndTime UnixNano
+cannot hold (the zero time, or before 1678 or after 2262) has no facets,
+and its record is read. Added 2026-11-28 (item 2b.3): until then the query
+read every record of the rep group for its facets, which took 72s to over
+120s on the 1g.3 soak's 11GB history.
+
 **Package:** `jobqueue/`
-**File:** `jobqueue/store_history.go`
-**Test file:** `jobqueue/store_history_test.go`
+**File:** `jobqueue/store_history.go`, `jobqueue/store_facets.go`
+**Test file:** `jobqueue/store_history_test.go`,
+`jobqueue/store_history_limit_test.go`
 
 **Acceptance tests:**
 
@@ -2413,6 +2441,20 @@ trips where today's Binc pricing does.
    CPUtime), when n copies are priced against `maxArchivedBytes` by both
    the Phase 2 pricing and `len` of today's Binc record, then the count
    at which `ErrArchivedHistoryTooBig` trips differs by at most 10%.
+5. Given a rep group's history, open or sealed, grown tenfold, when
+   `retrieveOldestCompleteJobsByRepGroup` runs with a limit of 1 (and
+   with a filter and a limit of 3), then it reads as many record blocks
+   and decodes as many jobs at both sizes, and returns the oldest-started.
+   Added 2026-11-28 (item 2b.3).
+6. Given a rep group in each of 8 sealed segments and a footer cache too
+   small for every segment's rglookups, when a limited query of it runs
+   twice, then the second reads no footer section from disk. Added
+   2026-11-28 (item 2b.3).
+7. Given jobs of varied facets (classes, StartTimes shared, StartTimes
+   UnixNano cannot hold, one on a lost job, and an EndTime UnixNano cannot
+   hold on a job sharing its StartTime), when they are archived in bbolt
+   and in a log store's open, sealed and half-sealed segments, then every
+   limited query answers the same in each. Added 2026-11-28 (item 2b.3).
 
 ## E: Lifecycle (Phase 1, history parts Phase 2)
 

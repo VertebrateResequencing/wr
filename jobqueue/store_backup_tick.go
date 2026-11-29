@@ -91,10 +91,11 @@ var logBackupEvery atomic.Int64 //nolint:gochecknoglobals // a test seam
 // time its timer fires, before it makes that tick.
 var logBackupTickHook atomic.Pointer[func()] //nolint:gochecknoglobals // a test seam
 
-// errBackupAhead is a tick's error for a backup holding a checkpoint or wal
-// file this store has not reached, so not made from this store's files.
-var errBackupAhead = errors.New("the backup holds a checkpoint or wal file this store has not reached, so it " +
-	"was not made from this store; it has been left untouched: move it aside to let backups resume")
+// errBackupAhead is a tick's error for a backup holding a checkpoint, history
+// segment or wal file this store has not reached, so not made from this
+// store's files.
+var errBackupAhead = errors.New("the backup holds a checkpoint, history segment or wal file this store has not " +
+	"reached, so it was not made from this store; it has been left untouched: move it aside to let backups resume")
 
 // readRecoveryCuts returns the cuts recoveryCutsFile in dir notes, by wal file
 // number; none if it is not there.

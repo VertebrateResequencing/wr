@@ -105,10 +105,12 @@ const (
 
 	// histMemHeldGroup is the req group TestHistorySegmentAddedKeepsNoFooter's
 	// opened index holds a sample of, and histMemFooterKeys how many keys its
-	// added segment's footer has rglookups of, so a footer of some MB, none
-	// of which the index keeps.
-	histMemHeldGroup  = "segmemA"
-	histMemFooterKeys = 200000
+	// added segment's footer has reverse dep group postings of under
+	// histMemFooterDepGroup, so a footer of some MB, none of which the index
+	// keeps.
+	histMemHeldGroup      = "segmemA"
+	histMemFooterKeys     = 200000
+	histMemFooterDepGroup = "segmemdep"
 )
 
 // histSegOutrankingSeq is the seq of a segment's completion that outranks the
@@ -1606,15 +1608,10 @@ func TestHistorySegmentAddedKeepsNoFooter(t *testing.T) {
 			Convey("adding a segment with a big footer and a new sample of "+c.name+" keeps none of the "+
 				"footer's bytes", func() {
 				writeSegmentOps(cfg.dbFile, 2, func(w *histSegmentWriter) {
-					failed := 0
-
 					for i := range histMemFooterKeys {
-						if w.addLookup(segTestLookupGroup, segTestKey(i), uint64(i+1)) != nil {
-							failed++
-						}
+						w.addRemovedDeps(segTestKey(i), uint64(i+1), []string{histMemFooterDepGroup})
 					}
 
-					So(failed, ShouldEqual, 0)
 					w.addSamples(histSample{kind: histSampleRAM, reqGroup: c.reqGroup, value: 2})
 				})
 

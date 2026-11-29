@@ -524,7 +524,9 @@ func (r *historyRead) archivedJob(k logKey) (*Job, error) {
 
 // selectOldest offers each archived job of r's rep group that is not live to
 // query's selectors, counting them in counted, and returns the oldest-started
-// each can use, oldest-started first.
+// each can use, oldest-started first. It reads the facets of those in r's
+// segments from their segments' facets, not their records (see
+// store_facets.go), so it reads no record of them.
 func (r *historyRead) selectOldest(query completeJobsQuery, counted map[string]int) ([]archivedJobCandidate, error) {
 	keys, err := r.repGroupKeys()
 	if err != nil {
@@ -538,18 +540,10 @@ func (r *historyRead) selectOldest(query completeJobsQuery, counted map[string]i
 		decoder:   codec.NewDecoderBytes(nil, r.s.ch),
 	}
 
-	offers, err := r.segOffers(keys, query)
-	if err != nil {
-		return nil, err
-	}
+	facets := newHistFacetReader(r.segs)
 
-	for i, k := range keys {
-		var seg *segOffer
-		if offers != nil {
-			seg = &offers[i]
-		}
-
-		if err = r.offerArchived(scan, k, seg); err != nil {
+	for _, k := range keys {
+		if err = r.offerArchived(scan, k, facets); err != nil {
 			return nil, err
 		}
 	}
@@ -587,19 +581,16 @@ func (r *historyRead) decodeSelected(selected []archivedJobCandidate, page *comp
 }
 
 // offerArchived offers k's history entry to scan, unless k is live or has no
-// entry: as seg says, if r found k's entry in its segments; seg is nil if r
-// has no segments.
-func (r *historyRead) offerArchived(scan *archivedScan, k logKey, seg *segOffer) error {
+// entry, reading the facets of an entry in r's segments with facets.
+func (r *historyRead) offerArchived(scan *archivedScan, k logKey, facets *histFacetReader) error {
 	if r.s.liveKey(k) {
 		return nil
 	}
 
 	key := []byte(k.String())
 
-	if seg != nil && seg.ok {
-		offerSegment(scan, key, seg)
-
-		return nil
+	if ref, ok := r.segRef(k); ok {
+		return offerSegmentEntry(scan, key, ref, facets)
 	}
 
 	if _, ok := r.overlay[k]; !ok {
@@ -621,13 +612,18 @@ func (r *historyRead) offerArchived(scan *archivedScan, k logKey, seg *segOffer)
 	return nil
 }
 
-// offerSegment offers scan the history entry of key that seg is of, unless the
-// query discarded it.
-func offerSegment(scan *archivedScan, key []byte, seg *segOffer) {
-	if seg.keep {
-		scan.facets = archivedJobFacets{StartTime: seg.start, EndTime: seg.end}
-		scan.offerIn(key, seg.group)
+// offerSegmentEntry offers scan the history entry ref names, of key, reading
+// its facets with facets.
+func offerSegmentEntry(scan *archivedScan, key []byte, ref histRef, facets *histFacetReader) error {
+	f, err := facets.facets(ref)
+	if err != nil {
+		return err
 	}
+
+	scan.facets = f
+	scan.offer(key)
+
+	return nil
 }
 
 // addStatus adds k's history entry to summary, unless k is live or has no

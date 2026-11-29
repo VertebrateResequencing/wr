@@ -2282,11 +2282,19 @@ called ready, or explicitly deferred with the owner.
   store keeping them matches bbolt (`TestStoreConvertRemovedLiveDependent`
   pins it); see the new entry below for what does differ. The second, and
   the optional memory bound, move to that entry.
-- [ ] (from 2b.1 review, optional) Each segment's end time section is
+- [x] (from 2b.1 review, optional) Each segment's end time section is
   about 6.4MB in the footer cache, so a `retrieveCompleteJobsRecent`
   cutoff spanning about 11 production-sized segments cycles the 64MiB
   section LRU, reading every one of their footers on every call. Owner:
   2b.3; measure, and resize the cache or bound the read if it matters.
+  Resolved 2026-11-28 in 2b.3 as not mattering. On the 2 million
+  completion store of the entry below (6 sealed segments), reading every
+  segment's end time section took 708ms cold, reading 6 footers, and 52ms
+  warm, while decoding a history entry for the answer took 18.4us, so a
+  cutoff spanning those segments returns 2 million jobs costing about 37s
+  to decode: re-reading the sections is about 2% of such a query, whose
+  cost is its answer's size. Footers are smaller since 2b.3, too, as rep
+  group postings left them (spec D2).
 - [x] (from 2b.2) Two differences from bbolt in reverse dep group
   postings, both needing a dep group dependency on a job that is removed:
   (a) a log store that never converted drops a live job that is not
@@ -2592,7 +2600,7 @@ called ready, or explicitly deferred with the owner.
   rglookups) on the gate's NFS, and if they matter, write the frozen key
   index and rglookups into the open segment at each freeze, so recovery
   reads them rather than rebuilding them. Owner: phase2-gate.
-- [ ] (from 2b.2b review, 2026-11-28) Must be fixed before the branch
+- [x] (from 2b.2b review, 2026-11-28) Must be fixed before the branch
   ships. With 2 million completions in history and normal 256MiB seals, a
   warm `--limit 1` status query of a 40,000-job rep group takes 790-980ms
   on the 2b.2b tree against 230-345ms on base 0723321b, and the first
@@ -2604,6 +2612,26 @@ called ready, or explicitly deferred with the owner.
   round 4 entry, resolved by 2b.1 at 64MiB, and the 2b.1 review entry on
   end time sections cycling the same cache. Owner: 2b.3; resize the cache,
   bound what a limited query reads, or both, and measure at 2 million.
+  Resolved 2026-11-28 in 2b.3 by bounding what a limited query reads, the
+  cache left at 64MiB. The thrashing sections were every rep group's
+  rglookups (4 a completion in the probe, as in production), which each
+  segment's footer held in one section, read by reading the whole footer.
+  Each rep group's rglookups are now a frame of their own, and the query
+  reads each entry's facets from per-16-block facets frames rather than
+  its record (spec D2, D3), so it reads one record block for `--limit 1`.
+  Measured with the review's probe (2 million completions, 4 rglookups
+  each, normal seals: 6 sealed segments and an open one), 4 interleaved
+  rounds, 0723321b / 80a45034 / 2b.3: the first query after a reopen took
+  285-398ms / 1.06-1.19s / 146-161ms; the other rep groups' queries,
+  first and repeated, 243-422ms / 783-1,117ms / 117-172ms; a reopen took
+  1.34-1.51s / 1.41-1.66s / 1.01-1.40s, its first fold 1.08-1.60s /
+  544-628ms / 510-569ms, and the heap grew 159-164MB / 82MB / 87MB over
+  them. Reads per `--limit 1` query (80a45034 / 2b.3): 342-343 record
+  blocks / 1; footer sections read cold 4 (whole footers) / 29-38
+  (rglookup and facets frames), warm 4 / 0; cache after 5 queries 49MB /
+  5MB; RSS 462MB / 216MB. What is left grows with the rep group in memory
+  only: about 3us a key, mostly looking each key up in every segment's key
+  index (see the new entry below).
 - [ ] (from 2b.2b review fix, 2026-11-28) A backup whose content came from
   another history can still count as continued. `startBackupAgain` now
   re-ships every sealed segment once, but it fires only when the store's
@@ -2614,8 +2642,72 @@ called ready, or explicitly deferred with the owner.
   continued and its checkpoint, wal and segments can mix two histories,
   as Phase 1's could. Detecting this needs a store or history identity
   recorded in the backup. Owner: 2c.1 (E4).
-- [ ] (from 2b.2b review round 6, 2026-11-28) `errBackupAhead`'s base
+- [x] (from 2b.2b review round 6, 2026-11-28) `errBackupAhead`'s base
   text (`jobqueue/store_backup_tick.go`) says the backup "holds a
   checkpoint or wal file this store has not reached", but it now also
   fires for history segments. Say "checkpoint, history segment or wal
   file". Owner: 2b.3.
+  Resolved 2026-11-28 in 2b.3: the error and its comment say "checkpoint,
+  history segment or wal file"; tests match it with `ShouldWrap`, so none
+  changed.
+- [ ] (from 2b.3, 2026-11-28) A limited history status query now reads
+  one record block for `--limit 1` and no footer section when warm, but
+  it still visits every key of its rep group in memory: it gathers the
+  rep group's rglookups and looks each key up in the key index of every
+  segment, newest first, about 130ms for a 40,000-job rep group over 7
+  segments, of 2 million completions (230-345ms on 0723321b). It grows
+  with the rep group and the segment count, not the records read. Only
+  counts kept per rep group and class could remove it, which the
+  validity rules of rglookups, superseded records and live keys make
+  costly to keep exact. Owner: phase2-gate, whose `wr status -i` timing
+  on the converted production fixture judges it.
+- [ ] (from 2b.3 review, 2026-11-29) A rep group whose jobs complete
+  scattered among others' spans many facets frames. With 2 million
+  interleaved completions, a 40,000-job rep group's facets take 54MB of
+  the 64MiB footer cache: its first `--limit 1` query reads all 1,288 of
+  its facets frames in 358-409ms, and a warm one takes 171-214ms, against
+  1.19-1.59s on 80a45034. Past about 2.4 million interleaved completions
+  its facets no longer fit, so every such query reads every facets frame
+  its rep group spans again: the cost grows with the history completed
+  during the rep group's lifetime, though it stays 3-8 times below
+  80a45034's. Owner: phase2-gate; judge it on the converted production
+  fixture, and if it matters, keep facets per rep group or size the cache.
+- [ ] (from 2b.3 review, 2026-11-29) An entry without facets, whose
+  StartTime or EndTime UnixNano cannot hold, has its facets read from its
+  record (`histFacetReader.facets`, `jobqueue/store_facets.go`), reading
+  and decompressing its block for each such record, where the query
+  before 2b.3 read each block once for all its records. Only zero or out
+  of range times take this path. Owner: phase2-gate; if converted
+  production history has many such entries, read each block once.
+- [ ] (from 2b.3 review, 2026-11-29) Each sealed segment's map of rep
+  group to postings offset clones its rep group names
+  (`histIndex.add`, `jobqueue/store_history.go`), so memory grows with
+  every (segment, rep group) pair: 5MB more on the 2 million completion
+  probe, unmeasured with many distinct rep groups. Owner: phase2-gate;
+  measure on the converted production fixture, and share one copy of
+  each name across segments if it matters.
+- [ ] (from 2b.3, 2026-11-28) A converted store answers a limited query
+  of history that `history.bolt` holds by reading each entry's record
+  there, as bbolt does, until 2d.1 converts into segments. Owner: 2d.1.
+- [ ] (from 2b.3, 2026-11-28) Segments sealed before 2b.3 (footer
+  version 1, rep group postings in the footer) are refused as corrupt,
+  and an open segment's fold frames written before it are cut as torn,
+  losing what they held if the wal before F is gone: no released wr wrote
+  either, but stores built by this branch's earlier commits, such as soak
+  or gate stores, cannot be reopened by it. Owner: orchestrator (rebuild
+  any such store with this commit or later).
+- [ ] (from 2b.3 review round 2, 2026-11-29) `TestLogStoreSelfContainedBackup`
+  failed once (store_backup_test.go:357: the tar held `00000001.hist.tmp`)
+  under load about 9; a load-matched A/B gave 0/15 failures on both
+  80a45034 and the 2b.3 tree. Likely cause, from 2b.2b: the folder folds
+  every `foldInterval` (1s), so setup slower than that leaves an open
+  segment the test does not expect. Stop the folder in the test or allow
+  the `.hist.tmp`, after reproducing it. Owner: 2c.1.
+- [ ] (from 2b.3 review round 2, 2026-11-29) Spec and code tidy-ups:
+  spec.md's "40 bytes a key" for the open segment's sorted key index is
+  now 56 (`histBuiltEntry` gained `start` and `class`; about 4.8MB more
+  an hour of production completions); one spec line near the D2 layout
+  is 125 columns; `histIndex.segment(n)` ignores its binary search's
+  `found` result (safe while `repGroups` only names indexed segments, but
+  a miss would return the wrong segment); no test pins that a version-1
+  footer is refused. Owner: 2c.1.

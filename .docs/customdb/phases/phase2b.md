@@ -108,5 +108,5 @@ history of one rep group by at least 10x and require the records or bytes
 read for a `--limit 1` query to stay constant, not merely the wall time.
 The phase 2 gate times the query on the crash soak. Depends on 2b.2b.
 
-- [ ] implemented
-- [ ] reviewed
+- [x] implemented
+- [x] reviewed

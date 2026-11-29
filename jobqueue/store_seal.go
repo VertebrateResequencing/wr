@@ -68,9 +68,15 @@ const (
 	// are the fewest bytes a fold frame's completed-job, rglookup or modify,
 	// and removed deps entries take, so that a count a frame cannot hold is
 	// refused before anything is allocated for it.
-	histMinFoldJobBytes     = logKeyLen + 9
+	histMinFoldJobBytes     = logKeyLen + 14
 	histMinFoldLookupBytes  = 1 + logKeyLen + 1
 	histMinFoldRemovedBytes = logKeyLen + 2
+
+	// histFoldExact and histFoldLost are the bits of a fold frame's
+	// completed-job entry's flags (see histFoldJob.append): its times are
+	// exact as UnixNano, and its job is Lost.
+	histFoldExact = 1 << 0
+	histFoldLost  = 1 << 1
 )
 
 // Test seams, 0 or nil outside tests, atomic as the folders of stores a test
@@ -243,6 +249,13 @@ func parseHistFoldJob(r *flatReader) histFoldJob {
 	j.endSec, j.endNano = r.varint(), r.varint()
 	j.depGroups = r.stringSlice(nil)
 	j.deps = r.stringSlice(nil)
+	j.startNano = r.varint()
+
+	flags := r.u8()
+	j.exact, j.class.lost = flags&histFoldExact != 0, flags&histFoldLost != 0
+	j.class.state = JobState(r.str())
+	j.class.exitcode = int(r.varint())
+	j.class.failReason = r.str()
 
 	return j
 }
@@ -781,8 +794,13 @@ func (j *histFoldJob) append(dst []byte) []byte {
 	dst = binary.AppendVarint(dst, j.endSec)
 	dst = binary.AppendVarint(dst, j.endNano)
 	dst = appendFlatStringSlice(dst, j.depGroups)
+	dst = appendFlatStringSlice(dst, j.deps)
+	dst = binary.AppendVarint(dst, j.startNano)
+	dst = append(dst, flatFlags(j.exact, j.class.lost))
+	dst = appendFlatStrings(dst, string(j.class.state))
+	dst = binary.AppendVarint(dst, int64(j.class.exitcode))
 
-	return appendFlatStringSlice(dst, j.deps)
+	return appendFlatStrings(dst, j.class.failReason)
 }
 
 // due reports whether w is to be sealed: it holds histSegmentBytes of records,

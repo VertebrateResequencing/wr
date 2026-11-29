@@ -28,8 +28,10 @@ package jobqueue
 // This file holds the log store's sealed history segments (spec "Folder and
 // history", Phase 2, and D2): immutable NNNNNNNN.hist files of zstd blocks of
 // at most checkpointBlockBytes (64KiB) uncompressed, each holding completed-job
-// and rglookup records, then a footer frame of the segment's block offsets,
-// the folded position it covers, its highest complete seq and sorted sections
+// and rglookup records, then a plain frame of each rep group's rglookups and
+// of the facets of each histFacetBlocks blocks' records (see store_facets.go),
+// then a footer frame of the segment's block offsets, the folded position it
+// covers, its highest complete seq, those frames' offsets and sorted sections
 // equivalent to today's history buckets for the jobs in it, then a fixed-size
 // trailer: the footer's offset, a CRC of it and the magic WRHIST01. A segment
 // is written as NNNNNNNN.hist.tmp, each commit of the folder's ending its
@@ -73,7 +75,7 @@ const (
 
 	// histFooterVersion is the first byte of every footer this wr writes; a
 	// reader refuses a higher one.
-	histFooterVersion byte = 1
+	histFooterVersion byte = 2
 
 	// histRecJob and histRecLookup are the first byte of a segment's
 	// completed-job and rglookup records, and histRecFold of a fold frame's
@@ -152,7 +154,8 @@ func compareBuiltEntryKey(e histBuiltEntry, k logKey) int {
 // histFoldJob is a completed-job record a segment holds, as its footer notes
 // it: its key and seq, its block and index there, and of its job the rep
 // group, end time (as Unix seconds and UnixNano), dep groups and the dep groups
-// it depends on.
+// it depends on, and its facets (see store_facets.go): its start time as
+// UnixNano, its class, and whether its times are exact as UnixNano.
 type histFoldJob struct {
 	key             logKey
 	seq             uint64
@@ -160,15 +163,20 @@ type histFoldJob struct {
 	repGroup        string
 	endSec, endNano int64
 	depGroups, deps []string
+	startNano       int64
+	class           histClass
+	exact           bool
 }
 
 // newHistFoldJob returns c's histFoldJob, at index idx of the block numbered
 // block. Its strings are c's job's, so alias the record it was decoded from
 // until the builder clones those it keeps.
 func newHistFoldJob(c *historyFolded, block, idx uint32) histFoldJob {
+	start, end, exact := histFacetTimes(c.job.StartTime, c.job.EndTime)
+
 	return histFoldJob{key: c.key, seq: c.seq, block: block, idx: idx, repGroup: c.job.RepGroup,
-		endSec: c.job.EndTime.Unix(), endNano: c.job.EndTime.UnixNano(), depGroups: c.job.DepGroups,
-		deps: c.job.Dependencies.DepGroups()}
+		endSec: c.job.EndTime.Unix(), endNano: end, depGroups: c.job.DepGroups,
+		deps: c.job.Dependencies.DepGroups(), startNano: start, class: histClassOf(c.job), exact: exact}
 }
 
 // histFrozen is a builder's key index and rglookups as frozen slices.
@@ -176,6 +184,43 @@ type histFrozen struct {
 	jobs    []histBuiltEntry
 	lookups map[string][]logKey
 	count   int
+}
+
+// parseHistPostingDir reads the rep group postings offsets section: each rep
+// group's name, as a posting without keys, and its postings frame's offset.
+func parseHistPostingDir(r *flatReader) ([]histPosting, []uint64) {
+	postings := make([]histPosting, histCount(r, histMinGroupBytes))
+	offs := make([]uint64, len(postings))
+
+	for i := range postings {
+		postings[i].name = r.str()
+		offs[i] = r.uvarint()
+	}
+
+	return postings, offs
+}
+
+// appendPostingDir appends f's rep group postings offsets section to dst:
+// each rep group's name and the offset of its postings frame.
+func (f *histFooter) appendPostingDir(dst []byte) []byte {
+	dst = binary.AppendUvarint(dst, uint64(len(f.repGroups)))
+
+	for i, p := range f.repGroups {
+		dst = binary.AppendUvarint(appendFlatStrings(dst, p.name), f.repGroupOffs[i])
+	}
+
+	return dst
+}
+
+// appendHistOffsets appends to dst the count of offs and the offsets.
+func appendHistOffsets(dst []byte, offs []uint64) []byte {
+	dst = binary.AppendUvarint(dst, uint64(len(offs)))
+
+	for _, off := range offs {
+		dst = binary.AppendUvarint(dst, off)
+	}
+
+	return dst
 }
 
 // revDepValid reports whether a reverse dep group posting of k of seq stands:
@@ -452,6 +497,37 @@ func newHistSegmentCW(f *os.File, n uint32, end int64, offsets []uint64) *checkp
 	return &checkpointWriter{w: bufio.NewWriter(paced), refFile: n, off: off, offsets: offsets}
 }
 
+// writeSections writes a frame of each of footer's rep group postings, and of
+// each of its facets frames that holds any record's facets, noting their
+// offsets in footer.
+func (w *histSegmentWriter) writeSections(footer *histFooter) error {
+	footer.repGroupOffs = make([]uint64, len(footer.repGroups))
+
+	for i, p := range footer.repGroups {
+		footer.repGroupOffs[i] = w.cw.off
+
+		if err := w.cw.frame(appendHistKeyList([]byte{histRecPosting}, p.keys)); err != nil {
+			return err
+		}
+	}
+
+	footer.facetOffs = make([]uint64, len(footer.facets))
+
+	for i := range footer.facets {
+		if len(footer.facets[i].entries) == 0 {
+			continue
+		}
+
+		footer.facetOffs[i] = w.cw.off
+
+		if err := w.cw.frame(footer.facets[i].encode()); err != nil {
+			return err
+		}
+	}
+
+	return nil
+}
+
 // histSegmentNumbers returns the numbers of the sealed segments in dir,
 // ascending.
 func histSegmentNumbers(dir string) ([]uint32, error) {
@@ -629,6 +705,16 @@ func compareHistSamples(a, b histSample) int {
 // histFooter is a segment's footer. Each section is sorted, by key, by end time
 // then key, or by name; samples by kind, req group and value. Strings parsed
 // from a footer alias the bytes it was parsed from.
+//
+// Its rep group postings and facets are not in the footer's frame but in
+// frames of their own before it, one for each rep group and one for each
+// histFacetBlocks blocks, so that a limited query of a rep group reads its
+// postings and the facets of its records, not every rep group's postings and
+// every record's facets: the footer's frame holds each rep group's name and
+// the offset of its postings frame (repGroupOffs), and the offset of each
+// facets frame (facetOffs, 0 for none). A footer a builder made holds the
+// postings' keys and the facets until they are written, which notes their
+// offsets for encode; a parsed one holds neither.
 type histFooter struct {
 	blocks        []uint64
 	folded        historyPos
@@ -636,12 +722,15 @@ type histFooter struct {
 	keys          []histKeyEntry
 	endTimes      []histEndTime
 	repGroups     []histPosting // rglookups, as history.bolt's repgroupToKey
+	repGroupOffs  []uint64
 	depGroups     []histPosting // completions' DepGroups
 	revDeps       []histPosting // completions' Dependencies.DepGroups()
 	depGroupsSeen []string
 	repGroupEnds  []histGroupEnd
 	samples       []histSample
 	drops         []logKey // keys a modify dropped the rglookups and reverse dep group postings of
+	facets        []histFacetCluster
+	facetOffs     []uint64
 }
 
 // parseHistFooter returns the footer b encodes, its strings aliasing b. It
@@ -651,12 +740,8 @@ type histFooter struct {
 func parseHistFooter(b []byte) (*histFooter, error) {
 	r := flatReader{b: b}
 
-	if _, err := r.version(histFooterVersion); err != nil {
-		if errors.Is(err, errStoreVersionTooNew) {
-			return nil, err
-		}
-
-		return nil, errHistFooterMalformed
+	if err := histFooterVersionOf(&r); err != nil {
+		return nil, err
 	}
 
 	f := &histFooter{blocks: make([]uint64, histCount(&r, 1))}
@@ -668,11 +753,13 @@ func parseHistFooter(b []byte) (*histFooter, error) {
 	f.maxSeq = r.uvarint()
 	f.keys = parseHistKeys(&r)
 	f.endTimes = parseHistEndTimes(&r)
-	f.repGroups, f.depGroups, f.revDeps = parseHistPostings(&r), parseHistPostings(&r), parseHistPostings(&r)
+	f.repGroups, f.repGroupOffs = parseHistPostingDir(&r)
+	f.depGroups, f.revDeps = parseHistPostings(&r), parseHistPostings(&r)
 	f.depGroupsSeen = parseHistNames(&r)
 	f.repGroupEnds = parseHistGroupEnds(&r)
 	f.samples = parseHistSamples(&r)
 	f.drops = parseHistKeyList(&r)
+	f.facetOffs = parseHistOffsets(&r)
 
 	if r.end() != nil || !f.wellFormed() {
 		return nil, errHistFooterMalformed
@@ -770,10 +857,13 @@ func (f *histFooter) appendRefs(dst []byte) []byte {
 	return dst
 }
 
-// appendGroups appends f's postings, dep groups seen, rep group end time,
-// samples and drops sections to dst.
+// appendGroups appends f's rep group postings offsets, postings, dep groups
+// seen, rep group end time, samples, drops and facets offsets sections to
+// dst. A rep group or facets frame f has no offset of is at offset 0.
 func (f *histFooter) appendGroups(dst []byte) []byte {
-	for _, postings := range [][]histPosting{f.repGroups, f.depGroups, f.revDeps} {
+	dst = f.appendPostingDir(dst)
+
+	for _, postings := range [][]histPosting{f.depGroups, f.revDeps} {
 		dst = appendHistPostings(dst, postings)
 	}
 
@@ -794,7 +884,7 @@ func (f *histFooter) appendGroups(dst []byte) []byte {
 		dst = binary.AppendVarint(dst, int64(s.value))
 	}
 
-	return appendHistKeyList(dst, f.drops)
+	return appendHistOffsets(appendHistKeyList(dst, f.drops), f.facetOffs)
 }
 
 // appendHistPostings appends postings to dst: their count, then each one's
@@ -875,7 +965,7 @@ func postingsSorted(postings []histPosting) bool {
 // memSize returns about how many bytes of memory f holds: raw, the capacity of
 // the buffer it was parsed from, which its strings alias, and its sections.
 func (f *histFooter) memSize(raw int) int64 {
-	size := raw + len(f.blocks)*int(unsafe.Sizeof(uint64(0))) +
+	size := raw + (len(f.blocks)+len(f.repGroupOffs)+len(f.facetOffs))*int(unsafe.Sizeof(uint64(0))) +
 		len(f.keys)*int(unsafe.Sizeof(histKeyEntry{})) +
 		len(f.endTimes)*int(unsafe.Sizeof(histEndTime{})) +
 		len(f.depGroupsSeen)*int(unsafe.Sizeof("")) +
@@ -890,17 +980,24 @@ func (f *histFooter) memSize(raw int) int64 {
 		}
 	}
 
+	for i := range f.facets {
+		size += int(unsafe.Sizeof(histFacetCluster{})) + f.facets[i].memSize()
+	}
+
 	return int64(size)
 }
 
 // histBuiltJob is what the footer indexes of a key's completed-job record of
-// the highest seq: its seq, its block and index there, and its end time, as
-// UnixNano. Its dep groups, which most jobs have none of, are kept apart (see
-// histFooterBuilder.jobDeps).
+// the highest seq: its seq, its block and index there, its end and start
+// times, as UnixNano, and the index of its class in the builder's classes, or
+// histClassUnknown if its times are not exact as UnixNano (see
+// store_facets.go). Its dep groups, which most jobs have none of, are kept
+// apart (see histFooterBuilder.jobDeps).
 type histBuiltJob struct {
 	seq        uint64
 	block, idx uint32
-	end        int64
+	end, start int64
+	class      uint32
 }
 
 // revDepPostings returns the footer's reverse dep group postings: each dep
@@ -994,6 +1091,11 @@ type histFooterBuilder struct {
 	depSeen       map[string]struct{}
 	maxSeq        uint64
 
+	// classes are the distinct classes of the completions noted, which
+	// classIdx indexes.
+	classes  []histClass
+	classIdx map[histClass]uint32
+
 	// recentLookups and frozenLookupCount count the keys of lookups and
 	// frozenLookups.
 	recentLookups, frozenLookupCount int
@@ -1011,6 +1113,7 @@ func newHistFooterBuilder() histFooterBuilder {
 		samples:       make(map[histSample]struct{}),
 		groupEnds:     make(map[string]int64),
 		depSeen:       make(map[string]struct{}),
+		classIdx:      make(map[histClass]uint32),
 	}
 }
 
@@ -1030,7 +1133,8 @@ func (b *histFooterBuilder) complete(j *histFoldJob) {
 		b.groupEnds[strings.Clone(j.repGroup)] = j.endSec
 	}
 
-	b.jobs[j.key] = histBuiltJob{seq: j.seq, block: j.block, idx: j.idx, end: j.endNano}
+	b.jobs[j.key] = histBuiltJob{seq: j.seq, block: j.block, idx: j.idx, end: j.endNano, start: j.startNano,
+		class: b.jobClass(j)}
 
 	if len(j.depGroups) == 0 {
 		delete(b.jobDeps, j.key)
@@ -1112,6 +1216,7 @@ func (b *histFooterBuilder) footer(blocks []uint64, folded historyPos) *histFoot
 
 	slices.SortFunc(f.endTimes, compareHistEndTimes)
 	f.depGroups = sortedHistPostings(depGroups)
+	f.facets = b.facetClusters(frozen.jobs, len(blocks))
 
 	return f
 }
@@ -1262,9 +1367,14 @@ func histSegmentPath(dir string, n uint32) string {
 	return filepath.Join(dir, fmt.Sprintf("%0*x%s", walFileDigits, n, histFileExt))
 }
 
-// writeTail writes the footer and trailer, and syncs the file.
+// writeTail writes the rep group postings and facets frames, the footer and
+// trailer, and syncs the file.
 func (w *histSegmentWriter) writeTail(folded historyPos) error {
 	footer := w.open.foot.footer(w.cw.offsets, folded)
+	if err := w.writeSections(footer); err != nil {
+		return err
+	}
+
 	footerOff := w.cw.off
 
 	if err := w.cw.frame(footer.encode()); err != nil {
@@ -1329,6 +1439,85 @@ func histSegmentNumber(name string) (uint32, bool) {
 	n, err := strconv.ParseUint(hex, 16, 32)
 
 	return uint32(n), err == nil
+}
+
+// histFooterVersionOf reads a footer's version, returning errStoreVersionTooNew
+// for a newer wr's and errHistFooterMalformed for any other but
+// histFooterVersion: version 1, of no released wr, held each rep group's
+// postings in the footer and no facets.
+func histFooterVersionOf(r *flatReader) error {
+	v, err := r.version(histFooterVersion)
+	if errors.Is(err, errStoreVersionTooNew) {
+		return err
+	}
+
+	if err != nil || v != histFooterVersion {
+		return errHistFooterMalformed
+	}
+
+	return nil
+}
+
+// parseHistOffsets reads a count of offsets and the offsets.
+func parseHistOffsets(r *flatReader) []uint64 {
+	offs := make([]uint64, histCount(r, 1))
+
+	for i := range offs {
+		offs[i] = r.uvarint()
+	}
+
+	return offs
+}
+
+// readHistPosting reads the rep group postings frame at off in sealed segment
+// n of dir, returning its keys, sorted.
+func readHistPosting(dir string, n uint32, off uint64) ([]logKey, error) {
+	rec, err := readHistSection(dir, n, off)
+	if err == nil {
+		r := flatReader{b: rec, off: 1}
+		keys := parseHistKeyList(&r)
+
+		if rec[0] == histRecPosting && r.end() == nil && strictlySorted(keys, compareLogKeys) {
+			return keys, nil
+		}
+
+		err = fmt.Errorf("%w: history segment %08x: its rep group postings at %d: %w", errStoreCorrupt, n, off,
+			errHistFooterMalformed)
+	}
+
+	return nil, err
+}
+
+// readHistSection returns the record of the plain frame at off, before the
+// footer, in sealed segment n of dir, or errStoreCorrupt if the segment's
+// trailer is no longer whole and valid, or the frame is damaged, as reading
+// the footer does.
+func readHistSection(dir string, n uint32, off uint64) ([]byte, error) {
+	f, err := os.Open(histSegmentPath(dir, n))
+	if err != nil {
+		return nil, err
+	}
+
+	footerOff, err := histFooterOffset(f)
+	if err == nil && off >= footerOff {
+		err = fmt.Errorf("%w: offset %d is not before its footer", wal.ErrBadRef, off)
+	}
+
+	var rec []byte
+
+	if err == nil {
+		rec, err = wal.ReadAt(f, wal.Ref{Off: off})
+	}
+
+	if errors.Is(err, wal.ErrBadRef) {
+		err = fmt.Errorf("%w: %w", errStoreCorrupt, err)
+	}
+
+	if err = errors.Join(err, f.Close()); err != nil {
+		return nil, fmt.Errorf("history segment %08x: %w", n, err)
+	}
+
+	return rec, nil
 }
 
 // radixBucketStarts returns where each bucket of s's items by their keys' first

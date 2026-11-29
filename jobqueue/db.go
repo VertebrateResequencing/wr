@@ -695,16 +695,12 @@ func facetsOf(job *Job) archivedJobFacets {
 type completeJobsQuery struct {
 	// group returns the key of the group the caller will put an archived job with
 	// these facets in, and false if the caller's filters discard it outright.
-	// It may be called in any order, not the key order jobs are selected in:
-	// the log store groups the jobs in its history segments in the order
-	// their segments hold them. So it must not depend on the order of its
-	// calls, nor on limit's.
+	// It is called once an archived job, in the key order jobs are selected in.
 	group func(*archivedJobFacets) (string, bool)
 
 	// limit returns how many more jobs of the given group the caller can still
 	// use. Any beyond that are only counted. It is called once a group, on
-	// the group's first kept job in key order, whatever order group was
-	// called in.
+	// the group's first kept job in key order.
 	limit func(string) int
 }
 

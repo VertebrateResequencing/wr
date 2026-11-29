@@ -715,6 +715,105 @@ func TestHistSegmentSealFinishedByNextFold(t *testing.T) {
 	})
 }
 
+func TestHistRepGroupPostingRefused(t *testing.T) {
+	Convey("Given a sealed segment holding rglookups of 3 keys under one rep group", t, func() {
+		dir := t.TempDir()
+		complete := make([]historyFolded, 3)
+		lookups := make([]logKey, len(complete))
+
+		for i := range complete {
+			complete[i] = segCompletion(i, segTestRepGroup, uint64(i+1))
+			lookups[i] = complete[i].key
+		}
+
+		writeSegment(dir, 1, complete, lookups, nil, historyPos{})
+
+		footer, footerOff, _, err := readHistFooter(dir, 1)
+		So(err, ShouldBeNil)
+		So(footer.facetOffs, ShouldNotBeEmpty)
+		So(footer.facetOffs[0], ShouldNotEqual, 0)
+
+		group := slices.IndexFunc(footer.repGroups, func(p histPosting) bool { return p.name == segTestLookupGroup })
+		So(group, ShouldBeGreaterThanOrEqualTo, 0)
+
+		posting := func() ([]logKey, error) {
+			x, errl := loadHistIndex(dir)
+			So(errl, ShouldBeNil)
+
+			return x.repGroupPosting(1, segTestLookupGroup)
+		}
+
+		Convey("its rep group's postings frame gives back its keys, sorted", func() {
+			keys, errp := posting()
+			So(errp, ShouldBeNil)
+			So(keys, ShouldResemble, slices.SortedFunc(slices.Values(lookups), compareLogKeys))
+		})
+
+		unsorted := slices.SortedFunc(slices.Values(lookups), compareLogKeys)
+		slices.Reverse(unsorted)
+
+		for _, tc := range []struct {
+			name  string
+			frame []byte
+			off   func(before uint64) uint64
+		}{
+			{"its facets frame", nil, func(uint64) uint64 { return footer.facetOffs[0] }},
+			{"its footer", nil, func(before uint64) uint64 { return before }},
+			{"a postings frame with its keys out of order", appendHistKeyList([]byte{histRecPosting}, unsorted),
+				func(before uint64) uint64 { return before }},
+			{"a frame of sorted keys that is not a postings frame",
+				appendHistKeyList([]byte{histRecFacets}, slices.SortedFunc(slices.Values(lookups), compareLogKeys)),
+				func(before uint64) uint64 { return before }},
+		} {
+			Convey("a footer pointing the rep group's postings at "+tc.name+" makes reading them corrupt", func() {
+				damageSegment(dir, 1, func(data []byte) []byte {
+					before, _ := segTrailer(data)
+					So(uint64(len(before)), ShouldEqual, footerOff)
+
+					footer.repGroupOffs[group] = tc.off(footerOff)
+					out := slices.Clone(before)
+
+					if tc.frame != nil {
+						out = wal.AppendFrame(out, tc.frame)
+					}
+
+					newFooterOff := uint64(len(out))
+					out = wal.AppendFrame(out, footer.encode())
+
+					return append(out, histTrailer(newFooterOff)...)
+				})
+
+				_, errp := posting()
+				So(errp, ShouldWrap, errStoreCorrupt)
+			})
+		}
+
+		Convey("a trailer rewritten after the index loaded, to name the postings frame as the footer, makes "+
+			"reading them corrupt", func() {
+			x, errl := loadHistIndex(dir)
+			So(errl, ShouldBeNil)
+
+			damageSegment(dir, 1, func(data []byte) []byte {
+				return withTrailerOffset(data, footer.repGroupOffs[group])
+			})
+
+			_, errp := x.repGroupPosting(1, segTestLookupGroup)
+			So(errp, ShouldWrap, errStoreCorrupt)
+		})
+	})
+}
+
+// readFooterPostings reads into footer, read from sealed segment n of dir, the
+// keys of each of its rep group postings, from their frames.
+func readFooterPostings(dir string, n uint32, footer *histFooter) {
+	for i := range footer.repGroups {
+		keys, err := readHistPosting(dir, n, footer.repGroupOffs[i])
+		So(err, ShouldBeNil)
+
+		footer.repGroups[i].keys = keys
+	}
+}
+
 // withTrailerOffset returns a segment's bytes with a valid trailer naming off.
 func withTrailerOffset(data []byte, off uint64) []byte {
 	return append(slices.Clone(data[:len(data)-histTrailerLen]), histTrailer(off)...)
@@ -759,6 +858,7 @@ func TestHistSegmentWriter(t *testing.T) {
 		Convey("its footer holds what was written, each section sorted", func() {
 			footer, _, _, err := readHistFooter(dir, 2)
 			So(err, ShouldBeNil)
+			readFooterPostings(dir, 2, footer)
 
 			So(footer.folded, ShouldResemble, folded)
 			So(footer.maxSeq, ShouldEqual, 5000)
@@ -1089,13 +1189,14 @@ func TestHistFooterCache(t *testing.T) {
 		Convey("another section of a cached footer's segment is read from disk, and cached apart", func() {
 			So(reads(1), ShouldEqual, 1)
 
-			before := x.footers.reads.Load()
-			footer, errf := x.section(1, histSectionRepGroups)
-			So(errf, ShouldBeNil)
-			So(footer.repGroups, ShouldBeEmpty)
-			So(footer.endTimes, ShouldBeEmpty)
-			So(x.footers.reads.Load()-before, ShouldEqual, 1)
-			So(reads(1), ShouldEqual, 0)
+			for _, want := range []int64{1, 0} {
+				before := x.footers.reads.Load()
+				footer, errf := x.section(1, histSectionRevDeps)
+				So(errf, ShouldBeNil)
+				So(footer.revDeps, ShouldNotBeEmpty)
+				So(footer.endTimes, ShouldBeEmpty)
+				So(x.footers.reads.Load()-before, ShouldEqual, want)
+			}
 		})
 
 		Convey("a cached section holds only its own section, aliasing nothing of the footer's bytes", func() {
@@ -1112,10 +1213,10 @@ func TestHistFooterCache(t *testing.T) {
 			parsed, errp := parseHistFooter(raw)
 			So(errp, ShouldBeNil)
 
-			postings, _ := parsed.only(histSectionRepGroups)
+			postings, _ := parsed.only(histSectionRevDeps)
 
 			clear(raw)
-			So(postings.repGroups, ShouldResemble, testFooter().repGroups)
+			So(postings.revDeps, ShouldResemble, testFooter().revDeps)
 		})
 
 		Convey("a third section drops the least recently used one", func() {
@@ -1745,6 +1846,7 @@ func TestHistSegmentSealCutShort(t *testing.T) {
 		w := s.open
 		committed := w.open.mark().end
 		footer := w.open.foot.footer(slices.Clone(w.open.blocks), w.open.mark().folded)
+		footer.repGroupOffs = make([]uint64, len(footer.repGroups))
 		tail := wal.AppendFrame(nil, footer.encode())
 		tail = append(tail, histTrailer(uint64(committed))...) //nolint:gosec // an offset
 
@@ -2328,7 +2430,7 @@ func TestHistFooterParse(t *testing.T) {
 			"with end times out of order":     func(f *histFooter) { f.endTimes[0].end = 8 },
 			"with an end time's block absent": func(f *histFooter) { f.endTimes[0].block = 2 },
 			"with rep groups out of order":    func(f *histFooter) { f.repGroups[0].name = "c" },
-			"with a posting's keys unsorted":  func(f *histFooter) { f.repGroups[0].keys[0] = logKey{3} },
+			"with a posting's keys unsorted":  func(f *histFooter) { f.depGroups[0].keys[0] = logKey{3} },
 			"with dep groups out of order": func(f *histFooter) {
 				f.depGroups = append(f.depGroups, histPosting{name: "c"})
 			},
@@ -2403,8 +2505,9 @@ func testFooter() *histFooter {
 			{key: logKey{2}, seq: 9, block: 1, idx: 0},
 		},
 		endTimes:      []histEndTime{{end: -5, key: logKey{2}, block: 1}, {end: 7, key: logKey{1}, idx: 1}},
-		repGroups:     []histPosting{{name: "a", keys: []logKey{{1}, {2}}}, {name: "b", keys: []logKey{{2}}}},
-		depGroups:     []histPosting{{name: "d", keys: []logKey{{1}}}},
+		repGroups:     []histPosting{{name: "a"}, {name: "b"}},
+		repGroupOffs:  []uint64{110, 130},
+		depGroups:     []histPosting{{name: "d", keys: []logKey{{1}, {2}}}},
 		revDeps:       []histPosting{{name: "r", keys: []logKey{{2}}}},
 		depGroupsSeen: []string{"d"},
 		repGroupEnds:  []histGroupEnd{{name: "a", end: 7}, {name: "b", end: -1}},
@@ -2413,7 +2516,8 @@ func testFooter() *histFooter {
 			{kind: histSampleRAM, reqGroup: "q", value: 2},
 			{kind: histSampleSecs, reqGroup: "a", value: 0},
 		},
-		drops: []logKey{{1}, {3}},
+		drops:     []logKey{{1}, {3}},
+		facetOffs: []uint64{0, 150},
 	}
 }
 
