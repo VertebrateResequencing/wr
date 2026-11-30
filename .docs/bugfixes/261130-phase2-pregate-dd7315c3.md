@@ -129,11 +129,83 @@
       order (zero end first), open and sealed.
     - Mutants (scratch copy, targeted tests): N1, N4, N13, N11: 4 of 4
       KILLED, each by the new test.
-- [ ] D2's footer dep group postings, dep groups seen section and the
+- [x] D2's footer dep group postings, dep groups seen section and the
   in-memory dep group to segments index are written by every fold and
   merge but read by no query. Decision (orchestrator, internal format not
   yet released): drop them from the segment format and index, unless a
   query is found that needs them (incidentals.md, 2d.2 review).
+  - Readers: none. `histFooter.depGroups` was read only by
+    `histIndex.add` (to fill `histIndex.depGroups`) and compaction's
+    `keyGroups` (to copy it into the merged footer);
+    `histFooter.depGroupsSeen` only by compaction's `noteSections` (to copy
+    it); `histIndex.depGroups` only by `withSegment` (to clone it). No
+    query, restore, backup, conversion or startup path read any of them:
+    the footer section cache (`histSection`) has no dep group section;
+    `dependencyKeys` reads the live `depGroupState` and `depGroupsEverSeen`;
+    `depGroupEverSeen(s)` reads `logState.depGroupsSeen`, filled only from
+    depgroup records (`applyDepGroup`), which checkpoints write
+    (`store_checkpoint.go`) and conversion emits (`store_convert.go`);
+    resurrection (`dependentJobs`) reads the reverse dep group postings
+    (`foldedReverseDeps`), which stay. Nothing outside `jobqueue` parses a
+    footer.
+  - Approach: removed `histFooter.depGroups`/`depGroupsSeen` (parse,
+    encode, `groupsSorted`, `memSize`), `parseHistNames`, the builder's
+    `jobDeps`/`depSeen`, `histFoldJob.depGroups` and its fold frame field
+    (`histMinFoldJobBytes` now logKeyLen + 17, the exact minimum of the
+    remaining 17 fields), `histIndex.depGroups`, and compaction's
+    `keyGroups` and dep-groups-seen copy. Footer version 3 -> 4; 1-3 are
+    refused as malformed. Spec D2 amended 2026-11-30 (and E1 step 4's
+    `depgroupToKey` sentence).
+  - Files: `jobqueue/store_segment.go`, `store_seal.go`,
+    `store_history.go`, `store_compact.go`; tests
+    `store_segment_test.go`, `dbstart_fixture_test.go` (recipe note);
+    `developers/soak/dbstart/testdata/store.tar.gz` regenerated with
+    `TestWriteDBStartFixture` (with the old tar `TestRunPrintsBboltColumns`
+    fails on the version 3 footer; hist 643 -> 640 bytes);
+    `.docs/customdb/spec.md`, `.docs/customdb/phases/incidentals.md`.
+  - Tests: no new test, as no supported behaviour changes (testing
+    principles, cleanup and removal). Removed assertions that only checked
+    the removed sections: `TestHistSegmentWriter` footer `depGroups` and
+    `depGroupsSeen`; `TestHistIndex` `x.depGroups` (now asserts
+    `x.revDeps`, the group map a query reads); `TestHistSegmentGroupSections`
+    dep groups seen (it keeps the rep group end times); the
+    `TestHistFooterParse` malformed cases "with dep groups out of order"
+    and "with dep groups seen out of order" (the unsorted-keys case now
+    uses the reverse dep group postings).
+  - Memory (scratch test, not committed: one sealed segment of 100,000
+    completions, 2 runs each, HEAD vs this change): each job in its own
+    dep group and one shared: segment 30.9MB -> 18.4MB, footer frame
+    13.3MB -> 5.0MB, loaded index heap 12.7MB -> 3.2MB, open segment
+    builder heap 35.3MB -> 26.9MB; each job in one of 10 shared dep
+    groups: segment 21.8MB -> 18.4MB, footer 6.6MB -> 5.0MB, index 3.2MB
+    -> 3.2MB, builder 28.7MB -> 22.0MB.
+  - `make speed` (SPEED_BASE = `git archive` of d1a4b6d7, 12 rounds):
+    PASS, no benchmark or scenario worse by more than 10% at p<0.05.
+    ArchiveJobs 266.8ms -> 98.4ms (-63%), AddJobs -84%, UpdateJobState
+    -80%, RepGroupStatusDetails/1000 -79% and /10000 -69%. Log:
+    `<scratchpad>/impl-dg/makespeed.log`, results
+    `<scratchpad>/impl-dg/speed/run-1796050781/`.
+  - Gates: `go vet` (netgo; netgo,race; netgo,reliability;
+    netgo,reliability_repro; netgo,reliability_repro,reliability) clean;
+    `make lint` 0 issues; `make test` 1336 passed, 25 skipped; `make race`
+    1336 passed, 24 skipped (37 packages). Logs in `<scratchpad>/impl-dg/`.
+  - Review round 1 FAIL, fixed (cycle 2), tests only (production code
+    unchanged):
+    - Mutant L, `parseHistFoldJob` dropping a replayed fold frame's
+      Dependencies.DepGroups: new Convey in `TestLogStoreHistoryFolded`,
+      "a job depending on a dep group, folded only into the open segment,
+      whose wal a checkpoint dropped, is put back live after reopen when a
+      member of it is added" (the reviewer's probe; `jobsToQueue` must be
+      the dependent then the member).
+    - Mutant "footer version 3 accepted": `TestHistSegmentOpen`'s
+      "version 1 is corrupt" Convey now runs for versions 1, 2 and 3.
+    - Mutants (scratch copy, targeted tests): L and v3: 2 of 2 KILLED, each
+      by the new test (L: only the dependent missing from `jobsToQueue`;
+      v3: the open succeeds on the version 3 footer).
+    - Gates: `go vet` (netgo; netgo,race; netgo,reliability;
+      netgo,reliability_repro; netgo,reliability_repro,reliability) clean;
+      `make lint` 0 issues; `make test` 1336 passed, 25 skipped; `make race`
+      1336 passed, 24 skipped (37 packages). Logs in `<scratchpad>/impl-dg2/`.
 - [ ] E5 test-strength follow-ups: backup of a store with sealed and open
   segments via `TestClientBackupDBSelfContained`; `.hist.tmp` member equals
   the open file's prefix to its mark; the tar's wal range

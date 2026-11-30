@@ -68,7 +68,7 @@ const (
 	// are the fewest bytes a fold frame's completed-job, rglookup or modify,
 	// and removed deps entries take, so that a count a frame cannot hold is
 	// refused before anything is allocated for it.
-	histMinFoldJobBytes     = logKeyLen + 19
+	histMinFoldJobBytes     = logKeyLen + 17
 	histMinFoldLookupBytes  = 1 + logKeyLen + 1
 	histMinFoldRemovedBytes = logKeyLen + 2
 
@@ -247,7 +247,6 @@ func parseHistFoldJob(r *flatReader) histFoldJob {
 	j.idx = uint32(r.uvarint())   //nolint:gosec // an index in a block
 	j.repGroup = r.str()
 	j.endSec, j.endNano = r.varint(), r.varint()
-	j.depGroups = r.stringSlice(nil)
 	j.deps = r.stringSlice(nil)
 	j.startNano = r.varint()
 
@@ -797,7 +796,6 @@ func (j *histFoldJob) append(dst []byte) []byte {
 	dst = appendFlatStrings(dst, j.repGroup)
 	dst = binary.AppendVarint(dst, j.endSec)
 	dst = binary.AppendVarint(dst, j.endNano)
-	dst = appendFlatStringSlice(dst, j.depGroups)
 	dst = appendFlatStringSlice(dst, j.deps)
 	dst = binary.AppendVarint(dst, j.startNano)
 	dst = append(dst, flatFlags(j.exact, j.class.lost))

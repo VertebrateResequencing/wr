@@ -75,7 +75,7 @@ const (
 
 	// histFooterVersion is the first byte of every footer this wr writes; a
 	// reader refuses a higher one.
-	histFooterVersion byte = 3
+	histFooterVersion byte = 4
 
 	// histRecJob and histRecLookup are the first byte of a segment's
 	// completed-job and rglookup records, and histRecFold of a fold frame's
@@ -159,8 +159,8 @@ func compareBuiltEntryKey(e histBuiltEntry, k logKey) int {
 
 // histFoldJob is a completed-job record a segment holds, as its footer notes
 // it: its key and seq, its block and index there, and of its job the rep
-// group, end time (as Unix seconds and UnixNano), dep groups and the dep groups
-// it depends on, and its facets (see store_facets.go): its start time as a
+// group, end time (as Unix seconds and UnixNano), the dep groups it depends
+// on, and its facets (see store_facets.go): its start time as a
 // facets time, its class, whether its times are exact as facets times, the
 // zones of its times and its usage. Its endNano is a facets time too.
 type histFoldJob struct {
@@ -169,7 +169,7 @@ type histFoldJob struct {
 	block, idx         uint32
 	repGroup           string
 	endSec, endNano    int64
-	depGroups, deps    []string
+	deps               []string
 	startNano          int64
 	class              histClass
 	exact              bool
@@ -185,9 +185,8 @@ func newHistFoldJob(c *historyFolded, block, idx uint32) histFoldJob {
 	startZone, endZone := histZones(c.job.StartTime, c.job.EndTime)
 
 	return histFoldJob{key: c.key, seq: c.seq, block: block, idx: idx, repGroup: c.job.RepGroup,
-		endSec: c.job.EndTime.Unix(), endNano: end, depGroups: c.job.DepGroups,
-		deps: c.job.Dependencies.DepGroups(), startNano: start, class: histClassOf(c.job), exact: exact,
-		startZone: startZone, endZone: endZone, usage: histUsageOf(c.job)}
+		endSec: c.job.EndTime.Unix(), endNano: end, deps: c.job.Dependencies.DepGroups(), startNano: start,
+		class: histClassOf(c.job), exact: exact, startZone: startZone, endZone: endZone, usage: histUsageOf(c.job)}
 }
 
 // histFrozen is a builder's key index and rglookups as frozen slices.
@@ -794,21 +793,19 @@ func compareHistSamples(a, b histSample) int {
 // postings' keys and the facets until they are written, which notes their
 // offsets for encode; a parsed one holds neither.
 type histFooter struct {
-	blocks        []uint64
-	folded        historyPos
-	maxSeq        uint64
-	keys          []histKeyEntry
-	endTimes      []histEndTime
-	repGroups     []histPosting // rglookups, as Phase 1's history.bolt's repgroupToKey
-	repGroupOffs  []uint64
-	depGroups     []histPosting // completions' DepGroups
-	revDeps       []histPosting // completions' Dependencies.DepGroups()
-	depGroupsSeen []string
-	repGroupEnds  []histGroupEnd
-	samples       []histSample
-	drops         []logKey // keys a modify dropped the rglookups and reverse dep group postings of
-	facets        []histFacetCluster
-	facetOffs     []uint64
+	blocks       []uint64
+	folded       historyPos
+	maxSeq       uint64
+	keys         []histKeyEntry
+	endTimes     []histEndTime
+	repGroups    []histPosting // rglookups, as Phase 1's history.bolt's repgroupToKey
+	repGroupOffs []uint64
+	revDeps      []histPosting // completions' Dependencies.DepGroups()
+	repGroupEnds []histGroupEnd
+	samples      []histSample
+	drops        []logKey // keys a modify dropped the rglookups and reverse dep group postings of
+	facets       []histFacetCluster
+	facetOffs    []uint64
 }
 
 // parseHistFooter returns the footer b encodes, its strings aliasing b. It
@@ -832,8 +829,7 @@ func parseHistFooter(b []byte) (*histFooter, error) {
 	f.keys = parseHistKeys(&r)
 	f.endTimes = parseHistEndTimes(&r)
 	f.repGroups, f.repGroupOffs = parseHistPostingDir(&r)
-	f.depGroups, f.revDeps = parseHistPostings(&r), parseHistPostings(&r)
-	f.depGroupsSeen = parseHistNames(&r)
+	f.revDeps = parseHistPostings(&r)
 	f.repGroupEnds = parseHistGroupEnds(&r)
 	f.samples = parseHistSamples(&r)
 	f.drops = parseHistKeyList(&r)
@@ -935,18 +931,11 @@ func (f *histFooter) appendRefs(dst []byte) []byte {
 	return dst
 }
 
-// appendGroups appends f's rep group postings offsets, postings, dep groups
-// seen, rep group end time, samples, drops and facets offsets sections to
+// appendGroups appends f's rep group postings offsets, reverse dep group
+// postings, rep group end time, samples, drops and facets offsets sections to
 // dst. A rep group or facets frame f has no offset of is at offset 0.
 func (f *histFooter) appendGroups(dst []byte) []byte {
-	dst = f.appendPostingDir(dst)
-
-	for _, postings := range [][]histPosting{f.depGroups, f.revDeps} {
-		dst = appendHistPostings(dst, postings)
-	}
-
-	dst = binary.AppendUvarint(dst, uint64(len(f.depGroupsSeen)))
-	dst = appendFlatStrings(dst, f.depGroupsSeen...)
+	dst = appendHistPostings(f.appendPostingDir(dst), f.revDeps)
 	dst = binary.AppendUvarint(dst, uint64(len(f.repGroupEnds)))
 
 	for _, g := range f.repGroupEnds {
@@ -1021,11 +1010,10 @@ func strictlySorted[T any](s []T, compare func(a, b T) int) bool {
 	return true
 }
 
-// groupsSorted reports whether f's postings, dep groups seen, rep group end
-// times, samples and drops are each in strictly ascending order.
+// groupsSorted reports whether f's postings, rep group end times, samples and
+// drops are each in strictly ascending order.
 func (f *histFooter) groupsSorted() bool {
-	return postingsSorted(f.repGroups) && postingsSorted(f.depGroups) && postingsSorted(f.revDeps) &&
-		strictlySorted(f.depGroupsSeen, strings.Compare) &&
+	return postingsSorted(f.repGroups) && postingsSorted(f.revDeps) &&
 		strictlySorted(f.repGroupEnds, func(a, b histGroupEnd) int { return strings.Compare(a.name, b.name) }) &&
 		strictlySorted(f.samples, compareHistSamples) && strictlySorted(f.drops, compareLogKeys)
 }
@@ -1046,11 +1034,10 @@ func (f *histFooter) memSize(raw int) int64 {
 	size := raw + (len(f.blocks)+len(f.repGroupOffs)+len(f.facetOffs))*int(unsafe.Sizeof(uint64(0))) +
 		len(f.keys)*int(unsafe.Sizeof(histKeyEntry{})) +
 		len(f.endTimes)*int(unsafe.Sizeof(histEndTime{})) +
-		len(f.depGroupsSeen)*int(unsafe.Sizeof("")) +
 		len(f.repGroupEnds)*int(unsafe.Sizeof(histGroupEnd{})) +
 		len(f.samples)*int(unsafe.Sizeof(histSample{})) + len(f.drops)*logKeyLen
 
-	for _, postings := range [][]histPosting{f.repGroups, f.depGroups, f.revDeps} {
+	for _, postings := range [][]histPosting{f.repGroups, f.revDeps} {
 		size += len(postings) * int(unsafe.Sizeof(histPosting{}))
 
 		for _, p := range postings {
@@ -1069,8 +1056,7 @@ func (f *histFooter) memSize(raw int) int64 {
 // the highest seq: its seq, its block and index there, its end and start
 // times, as facets times, and their zones, the index of its class in the
 // builder's classes, or histClassUnknown if its times are not exact as facets
-// times, and its usage (see store_facets.go). Its dep groups, which most jobs
-// have none of, are kept apart (see histFooterBuilder.jobDeps).
+// times, and its usage (see store_facets.go).
 type histBuiltJob struct {
 	seq                uint64
 	block, idx         uint32
@@ -1136,13 +1122,13 @@ func sortedHistPostings(postings map[string]map[logKey]struct{}) []histPosting {
 // rep group postings are its rglookups, but those a drop after them dropped, as
 // Phase 1's history.bolt's repgroupToKey held rglookups alone: a job can be
 // looked up under one rep group and complete under another, in another segment.
-// Its dep group postings are of each key's record of the highest seq, as such a
-// posting is valid only while the key index maps its key to that record, but
-// its rep group end times and dep groups seen are of every record not of a seq
-// at or below one before it of its key, as a key can complete under one rep
-// group, be moved to another and complete again. Phase 1's history.bolt's rep
-// group end times grew the same way with every completion it folded; its dep
-// groups seen were instead noted when a job was added. Its reverse dep group
+// Its rep group end times are of every record not of a seq at or below one
+// before it of its key, as a key can complete under one rep group, be moved to
+// another and complete again; Phase 1's history.bolt's rep group end times grew
+// the same way with every completion it folded. It notes no dep group postings
+// or dep groups seen, as no query reads them: dependency resolution reads the
+// reverse dep group postings, and whether a dep group was ever seen is the
+// store's depgroup records (spec D2, amended 2026-11-30). Its reverse dep group
 // postings are of every completion, but those of a lower seq than a drop of
 // their key in the segment, as Phase 1's history.bolt kept a key's postings
 // across its completions and a modify dropped them all: so a completion before
@@ -1160,7 +1146,6 @@ func sortedHistPostings(postings map[string]map[logKey]struct{}) []histPosting {
 type histFooterBuilder struct {
 	jobs          map[logKey]histBuiltJob
 	frozenJobs    []histBuiltEntry
-	jobDeps       map[logKey][]string
 	lookups       map[string]map[logKey]struct{}
 	frozenLookups map[string][]logKey
 	frozenDropped map[logKey]struct{}
@@ -1168,7 +1153,6 @@ type histFooterBuilder struct {
 	revDeps       map[string]map[logKey]uint64
 	samples       map[histSample]struct{}
 	groupEnds     map[string]int64
-	depSeen       map[string]struct{}
 	maxSeq        uint64
 
 	// classes are the distinct classes of the completions noted, which
@@ -1184,7 +1168,6 @@ type histFooterBuilder struct {
 func newHistFooterBuilder() histFooterBuilder {
 	return histFooterBuilder{
 		jobs:          make(map[logKey]histBuiltJob),
-		jobDeps:       make(map[logKey][]string),
 		lookups:       make(map[string]map[logKey]struct{}),
 		frozenLookups: make(map[string][]logKey),
 		frozenDropped: make(map[logKey]struct{}),
@@ -1192,7 +1175,6 @@ func newHistFooterBuilder() histFooterBuilder {
 		revDeps:       make(map[string]map[logKey]uint64),
 		samples:       make(map[histSample]struct{}),
 		groupEnds:     make(map[string]int64),
-		depSeen:       make(map[string]struct{}),
 		classIdx:      make(map[histClass]uint32),
 	}
 }
@@ -1200,7 +1182,7 @@ func newHistFooterBuilder() histFooterBuilder {
 // complete notes j's record: the dep groups its job depends on, with its seq,
 // and, unless the segment holds a record of its key of the same or a higher
 // seq, which Phase 1's history.bolt's putComplete skipped as already folded,
-// its rep group end time and dep groups, and its key's entry and postings.
+// its rep group end time and its key's entry.
 func (b *histFooterBuilder) complete(j *histFoldJob) {
 	b.maxSeq = max(b.maxSeq, j.seq)
 	b.noteRevDeps(j.key, j.seq, j.deps)
@@ -1213,21 +1195,6 @@ func (b *histFooterBuilder) complete(j *histFoldJob) {
 
 	b.jobs[j.key] = histBuiltJob{seq: j.seq, block: j.block, idx: j.idx, end: j.endNano, start: j.startNano,
 		class: b.jobClass(j), startZone: j.startZone, endZone: j.endZone, usage: j.usage}
-
-	if len(j.depGroups) == 0 {
-		delete(b.jobDeps, j.key)
-
-		return
-	}
-
-	depGroups := make([]string, len(j.depGroups))
-
-	for i, dg := range j.depGroups {
-		depGroups[i] = strings.Clone(dg)
-		b.depSeen[depGroups[i]] = struct{}{}
-	}
-
-	b.jobDeps[j.key] = depGroups
 }
 
 // lookup notes an rglookup of k under repGroup.
@@ -1271,11 +1238,9 @@ func (b *histFooterBuilder) drop(k logKey, seq uint64) {
 func (b *histFooterBuilder) footer(blocks []uint64, folded historyPos) *histFooter {
 	frozen := b.frozen()
 	f := &histFooter{blocks: blocks, folded: folded, maxSeq: b.maxSeq,
-		revDeps:       b.revDepPostings(),
-		depGroupsSeen: slices.Sorted(maps.Keys(b.depSeen)),
-		samples:       slices.SortedFunc(maps.Keys(b.samples), compareHistSamples),
-		drops:         slices.SortedFunc(maps.Keys(b.drops), compareLogKeys)}
-	depGroups := make(map[string]map[logKey]struct{})
+		revDeps: b.revDepPostings(),
+		samples: slices.SortedFunc(maps.Keys(b.samples), compareHistSamples),
+		drops:   slices.SortedFunc(maps.Keys(b.drops), compareLogKeys)}
 
 	for _, name := range slices.Sorted(maps.Keys(frozen.lookups)) {
 		f.repGroups = append(f.repGroups, histPosting{name: name, keys: frozen.lookups[name]})
@@ -1286,14 +1251,9 @@ func (b *histFooterBuilder) footer(blocks []uint64, folded historyPos) *histFoot
 	for _, e := range frozen.jobs {
 		f.keys = append(f.keys, histKeyEntry{key: e.key, seq: e.seq, block: e.block, idx: e.idx})
 		f.endTimes = append(f.endTimes, histEndTime{end: e.end, key: e.key, block: e.block, idx: e.idx})
-
-		for _, dg := range b.jobDeps[e.key] {
-			addHistPosting(depGroups, dg, e.key)
-		}
 	}
 
 	slices.SortFunc(f.endTimes, compareHistEndTimes)
-	f.depGroups = sortedHistPostings(depGroups)
 	f.facets = b.facetClusters(frozen.jobs, len(blocks))
 
 	return f
@@ -1519,10 +1479,12 @@ func histSegmentNumber(name string) (uint32, bool) {
 
 // histFooterVersionOf reads a footer's version, returning errStoreVersionTooNew
 // for a newer wr's and errHistFooterMalformed for any other but
-// histFooterVersion (3), whose facets hold each record's usage and the zones
-// of its times. Versions 1 and 2 were of no released wr: 1 held each rep
-// group's postings in the footer and no facets, and 2 facets without usage or
-// zones, so a detailed status summary would read their records.
+// histFooterVersion (4), whose facets hold each record's usage and the zones
+// of its times, and which has no dep group postings or dep groups seen.
+// Versions 1-3 were of no released wr: 1 held each rep group's postings in the
+// footer and no facets, 2 facets without usage or zones, so a detailed status
+// summary would read their records, and 3 those dep group sections, which no
+// query read.
 func histFooterVersionOf(r *flatReader) error {
 	v, err := r.version(histFooterVersion)
 	if errors.Is(err, errStoreVersionTooNew) {
@@ -1630,17 +1592,6 @@ func insertionSortByLogKey[T any](s []T, key func(T) logKey) {
 			s[j-1], s[j] = s[j], s[j-1]
 		}
 	}
-}
-
-// parseHistNames reads a section of names.
-func parseHistNames(r *flatReader) []string {
-	names := make([]string, histCount(r, 1))
-
-	for i := range names {
-		names[i] = r.str()
-	}
-
-	return names
 }
 
 // histFooterOffset returns the footer offset segment f's trailer names, or

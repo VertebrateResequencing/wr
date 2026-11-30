@@ -272,7 +272,7 @@ func (m *histMerge) postingValid(k logKey, i int) bool {
 // directory, holding, of each key, the record of the newest segment of the
 // run holding one, as a key lookup finds it, the rglookups and reverse dep
 // group postings of the run that no later segment of it drops, and every
-// drop, rep group end time, dep group seen and sample of the run, and
+// drop, rep group end time and sample of the run, and
 // covering the log as far as the run's last segment. Records are copied as
 // they are, not decoded. Its one fold frame notes its raw bytes, as every
 // sealed segment's last does (see readSegmentRaw).
@@ -338,8 +338,8 @@ func (m *histMerge) winners() [][]histKeyEntry {
 // noteGroups notes in b what the run's segment i adds to the merged footer
 // beyond its records: its rglookups and reverse dep group postings that no
 // later segment of the run drops, keeping every rep group though its posting
-// is then empty, and its drops, rep group end times, dep groups seen,
-// samples and highest seq. A drop, whose seq the footer does not hold, drops
+// is then empty, and its drops, rep group end times, samples and highest
+// seq. A drop, whose seq the footer does not hold, drops
 // none of the merged reverse dep group postings, noted at the highest seq,
 // as those it should drop are not merged.
 func (m *histMerge) noteGroups(b *histFooterBuilder, i int) error {
@@ -388,8 +388,8 @@ func (m *histMerge) noteRevDeps(b *histFooterBuilder, i int) {
 	}
 }
 
-// noteSections notes in b footer's drops, rep group end times, dep groups
-// seen, samples and highest seq.
+// noteSections notes in b footer's drops, rep group end times, samples and
+// highest seq.
 func (m *histMerge) noteSections(b *histFooterBuilder, footer *histFooter) {
 	for _, k := range footer.drops {
 		b.drops[k] = 0
@@ -397,10 +397,6 @@ func (m *histMerge) noteSections(b *histFooterBuilder, footer *histFooter) {
 
 	for _, g := range footer.repGroupEnds {
 		b.noteGroupEnd(g.name, g.end)
-	}
-
-	for _, dg := range footer.depGroupsSeen {
-		b.depSeen[strings.Clone(dg)] = struct{}{}
 	}
 
 	for _, s := range footer.samples {
@@ -412,14 +408,13 @@ func (m *histMerge) noteSections(b *histFooterBuilder, footer *histFooter) {
 }
 
 // copyRecords copies to w the record of each of entries, key index entries of
-// seg, the run's segment i, noting in w's footer each one's key index entry,
-// facets and dep groups, as seg's footer has them.
+// seg, the run's segment i, noting in w's footer each one's key index entry
+// and facets, as seg's footer has them.
 func (m *histMerge) copyRecords(w *histSegmentWriter, seg *histSegment, i int, entries []histKeyEntry) error {
 	if len(entries) == 0 {
 		return nil
 	}
 
-	depGroups := keyGroups(m.footers[i].depGroups, entries)
 	facets := make(map[uint32]*histFacetCluster)
 	refs := make([]histRef, len(entries))
 
@@ -439,39 +434,14 @@ func (m *histMerge) copyRecords(w *histSegmentWriter, seg *histSegment, i int, e
 
 		rec = parsed.append(rec[:0])
 
-		return copyRecord(w, rec, parsed, fe, cl, depGroups[parsed.key])
+		return copyRecord(w, rec, parsed, fe, cl)
 	})
 }
 
-// keyGroups returns the names of postings each of entries' keys is in, each
-// cloned.
-func keyGroups(postings []histPosting, entries []histKeyEntry) map[logKey][]string {
-	wanted := make(map[logKey]struct{}, len(entries))
-	for _, e := range entries {
-		wanted[e.key] = struct{}{}
-	}
-
-	groups := make(map[logKey][]string)
-
-	for _, p := range postings {
-		name := strings.Clone(p.name)
-
-		for _, k := range p.keys {
-			if _, ok := wanted[k]; ok {
-				groups[k] = append(groups[k], name)
-			}
-		}
-	}
-
-	return groups
-}
-
 // copyRecord adds rec, parsed as parsed, to w, noting its key index entry in
-// w's footer with fe's times, their zones and its usage, cl, its class (nil
-// for none), and depGroups.
-func copyRecord(w *histSegmentWriter, rec []byte, parsed histJobRecord, fe histFacetEntry, cl *histClass,
-	depGroups []string,
-) error {
+// w's footer with fe's times, their zones and its usage, and cl, its class
+// (nil for none).
+func copyRecord(w *histSegmentWriter, rec []byte, parsed histJobRecord, fe histFacetEntry, cl *histClass) error {
 	block, idx, err := w.addRecord(rec)
 	if err != nil {
 		return err
@@ -486,10 +456,6 @@ func copyRecord(w *histSegmentWriter, rec []byte, parsed histJobRecord, fe histF
 
 	b.jobs[parsed.key] = histBuiltJob{seq: parsed.seq, block: block, idx: idx, end: fe.end, start: fe.start,
 		class: class, startZone: fe.startZone, endZone: fe.endZone, usage: fe.usage}
-
-	if len(depGroups) > 0 {
-		b.jobDeps[parsed.key] = depGroups
-	}
 
 	return nil
 }

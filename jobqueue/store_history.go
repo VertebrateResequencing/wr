@@ -28,8 +28,8 @@ package jobqueue
 // This file is what the log store holds in memory of its sealed history
 // segments, and through histOpen of the folder's open one (spec D2): the key
 // index, a packed sorted slice of 32-byte entries
-// per segment rather than a Go map of keys; rep group, dep group and reverse
-// dep group to the segments holding them; each segment's end-time range; each
+// per segment rather than a Go map of keys; rep group and reverse dep group to
+// the segments holding them; each segment's end-time range; each
 // rep group's latest end time; the keys a modify dropped the rglookups and
 // reverse dep group postings of; the learned-requirement samples; and the
 // footer sections queries read, read again on demand through an LRU of at most
@@ -443,12 +443,10 @@ type histIndex struct {
 	segs []*histSegment // ascending by number
 	open *histOpen      // numbered after every one of segs
 
-	// repGroups, depGroups and revDeps are each rep group, dep group and
-	// reverse dep group (from the footers' rep group, dep group and reverse
-	// dep group sections) to the numbers of the segments holding it,
-	// ascending.
+	// repGroups and revDeps are each rep group and reverse dep group (from
+	// the footers' rep group and reverse dep group sections) to the numbers
+	// of the segments holding it, ascending.
 	repGroups map[string][]uint32
-	depGroups map[string][]uint32
 	revDeps   map[string][]uint32
 
 	// groupEnds is each rep group's latest completion end time, as a unix
@@ -504,7 +502,6 @@ func newHistIndex(dir string) *histIndex {
 	return &histIndex{
 		dir:        dir,
 		repGroups:  make(map[string][]uint32),
-		depGroups:  make(map[string][]uint32),
 		revDeps:    make(map[string][]uint32),
 		groupEnds:  make(map[string]int64),
 		dropped:    make(map[logKey]uint32),
@@ -532,8 +529,7 @@ func (x *histIndex) withSegment(n uint32) (*histIndex, []histSample, error) {
 		c.open = nil
 	}
 
-	c.repGroups, c.depGroups, c.revDeps = clippedHistGroups(x.repGroups), clippedHistGroups(x.depGroups),
-		clippedHistGroups(x.revDeps)
+	c.repGroups, c.revDeps = clippedHistGroups(x.repGroups), clippedHistGroups(x.revDeps)
 	c.groupEnds, c.dropped = maps.Clone(x.groupEnds), maps.Clone(x.dropped)
 	c.samples = maps.Clone(x.samples)
 
@@ -594,7 +590,6 @@ func (x *histIndex) add(n uint32, off uint64, footer *histFooter) {
 		seg.postings[name] = footer.repGroupOffs[i]
 	}
 
-	addHistGroupSegments(x.depGroups, footer.depGroups, n)
 	addHistGroupSegments(x.revDeps, footer.revDeps, n)
 
 	for _, g := range footer.repGroupEnds {

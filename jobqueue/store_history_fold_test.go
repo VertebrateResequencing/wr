@@ -862,6 +862,30 @@ func TestLogStoreHistoryFolded(t *testing.T) {
 			So(live, ShouldBeTrue)
 		})
 
+		Convey("a job depending on a dep group, folded only into the open segment, whose wal a checkpoint "+
+			"dropped, is put back live after reopen when a member of it is added", func() {
+			dependent := newHistoryJob("dependent", historyTestRepGroup)
+			dependent.Dependencies = Dependencies{NewDepGroupDependency("g")}
+			_, err = s.storeNewJobsGuarded(ctx, []*Job{dependent}, false, nil)
+			So(err, ShouldBeNil)
+
+			archiveTestJob(s, dependent, end, end)
+			So(s.foldNow(), ShouldBeNil)
+			_, err = s.w.Rotate()
+			So(err, ShouldBeNil)
+			So(s.foldNow(), ShouldBeNil)
+			So(s.checkpoint(), ShouldBeNil)
+
+			reopened := reopenLogStore(ctx, s)
+
+			member := newHistoryJob("member", historyTestRepGroup)
+			member.DepGroups = []string{"g"}
+
+			stored, erra := reopened.storeNewJobsGuarded(ctx, []*Job{member}, false, nil)
+			So(erra, ShouldBeNil)
+			So(jobKeys(stored.jobsToQueue), ShouldResemble, []string{dependent.Key(), member.Key()})
+		})
+
 		Convey("a completion kept live and folded keeps its std cleared after reopen", func() {
 			kept := newHistoryJob("kept", historyTestRepGroup)
 			_, err = s.storeNewJobsGuarded(ctx, []*Job{kept}, false, nil)

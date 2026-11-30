@@ -2422,12 +2422,12 @@ holding the facets and usage of the records the key index names in them
 footer frame holding the block offsets, the folded position it covers, the
 highest `complete` seq in it, and sorted sections equivalent to today's
 history buckets for the jobs in it: key to Ref, rep group to the offset of
-its rglookups frame, dep group to keys, reverse dep group to keys, dep groups
-seen, end time to Ref, rep group end time, new learned-requirement samples,
+its rglookups frame, reverse dep group to keys, end time to Ref, rep group
+end time, new learned-requirement samples,
 the keys whose rglookups and reverse dep group postings a modify dropped,
 and the offset of each facets frame; then a trailer (footer offset, CRC,
 magic `WRHIST01`). In memory: the key index (key to Ref, about 50-100MB at
-2.15M jobs), rep group to segment numbers, dep group to segment numbers,
+2.15M jobs), rep group to segment numbers,
 reverse dep group to segment numbers, each segment's end-time range, each rep
 group's latest end time, each dropped key's last dropping segment, the samples,
 and each sealed segment's map of rep group to the offset of its rglookups frame
@@ -2464,6 +2464,18 @@ record block (amended 2026-11-30,
 record's block for its run state made the detailed RepGroup status 3.7-4.6x
 slower than on bbolt, which skipped the Cmd bytes on its mmap; the footer
 format went to version 3, and fold frames carry the usage too).
+Amended 2026-11-30 (`.docs/bugfixes/261130-phase2-pregate-dd7315c3.md`
+item 2): the footer no longer holds dep group to keys (`depgroupToKey`'s
+equivalent, of each record's DepGroups) or dep groups seen, the index no
+longer maps a dep group to segment numbers, and fold frames no longer carry
+a record's DepGroups. Every fold and merge wrote them, but no query read
+them: dependency resolution reads the live dep group membership and the
+reverse dep group postings, and whether a dep group was ever seen is the
+depgroup records (Records), which checkpoints keep. Dropping them took a
+sealed segment of 100,000 completions, each in its own dep group and one
+shared one, from 30.9MB to 18.4MB, its index from 12.7MB to 3.2MB of heap
+and the open segment's builder from 35.3MB to 26.9MB; the footer format
+went to version 4.
 A posting is valid only while the key index maps its key
 to that segment's record, so a superseded record drops out without rewriting
 segments; but an rglookup posting
@@ -2670,8 +2682,9 @@ have an add to an old dep group put back a job bbolt would not. The last segment
 footer also gets an empty posting for each `repgroups` rep group no
 rglookup names and each `repgroupEndTime` entry, which can be later than
 any complete record of its rep group holds. `depgroupToKey` and
-`endTimeToKey` are not copied: a segment derives both from its records,
-as the folder's do. Putting a rep group's records together keeps a query
+`endTimeToKey` are not copied: a segment derives its end times from its
+records, as the folder's do, and holds no dep group to keys (D2, amended
+2026-11-30). Putting a rep group's records together keeps a query
 of it to few blocks and facets frames (D3), where key order would spread
 every large rep group over every block. Each complete record is read
 through a `Get`, a random read when jobscomplete is not cached; counting

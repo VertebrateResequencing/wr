@@ -3083,7 +3083,7 @@ called ready, or explicitly deferred with the owner.
   alone and `compactUnreadableReport` is gone, with the two `cmd` tests of
   them (`TestManagerCompactReportsSizes` keeps the sizes); spec E6 now says
   compact reports nothing else, as nothing is decoded.
-- [ ] (from 2d.2 review, 2026-11-29) Spec decision: D2's footer dep group
+- [x] (from 2d.2 review, 2026-11-29) Spec decision: D2's footer dep group
   postings (`depGroups`, completions' DepGroups), its dep groups seen
   section and the in-memory dep group to segments index built from them
   are written by every fold and merge but read by no query (dependency
@@ -3091,6 +3091,10 @@ called ready, or explicitly deferred with the owner.
   the depgroup records). Decide whether to drop them from the segment
   format and the index, which cost memory per dep group, or name the query
   that needs them. Owner: phase-2 gate (spec decision).
+  Done in pre-gate item 2
+  (`.docs/bugfixes/261130-phase2-pregate-dd7315c3.md`): no reader was
+  found, so they are dropped from the footer (version 4), fold frames,
+  the index and compaction; spec D2 amended 2026-11-30.
 - [ ] (from 2d.2 review, 2026-11-29) `TestServerWebI`'s paginated search
   assertion ("paginated details … Search=true and limit=0",
   `jobqueue/serverWebI_test.go:1201`, expected 2 got 1) failed once under

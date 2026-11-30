@@ -907,9 +907,7 @@ func TestHistSegmentWriter(t *testing.T) {
 			}
 
 			So(names(footer.repGroups), ShouldResemble, []string{"lookedup:2"})
-			So(names(footer.depGroups), ShouldResemble, []string{"segdg0:500", "segdg1:500"})
 			So(names(footer.revDeps), ShouldResemble, []string{"segdep0:334", "segdep1:333", "segdep2:333"})
-			So(footer.depGroupsSeen, ShouldResemble, []string{"segdg0", "segdg1"})
 			So(footer.repGroupEnds, ShouldResemble, []histGroupEnd{
 				{name: segTestRepGroup, end: segTestEnd.Add(time.Hour).Unix()},
 			})
@@ -1026,7 +1024,7 @@ func TestHistIndex(t *testing.T) {
 		Convey("each group maps to the segments holding it, and each segment to its end-time range", func() {
 			So(x.segs, ShouldHaveLength, 2)
 			So(x.repGroups, ShouldResemble, map[string][]uint32{segTestLookupGroup: {3}})
-			So(x.depGroups, ShouldResemble, map[string][]uint32{"segdg0": {1, 3}, "segdg1": {1}})
+			So(x.revDeps, ShouldResemble, map[string][]uint32{"segdep0": {1, 3}, "segdep1": {1}, "segdep2": {3}})
 			So(x.segs[0].endMin, ShouldEqual, segTestEnd.UnixNano())
 			So(x.segs[0].endMax, ShouldEqual, segTestEnd.Add(time.Second).UnixNano())
 			So(x.segs[1].endMin, ShouldEqual, segTestEnd.Add(2*time.Second).UnixNano())
@@ -1100,20 +1098,18 @@ func TestHistIndex(t *testing.T) {
 }
 
 func TestHistSegmentGroupSections(t *testing.T) {
-	Convey("Given a key completed under rep group A and dep group X, then under rep group B and dep group Y", t,
+	Convey("Given a key completed under rep group A, then under rep group B", t,
 		func() {
 			first, second := segRegroupedCompletions()
-			wantSeen := []string{"segX", "segY"}
 			wantEnds := segRegroupedEnds(first, second)
 
-			Convey("one segment holding both has bbolt's rep group end times and both dep groups seen", func() {
+			Convey("one segment holding both has bbolt's rep group end times", func() {
 				dir := t.TempDir()
 				writeSegment(dir, 1, []historyFolded{first, second}, nil, nil, historyPos{})
 
 				footer, _, _, err := readHistFooter(dir, 1)
 				So(err, ShouldBeNil)
 				So(footer.repGroupEnds, ShouldResemble, wantEnds)
-				So(footer.depGroupsSeen, ShouldResemble, wantSeen)
 				So(footer.wellFormed(), ShouldBeTrue)
 			})
 
@@ -1122,21 +1118,16 @@ func TestHistSegmentGroupSections(t *testing.T) {
 				writeSegment(dir, 1, []historyFolded{first}, nil, nil, historyPos{})
 				writeSegment(dir, 2, []historyFolded{second}, nil, nil, historyPos{})
 
-				var (
-					ends []histGroupEnd
-					seen []string
-				)
+				var ends []histGroupEnd
 
 				for n := range uint32(2) {
 					footer, _, _, err := readHistFooter(dir, n+1)
 					So(err, ShouldBeNil)
 
 					ends = append(ends, footer.repGroupEnds...)
-					seen = append(seen, footer.depGroupsSeen...)
 				}
 
 				So(ends, ShouldResemble, wantEnds)
-				So(seen, ShouldResemble, wantSeen)
 			})
 
 			Convey("one segment holding the second before the first has only the second's, as bbolt skips "+
@@ -1147,7 +1138,6 @@ func TestHistSegmentGroupSections(t *testing.T) {
 				footer, _, _, err := readHistFooter(dir, 1)
 				So(err, ShouldBeNil)
 				So(footer.repGroupEnds, ShouldResemble, wantEnds[1:])
-				So(footer.depGroupsSeen, ShouldResemble, wantSeen[1:])
 				So(footer.keys, ShouldHaveLength, 1)
 				So(footer.keys[0].seq, ShouldEqual, second.seq)
 			})
@@ -1155,13 +1145,11 @@ func TestHistSegmentGroupSections(t *testing.T) {
 }
 
 // segRegroupedCompletions returns two completions of one key: the first under
-// rep group segA and dep group segX, the second, of a higher seq and ending an
-// hour later, under rep group segB and dep group segY.
+// rep group segA, the second, of a higher seq and ending an hour later, under
+// rep group segB.
 func segRegroupedCompletions() (first, second historyFolded) {
 	first = segCompletion(0, "segA", 10)
-	first.job.DepGroups = []string{"segX"}
 	second = segCompletion(0, "segB", 20)
-	second.job.DepGroups = []string{"segY"}
 	second.job.EndTime = segTestEnd.Add(time.Hour)
 	So(second.key, ShouldEqual, first.key)
 
@@ -1418,20 +1406,23 @@ func TestHistSegmentOpen(t *testing.T) {
 			So(errors.Is(result.err, errStoreCorrupt), ShouldBeFalse)
 		})
 
-		Convey("with a whole footer of version 1, which no released wr wrote, an open fails as corrupt", func() {
-			damageSegment(cfg.dbFile, 1, func(data []byte) []byte {
-				_, footer := segTrailer(data)
-				old := slices.Clone(footer)
-				old[0] = 1
+		for _, version := range []byte{1, 2, 3} {
+			Convey(fmt.Sprintf("with a whole footer of version %d, which no released wr wrote, an open fails "+
+				"as corrupt", version), func() {
+				damageSegment(cfg.dbFile, 1, func(data []byte) []byte {
+					_, footer := segTrailer(data)
+					old := slices.Clone(footer)
+					old[0] = version
 
-				return withFooter(data, old)
+					return withFooter(data, old)
+				})
+
+				result := openLogStoreBounded(ctx, cfg)
+				So(result.s, ShouldBeNil)
+				So(result.err, ShouldWrap, errStoreCorrupt)
+				So(result.err.Error(), ShouldContainSubstring, "history segment 00000001")
 			})
-
-			result := openLogStoreBounded(ctx, cfg)
-			So(result.s, ShouldBeNil)
-			So(result.err, ShouldWrap, errStoreCorrupt)
-			So(result.err.Error(), ShouldContainSubstring, "history segment 00000001")
-		})
+		}
 
 		Convey("with an unreadable segment, an open fails with ErrDBUnreadable, not as corrupt", func() {
 			So(os.Chmod(histSegmentPath(cfg.dbFile, 1), 0), ShouldBeNil)
@@ -2479,19 +2470,15 @@ func TestHistFooterParse(t *testing.T) {
 			"with end times out of order":     func(f *histFooter) { f.endTimes[0].end = 8 },
 			"with an end time's block absent": func(f *histFooter) { f.endTimes[0].block = 2 },
 			"with rep groups out of order":    func(f *histFooter) { f.repGroups[0].name = "c" },
-			"with a posting's keys unsorted":  func(f *histFooter) { f.depGroups[0].keys[0] = logKey{3} },
-			"with dep groups out of order": func(f *histFooter) {
-				f.depGroups = append(f.depGroups, histPosting{name: "c"})
-			},
+			"with a posting's keys unsorted":  func(f *histFooter) { f.revDeps[0].keys[0] = logKey{3} },
 			"with reverse dep groups out of order": func(f *histFooter) {
 				f.revDeps = append(f.revDeps, histPosting{name: "a"})
 			},
-			"with dep groups seen out of order": func(f *histFooter) { f.depGroupsSeen = []string{"e", "d"} },
-			"with rep group ends out of order":  func(f *histFooter) { f.repGroupEnds[1].name = "a" },
-			"with samples out of order":         func(f *histFooter) { f.samples[0].value = 2 },
-			"with a sample of no kind":          func(f *histFooter) { f.samples[2].kind = histSampleKinds },
-			"with drops out of order":           func(f *histFooter) { f.drops[0], f.drops[1] = f.drops[1], f.drops[0] },
-			"with a drop twice":                 func(f *histFooter) { f.drops[1] = f.drops[0] },
+			"with rep group ends out of order": func(f *histFooter) { f.repGroupEnds[1].name = "a" },
+			"with samples out of order":        func(f *histFooter) { f.samples[0].value = 2 },
+			"with a sample of no kind":         func(f *histFooter) { f.samples[2].kind = histSampleKinds },
+			"with drops out of order":          func(f *histFooter) { f.drops[0], f.drops[1] = f.drops[1], f.drops[0] },
+			"with a drop twice":                func(f *histFooter) { f.drops[1] = f.drops[0] },
 		}
 
 		for name, change := range malformed {
@@ -2553,13 +2540,11 @@ func testFooter() *histFooter {
 			{key: logKey{1}, seq: 3, block: 0, idx: 1},
 			{key: logKey{2}, seq: 9, block: 1, idx: 0},
 		},
-		endTimes:      []histEndTime{{end: -5, key: logKey{2}, block: 1}, {end: 7, key: logKey{1}, idx: 1}},
-		repGroups:     []histPosting{{name: "a"}, {name: "b"}},
-		repGroupOffs:  []uint64{110, 130},
-		depGroups:     []histPosting{{name: "d", keys: []logKey{{1}, {2}}}},
-		revDeps:       []histPosting{{name: "r", keys: []logKey{{2}}}},
-		depGroupsSeen: []string{"d"},
-		repGroupEnds:  []histGroupEnd{{name: "a", end: 7}, {name: "b", end: -1}},
+		endTimes:     []histEndTime{{end: -5, key: logKey{2}, block: 1}, {end: 7, key: logKey{1}, idx: 1}},
+		repGroups:    []histPosting{{name: "a"}, {name: "b"}},
+		repGroupOffs: []uint64{110, 130},
+		revDeps:      []histPosting{{name: "r", keys: []logKey{{1}, {2}}}},
+		repGroupEnds: []histGroupEnd{{name: "a", end: 7}, {name: "b", end: -1}},
 		samples: []histSample{
 			{kind: histSampleRAM, reqGroup: "q", value: 1},
 			{kind: histSampleRAM, reqGroup: "q", value: 2},
