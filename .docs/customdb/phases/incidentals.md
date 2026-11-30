@@ -2962,7 +2962,7 @@ called ready, or explicitly deferred with the owner.
   again whenever any exists. M5 stays equivalent. A backup that holds the
   merged run's old segments keeps them, as the tick ships a number once;
   they hold the same history as the merged one.
-- [ ] (from 2c.2 review, 2026-11-29) Test-strength follow-ups for E5:
+- [x] (from 2c.2 review, 2026-11-29) Test-strength follow-ups for E5:
   (1) `TestClientBackupDBSelfContained` (E5 test 2) runs on a live-only
   store; add a variant with a sealed and an open segment (a probe showed
   the product restores them); (2) in
@@ -2972,6 +2972,12 @@ called ready, or explicitly deferred with the owner.
   (3) the tar's wal range `min(ckptFrom, folded.file)` survives a mutant
   using `ckptFrom` alone across the package: argue it redundant in the
   spec or add the test that needs it. Owner: phase2-gate.
+  Done in pre-gate item 3
+  (`.docs/bugfixes/261130-phase2-pregate-dd7315c3.md`): (1) and (2) are
+  new assertions; (3) is redundant, as recovery replays no wal file before
+  the checkpoint's `walFrom`, so the backup now starts its wal files there
+  and spec "Location, lock, conversion, restore and backup" is amended
+  2026-11-30.
 - [ ] (from 2c.2 review, 2026-11-29) Sixteen `/tmp/wr-store-backup-*`
   directories were left on the dev host, the newest from 07:31 that day,
   probably from aborted `openLogBackupFileInspector` runs. Find what

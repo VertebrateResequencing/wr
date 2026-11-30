@@ -45,6 +45,7 @@ import (
 	"testing"
 	"time"
 
+	jqs "github.com/VertebrateResequencing/wr/jobqueue/scheduler"
 	. "github.com/smartystreets/goconvey/convey"
 )
 
@@ -157,6 +158,66 @@ func TestClientBackupDBSelfContained(t *testing.T) {
 			So(err, ShouldBeNil)
 			So(info.IsDir(), ShouldBeTrue)
 			So(waitUntilRecovered(restarted), ShouldBeTrue)
+			So(inspectedCount(restarted.inspector(), kindLive), ShouldEqual, 1)
+		})
+	})
+
+	Convey("Given a manager on the log store with jobs complete in a sealed history segment and in its open "+
+		"one, and one live job", t, func() {
+		pauseLogFolder()
+
+		config, serverConfig, addr, standardReqs, clientConnectTime := jobqueueTestInit(false)
+		serverConfig.storeKind = storeKindLog
+
+		server, _, token, err := serve(ctx, serverConfig)
+		So(err, ShouldBeNil)
+
+		defer server.Stop(ctx, true)
+
+		jq, err := Connect(addr, config.ManagerCAFile, config.ManagerCertDomain, token, clientConnectTime)
+		So(err, ShouldBeNil)
+
+		defer disconnect(jq)
+
+		s, ok := server.db.(*logStore)
+		So(ok, ShouldBeTrue)
+
+		backupClientCompleteJobs(jq, standardReqs, "sealed")
+		So(s.foldNow(), ShouldBeNil)
+		So(s.sealNow(), ShouldBeNil)
+
+		open := backupClientCompleteJobs(jq, standardReqs, "open")
+
+		So(s.foldNow(), ShouldBeNil)
+		So(len(s.segs().segs), ShouldEqual, 1)
+		So(segmentHolding(s, open), ShouldEqual, len(open))
+
+		backupTmpAddJob(jq, standardReqs)
+
+		Convey("Client.BackupDB writes a file that a manager started with it as its db file restores as a "+
+			"store with the sealed segment, the open one and the live job", func() {
+			path := filepath.Join(t.TempDir(), "mydb.db")
+
+			So(jq.BackupDB(path), ShouldBeNil)
+
+			server.Stop(ctx, true)
+
+			serverConfig.DBFile = path
+			serverConfig.dontWipeDevDB = true
+
+			restarted, msg, _, err := serve(ctx, serverConfig)
+			So(err, ShouldBeNil)
+
+			defer restarted.Stop(ctx, true)
+
+			So(msg, ShouldContainSubstring, "restored db directory "+path+" from self-contained backup file")
+			So(waitUntilRecovered(restarted), ShouldBeTrue)
+
+			restored, ok := restarted.db.(*logStore)
+			So(ok, ShouldBeTrue)
+			So(len(restored.segs().segs), ShouldEqual, 1)
+			So(segmentHolding(restored, open), ShouldEqual, len(open))
+			So(inspectedCount(restarted.inspector(), kindComplete), ShouldEqual, 2*backupSegmentsBatch)
 			So(inspectedCount(restarted.inspector(), kindLive), ShouldEqual, 1)
 		})
 	})
@@ -745,17 +806,31 @@ func TestLogStoreSelfContainedBackupSegments(t *testing.T) {
 		})
 
 		Convey("a backup during which the folder folds the wal's completions and seals the open segment, once "+
-			"the backup has read which segments there are, restores to a store answering every query as it "+
-			"does", func() {
-			var buf bytes.Buffer
+			"the backup has read which segments there are, holds the open segment's bytes to its last commit, "+
+			"that fold's, and restores to a store answering every query as it does", func() {
+			var (
+				buf     bytes.Buffer
+				openSeg *histSegment
+				openEnd int64
+			)
 
 			w := &tarMemberWriter{w: &buf, suffix: histFileExt, hook: func() {
 				So(s.foldNow(), ShouldBeNil)
+
+				openSeg, openEnd = s.segs().open.seg, s.segs().open.mark().end
+
 				So(s.sealNow(), ShouldBeNil)
 			}}
 			So(s.backup(w), ShouldBeNil)
 			So(w.fired, ShouldBeTrue)
 			So(len(s.segs().segs), ShouldEqual, 2)
+
+			sealedPath := histSegmentPath(s.dir, openSeg.n)
+			info, err := os.Stat(sealedPath)
+			So(err, ShouldBeNil)
+			So(info.Size(), ShouldBeGreaterThan, openEnd)
+			So(backupMembers(buf.Bytes())[filepath.Base(sealedPath)+storeTmpExt], ShouldEqual,
+				sha256OfPrefix(sealedPath, openEnd))
 
 			restored := restoredBackupBytes(t, buf.Bytes())
 			So(len(restored.segs().segs), ShouldEqual, 1)
@@ -1052,6 +1127,35 @@ func (t *tarMemberWriter) Write(p []byte) (int, error) {
 	return t.w.Write(p)
 }
 
+// backupClientCompleteJobs adds backupSegmentsBatch jobs through jq, then
+// reserves, starts and archives each, as a runner would, and returns them.
+func backupClientCompleteJobs(jq *Client, reqs *jqs.Requirements, name string) []*Job {
+	jobs := make([]*Job, backupSegmentsBatch)
+	for i := range jobs {
+		jobs[i] = &Job{
+			Cmd:          fmt.Sprintf("echo backup client %s %d", name, i),
+			Cwd:          testCwd,
+			RepGroup:     "backup_client_" + name,
+			ReqGroup:     "backup_client",
+			Requirements: reqs,
+		}
+	}
+
+	inserts, _, err := jq.Add(jobs, os.Environ(), true)
+	So(err, ShouldBeNil)
+	So(inserts, ShouldEqual, len(jobs))
+
+	for range jobs {
+		job, errr := jq.Reserve(time.Second)
+		So(errr, ShouldBeNil)
+		So(job, ShouldNotBeNil)
+		So(jq.Started(job, os.Getpid()), ShouldBeNil)
+		So(jq.Archive(job, &JobEndState{Cwd: testCwd, Exited: true, EndTime: time.Now()}), ShouldBeNil)
+	}
+
+	return jobs
+}
+
 func TestLogStoreSelfContainedBackupOpenSegment(t *testing.T) {
 	if runnermode || servermode {
 		return
@@ -1077,6 +1181,10 @@ func TestLogStoreSelfContainedBackupOpenSegment(t *testing.T) {
 		So(s.foldNow(), ShouldBeNil)
 		So(s.checkpoint(), ShouldBeNil)
 		So(checkpointHistFrom(s.dir, s.checkpointFrom()).after(historyPos{}), ShouldBeTrue)
+
+		// history's folded position is in a wal file before the checkpoint's
+		// walFrom, which is where the backup's wal files start
+		So(s.segs().open.mark().folded.file, ShouldBeLessThan, s.checkpointFrom())
 
 		Convey("a backup holds the open segment as its .hist.tmp, and restores with the 10 complete, found "+
 			"through the restored store's open segment", func() {

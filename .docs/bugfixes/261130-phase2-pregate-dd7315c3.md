@@ -206,10 +206,58 @@
       netgo,reliability_repro; netgo,reliability_repro,reliability) clean;
       `make lint` 0 issues; `make test` 1336 passed, 25 skipped; `make race`
       1336 passed, 24 skipped (37 packages). Logs in `<scratchpad>/impl-dg2/`.
-- [ ] E5 test-strength follow-ups: backup of a store with sealed and open
+- [x] E5 test-strength follow-ups: backup of a store with sealed and open
   segments via `TestClientBackupDBSelfContained`; `.hist.tmp` member equals
   the open file's prefix to its mark; the tar's wal range
   `min(ckptFrom, folded.file)` (incidentals.md, 2c.2 review).
+  - (1) New Convey in `TestClientBackupDBSelfContained`: a manager on the
+    log store (folder paused) with 6 jobs reserved, started and archived
+    through the client then folded and sealed, 6 more folded into the open
+    segment, and one live job. `Client.BackupDB`'s file, started as
+    `dbFile`, restores 1 sealed segment, the open segment holding the
+    second 6, 12 complete and 1 live.
+  - (2) `TestLogStoreSelfContainedBackupSegments`' fold-and-seal Convey
+    takes the open segment's mark after the hook's fold (the commit the
+    backup copies to), and asserts the sealed `.hist` is longer than it
+    and the `.hist.tmp` member equals the file's prefix to it.
+  - (3) Redundant, so simplified: recovery replays no wal file before the
+    checkpoint's `walFrom` (`walFilesFrom` drops them), the checkpoint's
+    backlog holds history's unfolded records from its `histFrom` to
+    `walFrom`, and the copied history's folded position is at or past
+    `histFrom` (`dropFolded` raises `dropped` only after the open
+    segment's commit marks it, and `backup` holds `ckptMu`). The files
+    below `walFrom` exist only while an incremental backup gates their
+    deletion, and a restore never reads them. The tar now starts its wal
+    files at `ckptFrom`; `tarSegments`/`tarOpenSegment` no longer return
+    the folded position. Spec "Location, lock, conversion, restore and
+    backup" amended 2026-11-30. `TestLogStoreSelfContainedBackupOpenSegment`
+    now asserts its fixture has history's folded position in a wal file
+    before `walFrom` (the state the old `min` served), and still restores
+    all 10 complete. No test can need the earlier files, so there is no
+    kill evidence for (3); `make test`/`make race` passing on the
+    simplified code is the package-wide check.
+  - Files: `jobqueue/store_backup.go`, `jobqueue/store_backup_test.go`,
+    `.docs/customdb/spec.md`, `.docs/customdb/phases/incidentals.md`.
+  - Kill evidence (rsync scratch copy, store_backup_test.go at HEAD, then
+    the new one):
+    - M2, `tarOpenSegment` copying the whole file (`f.Stat().Size()` for
+      header and copy): SURVIVED HEAD's `-run
+      'Backup|Restore|SelfContained|Segment|Seal|Fold'` (ok, 91s); KILLED
+      by the new (2) assertion (`.hist.tmp` sha256 differs).
+    - M1, `tarSegments` leaving out the open segment: SURVIVED HEAD's
+      `TestClientBackupDBSelfContained`; KILLED by the new (1) Convey
+      (restore fails, "history's folded position ... is before checkpoint
+      ... and its backlog"). The store-level E5 tests kill it at HEAD too:
+      (1) adds the user path, not a package-wide kill; no server-only
+      mutant exists, as a tar `dbFile` and a tar backup restore through
+      the same `fillFromFile`/`extractStoreBackup`.
+  - `make speed` (SPEED_BASE = `git archive` of d1a4b6d7, 12 rounds):
+    PASS. Log `<scratchpad>/impl-e5/makespeed.log`, results
+    `<scratchpad>/impl-e5/speed/run-1796063279/`.
+  - Gates: `go vet` (netgo; netgo,race; netgo,reliability;
+    netgo,reliability_repro; netgo,reliability_repro,reliability) clean;
+    `make lint` 0 issues; `make test` 1336 passed, 25 skipped; `make race`
+    1336 passed, 24 skipped (37 packages). Logs in `<scratchpad>/impl-e5/`.
 - [ ] `/tmp/wr-store-backup-*` directories leak on the dev host, probably
   from aborted `openLogBackupFileInspector` runs; clean up on every path
   (incidentals.md, 2c.2 review).

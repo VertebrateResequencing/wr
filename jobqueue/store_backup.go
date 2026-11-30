@@ -817,31 +817,30 @@ func tarFile(tw *tar.Writer, path string) error {
 
 // tarOpenSegment writes to tw, as a member named for its .tmp, the bytes of
 // open history segment open in dir that its commits made durable, which a
-// restore keeps as its open segment (see loadHistOpen), and returns the folded
-// position its last commit covers; or, if open is nil or has no commit,
-// nothing, returning folded. If the segment has sealed since, its bytes are
-// read from its .hist, which holds them too.
-func tarOpenSegment(tw *tar.Writer, dir string, open *histOpen, folded historyPos) (historyPos, error) {
+// restore keeps as its open segment (see loadHistOpen); or nothing, if open is
+// nil or has no commit. If the segment has sealed since, its bytes are read
+// from its .hist, which holds them too.
+func tarOpenSegment(tw *tar.Writer, dir string, open *histOpen) error {
 	if open == nil {
-		return folded, nil
+		return nil
 	}
 
-	mark := open.mark()
-	if mark.end == 0 {
-		return folded, nil
+	end := open.mark().end
+	if end == 0 {
+		return nil
 	}
 
 	f, err := historyOpenFile(dir, open.seg)
 	if err != nil {
-		return folded, err
+		return err
 	}
 
-	err = tw.WriteHeader(backupTarHeader(filepath.Base(histSegmentPath(dir, open.seg.n))+storeTmpExt, mark.end))
+	err = tw.WriteHeader(backupTarHeader(filepath.Base(histSegmentPath(dir, open.seg.n))+storeTmpExt, end))
 	if err == nil {
-		_, err = io.Copy(tw, io.NewSectionReader(f, 0, mark.end))
+		_, err = io.Copy(tw, io.NewSectionReader(f, 0, end))
 	}
 
-	return mark.folded, errors.Join(err, f.Close())
+	return errors.Join(err, f.Close())
 }
 
 // backupTarHeader returns the tar header of a self-contained backup's member
@@ -867,34 +866,28 @@ func stripBucketFromS3Path(path string) (string, error) {
 }
 
 // tarSegments writes to tw the sealed history segments, then the open one's
-// committed bytes (see tarOpenSegment), returning the folded position of the
-// history it wrote: the open segment's last commit's, else the last sealed
-// segment's, else the log's start.
-func (s *logStore) tarSegments(tw *tar.Writer) (historyPos, error) {
-	var folded historyPos
-
+// committed bytes (see tarOpenSegment).
+func (s *logStore) tarSegments(tw *tar.Writer) error {
 	segs := s.segs()
 
 	for _, seg := range segs.segs {
 		if err := tarFile(tw, histSegmentPath(s.dir, seg.n)); err != nil {
-			return folded, err
+			return err
 		}
 	}
 
-	if len(segs.segs) > 0 {
-		folded = segs.folded
-	}
-
-	return tarOpenSegment(tw, s.dir, segs.open, folded)
+	return tarOpenSegment(tw, s.dir, segs.open)
 }
 
 // backup writes a self-contained backup of the store to w (spec E5): a tar of
 // VERSION, the newest checkpoint, the sealed history segments,
 // what the open one holds durably, and the wal files from the checkpoint's
-// walFrom, or the copied history's folded position's file if that is earlier,
-// through one it seals once history is copied, so that the backup holds every
-// write acknowledged before backup was called. A store with no checkpoint gets
-// one first.
+// walFrom through one it seals once history is copied, so that the backup holds
+// every write acknowledged before backup was called. A store with no
+// checkpoint gets one first. No earlier wal file is needed: the copied
+// history's folded position is at or past the checkpoint's histFrom, whose
+// backlog holds what history has yet to fold before walFrom, and recovery
+// replays no wal file before walFrom.
 //
 // It holds ckptMu throughout, so no checkpoint deletes a file it copies, at
 // the cost of delaying a checkpoint due meanwhile until it ends. A close
@@ -947,14 +940,13 @@ func (s *logStore) writeBackup(tw *tar.Writer) error {
 		}
 	}
 
-	folded, err := s.tarSegments(tw)
-	if err != nil {
+	if err := s.tarSegments(tw); err != nil {
 		return err
 	}
 
 	callHook(&logBackupWALHook)
 
-	return s.tarWALFiles(tw, min(s.ckptFrom, folded.file))
+	return s.tarWALFiles(tw, s.ckptFrom)
 }
 
 // tarWALFiles seals the current wal file and writes to tw each wal file

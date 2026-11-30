@@ -1081,10 +1081,17 @@ with `failures`; it never stops the manager.
   `tx.WriteTo`; Phase 2: sealed `.hist`, then the open segment's bytes to
   its last commit as `NNNNNNNN.hist.tmp`, which a restore's recovery keeps
   as its open segment, so the copied history's folded position is that
-  commit's, at or past C's `histFrom`), then the wal files from min(C's
-  `walFrom`, the copied history's folded position's file) through a
-  just-sealed one.
+  commit's, at or past C's `histFrom`), then the wal files from C's
+  `walFrom` through a just-sealed one.
   `backup(w)` writes it; `wr manager backup -p` stores it as one file.
+  Amended 2026-11-30 (phase 2 pre-gate item 3): the wal files started at
+  min(C's `walFrom`, the copied history's folded position's file). No
+  earlier file is needed: C's backlog holds what history had yet to fold
+  before `walFrom` from its `histFrom` on, the copied history's folded
+  position is at or past that `histFrom`, and recovery replays no wal file
+  before C's `walFrom`. A checkpoint deletes those files unless an
+  incremental backup still needs them, so only then did the backup copy
+  any, and a restore never read them.
 - Incremental backup (production, or forced): a tick runs every
   `minimumTimeBetweenBackups` (30s) at most, or as often as ticks take if
   that is longer, as bbolt's backups are spaced. Invariant: the backup's
