@@ -723,12 +723,6 @@ func (x *histIndex) highestSeq() uint64 {
 	return x.maxSeq
 }
 
-// empty reports whether x has no segment holding a completed-job record, so no
-// history entry.
-func (x *histIndex) empty() bool {
-	return len(x.segs) == 0 && (x.open == nil || !x.open.hasJobs())
-}
-
 // job returns the job of k's history entry and its complete record's seq, or
 // false if k has none, decoding specs with ch. A record that is not k's is
 // errStoreCorrupt.
@@ -1096,6 +1090,97 @@ func (s *logStore) segs() *histIndex {
 	return s.segments.Load()
 }
 
+// refUsage is the usage of the history entry ref names.
+type refUsage struct {
+	ref   histRef
+	usage completeJobUsage
+}
+
+// segUsages reads the usage a detailed status summary adds of history entries
+// in a read's segments: from their segments' facets, decoding no spec and
+// reading no record block, but for an entry its facets hold no class of (see
+// store_facets.go), whose usage it reads from its record, those of all of
+// keys at once, each block once, when the first is asked for.
+type segUsages struct {
+	r      *historyRead
+	keys   []logKey
+	facets *histFacetReader
+	read   map[logKey]refUsage
+}
+
+// usage returns the usage of the history entry ref names, of key k. An entry
+// that changed after the first was asked for (a key live then, archived since,
+// or moved by a fold) has its record read alone: reads do not hold s.mu.
+func (u *segUsages) usage(k logKey, ref histRef) (completeJobUsage, error) {
+	usage, ok, err := u.facets.usage(ref)
+	if ok || err != nil {
+		return usage, err
+	}
+
+	if u.read == nil {
+		if err = u.readUnindexed(); err != nil {
+			return completeJobUsage{}, err
+		}
+	}
+
+	if got, found := u.read[k]; found && sameHistRecord(got.ref, ref) {
+		return got.usage, nil
+	}
+
+	err = u.r.segs.eachRecord([]histRef{ref}, func(rec histJobRecord) error {
+		usage, err = recordUsage(rec)
+
+		return err
+	})
+
+	return usage, err
+}
+
+// recordUsage returns the usage of the completed-job record rec, decoding its
+// run state alone.
+func recordUsage(rec histJobRecord) (completeJobUsage, error) {
+	var rs logRunState
+	if err := decodeFlatRunState(rec.state, &rs); err != nil {
+		return completeJobUsage{}, err
+	}
+
+	return completeJobUsage{PeakRAM: rs.PeakRAM, PeakDisk: rs.PeakDisk, StartTime: rs.StartTime,
+		EndTime: rs.EndTime, CPUtime: rs.CPUtime, State: ownedJobState(rs.State)}, nil
+}
+
+// readUnindexed reads into u.read the usage of each of u's keys' entries in
+// its read's segments, but those of live keys, whose segment's facets hold no
+// class of, from their records, reading each block once and decoding no spec.
+func (u *segUsages) readUnindexed() error {
+	u.read = make(map[logKey]refUsage)
+
+	var refs []histRef
+
+	for _, ref := range u.r.segRefs(u.keys, true) {
+		if _, _, ok, err := u.facets.indexed(ref); err != nil {
+			return err
+		} else if !ok {
+			refs = append(refs, ref)
+			u.read[ref.entry.key] = refUsage{ref: ref}
+		}
+	}
+
+	return u.r.segs.eachRecord(refs, func(rec histJobRecord) error {
+		usage, err := recordUsage(rec)
+
+		got := u.read[rec.key]
+		got.usage = usage
+		u.read[rec.key] = got
+
+		return err
+	})
+}
+
+// newSegUsages returns the segUsages of r's entries of keys.
+func (r *historyRead) newSegUsages(keys []logKey) *segUsages {
+	return &segUsages{r: r, keys: keys, facets: newHistFacetReader(r.segs)}
+}
+
 // ownedJobState returns state, as a constant if it is a complete job's, else
 // as a copy, so that it does not alias the buffer state was decoded from.
 func ownedJobState(state JobState) JobState {
@@ -1104,52 +1189,6 @@ func ownedJobState(state JobState) JobState {
 	}
 
 	return JobState(strings.Clone(string(state)))
-}
-
-// segUsage is the usage addStatus adds of the history entry in r's segments of
-// one of its keys, if ok, which is whether the key's entry is in r's segments.
-type segUsage struct {
-	usage completeJobUsage
-	ok    bool
-}
-
-// segUsages returns the segUsage of each of keys, sorted, by position, reading
-// each segment block once and decoding no spec, or nil if r has no segments.
-func (r *historyRead) segUsages(keys []logKey) ([]segUsage, error) {
-	if r.segs.empty() {
-		return nil, nil
-	}
-
-	usages := make([]segUsage, len(keys))
-
-	err := r.eachSegRunState(keys, func(i int, rs *logRunState) {
-		usages[i] = segUsage{usage: completeJobUsage{PeakRAM: rs.PeakRAM, PeakDisk: rs.PeakDisk,
-			StartTime: rs.StartTime, EndTime: rs.EndTime, CPUtime: rs.CPUtime, State: ownedJobState(rs.State)},
-			ok: true}
-	})
-
-	return usages, err
-}
-
-// eachSegRunState calls fn with the position in keys, which must be sorted, of
-// the key of each history entry r finds in its segments, but those of live
-// keys, and the entry's run state, in the order the entries are in the
-// segments, reading each block once and decoding no spec. rs's strings alias
-// a block buffer reused for the next block, and rs is reused for the next
-// entry, so fn must copy what it keeps of them.
-func (r *historyRead) eachSegRunState(keys []logKey, fn func(i int, rs *logRunState)) error {
-	var rs logRunState
-
-	return r.segs.eachRecord(r.segRefs(keys, true), func(rec histJobRecord) error {
-		if err := decodeFlatRunState(rec.state, &rs); err != nil {
-			return err
-		}
-
-		i, _ := slices.BinarySearchFunc(keys, rec.key, compareLogKeys)
-		fn(i, &rs)
-
-		return nil
-	})
 }
 
 // hasHistory reports whether k has a history entry in s's in-memory history

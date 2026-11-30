@@ -2417,7 +2417,8 @@ than that alone in a block of its own, as in a checkpoint), each holding
 completed-job records (key, `complete` seq, flat spec, flat final state)
 and rglookup entries; then a plain frame for each rep group holding the keys
 of its rglookups (as `repgroupToKey`), and a facets frame for each 16 blocks
-holding the facets of the records the key index names in them (D3); then a
+holding the facets and usage of the records the key index names in them
+(D3); then a
 footer frame holding the block offsets, the folded position it covers, the
 highest `complete` seq in it, and sorted sections equivalent to today's
 history buckets for the jobs in it: key to Ref, rep group to the offset of
@@ -2442,10 +2443,12 @@ them from the overlay; the fold frames that commits append, between the
 blocks, are passed over by a sealed segment's readers, who go by the
 footer's block offsets. The keys and rglookups a commit adds go into maps,
 which the folder merges, once they hold an eighth as many as the rest and at
-least 4,096, into sorted slices, as a sealed segment's footer holds them (56
-bytes a key, 40 until item 2b.3 added each key's start time and class, and
-16 an rglookup; amended 2026-11-29): an hour of production's completions and
-rglookups, about 300,000 and 1.2 million, would take about three times as
+least 4,096, into sorted slices, as a sealed segment's footer holds them (80
+bytes a key, 56 until the 2026-11-30 amendment below added each key's usage
+and its times' zones, 40 until item 2b.3 added each key's start time and
+class, and 16 an rglookup; amended 2026-11-29 and 2026-11-30): an hour of
+production's completions and rglookups, about 300,000 and 1.2 million,
+would take about three times as
 much in maps alone. Footer sections are read on demand through a 64MiB LRU
 of sections, not whole footers: a rep group's rglookups and a facets frame
 are each read alone, so a query of a rep group reads its own rglookups,
@@ -2453,7 +2456,15 @@ not every rep group's (amended 2026-11-28, item 2b.3: with every rep group's
 rglookups in one footer section, a `--limit 1` query of a rep group in every
 segment of 2 million completions read every segment's whole footer on every
 call once their rglookups outgrew the cache, 790-980ms against 230-345ms on
-`history.bolt`). A posting is valid only while the key index maps its key
+`history.bolt`). Each record's facets also hold its usage, which a
+detailed status summary adds (D3): PeakRAM, PeakDisk, CPUtime and the zones
+its StartTime and EndTime have in its flat record, so the summary reads no
+record block (amended 2026-11-30,
+`.docs/bugfixes/261130-phase2-pregate-dd7315c3.md` item 1: reading every
+record's block for its run state made the detailed RepGroup status 3.7-4.6x
+slower than on bbolt, which skipped the Cmd bytes on its mmap; the footer
+format went to version 3, and fold frames carry the usage too).
+A posting is valid only while the key index maps its key
 to that segment's record, so a superseded record drops out without rewriting
 segments; but an rglookup posting
 is valid whichever segment holds its key's record, until a later segment drops
@@ -2517,10 +2528,20 @@ each fold frame adds the facets of its completions to. So it reads no
 record block of an entry it does not return, and the bytes it reads are
 its rep group's rglookups and the facets frames of the blocks holding its
 entries, not the records. An entry whose StartTime or EndTime UnixNano
-cannot hold (the zero time, or before 1678 or after 2262) has no facets,
-and its record is read. Added 2026-11-28 (item 2b.3): until then the query
-read every record of the rep group for its facets, which took 72s to over
-120s on the 1g.3 soak's 11GB history.
+cannot hold (the zero EndTime, or before 1678 or after 2262) has no facets,
+and its record is read; a zero StartTime, of a job that never started, is
+held as `math.MinInt64`, which no other StartTime is. Added 2026-11-28
+(item 2b.3): until then the query read every record of the rep group for its
+facets, which took 72s to over 120s on the 1g.3 soak's 11GB history. A zero
+StartTime had no facets until 2026-11-30.
+
+`retrieveCompleteJobStatusByRepGroup` with details (`wr status` details and
+the status web page) reads each segment entry's usage from the same facets,
+in key order, so it reads no record block but those of entries with no
+facets, each once. Amended 2026-11-30
+(`.docs/bugfixes/261130-phase2-pregate-dd7315c3.md` item 1): it read every
+record's block for its run state, decompressing each whole spec, 147ms
+against bbolt's 40ms for 10,000 jobs of 20KB Cmds.
 
 **Package:** `jobqueue/`
 **File:** `jobqueue/store_history.go`, `jobqueue/store_facets.go`
@@ -2560,6 +2581,12 @@ read every record of the rep group for its facets, which took 72s to over
    hold on a job sharing its StartTime), when they are archived in bbolt
    and in a log store's open, sealed and half-sealed segments, then every
    limited query answers the same in each. Added 2026-11-28 (item 2b.3).
+8. Given a rep group of 300 archived jobs with 32KB Cmds, varied usage, a
+   non-UTC zone and every 23rd never started, folded into the open segment
+   and then sealed, when `retrieveCompleteJobStatusByRepGroup` runs with
+   details, then it equals the summary of the fully decoded jobs and reads
+   no record block from either. Added 2026-11-30
+   (`TestStatusSummaryWithoutDecodingHistory`).
 
 ## E: Lifecycle (Phase 1, history parts Phase 2)
 

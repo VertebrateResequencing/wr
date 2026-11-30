@@ -252,14 +252,19 @@ func appendFlatTime(dst []byte, t time.Time) []byte {
 	dst = binary.AppendVarint(dst, t.Unix())
 	dst = binary.AppendUvarint(dst, uint64(t.Nanosecond())) //nolint:gosec // in [0, 1e9)
 
-	var minutes int64
+	return binary.AppendVarint(dst, flatZoneMinutes(t))
+}
 
-	if t.Location() != time.UTC {
-		_, offset := t.Zone()
-		minutes = bincZoneMinutes(offset)
+// flatZoneMinutes returns t's zone as appendFlatTime keeps it: its offset in
+// whole minutes, as Binc keeps it, or 0 for UTC.
+func flatZoneMinutes(t time.Time) int64 {
+	if t.Location() == time.UTC {
+		return 0
 	}
 
-	return binary.AppendVarint(dst, minutes)
+	_, offset := t.Zone()
+
+	return bincZoneMinutes(offset)
 }
 
 // bincZoneMinutes returns a zone offset in seconds as Binc keeps it: whole
@@ -652,11 +657,7 @@ func (r *flatReader) time() time.Time {
 		return time.Time{}
 	}
 
-	if minutes == 0 {
-		return t.UTC()
-	}
-
-	return t.In(flatZoneOf(minutes))
+	return inFlatZone(t, minutes)
 }
 
 // flatZoneOf returns the unnamed fixed zone minutes from UTC, from the cache
@@ -670,6 +671,17 @@ func flatZoneOf(minutes int64) *time.Location {
 	lastFlatZone.Store(z)
 
 	return z.loc
+}
+
+// inFlatZone returns t in the zone flatReader.time gives a time whose zone
+// is minutes (see flatZoneMinutes): UTC for 0, else an unnamed zone of that
+// offset.
+func inFlatZone(t time.Time, minutes int64) time.Time {
+	if minutes == 0 {
+		return t.UTC()
+	}
+
+	return t.In(flatZoneOf(minutes))
 }
 
 // decodeBlob sets j's Dependencies, Behaviours and MountConfigs from the

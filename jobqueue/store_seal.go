@@ -68,7 +68,7 @@ const (
 	// are the fewest bytes a fold frame's completed-job, rglookup or modify,
 	// and removed deps entries take, so that a count a frame cannot hold is
 	// refused before anything is allocated for it.
-	histMinFoldJobBytes     = logKeyLen + 14
+	histMinFoldJobBytes     = logKeyLen + 19
 	histMinFoldLookupBytes  = 1 + logKeyLen + 1
 	histMinFoldRemovedBytes = logKeyLen + 2
 
@@ -256,6 +256,8 @@ func parseHistFoldJob(r *flatReader) histFoldJob {
 	j.class.state = JobState(r.str())
 	j.class.exitcode = int(r.varint())
 	j.class.failReason = r.str()
+	j.startZone, j.endZone = histZone(r), histZone(r)
+	j.usage = histUsage{ram: r.varint(), disk: r.varint(), cpu: r.varint()}
 
 	return j
 }
@@ -417,14 +419,6 @@ func (o *histOpen) blockOff(i uint32) uint64 {
 	defer o.mu.RUnlock()
 
 	return o.blocks[i]
-}
-
-// hasJobs reports whether o holds a completed-job record.
-func (o *histOpen) hasJobs() bool {
-	o.mu.RLock()
-	defer o.mu.RUnlock()
-
-	return o.foot.hasJobs()
 }
 
 // lookedUp returns the keys of o's rglookups under repGroup, which its modifies
@@ -809,8 +803,13 @@ func (j *histFoldJob) append(dst []byte) []byte {
 	dst = append(dst, flatFlags(j.exact, j.class.lost))
 	dst = appendFlatStrings(dst, string(j.class.state))
 	dst = binary.AppendVarint(dst, int64(j.class.exitcode))
+	dst = appendFlatStrings(dst, j.class.failReason)
 
-	return appendFlatStrings(dst, j.class.failReason)
+	for _, n := range [...]int64{int64(j.startZone), int64(j.endZone), j.usage.ram, j.usage.disk, j.usage.cpu} {
+		dst = binary.AppendVarint(dst, n)
+	}
+
+	return dst
 }
 
 // due reports whether w is to be sealed: it is full, or its first record is

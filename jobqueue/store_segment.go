@@ -75,7 +75,7 @@ const (
 
 	// histFooterVersion is the first byte of every footer this wr writes; a
 	// reader refuses a higher one.
-	histFooterVersion byte = 2
+	histFooterVersion byte = 3
 
 	// histRecJob and histRecLookup are the first byte of a segment's
 	// completed-job and rglookup records, and histRecFold of a fold frame's
@@ -140,6 +140,12 @@ const (
 	histSampleKinds
 )
 
+// facetEntry returns j's facets entry.
+func (j *histBuiltJob) facetEntry() histFacetEntry {
+	return histFacetEntry{block: j.block, idx: j.idx, class: j.class, startZone: j.startZone, endZone: j.endZone,
+		start: j.start, end: j.end, usage: j.usage}
+}
+
 // histBuiltEntry is a key's histBuiltJob in a builder's frozen key index.
 type histBuiltEntry struct {
 	key logKey
@@ -154,18 +160,21 @@ func compareBuiltEntryKey(e histBuiltEntry, k logKey) int {
 // histFoldJob is a completed-job record a segment holds, as its footer notes
 // it: its key and seq, its block and index there, and of its job the rep
 // group, end time (as Unix seconds and UnixNano), dep groups and the dep groups
-// it depends on, and its facets (see store_facets.go): its start time as
-// UnixNano, its class, and whether its times are exact as UnixNano.
+// it depends on, and its facets (see store_facets.go): its start time as a
+// facets time, its class, whether its times are exact as facets times, the
+// zones of its times and its usage. Its endNano is a facets time too.
 type histFoldJob struct {
-	key             logKey
-	seq             uint64
-	block, idx      uint32
-	repGroup        string
-	endSec, endNano int64
-	depGroups, deps []string
-	startNano       int64
-	class           histClass
-	exact           bool
+	key                logKey
+	seq                uint64
+	block, idx         uint32
+	repGroup           string
+	endSec, endNano    int64
+	depGroups, deps    []string
+	startNano          int64
+	class              histClass
+	exact              bool
+	startZone, endZone int16
+	usage              histUsage
 }
 
 // newHistFoldJob returns c's histFoldJob, at index idx of the block numbered
@@ -173,10 +182,12 @@ type histFoldJob struct {
 // until the builder clones those it keeps.
 func newHistFoldJob(c *historyFolded, block, idx uint32) histFoldJob {
 	start, end, exact := histFacetTimes(c.job.StartTime, c.job.EndTime)
+	startZone, endZone := histZones(c.job.StartTime, c.job.EndTime)
 
 	return histFoldJob{key: c.key, seq: c.seq, block: block, idx: idx, repGroup: c.job.RepGroup,
 		endSec: c.job.EndTime.Unix(), endNano: end, depGroups: c.job.DepGroups,
-		deps: c.job.Dependencies.DepGroups(), startNano: start, class: histClassOf(c.job), exact: exact}
+		deps: c.job.Dependencies.DepGroups(), startNano: start, class: histClassOf(c.job), exact: exact,
+		startZone: startZone, endZone: endZone, usage: histUsageOf(c.job)}
 }
 
 // histFrozen is a builder's key index and rglookups as frozen slices.
@@ -257,11 +268,6 @@ func (b *histFooterBuilder) eachJob(fn func(k logKey, j histBuiltJob)) {
 	for k, j := range b.jobs {
 		fn(k, j)
 	}
-}
-
-// hasJobs reports whether the builder's key index has any key.
-func (b *histFooterBuilder) hasJobs() bool {
-	return len(b.jobs) > 0 || len(b.frozenJobs) > 0
 }
 
 // lookedUp calls fn with the key of each rglookup under repGroup no drop since
@@ -1061,15 +1067,17 @@ func (f *histFooter) memSize(raw int) int64 {
 
 // histBuiltJob is what the footer indexes of a key's completed-job record of
 // the highest seq: its seq, its block and index there, its end and start
-// times, as UnixNano, and the index of its class in the builder's classes, or
-// histClassUnknown if its times are not exact as UnixNano (see
-// store_facets.go). Its dep groups, which most jobs have none of, are kept
-// apart (see histFooterBuilder.jobDeps).
+// times, as facets times, and their zones, the index of its class in the
+// builder's classes, or histClassUnknown if its times are not exact as facets
+// times, and its usage (see store_facets.go). Its dep groups, which most jobs
+// have none of, are kept apart (see histFooterBuilder.jobDeps).
 type histBuiltJob struct {
-	seq        uint64
-	block, idx uint32
-	end, start int64
-	class      uint32
+	seq                uint64
+	block, idx         uint32
+	end, start         int64
+	class              uint32
+	startZone, endZone int16
+	usage              histUsage
 }
 
 // revDepPostings returns the footer's reverse dep group postings: each dep
@@ -1204,7 +1212,7 @@ func (b *histFooterBuilder) complete(j *histFoldJob) {
 	b.noteGroupEnd(j.repGroup, j.endSec)
 
 	b.jobs[j.key] = histBuiltJob{seq: j.seq, block: j.block, idx: j.idx, end: j.endNano, start: j.startNano,
-		class: b.jobClass(j)}
+		class: b.jobClass(j), startZone: j.startZone, endZone: j.endZone, usage: j.usage}
 
 	if len(j.depGroups) == 0 {
 		delete(b.jobDeps, j.key)
@@ -1511,8 +1519,10 @@ func histSegmentNumber(name string) (uint32, bool) {
 
 // histFooterVersionOf reads a footer's version, returning errStoreVersionTooNew
 // for a newer wr's and errHistFooterMalformed for any other but
-// histFooterVersion: version 1, of no released wr, held each rep group's
-// postings in the footer and no facets.
+// histFooterVersion (3), whose facets hold each record's usage and the zones
+// of its times. Versions 1 and 2 were of no released wr: 1 held each rep
+// group's postings in the footer and no facets, and 2 facets without usage or
+// zones, so a detailed status summary would read their records.
 func histFooterVersionOf(r *flatReader) error {
 	v, err := r.version(histFooterVersion)
 	if errors.Is(err, errStoreVersionTooNew) {

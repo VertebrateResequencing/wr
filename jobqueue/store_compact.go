@@ -467,7 +467,8 @@ func keyGroups(postings []histPosting, entries []histKeyEntry) map[logKey][]stri
 }
 
 // copyRecord adds rec, parsed as parsed, to w, noting its key index entry in
-// w's footer with fe's times, cl, its class (nil for none), and depGroups.
+// w's footer with fe's times, their zones and its usage, cl, its class (nil
+// for none), and depGroups.
 func copyRecord(w *histSegmentWriter, rec []byte, parsed histJobRecord, fe histFacetEntry, cl *histClass,
 	depGroups []string,
 ) error {
@@ -484,7 +485,7 @@ func copyRecord(w *histSegmentWriter, rec []byte, parsed histJobRecord, fe histF
 	}
 
 	b.jobs[parsed.key] = histBuiltJob{seq: parsed.seq, block: block, idx: idx, end: fe.end, start: fe.start,
-		class: class}
+		class: class, startZone: fe.startZone, endZone: fe.endZone, usage: fe.usage}
 
 	if len(depGroups) > 0 {
 		b.jobDeps[parsed.key] = depGroups

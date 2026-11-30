@@ -656,8 +656,8 @@ func TestHistoryQueriesFromSegments(t *testing.T) {
 
 		s = result.s
 
-		Convey("retrieveCompleteJobStatusByRepGroup counts 50,000 complete from footers, reading no record "+
-			"block", func() {
+		Convey("retrieveCompleteJobStatusByRepGroup counts 50,000 complete from footers, and summarises them "+
+			"from facets, reading no record block", func() {
 			blocks := s.segs().blockReads.Load()
 
 			status, errs := s.retrieveCompleteJobStatusByRepGroup(histBigRepGroup, false)
@@ -669,7 +669,8 @@ func TestHistoryQueriesFromSegments(t *testing.T) {
 			details, errd := s.retrieveCompleteJobStatusByRepGroup(histBigRepGroup, true)
 			So(errd, ShouldBeNil)
 			So(details.Counts[JobStateComplete], ShouldEqual, histBigJobs)
-			So(s.segs().blockReads.Load()-blocks, ShouldBeGreaterThan, 0)
+			So(details.Memory.NumDataValues(), ShouldEqual, histBigJobs)
+			So(s.segs().blockReads.Load()-blocks, ShouldEqual, 0)
 		})
 
 		Convey("retrieveOldestCompleteJobsByRepGroup with a limit of 10 returns the 10 oldest by StartTime "+

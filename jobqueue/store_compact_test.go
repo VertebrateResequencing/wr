@@ -202,15 +202,17 @@ func TestStoreCompactMerge(t *testing.T) {
 
 			dbFile := filepath.Join(t.TempDir(), convertDBName)
 			s := openLogStoreIn(ctx, dbFile)
-			writeTimedSegments(ctx, s)
+			keys := writeTimedSegments(ctx, s)
 
 			before := timeAnswers(s, convertRG1)
 			So(before.recent, ShouldHaveLength, compactTimedSegments*compactTimedPerSegment)
 			So(before.facets, ShouldHaveLength, compactTimedSegments*compactTimedPerSegment)
+
+			details := fullDecodeCompleteJobStatus(s, keys)
 			So(s.close(ctx), ShouldBeNil)
 
-			Convey("compacting keeps each one's start and end time and class, as the recent and rep group "+
-				"queries give them", func() {
+			Convey("compacting keeps each one's start and end time, their zones, its class and its usage, as the "+
+				"recent and rep group queries and the detailed status summary give them", func() {
 				_, err := CompactDBFileStats(dbFile)
 				So(err, ShouldBeNil)
 				So(histNumbers(dbFile), ShouldResemble, []uint32{compactTimedSegments})
@@ -219,6 +221,13 @@ func TestStoreCompactMerge(t *testing.T) {
 				defer func() { So(s.close(ctx), ShouldBeNil) }()
 
 				So(timeAnswers(s, convertRG1), ShouldResemble, before)
+
+				blocks := s.segs().blockReads.Load()
+
+				got, err := s.retrieveCompleteJobStatusByRepGroup(convertRG1, true)
+				So(err, ShouldBeNil)
+				So(got, ShouldResemble, details)
+				So(s.segs().blockReads.Load()-blocks, ShouldEqual, 0)
 			})
 		})
 
@@ -317,12 +326,16 @@ func histNumbers(dir string) []uint32 {
 }
 
 // writeTimedSegments adds to s compactTimedSegments small sealed segments,
-// each of compactTimedPerSegment completions under convertRG1. Completion d,
-// counting from 0 over them all, started d seconds after segTestEnd and ended
-// compactTimedRunSeconds-d seconds after it, and exited d's parity, so that
-// each record of a segment has its own start and end times, and each segment
-// both classes. The caller has paused the folder.
-func writeTimedSegments(ctx context.Context, s *logStore) {
+// each of compactTimedPerSegment completions under convertRG1, and returns
+// their keys. Completion d, counting from 0 over them all, started d seconds
+// after segTestEnd, in a zone d+1 hours ahead of UTC, and ended
+// compactTimedRunSeconds-d seconds after it, in a zone d+1 half hours behind
+// UTC, exited d's parity, and used d+1 bytes of disk and seconds of CPU, so
+// that each record of a segment has its own start and end times, zones and
+// usage, and each segment both classes. The caller has paused the folder.
+func writeTimedSegments(ctx context.Context, s *logStore) []string {
+	keys := make([]string, 0, compactTimedSegments*compactTimedPerSegment)
+
 	for i := range compactTimedSegments {
 		for j := range compactTimedPerSegment {
 			d := compactTimedPerSegment*i + j
@@ -330,13 +343,22 @@ func writeTimedSegments(ctx context.Context, s *logStore) {
 			_, err := s.storeNewJobsGuarded(ctx, []*Job{job}, false, nil)
 			So(err, ShouldBeNil)
 
-			start := segTestEnd.Add(time.Duration(d) * time.Second)
-			end := segTestEnd.Add(time.Duration(compactTimedRunSeconds-d) * time.Second)
-			archiveTestJobWith(s, job, start, end, func(job *Job) { job.Exitcode = d % 2 })
+			start := segTestEnd.Add(time.Duration(d) * time.Second).In(time.FixedZone("ahead", (d+1)*3600))
+			end := segTestEnd.Add(time.Duration(compactTimedRunSeconds-d) * time.Second).
+				In(time.FixedZone("behind", -(d+1)*1800))
+			archiveTestJobWith(s, job, start, end, func(job *Job) {
+				job.Exitcode = d % 2
+				job.PeakDisk = int64(d + 1)
+				job.CPUtime = time.Duration(d+1) * time.Second
+			})
+
+			keys = append(keys, job.Key())
 		}
 
 		foldOverlay(s)
 	}
+
+	return keys
 }
 
 // histFileCount returns how many sealed segments dir holds.
@@ -373,7 +395,7 @@ func segmentFacetsIndexed(dir string, n uint32) bool {
 	facets := newHistFacetReader(x)
 
 	return !slices.ContainsFunc(seg.keys, func(e histKeyEntry) bool {
-		_, ok, errf := facets.indexed(histRef{seg: seg, entry: e})
+		_, _, ok, errf := facets.indexed(histRef{seg: seg, entry: e})
 		So(errf, ShouldBeNil)
 
 		return !ok

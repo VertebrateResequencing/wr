@@ -82,12 +82,13 @@ const (
 const boltHistEqAnswersFile = "testdata/bolt/hist_eq_answers.json"
 
 func TestHistFacetsFromRecordKeyChecked(t *testing.T) {
-	Convey("Given a sealed segment of 2 completions started at the zero time, which have no facets", t, func() {
+	Convey("Given a sealed segment of 2 completions started in 1600, which have no facets", t, func() {
 		dir := t.TempDir()
 		complete := []historyFolded{segCompletion(0, segTestRepGroup, 1), segCompletion(1, segTestRepGroup, 2)}
+		started := time.Date(1600, 1, 1, 0, 0, 0, 0, time.UTC)
 
 		for i := range complete {
-			complete[i].job.StartTime = time.Time{}
+			complete[i].job.StartTime = started
 		}
 
 		writeSegment(dir, 1, complete, nil, nil, historyPos{})
@@ -105,7 +106,7 @@ func TestHistFacetsFromRecordKeyChecked(t *testing.T) {
 		Convey("a key's facets are read from its record", func() {
 			facets, err := facetsOf(complete[1].key)
 			So(err, ShouldBeNil)
-			So(facets.StartTime.IsZero(), ShouldBeTrue)
+			So(facets.StartTime.Equal(started), ShouldBeTrue)
 			So(facets.EndTime.Equal(complete[1].job.EndTime), ShouldBeTrue)
 		})
 
@@ -125,6 +126,63 @@ func TestHistFacetsFromRecordKeyChecked(t *testing.T) {
 			So(err, ShouldWrap, errStoreCorrupt)
 		})
 	})
+}
+
+func TestHistoryLimitQueryZeroStarts(t *testing.T) {
+	ctx := context.Background()
+
+	Convey("Given 2 completions that never started, one ending at the zero time and one in 1700, folded", t,
+		func() {
+			s, _ := openTestLogStore(t, ctx)
+
+			endless := testDBJob("echo zero start zero end", histEqRepGroup)
+			ended := testDBJob("echo zero start ended 1700", histEqRepGroup)
+			ended.EndTime = time.Date(1700, 1, 1, 0, 0, 0, 0, time.UTC)
+			jobs := []*Job{ended, endless}
+
+			_, err := s.storeNewJobsGuarded(ctx, jobs, false, nil)
+			So(err, ShouldBeNil)
+
+			for _, job := range jobs {
+				job.State, job.Exited = JobStateComplete, true
+			}
+
+			So(archiveJobsInStore(s, jobs), ShouldBeNil)
+			So(s.foldNow(), ShouldBeNil)
+
+			Convey("limited queries put them in the order the full answer does, the zero end first, from the "+
+				"open segment or a sealed one", func() {
+				for range 2 {
+					all, errr := s.retrieveCompleteJobsByRepGroup(histEqRepGroup)
+					So(errr, ShouldBeNil)
+
+					slices.SortStableFunc(all, func(a, b *Job) int {
+						switch {
+						case startedBefore(a.StartTime, a.EndTime, b.StartTime, b.EndTime):
+							return -1
+						case startedBefore(b.StartTime, b.EndTime, a.StartTime, a.EndTime):
+							return 1
+						default:
+							return 0
+						}
+					})
+
+					full := jobKeys(all)
+					So(full, ShouldResemble, []string{endless.Key(), ended.Key()})
+
+					for _, limit := range []int{1, 2} {
+						page, errq := s.retrieveOldestCompleteJobsByRepGroup(histEqRepGroup, completeJobsQuery{
+							group: func(*archivedJobFacets) (string, bool) { return allCompleteGroup, true },
+							limit: func(string) int { return limit },
+						})
+						So(errq, ShouldBeNil)
+						So(jobKeys(page.jobs), ShouldResemble, full[:limit])
+					}
+
+					So(s.sealNow(), ShouldBeNil)
+				}
+			})
+		})
 }
 
 // histLimitCost is what one limited query of histGrowRepGroup read: the record
@@ -515,10 +573,21 @@ func TestHistFacetClusterParse(t *testing.T) {
 		So(err, ShouldBeNil)
 		So(got, ShouldResemble, c)
 
+		start, end := time.Unix(0, -5).In(time.FixedZone("", 3600)), time.Unix(0, 7).In(time.FixedZone("", -330*60))
+
 		facets, ok := got.facets(16, 0)
 		So(ok, ShouldBeTrue)
-		So(facets, ShouldResemble, archivedJobFacets{StartTime: time.Unix(0, -5).UTC(), EndTime: time.Unix(0, 7).UTC(),
+		So(facets, ShouldResemble, archivedJobFacets{StartTime: start, EndTime: end,
 			State: JobStateBuried, Exitcode: -3, FailReason: FailReasonRAM, Lost: true})
+
+		e, cl, ok := got.classified(16, 0)
+		So(ok, ShouldBeTrue)
+		So(e.completeUsage(cl), ShouldResemble, completeJobUsage{PeakRAM: 131, PeakDisk: 3, StartTime: start,
+			EndTime: end, CPUtime: 2 * time.Second, State: JobStateBuried})
+
+		facets, ok = got.facets(31, 3)
+		So(ok, ShouldBeTrue)
+		So(facets.StartTime, ShouldResemble, time.Time{})
 
 		_, ok = got.facets(16, 4)
 		So(ok, ShouldBeFalse)
@@ -529,15 +598,16 @@ func TestHistFacetClusterParse(t *testing.T) {
 
 	Convey("A facets frame is refused as malformed", t, func() {
 		malformed := map[string]func(c *histFacetCluster){
-			"with entries out of order":        func(c *histFacetCluster) { c.entries[0].block = 40 },
-			"with an entry twice":              func(c *histFacetCluster) { c.entries[1] = c.entries[0] },
-			"with a class it lacks":            func(c *histFacetCluster) { c.entries[2].class = 2 },
-			"with no type byte":                nil,
-			"with a byte after its end":        nil,
-			"cut short":                        nil,
-			"claiming too many entries":        nil,
-			"of a fold frame's type":           nil,
-			"with fewer classes than it names": func(c *histFacetCluster) { c.classes = c.classes[:1] },
+			"with entries out of order":           func(c *histFacetCluster) { c.entries[0].block = 40 },
+			"with an entry twice":                 func(c *histFacetCluster) { c.entries[1] = c.entries[0] },
+			"with a class it lacks":               func(c *histFacetCluster) { c.entries[2].class = 2 },
+			"with no type byte":                   nil,
+			"with a byte after its end":           nil,
+			"cut short":                           nil,
+			"claiming too many entries":           nil,
+			"of a fold frame's type":              nil,
+			"with fewer classes than it names":    func(c *histFacetCluster) { c.classes = c.classes[:1] },
+			"with a zone a flat time cannot keep": func(c *histFacetCluster) { c.entries[0].startZone = 1 << 13 },
 		}
 
 		encoded := testFacetCluster().encode()
@@ -588,8 +658,8 @@ func FuzzHistFacetCluster(f *testing.F) {
 	})
 }
 
-// testFacetCluster returns a facets frame with two classes, an entry of each
-// and one of no class.
+// testFacetCluster returns a facets frame with two classes, an entry of each,
+// one zoned with usage and one that never started, and one of no class.
 func testFacetCluster() *histFacetCluster {
 	return &histFacetCluster{
 		classes: []histClass{
@@ -597,9 +667,11 @@ func testFacetCluster() *histFacetCluster {
 			{state: JobStateBuried, exitcode: -3, failReason: FailReasonRAM, lost: true},
 		},
 		entries: []histFacetEntry{
-			{block: 16, idx: 0, class: 1, start: -5, end: 7},
+			{block: 16, idx: 0, class: 1, start: -5, end: 7, startZone: 60, endZone: -330,
+				usage: histUsage{ram: 131, disk: 3, cpu: int64(2 * time.Second)}},
 			{block: 16, idx: 4, class: histClassUnknown, start: 1, end: 2},
 			{block: 31, idx: 2, class: 0, start: math.MaxInt64, end: math.MinInt64},
+			{block: 31, idx: 3, class: 0, start: histZeroNano, end: 9},
 		},
 	}
 }

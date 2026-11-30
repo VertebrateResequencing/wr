@@ -379,10 +379,9 @@ func offerSegmentEntry(scan *archivedScan, key []byte, ref histRef, facets *hist
 }
 
 // addStatus adds k's history entry to summary, unless k is live or has no
-// entry. With includeDetails, seg is the usage of k's entry if r found it in
-// its segments, nil if r has no segments; without, such an entry is counted
-// unread.
-func (r *historyRead) addStatus(summary *RepGroupStatus, k logKey, includeDetails bool, seg *segUsage) error {
+// entry. With includeDetails, it adds the usage of an entry in r's segments
+// read through usages.
+func (r *historyRead) addStatus(summary *RepGroupStatus, k logKey, includeDetails bool, usages *segUsages) error {
 	if r.s.liveKey(k) {
 		return nil
 	}
@@ -391,29 +390,31 @@ func (r *historyRead) addStatus(summary *RepGroupStatus, k logKey, includeDetail
 		return r.addOverlayStatus(summary, k, includeDetails)
 	}
 
-	r.addSegStatus(summary, k, includeDetails, seg)
-
-	return nil
+	return r.addSegStatus(summary, k, includeDetails, usages)
 }
 
-// addSegStatus is addStatus for k's entry in r's segments, if r finds it there,
-// reporting whether it did.
-func (r *historyRead) addSegStatus(summary *RepGroupStatus, k logKey, includeDetails bool, seg *segUsage) bool {
+// addSegStatus is addStatus for k's entry in r's segments, if r finds it
+// there.
+func (r *historyRead) addSegStatus(summary *RepGroupStatus, k logKey, includeDetails bool, usages *segUsages) error {
+	ref, ok := r.segRef(k)
+	if !ok {
+		return nil
+	}
+
 	if !includeDetails {
-		_, ok := r.segRef(k)
-		if ok {
-			summary.AddState(JobStateComplete, 1)
-		}
+		summary.AddState(JobStateComplete, 1)
 
-		return ok
+		return nil
 	}
 
-	ok := seg != nil && seg.ok
-	if ok {
-		summary.addCompleteUsage(&seg.usage)
+	usage, err := usages.usage(k, ref)
+	if err != nil {
+		return err
 	}
 
-	return ok
+	summary.addCompleteUsage(&usage)
+
+	return nil
 }
 
 // addOverlayStatus is addStatus for k's overlay entry.
@@ -593,29 +594,18 @@ func (r *historyRead) completedUnder(k logKey, repGroup string) (bool, error) {
 }
 
 // addRepGroupStatus adds to summary each archived job of r's rep group that is
-// not live (see addStatus), in key order, reading the run states of those in
-// r's segments first if includeDetails.
+// not live (see addStatus), in key order, the usage of those in r's segments
+// read from their facets if includeDetails (see segUsages).
 func (r *historyRead) addRepGroupStatus(summary *RepGroupStatus, includeDetails bool) error {
 	keys, err := r.repGroupKeys()
 	if err != nil {
 		return err
 	}
 
-	var usages []segUsage
+	usages := r.newSegUsages(keys)
 
-	if includeDetails {
-		if usages, err = r.segUsages(keys); err != nil {
-			return err
-		}
-	}
-
-	for i, k := range keys {
-		var seg *segUsage
-		if usages != nil {
-			seg = &usages[i]
-		}
-
-		if err = r.addStatus(summary, k, includeDetails, seg); err != nil {
+	for _, k := range keys {
+		if err = r.addStatus(summary, k, includeDetails, usages); err != nil {
 			return err
 		}
 	}

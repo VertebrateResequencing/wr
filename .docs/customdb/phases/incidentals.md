@@ -3141,7 +3141,7 @@ called ready, or explicitly deferred with the owner.
   this tree: control-rpc-history PASS (200,000 archived jobs; limit 31ms,
   suspend 240ms, resume -z 196ms, 18MB; status -z --limit 1 406ms, 0MB),
   dep-granularity-check PASS (peak RSS 254MB, recovery 215ms, add 351ms).
-- [ ] (from 2e.1 review rounds 1 and 2, 2026-11-30) `make speed` against
+- [x] (from 2e.1 review rounds 1 and 2, 2026-11-30) `make speed` against
   `d1a4b6d7` fails on `BenchmarkRepGroupStatusDetails`
   (`jobqueue/status_summary_decode_test.go`), which 2e.1 moved from bbolt
   (`initDB`) to the default store: 1000 jobs 3.14ms to 14.46ms (+360%),
@@ -3162,6 +3162,11 @@ called ready, or explicitly deferred with the owner.
   cache a per-rep-group usage summary per sealed segment. It MUST be fixed
   before the PR (owner ruling: real slowdowns must not get through), not
   accepted. Owner: phase-2 gate (2g.4).
+  Done in `.docs/bugfixes/261130-phase2-pregate-dd7315c3.md` item 1: each
+  record's facets now hold its usage (PeakRAM, PeakDisk, CPUtime and its
+  times' zones; a zero StartTime has facets), so the detailed summary reads
+  no record block; `make speed` against d1a4b6d7 passes, the benchmark
+  3.24ms -> 0.67ms and 38.8ms -> 12.4ms (spec D2/D3 amended 2026-11-30).
 
 - [x] (from 2e.1, 2026-11-30) `DEVELOPERS.md` still names what F5
   removed: the retired `wrdev.sh` modes, `db_bench_test.go`'s

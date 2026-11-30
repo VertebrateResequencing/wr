@@ -34,6 +34,8 @@ package jobqueue
 
 import (
 	"context"
+	"fmt"
+	"math"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -52,6 +54,25 @@ const (
 	statusSummaryDecodeArchived = 300
 	statusSummaryDecodeLiveKey  = 3
 	statusSummaryDecodeCmdBytes = 32768
+
+	// statusSummaryEndZoneMinutes is how many minutes behind UTC the zone some
+	// archived jobs end in is, unlike the one they started in.
+	statusSummaryEndZoneMinutes = 330
+)
+
+const (
+	// statusSummaryUnfacetedRG is the RepGroup of unfacetedJob's jobs.
+	statusSummaryUnfacetedRG = "status-summary-unfaceted"
+
+	// statusSummaryUnfacetedJobs is how many jobs seedUnfacetedHistory adds
+	// of each kind.
+	statusSummaryUnfacetedJobs = 3
+
+	// statusSummaryMixedRG is the RepGroup of seedMixedFacetBlocks's jobs,
+	// whose records with no facets are in statusSummaryMixedUnfacetedBlocks
+	// blocks.
+	statusSummaryMixedRG              = "status-summary-mixed"
+	statusSummaryMixedUnfacetedBlocks = 2
 )
 
 // TestStatusSummaryWithoutDecodingHistory pins that a RepGroup's detailed
@@ -70,7 +91,7 @@ func TestStatusSummaryWithoutDecodingHistory(t *testing.T) {
 		defer func() { So(testDB.close(ctx), ShouldBeNil) }()
 
 		archivedKeys, err := seedStatusSummaryHistory(ctx, testDB, statusSummaryDecodeArchived,
-			statusSummaryDecodeCmdBytes)
+			statusSummaryDecodeCmdBytes, true)
 		So(err, ShouldBeNil)
 
 		// the folder folds the history out of the in-memory overlay, which holds
@@ -101,6 +122,28 @@ func TestStatusSummaryWithoutDecodingHistory(t *testing.T) {
 			So(got, ShouldResemble, want)
 		})
 
+		// the summary needs only each record's usage, so like bbolt, which
+		// skipped a record's Cmd bytes on its mmap, it must not read the
+		// segment blocks that hold the records' specs: its cost would grow
+		// with their Cmds.
+		Convey("the detailed summary reads no record block, from the open segment or a sealed one", func() {
+			blocks := ls.segs().blockReads.Load()
+
+			got, errr := testDB.retrieveCompleteJobStatusByRepGroup(statusSummaryDecodeRepGroup, true)
+			So(errr, ShouldBeNil)
+			So(got, ShouldResemble, want)
+			So(ls.segs().blockReads.Load()-blocks, ShouldEqual, 0)
+
+			So(ls.sealNow(), ShouldBeNil)
+
+			blocks = ls.segs().blockReads.Load()
+
+			got, errr = testDB.retrieveCompleteJobStatusByRepGroup(statusSummaryDecodeRepGroup, true)
+			So(errr, ShouldBeNil)
+			So(got, ShouldResemble, want)
+			So(ls.segs().blockReads.Load()-blocks, ShouldEqual, 0)
+		})
+
 		Convey("the count-only summary still counts without decoding", func() {
 			before := ls.archivedDecodeCount()
 
@@ -113,13 +156,189 @@ func TestStatusSummaryWithoutDecodingHistory(t *testing.T) {
 	})
 }
 
+// TestStatusSummaryDetailsMatchFullDecode pins that the detailed summary's
+// usage of each archived job, read from its segment's facets or, for one they
+// hold none of, from its record, is what the full decode gives: after a
+// restart rebuilds the open segment's facets from its fold frames, for times
+// facets cannot hold, and for a job archived again while the summary is read.
+func TestStatusSummaryDetailsMatchFullDecode(t *testing.T) {
+	ctx := context.Background()
+
+	Convey("Given a RepGroup's archived history, folded into the open segment", t, func() {
+		s, _ := openTestLogStore(t, ctx)
+
+		archivedKeys, err := seedStatusSummaryHistory(ctx, s, statusSummaryDecodeArchived, 0, true)
+		So(err, ShouldBeNil)
+		So(s.foldNow(), ShouldBeNil)
+
+		want := fullDecodeCompleteJobStatus(s, archivedKeys)
+
+		Convey("after a restart, which replays its fold frames, the detailed summary matches the full decode, "+
+			"reading no record block", func() {
+			s = reopenLogStore(ctx, s)
+			So(s.segs().segs, ShouldBeEmpty)
+
+			blocks := s.segs().blockReads.Load()
+
+			got, errr := s.retrieveCompleteJobStatusByRepGroup(statusSummaryDecodeRepGroup, true)
+			So(errr, ShouldBeNil)
+			So(got, ShouldResemble, want)
+			So(s.segs().blockReads.Load()-blocks, ShouldEqual, 0)
+		})
+	})
+
+	Convey("Given archived jobs of times facets cannot hold, a RepGroup of each, folded", t, func() {
+		s, _ := openTestLogStore(t, ctx)
+		keys := seedUnfacetedHistory(ctx, s)
+
+		So(s.foldNow(), ShouldBeNil)
+
+		Convey("the detailed summary of each matches the full decode, from the open segment or a sealed one",
+			func() {
+				for range 2 {
+					for rg, rgKeys := range keys {
+						got, errr := s.retrieveCompleteJobStatusByRepGroup(rg, true)
+						So(errr, ShouldBeNil)
+						So(got, ShouldResemble, fullDecodeCompleteJobStatus(s, rgKeys))
+					}
+
+					So(s.sealNow(), ShouldBeNil)
+				}
+			})
+	})
+
+	Convey("Given 2 archived jobs of times facets cannot hold, folded, the second added again", t, func() {
+		s, _ := openTestLogStore(t, ctx)
+
+		jobs := []*Job{unfacetedJob(0), unfacetedJob(1)}
+		_, err := s.storeNewJobsGuarded(ctx, jobs, false, nil)
+		So(err, ShouldBeNil)
+		So(archiveJobsInStore(s, jobs), ShouldBeNil)
+		So(s.foldNow(), ShouldBeNil)
+
+		want := fullDecodeCompleteJobStatus(s, jobKeys(jobs))
+
+		again := unfacetedJob(1)
+		again.State = JobStateReady
+		_, err = s.storeNewJobsGuarded(ctx, []*Job{again}, false, nil)
+		So(err, ShouldBeNil)
+
+		Convey("a detailed summary that reads the first's record, then finds the second archived again, adds "+
+			"the second's usage from its record", func() {
+			summary := NewRepGroupStatus()
+
+			err = s.viewHistory(statusSummaryUnfacetedRG, func(r *historyRead) error {
+				keys, errk := r.repGroupKeys()
+				if errk != nil {
+					return errk
+				}
+
+				usages := r.newSegUsages(keys)
+
+				for _, k := range keys {
+					if errs := r.addStatus(summary, k, true, usages); errs != nil {
+						return errs
+					}
+				}
+
+				again.State, again.Exited = JobStateComplete, true
+				if erra := archiveJobsInStore(s, []*Job{again}); erra != nil {
+					return erra
+				}
+
+				for _, k := range keys {
+					if !r.s.liveKey(k) && k.String() == again.Key() {
+						return r.addStatus(summary, k, true, usages)
+					}
+				}
+
+				return nil
+			})
+			So(err, ShouldBeNil)
+			So(summary, ShouldResemble, want)
+		})
+	})
+
+	Convey("Given 2 archived jobs of times facets cannot hold, folded", t, func() {
+		s, _ := openTestLogStore(t, ctx)
+
+		jobs := []*Job{unfacetedJob(0), unfacetedJob(1)}
+		_, err := s.storeNewJobsGuarded(ctx, jobs, false, nil)
+		So(err, ShouldBeNil)
+		So(archiveJobsInStore(s, jobs), ShouldBeNil)
+		So(s.foldNow(), ShouldBeNil)
+
+		Convey("a key read into the no-facets map, then archived again with other usage and folded, adds its "+
+			"new record's usage", func() {
+			summary := NewRepGroupStatus()
+			again := unfacetedJob(1)
+
+			err = s.viewHistory(statusSummaryUnfacetedRG, func(r *historyRead) error {
+				keys, errk := r.repGroupKeys()
+				if errk != nil {
+					return errk
+				}
+
+				// the first key's usage reads both keys' records into the
+				// no-facets map, the second's as it was then
+				usages := r.newSegUsages(keys)
+				second := keys[slices.IndexFunc(keys, func(k logKey) bool { return k.String() == again.Key() })]
+
+				for _, k := range keys {
+					if k != second {
+						if errs := r.addStatus(summary, k, true, usages); errs != nil {
+							return errs
+						}
+					}
+				}
+
+				if erra := archiveAgainWithUsage(ctx, s, again); erra != nil {
+					return erra
+				}
+
+				return r.addStatus(summary, second, true, usages)
+			})
+			So(err, ShouldBeNil)
+			So(summary, ShouldResemble, fullDecodeCompleteJobStatus(s, jobKeys(jobs)))
+		})
+	})
+
+	Convey("Given a RepGroup of jobs with and without facets in blocks of each and of both, folded", t, func() {
+		s, _ := openTestLogStore(t, ctx)
+		keys, unfaceted := seedMixedFacetBlocks(ctx, s)
+
+		Convey("the detailed summary reads only the blocks holding records with no facets, each once, and "+
+			"matches the full decode, from the open segment or a sealed one", func() {
+			for range 2 {
+				want := unfacetedBlocks(s, unfaceted)
+				So(want, ShouldEqual, statusSummaryMixedUnfacetedBlocks)
+
+				blocks := s.segs().blockReads.Load()
+
+				got, errr := s.retrieveCompleteJobStatusByRepGroup(statusSummaryMixedRG, true)
+				So(errr, ShouldBeNil)
+				So(s.segs().blockReads.Load()-blocks, ShouldEqual, want)
+				So(got, ShouldResemble, fullDecodeCompleteJobStatus(s, keys))
+
+				So(s.sealNow(), ShouldBeNil)
+			}
+		})
+	})
+}
+
 // seedStatusSummaryHistory adds and archives count jobs of the test RepGroup,
 // each with a cmdBytes-long Cmd and its own usage figures, interleaved with
 // another RepGroup's. One of them is then added again (to be re-run), so is live
 // again, and the RepGroup also has a live-only job, so both must be left out of
-// the summary. It returns the keys of the test RepGroup's jobs that are only
+// the summary. With endZoned, as a job that started in GMT and ended in BST
+// would, most end in another zone than they started in, the first to start (1)
+// and the last to end (296 of 300) among them, so that the summary's times
+// show it. It returns the keys of the test RepGroup's jobs that are only
 // archived.
-func seedStatusSummaryHistory(ctx context.Context, testDB store, count, cmdBytes int) ([]string, error) {
+func seedStatusSummaryHistory(ctx context.Context, testDB store, count, cmdBytes int, endZoned bool) ([]string,
+	error,
+) {
+	endZone := time.FixedZone("summary-end", -statusSummaryEndZoneMinutes*secondsPerMinute)
 	zone := time.FixedZone("summary", 3600)
 	base := time.Date(2026, 9, 28, 10, 0, 0, 0, zone)
 	padding := strings.Repeat("x", cmdBytes)
@@ -132,6 +351,10 @@ func seedStatusSummaryHistory(ctx context.Context, testDB store, count, cmdBytes
 	for i := range count {
 		for _, rg := range []string{statusSummaryDecodeRepGroup, statusSummaryDecodeOther} {
 			job := statusSummaryArchivedJob(rg, i, base, padding)
+			if endZoned && i%3 != 0 {
+				job.EndTime = job.EndTime.In(endZone)
+			}
+
 			jobs = append(jobs, job)
 
 			switch {
@@ -180,6 +403,140 @@ func statusSummaryArchivedJob(repGroup string, i int, base time.Time, padding st
 	}
 
 	return job
+}
+
+// seedUnfacetedHistory adds and archives statusSummaryUnfacetedJobs jobs in a
+// RepGroup for each kind of time a facets time does not hold, each with its
+// own usage, and returns their keys by RepGroup.
+func seedUnfacetedHistory(ctx context.Context, s *logStore) map[string][]string {
+	end := time.Date(2026, 11, 30, 12, 0, 0, 0, time.FixedZone("unfaceted-end", -3600))
+	kinds := map[string]func(i int) (time.Time, time.Time){
+		"started-1600": func(i int) (time.Time, time.Time) {
+			return time.Date(1600, 1, 1, 0, 0, i, 0, time.UTC), end
+		},
+		"started-2300": func(i int) (time.Time, time.Time) {
+			start := time.Date(2300, 1, 1, 0, 0, i, 0, time.FixedZone("unfaceted-start", 7200))
+
+			return start, start.Add(time.Hour)
+		},
+		// the start whose UnixNano is the one a facets start time holds a zero
+		// start as
+		"started-least-unixnano": func(int) (time.Time, time.Time) { return time.Unix(0, math.MinInt64), end },
+		"never-started-or-ended": func(int) (time.Time, time.Time) { return time.Time{}, time.Time{} },
+	}
+
+	keys := make(map[string][]string, len(kinds))
+	jobs := make([]*Job, 0, statusSummaryUnfacetedJobs*len(kinds))
+
+	for rg, times := range kinds {
+		for i := range statusSummaryUnfacetedJobs {
+			job := testDBJob(fmt.Sprintf("echo %s %d", rg, i), rg)
+			job.State, job.Exited = JobStateComplete, true
+			job.StartTime, job.EndTime = times(i)
+			job.PeakRAM, job.PeakDisk, job.CPUtime = 50*(i+1), int64(i+1), time.Duration(i+1)*time.Second
+
+			jobs = append(jobs, job)
+			keys[rg] = append(keys[rg], job.Key())
+		}
+	}
+
+	_, err := s.storeNewJobsGuarded(ctx, jobs, false, nil)
+	So(err, ShouldBeNil)
+	So(archiveJobsInStore(s, jobs), ShouldBeNil)
+
+	return keys
+}
+
+// unfacetedJob returns the i'th of a RepGroup's archived jobs, all started in
+// 2300, which no facets time holds, each with its own usage.
+func unfacetedJob(i int) *Job {
+	job := testDBJob(fmt.Sprintf("echo unfaceted %d", i), statusSummaryUnfacetedRG)
+	job.State, job.Exited = JobStateComplete, true
+	job.StartTime = time.Date(2300, 1, 1, 0, 0, i, 0, time.FixedZone("unfaceted", 3600))
+	job.EndTime = job.StartTime.Add(time.Duration(i+1) * time.Minute)
+	job.PeakRAM, job.PeakDisk, job.CPUtime = 100+i, int64(7+i), time.Duration(i+3)*time.Second
+
+	return job
+}
+
+// archiveAgainWithUsage adds job again, then archives it with usage unlike
+// unfacetedJob's and folds it.
+func archiveAgainWithUsage(ctx context.Context, s *logStore, job *Job) error {
+	job.State = JobStateReady
+	if _, err := s.storeNewJobsGuarded(ctx, []*Job{job}, false, nil); err != nil {
+		return err
+	}
+
+	job.State, job.Exited = JobStateComplete, true
+	job.PeakRAM, job.PeakDisk, job.CPUtime = 9999, 888, 77*time.Second
+
+	if err := archiveJobsInStore(s, []*Job{job}); err != nil {
+		return err
+	}
+
+	return s.foldNow()
+}
+
+// seedMixedFacetBlocks adds, archives and folds statusSummaryMixedRG's jobs
+// a fold at a time, each fold ending its block: one of jobs with facets
+// alone, one of both kinds, one of jobs with no facets (started in 2300)
+// alone, then another of jobs with facets alone. It returns the keys of all
+// of them and of those with no facets.
+func seedMixedFacetBlocks(ctx context.Context, s *logStore) ([]string, []string) {
+	start := time.Date(2026, 11, 30, 9, 0, 0, 0, time.UTC)
+	folds := [][]bool{{true, true, true}, {false, true, false}, {false, false}, {true, true}}
+
+	var keys, unfaceted []string
+
+	for f, faceted := range folds {
+		jobs := make([]*Job, len(faceted))
+
+		for i, hasFacets := range faceted {
+			job := testDBJob(fmt.Sprintf("echo mixed %d %d", f, i), statusSummaryMixedRG)
+			job.State, job.Exited = JobStateComplete, true
+			job.StartTime = start.Add(time.Duration(10*f+i) * time.Minute)
+
+			if !hasFacets {
+				job.StartTime = time.Date(2300, 1, 1, 0, f, i, 0, time.UTC)
+				unfaceted = append(unfaceted, job.Key())
+			}
+
+			job.EndTime = job.StartTime.Add(time.Duration(i+1) * time.Second)
+			job.PeakRAM, job.PeakDisk, job.CPUtime = 10*(f+1)+i, int64(f+i), time.Duration(f+i+1)*time.Second
+			jobs[i] = job
+			keys = append(keys, job.Key())
+		}
+
+		_, err := s.storeNewJobsGuarded(ctx, jobs, false, nil)
+		So(err, ShouldBeNil)
+		So(archiveJobsInStore(s, jobs), ShouldBeNil)
+		So(s.foldNow(), ShouldBeNil)
+	}
+
+	return keys, unfaceted
+}
+
+// unfacetedBlocks returns how many distinct record blocks of s's segments hold
+// the history entries of keys.
+func unfacetedBlocks(s *logStore, keys []string) int {
+	type block struct {
+		seg   *histSegment
+		block uint32
+	}
+
+	blocks := make(map[block]bool)
+
+	for _, key := range keys {
+		k, err := parseLogKey(key)
+		So(err, ShouldBeNil)
+
+		ref, found := s.segs().lookup(k)
+		So(found, ShouldBeTrue)
+
+		blocks[block{seg: ref.seg, block: ref.entry.block}] = true
+	}
+
+	return len(blocks)
 }
 
 // allocatedBytes returns the bytes this process has allocated so far.
@@ -237,7 +594,7 @@ func benchRepGroupStatusDetails(b *testing.B, archived int) {
 		}
 	}()
 
-	if _, err = seedStatusSummaryHistory(ctx, testDB, archived, 20*1024); err != nil {
+	if _, err = seedStatusSummaryHistory(ctx, testDB, archived, 20*1024, false); err != nil {
 		b.Fatal(err)
 	}
 

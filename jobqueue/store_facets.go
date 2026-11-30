@@ -28,12 +28,14 @@ package jobqueue
 // This file is the facets of a history segment's completed-job records (spec
 // D2, D3): of each record its key index entry names, the archivedJobFacets a
 // limited status query groups and orders it by, so that the query reads the
-// record itself only if it returns it. A sealed segment holds them in one
-// plain frame for each histFacetBlocks of its blocks, before its footer, which
-// holds their offsets; the open segment holds them in its footer builder, from
-// its fold frames. Each record's facets are its State, Exitcode, FailReason
-// and Lost, as an index into a table of the distinct ones, a class, and its
-// StartTime and EndTime as UnixNano.
+// record itself only if it returns it, and the usage a detailed status
+// summary adds of it, so that the summary reads no record. A sealed segment
+// holds them in one plain frame for each histFacetBlocks of its blocks, before
+// its footer, which holds their offsets; the open segment holds them in its
+// footer builder, from its fold frames. Each record's facets are its State,
+// Exitcode, FailReason and Lost, as an index into a table of the distinct
+// ones, a class, its StartTime and EndTime as UnixNano and the zones a flat
+// time keeps them in, and its PeakRAM, PeakDisk and CPUtime.
 
 import (
 	"cmp"
@@ -65,22 +67,52 @@ const (
 
 	// histMinClassBytes and histMinFacetBytes are the fewest bytes a facets
 	// frame's class (state, exitcode, fail reason and lost) and entry (block,
-	// index, class, start and end) take.
+	// index, class, start, end, their zones, and its usage) take.
 	histMinClassBytes = 4
-	histMinFacetBytes = 5
+	histMinFacetBytes = 10
+
+	// histZeroNano is the facets start time of the zero time, whose UnixNano
+	// is undefined, as a job that never started has. No other start time is
+	// held as it (see histFacetTimes). An end time is held as its UnixNano
+	// alone, as the end time index orders by it.
+	histZeroNano = math.MinInt64
 )
 
 // errHistFacetsMalformed is the error of parsing bytes that are not a facets
 // frame a segment writer writes.
 var errHistFacetsMalformed = errors.New("malformed history segment facets frame")
 
-// histFacetTimes returns start and end as UnixNano, and whether both are times
-// UnixNano holds exactly: those before 1678 or after 2262, the zero time
-// among them, are not, whose records a query reads.
+// histFacetTimes returns start and end as facets times, their UnixNano, but
+// histZeroNano for a zero start, and whether both are exact: those before
+// 1678 or after 2262, but a zero start, are not, whose records a query reads.
 func histFacetTimes(start, end time.Time) (int64, int64, bool) {
-	exact := func(t time.Time) bool { return time.Unix(0, t.UnixNano()).Equal(t) }
+	exact := func(t time.Time, n int64) bool { return time.Unix(0, n).Equal(t) }
 
-	return start.UnixNano(), end.UnixNano(), exact(start) && exact(end)
+	e := end.UnixNano()
+	if start.IsZero() {
+		return histZeroNano, e, exact(end, e)
+	}
+
+	s := start.UnixNano()
+
+	return s, e, s != histZeroNano && exact(start, s) && exact(end, e)
+}
+
+// histZones returns the zones a flat record keeps start and end in.
+func histZones(start, end time.Time) (int16, int16) {
+	return int16(flatZoneMinutes(start)), int16(flatZoneMinutes(end)) //nolint:gosec // 14-bit (see bincZoneMinutes)
+}
+
+// histUsage is what a detailed status summary adds of a completed job beyond
+// its facets' class and times (see completeJobUsage): its PeakRAM, PeakDisk
+// and CPUtime.
+type histUsage struct {
+	ram, disk, cpu int64
+}
+
+// histUsageOf returns job's histUsage.
+func histUsageOf(job *Job) histUsage {
+	return histUsage{ram: int64(job.PeakRAM), disk: job.PeakDisk, cpu: int64(job.CPUtime)}
 }
 
 // histClass is what a limited status query groups a completed job by.
@@ -125,16 +157,85 @@ func localClass(local map[uint32]uint32, c *histFacetCluster, classes []histClas
 	return i
 }
 
+// facetEntry returns the facets entry of k's record in o, and its class, if
+// o's key index entry of k is entry and has a class, else false.
+func (o *histOpen) facetEntry(k logKey, entry histKeyEntry) (histFacetEntry, histClass, bool) {
+	o.mu.RLock()
+	defer o.mu.RUnlock()
+
+	j, ok := o.foot.job(k)
+	if !ok || j.block != entry.block || j.idx != entry.idx || j.class == histClassUnknown {
+		return histFacetEntry{}, histClass{}, false
+	}
+
+	return j.facetEntry(), o.foot.classes[j.class], true
+}
+
 // histFacetEntry is the facets of the completed-job record at index idx of a
 // segment's block numbered block.
 type histFacetEntry struct {
-	block, idx, class uint32
-	start, end        int64
+	block, idx, class  uint32
+	startZone, endZone int16
+	start, end         int64
+	usage              histUsage
+}
+
+// parseHistFacetEntry reads a facets frame's entry.
+func parseHistFacetEntry(r *flatReader) histFacetEntry {
+	var e histFacetEntry
+
+	e.block, e.idx = uint32(r.uvarint()), uint32(r.uvarint()) //nolint:gosec // a block's records are few
+	e.class = uint32(r.uvarint())                             //nolint:gosec // checked by wellFormed
+	e.start, e.end = r.varint(), r.varint()
+	e.startZone, e.endZone = histZone(r), histZone(r)
+	e.usage = histUsage{ram: r.varint(), disk: r.varint(), cpu: r.varint()}
+
+	return e
+}
+
+// facets returns e's archivedJobFacets, of class cl.
+func (e *histFacetEntry) facets(cl histClass) archivedJobFacets {
+	return archivedJobFacets{StartTime: histFacetStart(e.start, e.startZone), EndTime: histFacetEnd(e.end, e.endZone),
+		State: cl.state, Exitcode: cl.exitcode, FailReason: cl.failReason, Lost: cl.lost}
+}
+
+// histFacetStart returns the time a flat record holds of facets start time
+// nano in zone (see flatZoneMinutes).
+func histFacetStart(nano int64, zone int16) time.Time {
+	if nano == histZeroNano {
+		return inFlatZone(time.Time{}, int64(zone))
+	}
+
+	return histFacetEnd(nano, zone)
+}
+
+// histFacetEnd returns the time a flat record holds of facets end time nano
+// in zone.
+func histFacetEnd(nano int64, zone int16) time.Time {
+	return inFlatZone(time.Unix(0, nano), int64(zone))
+}
+
+// completeUsage returns the completeJobUsage of e, of class cl.
+func (e *histFacetEntry) completeUsage(cl histClass) completeJobUsage {
+	return completeJobUsage{PeakRAM: int(e.usage.ram), PeakDisk: e.usage.disk,
+		StartTime: histFacetStart(e.start, e.startZone), EndTime: histFacetEnd(e.end, e.endZone),
+		CPUtime: time.Duration(e.usage.cpu), State: cl.state}
 }
 
 // compareFacetEntries orders entries by block, then index.
 func compareFacetEntries(a, b histFacetEntry) int {
 	return cmp.Or(cmp.Compare(a.block, b.block), cmp.Compare(a.idx, b.idx))
+}
+
+// classified returns c's entry of the record at index idx of block and its
+// class, and whether c has them: false for an entry of no class.
+func (c *histFacetCluster) classified(block, idx uint32) (histFacetEntry, histClass, bool) {
+	e, found := c.entry(block, idx)
+	if !found || e.class == histClassUnknown {
+		return histFacetEntry{}, histClass{}, false
+	}
+
+	return e, c.classes[e.class], true
 }
 
 // facetClusters returns the facets frames of jobs, a frozen key index of a
@@ -160,8 +261,9 @@ func (b *histFooterBuilder) facetClusters(jobs []histBuiltEntry, nblocks int) []
 			class = localClass(local[i], &clusters[i], b.classes, e.class)
 		}
 
-		clusters[i].entries = append(clusters[i].entries, histFacetEntry{block: e.block, idx: e.idx, class: class,
-			start: e.start, end: e.end})
+		fe := e.facetEntry()
+		fe.class = class
+		clusters[i].entries = append(clusters[i].entries, fe)
 	}
 
 	for i := range clusters {
@@ -201,10 +303,7 @@ func parseHistFacetCluster(rec []byte) (*histFacetCluster, error) {
 	c.entries = make([]histFacetEntry, histCount(&r, histMinFacetBytes))
 
 	for i := range c.entries {
-		e := &c.entries[i]
-		e.block, e.idx = uint32(r.uvarint()), uint32(r.uvarint()) //nolint:gosec // a block's records are few
-		e.class = uint32(r.uvarint())                             //nolint:gosec // checked by wellFormed
-		e.start, e.end = r.varint(), r.varint()
+		c.entries[i] = parseHistFacetEntry(&r)
 	}
 
 	if r.end() != nil || !c.wellFormed() {
@@ -232,7 +331,8 @@ func readHistFacetCluster(dir string, n uint32, off uint64) (*histFacetCluster, 
 
 // encode returns c's facets frame record: [histRecFacets][class count][each
 // class's state, varint exitcode, fail reason, lost byte][entry count][each
-// entry's block, index and class, and its varint start and end].
+// entry's block, index and class, and its varint start, end, start zone, end
+// zone, PeakRAM, PeakDisk and CPUtime].
 func (c *histFacetCluster) encode() []byte {
 	dst := []byte{histRecFacets}
 	dst = binary.AppendUvarint(dst, uint64(len(c.classes)))
@@ -250,8 +350,11 @@ func (c *histFacetCluster) encode() []byte {
 		dst = binary.AppendUvarint(dst, uint64(e.block))
 		dst = binary.AppendUvarint(dst, uint64(e.idx))
 		dst = binary.AppendUvarint(dst, uint64(e.class))
-		dst = binary.AppendVarint(dst, e.start)
-		dst = binary.AppendVarint(dst, e.end)
+
+		for _, n := range [...]int64{e.start, e.end, int64(e.startZone), int64(e.endZone), e.usage.ram,
+			e.usage.disk, e.usage.cpu} {
+			dst = binary.AppendVarint(dst, n)
+		}
 	}
 
 	return dst
@@ -279,19 +382,12 @@ func (c *histFacetCluster) memSize() int {
 // facets returns the facets of the record at index idx of block, and whether c
 // has them.
 func (c *histFacetCluster) facets(block, idx uint32) (archivedJobFacets, bool) {
-	e, found := c.entry(block, idx)
-	if !found || e.class == histClassUnknown {
+	e, cl, found := c.classified(block, idx)
+	if !found {
 		return archivedJobFacets{}, false
 	}
 
-	return histFacets(c.classes[e.class], e.start, e.end), true
-}
-
-// histFacets returns the archivedJobFacets of a record of class cl that started
-// and ended at start and end, as UnixNano.
-func histFacets(cl histClass, start, end int64) archivedJobFacets {
-	return archivedJobFacets{StartTime: time.Unix(0, start).UTC(), EndTime: time.Unix(0, end).UTC(), State: cl.state,
-		Exitcode: cl.exitcode, FailReason: cl.failReason, Lost: cl.lost}
+	return e.facets(cl), true
 }
 
 // entry returns c's entry of the record at index idx of block, and whether c,
@@ -336,8 +432,8 @@ func newHistFacetReader(x *histIndex) *histFacetReader {
 // facets returns the facets of the record ref names: from its segment's facets
 // if they hold them, else read from the record, a block read.
 func (f *histFacetReader) facets(ref histRef) (archivedJobFacets, error) {
-	if facets, ok, err := f.indexed(ref); ok || err != nil {
-		return facets, err
+	if e, cl, ok, err := f.indexed(ref); ok || err != nil {
+		return e.facets(cl), err
 	}
 
 	rec, err := f.x.record(ref)
@@ -359,19 +455,30 @@ func (f *histFacetReader) facets(ref histRef) (archivedJobFacets, error) {
 		Exitcode: rs.Exitcode, FailReason: strings.Clone(rs.FailReason), Lost: rs.Lost}, nil
 }
 
-// indexed returns the facets of the record ref names from its segment's
-// facets, and whether they hold them.
-func (f *histFacetReader) indexed(ref histRef) (archivedJobFacets, bool, error) {
+// usage returns the completeJobUsage of the record ref names from its
+// segment's facets, and whether they hold it.
+func (f *histFacetReader) usage(ref histRef) (completeJobUsage, bool, error) {
+	e, cl, ok, err := f.indexed(ref)
+	if !ok || err != nil {
+		return completeJobUsage{}, false, err
+	}
+
+	return e.completeUsage(cl), true, nil
+}
+
+// indexed returns the facets entry of the record ref names in its segment's
+// facets, and its class, and whether they hold them.
+func (f *histFacetReader) indexed(ref histRef) (histFacetEntry, histClass, bool, error) {
 	seg := ref.seg
 	if seg.open != nil {
-		facets, ok := seg.open.facets(ref.entry.key, ref.entry)
+		e, cl, ok := seg.open.facetEntry(ref.entry.key, ref.entry)
 
-		return facets, ok, nil
+		return e, cl, ok, nil
 	}
 
 	cluster := ref.entry.block / histFacetBlocks
 	if int(cluster) >= len(seg.facetOffs) || seg.facetOffs[cluster] == 0 {
-		return archivedJobFacets{}, false, nil
+		return histFacetEntry{}, histClass{}, false, nil
 	}
 
 	key := histSectionKey{n: seg.n, section: histSectionFacets, cluster: cluster}
@@ -382,38 +489,37 @@ func (f *histFacetReader) indexed(ref histRef) (archivedJobFacets, bool, error) 
 			return f.x.readFacetCluster(seg, cluster)
 		})
 		if err != nil {
-			return archivedJobFacets{}, false, err
+			return histFacetEntry{}, histClass{}, false, err
 		}
 
 		c = &footer.facets[0]
 		f.clusters[key] = c
 	}
 
-	facets, found := c.facets(ref.entry.block, ref.entry.idx)
+	e, cl, found := c.classified(ref.entry.block, ref.entry.idx)
 
-	return facets, found, nil
+	return e, cl, found, nil
+}
+
+// histZone reads a varint zone, as a flat time keeps one (see
+// flatZoneMinutes), marking r bad if it is not one.
+func histZone(r *flatReader) int16 {
+	minutes := r.varint()
+	if bincZoneMinutes(int(minutes*secondsPerMinute)) != minutes {
+		r.bad = true
+
+		return 0
+	}
+
+	return int16(minutes) //nolint:gosec // 14-bit, checked above
 }
 
 // jobClass returns the index of j's class in b's classes, adding it, or
-// histClassUnknown if j's times are not exact as UnixNano.
+// histClassUnknown if j's times are not exact as facets times.
 func (b *histFooterBuilder) jobClass(j *histFoldJob) uint32 {
 	if !j.exact {
 		return histClassUnknown
 	}
 
 	return b.class(j.class)
-}
-
-// facets returns the facets of k's record in o, if o's key index entry of k is
-// entry, else false.
-func (o *histOpen) facets(k logKey, entry histKeyEntry) (archivedJobFacets, bool) {
-	o.mu.RLock()
-	defer o.mu.RUnlock()
-
-	j, ok := o.foot.job(k)
-	if !ok || j.block != entry.block || j.idx != entry.idx || j.class == histClassUnknown {
-		return archivedJobFacets{}, false
-	}
-
-	return histFacets(o.foot.classes[j.class], j.start, j.end), true
 }

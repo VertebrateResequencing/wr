@@ -38,7 +38,10 @@ package jobqueue
 //
 // writes the log store <dir>/store, whose complete job is in a sealed history
 // segment (until 2026-11-29, item 2d.1, it was a Phase 1 store, its history in
-// history.bolt, which this wr refuses to open).
+// history.bolt, which this wr refuses to open). store.tar.gz is that store's
+// VERSION, IDENTITY, 00000001.wal and 00000001.hist, in that order, owned by
+// 0/0 and dated 2026-11-29 00:00. It was remade 2026-11-30 for footer
+// version 3.
 
 import (
 	"context"
