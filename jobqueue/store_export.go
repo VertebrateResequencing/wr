@@ -84,17 +84,8 @@ func ReadStore(dbDir string, fn func(live bool, job *Job) error) error {
 // nothing created; one that is not a directory is errNotStoreDir, as is one
 // with no VERSION, rather than becoming a new, empty store.
 func openStoppedStore(dbDir string) (*logStore, error) {
-	info, err := os.Stat(dbDir)
-	if err != nil {
+	if err := checkStoreDir(dbDir, dbDir); err != nil {
 		return nil, err
-	}
-
-	if !info.IsDir() {
-		return nil, fmt.Errorf("%w: %s", errNotStoreDir, dbDir)
-	}
-
-	if _, err = os.Stat(filepath.Join(dbDir, storeVersionFile)); errors.Is(err, fs.ErrNotExist) {
-		return nil, fmt.Errorf("%w: %s has no %s", errNotStoreDir, dbDir, storeVersionFile)
 	}
 
 	ctx := context.Background()
@@ -112,6 +103,26 @@ func openStoppedStore(dbDir string) (*logStore, error) {
 	s.lock = lock
 
 	return s, nil
+}
+
+// checkStoreDir returns os.Stat's error for a dir that is missing, and
+// errNotStoreDir, naming the store name, for one that is not a directory or
+// has no VERSION, rather than one that would become a new, empty store.
+func checkStoreDir(dir, name string) error {
+	info, err := os.Stat(dir)
+	if err != nil {
+		return err
+	}
+
+	if !info.IsDir() {
+		return fmt.Errorf("%w: %s", errNotStoreDir, name)
+	}
+
+	if _, err = os.Stat(filepath.Join(dir, storeVersionFile)); errors.Is(err, fs.ErrNotExist) {
+		return fmt.Errorf("%w: %s has no %s", errNotStoreDir, name, storeVersionFile)
+	}
+
+	return nil
 }
 
 // callEach calls fn with live and each of jobs in turn, stopping at the first

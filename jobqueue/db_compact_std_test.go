@@ -89,10 +89,10 @@ func TestDBCompactStripsOldCompleteStd(t *testing.T) {
 
 		before := readBoltData(t, dbFile)
 
-		Convey("CompactDBFileStats strips the output once, keeps everything else, stamps it and shrinks it", func() {
+		Convey("compactBoltDBFile strips the output once, keeps everything else, stamps it and shrinks it", func() {
 			decodes := observeCompactStdDecodes(t)
 
-			stats, err := CompactDBFileStats(dbFile)
+			stats, err := compactBoltDBFile(dbFile)
 			So(err, ShouldBeNil)
 			So(stats.OutputStripped, ShouldBeTrue)
 			So(stats.JobsStripped, ShouldEqual, len(keys))
@@ -156,7 +156,7 @@ func TestDBCompactStripsOldCompleteStd(t *testing.T) {
 			Convey("and a second compaction does no strip pass", func() {
 				*decodes = 0
 
-				stats, err = CompactDBFileStats(dbFile)
+				stats, err = compactBoltDBFile(dbFile)
 				So(err, ShouldBeNil)
 				So(stats.OutputStripped, ShouldBeFalse)
 				So(stats.JobsStripped, ShouldEqual, 0)
@@ -192,7 +192,7 @@ func TestDBCompactStripsOldCompleteStd(t *testing.T) {
 			So(version, ShouldEqual, currentDBSchemaVersion)
 		})
 
-		Convey("CompactDBFileStats copies undecodable complete records unchanged, reports them and still stamps", func() {
+		Convey("compactBoltDBFile copies undecodable complete records unchanged, reports them and still stamps", func() {
 			const badRecords = maxUnreadableKeysReported + 2
 
 			badKeys := make([]string, 0, badRecords)
@@ -204,7 +204,7 @@ func TestDBCompactStripsOldCompleteStd(t *testing.T) {
 				badKeys = append(badKeys, key)
 			}
 
-			stats, err := CompactDBFileStats(dbFile)
+			stats, err := compactBoltDBFile(dbFile)
 			So(err, ShouldBeNil)
 			So(stats.OutputStripped, ShouldBeTrue)
 			So(stats.JobsStripped, ShouldEqual, len(keys))
@@ -227,7 +227,7 @@ func TestDBCompactStripsOldCompleteStd(t *testing.T) {
 			So(version, ShouldEqual, currentDBSchemaVersion)
 		})
 
-		Convey("CompactDBFileStats leaves the original untouched when it fails on a malformed stamp "+
+		Convey("compactBoltDBFile leaves the original untouched when it fails on a malformed stamp "+
 			"whose freelist was never synced", func() {
 			bdb, err := bolt.Open(dbFile, dbFilePermission,
 				&bolt.Options{FreelistType: bolt.FreelistMapType, NoFreelistSync: true, Timeout: time.Second})
@@ -244,7 +244,7 @@ func TestDBCompactStripsOldCompleteStd(t *testing.T) {
 
 			original := fileSHA256(t, dbFile)
 
-			stats, err := CompactDBFileStats(dbFile)
+			stats, err := compactBoltDBFile(dbFile)
 			So(errors.Is(err, errBadDBSchemaVersion), ShouldBeTrue)
 			So(stats.OutputStripped, ShouldBeFalse)
 			So(fileSHA256(t, dbFile), ShouldEqual, original)
@@ -263,10 +263,10 @@ func TestDBCompactStripsOldCompleteStd(t *testing.T) {
 
 		before := readBoltData(t, dbFile)
 
-		Convey("CompactDBFileStats copies it verbatim without decoding any record, and stamps it current", func() {
+		Convey("compactBoltDBFile copies it verbatim without decoding any record, and stamps it current", func() {
 			decodes := observeCompactStdDecodes(t)
 
-			stats, err := CompactDBFileStats(dbFile)
+			stats, err := compactBoltDBFile(dbFile)
 			So(err, ShouldBeNil)
 			So(stats.OutputStripped, ShouldBeFalse)
 			So(stats.JobsStripped, ShouldEqual, 0)
@@ -289,10 +289,10 @@ func TestDBCompactStripsOldCompleteStd(t *testing.T) {
 		version, _ := testDBSchemaVersion(t, dbFile)
 		So(version, ShouldEqual, dbSchemaVersionRunState)
 
-		Convey("CompactDBFileStats does no strip pass and leaves it at the current version", func() {
+		Convey("compactBoltDBFile does no strip pass and leaves it at the current version", func() {
 			decodes := observeCompactStdDecodes(t)
 
-			stats, err := CompactDBFileStats(dbFile)
+			stats, err := compactBoltDBFile(dbFile)
 			So(err, ShouldBeNil)
 			So(stats.OutputStripped, ShouldBeFalse)
 			So(*decodes, ShouldEqual, 0)
@@ -320,8 +320,8 @@ func TestDBCompactStripsOldCompleteStd(t *testing.T) {
 
 		original := fileSHA256(t, dbFile)
 
-		Convey("CompactDBFileStats refuses it without changing it or leaving a temp file", func() {
-			_, err = CompactDBFileStats(dbFile)
+		Convey("compactBoltDBFile refuses it without changing it or leaving a temp file", func() {
+			_, err = compactBoltDBFile(dbFile)
 			So(errors.Is(err, errDBSchemaTooNew), ShouldBeTrue)
 			So(fileSHA256(t, dbFile), ShouldEqual, original)
 			So(compactLeftovers(t, dbFile), ShouldEqual, 0)
@@ -548,7 +548,7 @@ func TestDBCompactGoldenFixture(t *testing.T) {
 
 		before := readBoltData(t, dbFile)
 
-		stats, err := CompactDBFileStats(dbFile)
+		stats, err := compactBoltDBFile(dbFile)
 		So(err, ShouldBeNil)
 		So(stats.OutputStripped, ShouldBeTrue)
 		So(stats.JobsStripped, ShouldEqual, 0)
@@ -599,21 +599,27 @@ func TestDBCompactFileSizes(t *testing.T) {
 
 		stats, err := CompactDBFileStats(statsFile)
 		So(err, ShouldBeNil)
-		So(stats.JobsStripped, ShouldEqual, compactStdTestJobs)
 
 		So(beforeSize, ShouldEqual, stats.BeforeSize)
 		So(afterSize, ShouldEqual, stats.AfterSize)
 		So(afterSize, ShouldBeLessThan, beforeSize)
 
 		Convey("and, as before, the size before when compaction fails", func() {
-			So(updateRawBolt(t, sizesFile, func(tx *bolt.Tx) error {
-				return tx.Bucket(bucketMeta).Put(metaKeySchemaVersion, []byte("bad"))
+			badFile := filepath.Join(dir, "bad.db")
+			So(os.WriteFile(badFile, original, dbFilePermission), ShouldBeNil)
+			So(updateRawBolt(t, badFile, func(tx *bolt.Tx) error {
+				meta, errc := tx.CreateBucketIfNotExists(bucketMeta)
+				if errc != nil {
+					return errc
+				}
+
+				return meta.Put(metaKeySchemaVersion, []byte("bad"))
 			}), ShouldBeNil)
 
-			info, errs := os.Stat(sizesFile)
+			info, errs := os.Stat(badFile)
 			So(errs, ShouldBeNil)
 
-			beforeSize, afterSize, err = CompactDBFile(sizesFile)
+			beforeSize, afterSize, err = CompactDBFile(badFile)
 			So(err, ShouldWrap, errBadDBSchemaVersion)
 			So(beforeSize, ShouldEqual, info.Size())
 			So(afterSize, ShouldEqual, 0)

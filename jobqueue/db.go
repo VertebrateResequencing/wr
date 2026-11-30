@@ -83,15 +83,13 @@ const (
 	// which several backup regression tests rely on.
 	backupDirtyPollInterval = 1 * time.Second
 
-	// offlineDBOpenTimeout bounds how long each bbolt open by the offline
-	// subcommand (CompactDBFileStats) waits for the BoltDB file lock before
-	// erroring. CompactDBFileStats first waits up to managerDBOpenTimeout for
-	// the store lock (dbFile + ".lock"), so these opens normally get the bbolt
-	// lock at once. The up-check in cmd guards against a running manager, but
-	// if that check is fooled (e.g. a missing token file) and an older wr
-	// manager, which does not take the store lock, still holds the bbolt lock,
-	// a bounded timeout makes the subcommand fail cleanly instead of blocking
-	// forever.
+	// offlineDBOpenTimeout bounds how long each bbolt open by
+	// compactBoltDBFile waits for the BoltDB file lock before erroring. Its
+	// callers, which held the store lock (dbFile + ".lock") as
+	// CompactDBFileStats did before it converted bbolt files, normally get
+	// the bbolt lock at once. If an older wr manager, which does not take the
+	// store lock, still holds the bbolt lock, a bounded timeout makes it fail
+	// cleanly instead of blocking forever.
 	// The manager's own initDB opens are bounded too, by managerDBOpenTimeout.
 	offlineDBOpenTimeout = 10 * time.Second
 
@@ -2314,7 +2312,8 @@ func (r *dbUpgradeReporter) setPhaseTotal(detail string, total int) {
 	r.writeStatus(r.phaseState, detail, r.phaseProcessed)
 }
 
-// compactBoltDBFile is CompactDBFileStats of a bbolt file (spec D2). It
+// compactBoltDBFile is what CompactDBFileStats did to a bbolt file before it
+// converted one to a store (spec E6), kept with the bbolt store (spec D2). It
 // compacts the BoltDB at dbFile, reclaiming the free pages left by churn, and
 // stamps it with currentDBSchemaVersion. A database below
 // dbSchemaVersionNoCompleteStd also has its completed jobs' stored output
@@ -4285,8 +4284,9 @@ func putDepGroupFromLookupKey(depGroupBucket *bolt.Bucket, lookupKey []byte) err
 
 // CompactStats reports what CompactDBFileStats did.
 type CompactStats struct {
-	// BeforeSize and AfterSize are the database file's size in bytes before
-	// and after compaction.
+	// BeforeSize and AfterSize are the database's size in bytes before and
+	// after compaction: a bbolt file's, or the total of a store directory's
+	// files.
 	BeforeSize int64
 	AfterSize  int64
 
@@ -4305,10 +4305,9 @@ type CompactStats struct {
 	UnreadableKeys []string
 }
 
-// CompactDBFile compacts the BoltDB at dbFile as CompactDBFileStats does, and
-// returns the file size (bytes) before and after. On error it returns the size
-// before if it got that far, and the size after only if the compacted copy was
-// made but could not replace the original.
+// CompactDBFile compacts the database at dbFile as CompactDBFileStats does,
+// and returns its size (bytes) before and after. On error it returns the size
+// before if it got that far, and 0 after.
 func CompactDBFile(dbFile string) (beforeSize, afterSize int64, err error) {
 	stats, err := CompactDBFileStats(dbFile)
 

@@ -703,6 +703,46 @@ func TestLogStoreRecoverWALCutBeforeFolded(t *testing.T) {
 
 					So(rewound, ShouldResemble, historyPos{file: folded.file, off: wal.FrameHeader + walHeaderLen})
 					So(logLinesContaining(readLogFile(t, logPath), walFoldedRewoundLogMsg), ShouldHaveLength, 1)
+
+					Convey("and the checkpoints after it no longer hold that job's live entry, which the reopen "+
+						"dropped", func() {
+						k := mustLogKey(jobs[which])
+
+						for range 2 {
+							So(reopened.checkpoint(), ShouldBeNil)
+							So(checkpointHoldsLive(dir, reopened.checkpointFrom(), k), ShouldBeFalse)
+						}
+
+						soFoldedComplete(reopenLogStore(ctx, reopened), jobs[which])
+					})
+
+					Convey("and a checkpoint after that job is added again holds it live, as a reopen then "+
+						"finds it", func() {
+						again := testDBJob(jobs[which].Cmd, "cut")
+						_, errs := reopened.storeNewJobsGuarded(ctx, []*Job{again}, false, nil)
+						So(errs, ShouldBeNil)
+
+						So(reopened.checkpoint(), ShouldBeNil)
+						So(checkpointHoldsLive(dir, reopened.checkpointFrom(), mustLogKey(again)), ShouldBeTrue)
+
+						_, live, errl := reopenLogStore(ctx, reopened).liveJob(again.Key())
+						So(errl, ShouldBeNil)
+						So(live, ShouldBeTrue)
+					})
+
+					Convey("and a checkpoint after that job is added again and completed holds it not live, as a "+
+						"reopen then finds it complete", func() {
+						again := testDBJob(jobs[which].Cmd, "cut")
+						_, errs := reopened.storeNewJobsGuarded(ctx, []*Job{again}, false, nil)
+						So(errs, ShouldBeNil)
+
+						archiveTestJob(reopened, again, start, start.Add(time.Second))
+
+						So(reopened.checkpoint(), ShouldBeNil)
+						So(checkpointHoldsLive(dir, reopened.checkpointFrom(), mustLogKey(again)), ShouldBeFalse)
+
+						soFoldedComplete(reopenLogStore(ctx, reopened), again)
+					})
 				})
 
 				Convey("with the folded position's file cut inside its header, so removed as torn, it reopens with that "+
@@ -1628,4 +1668,35 @@ func convertedWithReserved(ctx context.Context, t *testing.T, job *Job) *logStor
 	Reset(func() { So(s.close(ctx), ShouldBeNil) })
 
 	return s
+}
+
+// checkpointHoldsLive reports whether checkpoint n in dir holds a live record
+// of k: a spec or state record not in its backlog, whose records each follow
+// a backlog header.
+func checkpointHoldsLive(dir string, n uint32, k logKey) bool {
+	_, offsets, f, err := openCheckpoint(dir, n)
+	So(err, ShouldBeNil)
+
+	defer func() { So(f.Close(), ShouldBeNil) }()
+
+	held := false
+
+	for _, off := range offsets {
+		backlog := false
+
+		So(wal.ReadFrame(f, off, func(_ wal.Ref, rec []byte) error {
+			parsed, errp := parseLogRecord(slices.Clone(rec))
+			if errp != nil {
+				return errp
+			}
+
+			live := !backlog && (parsed.typ == logRecSpec || parsed.typ == logRecState)
+			held = held || (live && parsed.key == k)
+			backlog = parsed.typ == logRecBacklog
+
+			return nil
+		}), ShouldBeNil)
+	}
+
+	return held
 }

@@ -444,6 +444,29 @@ type checkpointMerge struct {
 	backlog  []backlogEntry
 }
 
+// dropFoldedLive drops from m's live state each of keys, those of the live
+// entries recovery dropped (see logState.dropFoldedLive) that the merge still
+// holds as recovery did, with no record as late as their key's completion in
+// history or the merge's overlay, so that the checkpoint does not carry them
+// for every later open to drop again. A key that a record after the
+// completion made live again, such as a rerun's spec record, is kept. Only
+// those keys are dropped: an entry whose delete or rerun record is after the
+// cut looks the same to the merge, and must stay live.
+func (m *checkpointMerge) dropFoldedLive(keys []logKey) {
+	segs := m.s.segs()
+
+	for _, k := range keys {
+		e := m.state.live[k]
+		if e == nil {
+			continue
+		}
+
+		if m.state.historyOutranksIn(segs, k, e.latestSeq()+1) {
+			delete(m.state.live, k)
+		}
+	}
+}
+
 // each calls fn with every record of the previous checkpoint, then of the wal
 // files before the cut, in order, until fn returns an error. It stops with
 // errDBClosed once close has asked the checkpointer to stop.
@@ -836,10 +859,14 @@ func (d *checkpointDue) run(s *logStore) error {
 }
 
 // runCheckpointer makes a checkpoint whenever one is due, until close stops
-// it.
+// it, unless the store's checkpoints are manual.
 func (s *logStore) runCheckpointer() {
 	defer internal.LogPanic(s.ctx, "jobqueue log store checkpointer", false)
 	defer close(s.ckptExited)
+
+	if s.manualCheckpoints {
+		return
+	}
 
 	ticker := time.NewTicker(checkpointPoll)
 	defer ticker.Stop()
@@ -1237,6 +1264,7 @@ func (s *logStore) checkpointLocked() error {
 	s.awaitRefReaders()
 
 	s.delFrom = walFrom
+	s.droppedLive = nil
 
 	return s.deleteRedundant(walFrom)
 }
@@ -1254,6 +1282,8 @@ func (s *logStore) writeCheckpoint(walFrom uint32, histFrom historyPos) (map[wal
 	if err = m.reduce(); err != nil {
 		return nil, err
 	}
+
+	m.dropFoldedLive(s.droppedLive)
 
 	path := checkpointPath(s.dir, walFrom)
 	tmp := path + storeTmpExt

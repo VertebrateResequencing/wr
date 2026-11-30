@@ -643,30 +643,28 @@ var compactDBFile = jobqueue.CompactDBFileStats
 var managerCompactCmd = &cobra.Command{
 	Use:   "compact",
 	Short: "Compact wr's database",
-	Long: `Compact wr's database file.
+	Long: `Compact wr's database.
 
-Over its lifetime wr's database accumulates free pages as jobs are added,
-completed and removed. BoltDB does not shrink the file automatically, so it can
-grow much larger than the live data it holds. This command rewrites the database
-into a compacted copy (reclaiming that free space) and atomically replaces the
-original, reporting the size before and after.
+wr's database is a directory holding a log of recent changes, checkpoints of
+the jobs not yet complete and segments of completed jobs. This command folds
+the log into the segments, makes a checkpoint, deletes the log files whose
+changes that checkpoint now holds and merges small segments into larger
+ones, reporting the database's size before and after.
 
-Compaction copies the whole database (needing roughly twice its size in free
-disk temporarily) and cannot run cleanly online, so the manager must be stopped:
-this command opens the database file directly, and BoltDB permits only one
-process to open it at a time. It refuses to run (exiting non-zero, leaving the
-database untouched) if a manager is currently running.
+Compaction cannot run online, so the manager must be stopped: it refuses to
+run (exiting non-zero, leaving the database untouched) if a manager is
+currently running.
 
-A database created by wr 0.37.2 or earlier must be compacted once before
-the manager will start on it. wr versions 0.37.0 to 0.37.2 kept the output
-of every successfully completed command in the database, up to about 16KB
-each; compact removes it and reports how many completed commands it was
-removed from. Later compactions skip this. compact refuses (exiting
-non-zero, leaving the database untouched) a database with a newer schema
-version than this wr supports, or with a malformed schema stamp.`,
+A database made by an older wr, a single BoltDB file, is first converted to
+a directory, as starting the manager would, keeping the BoltDB file beside
+it as <db>.bolt-pre-<version> for rollback (needing free disk about its
+size). Completed commands' output, which wr versions 0.37.0 to 0.37.2 kept
+in the database, is not converted. compact refuses (exiting non-zero,
+leaving the database untouched) a BoltDB file with a newer schema version
+than this wr supports, or with a malformed schema stamp.`,
 	Run: func(_ *cobra.Command, _ []string) {
 		// refuse to run while a manager is up (pid file / port check): it holds
-		// the database file open, so compaction cannot open it and must not run.
+		// the database's lock, so compaction cannot take it and must not run.
 		jq := connect(1*time.Second, true)
 		if jq != nil {
 			pid := jq.ServerInfo.PID

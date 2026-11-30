@@ -1636,6 +1636,31 @@ func TestStoreOpenSymlinkedDBFile(t *testing.T) {
 			So(dir, ShouldNotEqual, filepath.Dir(target))
 		})
 
+		conveyUnlessRoot("with the target's directory unsearchable, an open fails with ErrDBUnreadable naming "+
+			"the db file as configured", func() {
+			targetDir := filepath.Dir(target)
+
+			So(os.Chmod(targetDir, 0), ShouldBeNil)
+			Reset(func() { So(os.Chmod(targetDir, dbUnreadableDirMode), ShouldBeNil) })
+
+			_, _, err := openStore(ctx, cfg)
+			So(err, ShouldWrap, ErrDBUnreadable)
+			So(err.Error(), ShouldStartWith, ErrDBUnreadable.Error()+" "+cfg.dbFile+" (")
+		})
+
+		conveyUnlessRoot("with a store at the target that cannot be read, an open fails with ErrDBUnreadable "+
+			"naming the db file as configured", func() {
+			s, _ := seededLogStore(ctx, cfg)
+			So(s.close(ctx), ShouldBeNil)
+
+			So(os.Chmod(target, 0), ShouldBeNil)
+			Reset(func() { So(os.Chmod(target, logStoreDirPerm), ShouldBeNil) })
+
+			_, _, err := openStore(ctx, cfg)
+			So(err, ShouldWrap, ErrDBUnreadable)
+			So(err.Error(), ShouldStartWith, ErrDBUnreadable.Error()+" "+cfg.dbFile+" (")
+		})
+
 		Convey("an open names the db file as configured, not the target, in its message and its log", func() {
 			logs := clog.ToBufferAtLevel("warn")
 
@@ -1869,6 +1894,24 @@ func TestStoreOpenSymlinkedDBFile(t *testing.T) {
 			So(besideDBFile(cfg.dbFile), ShouldResemble,
 				[]string{filepath.Base(cfg.dbFile), filepath.Base(cfg.dbFile) + storeLockSuffix})
 		})
+
+	Convey("Given a db file that is a symbolic link to a named pipe, an open fails naming the db file as "+
+		"configured, not the pipe, leaving the pipe as it was", t, func() {
+		cfg, _ := logStoreOpenConfig(t)
+		target := filepath.Join(t.TempDir(), "pipe.db")
+		So(syscall.Mkfifo(target, dbFilePermission), ShouldBeNil)
+		So(os.Symlink(target, cfg.dbFile), ShouldBeNil)
+
+		_, _, err := openStore(ctx, cfg)
+		So(err, ShouldWrap, errNotStoreOrFile)
+		So(err.Error(), ShouldEqual, errNotStoreOrFile.Error()+": "+cfg.dbFile+"; it has been left untouched")
+
+		soLinkTo(cfg.dbFile, target)
+
+		info, err := os.Lstat(target)
+		So(err, ShouldBeNil)
+		So(info.Mode().Type(), ShouldEqual, fs.ModeNamedPipe)
+	})
 }
 
 // soLinkTo asserts that path is a symbolic link naming target.

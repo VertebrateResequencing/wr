@@ -71,12 +71,12 @@ const (
 	// foldChunkRecords is how many log records one fold chunk reads before it
 	// ends, at the next frame (see foldNow), so that a backlog's fold holds its
 	// records in memory a chunk at a time. It is about 2,000 archives (a
-	// complete and a delete record each), sized when each chunk was a
-	// history.bolt commit: with 64 writers archiving as fast as they can, a
-	// fold of 4,096 took about 170ms and left the slowest archive near what it
-	// is with no folder (35ms against up to 26ms), where 16,384 made it 70ms
-	// and 65,536 170ms, while 1,024 bought no more throughput for four times
-	// the commits.
+	// complete and a delete record each), sized when each chunk was a commit
+	// into Phase 1's history.bolt: with 64 writers archiving as fast as they
+	// can, a fold of 4,096 took about 170ms and left the slowest archive near
+	// what it is with no folder (35ms against up to 26ms), where 16,384 made
+	// it 70ms and 65,536 170ms, while 1,024 bought no more throughput for four
+	// times the commits.
 	foldChunkRecords = 4096
 )
 
@@ -688,6 +688,8 @@ func (s *logStore) readFrameRecords(frame wal.Ref, idxs map[uint32]bool,
 	if err != nil {
 		return err
 	}
+
+	callHook(&logFrameReadHook)
 
 	bufs := s.takeReadBufs()
 	defer s.putReadBufs(bufs)

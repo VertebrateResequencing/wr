@@ -244,7 +244,7 @@ func TestReliable2RecoveryRestoresIncompleteJobs(t *testing.T) {
 	})
 }
 
-// compactedFixtureCopy is copyFixtureToTempDB followed by CompactDBFileStats,
+// compactedFixtureCopy is copyFixtureToTempDB followed by compactBoltDBFile,
 // as an operator must compact an unversioned database before a manager will
 // open it.
 func compactedFixtureCopy(t *testing.T, suggestedName string) string {
@@ -252,7 +252,7 @@ func compactedFixtureCopy(t *testing.T, suggestedName string) string {
 
 	dbPath := copyFixtureToTempDB(t, suggestedName)
 
-	_, err := CompactDBFileStats(dbPath)
+	_, err := compactBoltDBFile(dbPath)
 	So(err, ShouldBeNil)
 
 	return dbPath

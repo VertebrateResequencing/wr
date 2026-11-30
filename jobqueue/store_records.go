@@ -559,11 +559,22 @@ func (st *logState) index(key logKey, index logSpecIndex) {
 // or higher: by the history key index, or the seq of the record the
 // segments' key index maps k to (spec "In-memory state of logStore").
 func (st *logState) historyOutranks(k logKey, seq uint64) bool {
+	var segs *histIndex
+	if st.segments != nil {
+		segs = st.segments.Load()
+	}
+
+	return st.historyOutranksIn(segs, k, seq)
+}
+
+// historyOutranksIn is historyOutranks by segs, which may be nil, in place of
+// st's segments.
+func (st *logState) historyOutranksIn(segs *histIndex, k logKey, seq uint64) bool {
 	if held, complete := st.history[k]; complete && held >= seq {
 		return true
 	}
 
-	return st.segments != nil && st.segments.Load().holdsSince(k, seq)
+	return segs != nil && segs.holdsSince(k, seq)
 }
 
 // parseLogRecord parses rec.
@@ -919,6 +930,11 @@ func (e *logLive) dropBefore(seq uint64) {
 	}
 }
 
+// latestSeq returns the seq of e's latest spec, state or std record.
+func (e *logLive) latestSeq() uint64 {
+	return max(e.specSeq, e.stateSeq, e.stdSeq[stdOut], e.stdSeq[stdErr])
+}
+
 // logHistory is a key's overlay entry: its last applied complete record and
 // the spec record current when it applied, the rep group of that spec and the
 // EndTime of that complete record.
@@ -949,8 +965,8 @@ func newLogState() logState {
 }
 
 // dropFoldedLive drops every live entry whose spec, state and std records are
-// all older than its key's folded or overlaid completion, returning how many
-// it dropped. An archive writes a delete record after the complete record, or,
+// all older than its key's folded or overlaid completion, returning their
+// keys. An archive writes a delete record after the complete record, or,
 // keeping the job live to run again, a state record, and a rerun of a
 // completed job writes a spec record later than its completion; so such an
 // entry is one whose delete record damage cut from the log after history had
@@ -958,14 +974,14 @@ func newLogState() logState {
 // stdSeq to the seq of a complete record recovery applies, replayed or from a
 // checkpoint: that entry's complete record was not lost, so it is not one to
 // drop.
-func (st *logState) dropFoldedLive() int {
-	dropped := 0
+func (st *logState) dropFoldedLive() []logKey {
+	var dropped []logKey
 
 	for k, e := range st.live {
-		if st.historyOutranks(k, max(e.specSeq, e.stateSeq, e.stdSeq[stdOut], e.stdSeq[stdErr])+1) {
+		if st.historyOutranks(k, e.latestSeq()+1) {
 			delete(st.live, k)
 
-			dropped++
+			dropped = append(dropped, k)
 		}
 	}
 

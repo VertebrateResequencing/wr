@@ -1512,13 +1512,23 @@ called ready, or explicitly deferred with the owner.
   truncated a wal file (`logWALTruncatedHook`; `backup-cuts` holds the cut),
   and pinned that the deletes come before the put of the first part.
 
-- [ ] (from 1f.4 review round 1) The live entries recovery drops
+- [x] (from 1f.4 review round 1) The live entries recovery drops
   (`dropFoldedLive`, `jobqueue/store_records.go`) are not persisted: the
   checkpoint merge does not drop them, so they ride along in every later
   checkpoint and backup and are dropped again at each open. That is
   harmless, but they never go. Owner: 2d (E6 compact, item 2d.2): have
   compact, or the checkpoint merge, drop them durably, and test that a
   dropped entry is in no checkpoint after it.
+  Resolved 2026-11-29 in 2d.2: recovery notes the keys it drops
+  (`logStore.droppedLive`), and each checkpoint merge drops those it still
+  holds with no record as late as their key's completion
+  (`checkpointMerge.dropFoldedLive`), so every checkpoint, compaction's
+  included, leaves them out (spec "Checkpoints", amended). Only those keys,
+  as at a cut an entry whose delete or rerun record is after the cut looks
+  the same. `TestLogStoreRecoverWALCutBeforeFolded` requires two
+  checkpoints after the dropping reopen to hold no live record of the job
+  (red before: the checkpoint held its spec), and one after the job is
+  added again to hold it live (kills a merge dropping every listed key).
 
 - [x] (from 1f.4 review round 2) If the checkpoint's `walFrom` file is
   removed as a last file with a torn header (`settleWALEnd`,
@@ -1700,7 +1710,7 @@ called ready, or explicitly deferred with the owner.
   proved by `TestLogStoreIncrementalBackupAfterRecoveryCut`'s leaf whose
   first tick fails that directory fsync.
 
-- [ ] (from 1f.6 review round 2) When the database's directory cannot be
+- [x] (from 1f.6 review round 2) When the database's directory cannot be
   written, `wr manager compact` now fails taking the store lock with the
   lock's manager-start wording, "could not open the database file <db>
   (open <db>.lock: permission denied); ... start wr again", where develop
@@ -1711,6 +1721,16 @@ called ready, or explicitly deferred with the owner.
   `compactBoltDBFile` fails (pre-existing on develop). Owner: 2d.2 (E6
   compact on the store directory): word the lock failure for compact, and
   test the rename-failure path with an injected fault.
+  Resolved 2026-11-29 in 2d.2: compact takes the lock with
+  `takeStoreLock`, whose errors are the lock file's open or flock's own, so
+  an unwritable directory fails with "open <db>.lock: permission denied"
+  (`TestStoreCompact`, red before with the manager-start wording).
+  `compactBoltDBFile` is no longer compact's path (a bbolt file is
+  converted, then the store compacted, and F5 deletes it), so the rename
+  tested is the merge's: `logCompactHook` at `compactAtRename` fails it,
+  and `TestStoreCompactDirectory` requires the error returned, the merged
+  segment's `.hist.tmp` removed, the inputs kept and every answer
+  unchanged.
 
 - [x] (from 1f.7) E7 test 6 is proved in two halves, since a manager that
   `cmd` starts opens bbolt until 1f.11 makes the log store the default, so
@@ -1804,7 +1824,7 @@ called ready, or explicitly deferred with the owner.
   at most 23MB of wal was unfolded at a start, and the history-path query
   was slow for another reason (the 1g.3 entry below).
 
-- [ ] (from 1f.11) `wr manager compact`'s help (`cmd/manager.go`) still
+- [x] (from 1f.11) `wr manager compact`'s help (`cmd/manager.go`) still
   says a database made by wr 0.37.2 or earlier must be compacted once
   before the manager will start on it. With the log store the default, a
   manager start converts such a bbolt file instead (spec E1 accepts schema
@@ -1812,6 +1832,11 @@ called ready, or explicitly deferred with the owner.
   `TestManagerCompactHelpSaysCompactIsRequired`, are out of date. Owner:
   2d.2 (E6 compact on the store directory): reword the help for the log
   store.
+  Resolved 2026-11-29 in 2d.2: the help describes compacting the store
+  directory, and that an older BoltDB file is converted first, keeping it
+  at its `.bolt-pre-<version>` name, without the 0.37.0 to 0.37.2 output;
+  `TestManagerCompactHelpSaysAnOldDatabaseIsConverted` replaces the old
+  test.
 
 - [x] (from 1f.11 review round 3) A deploy run after a teardown killed
   between `syncLocalDB`'s renames, with no local manager start in between,
@@ -2575,7 +2600,7 @@ called ready, or explicitly deferred with the owner.
   published, requiring them current only with that sample (mutant
   invalidating before the publish, the seam between them, killed).
 
-- [ ] (from 2b.2b) Optional, carried from the 2b.2 entry on two
+- [x] (from 2b.2b) Optional, carried from the 2b.2 entry on two
   differences from bbolt: the in-memory reverse dep group index keeps a
   completed key, and now a removed one (`applyRemovedDeps`), for as long as
   the manager runs, though once sealed the segments' postings answer for
@@ -2584,6 +2609,12 @@ called ready, or explicitly deferred with the owner.
   2b.2b, as it changes no answer. Owner: 2d.2 (E6 compact), which bounds
   the store's other ever-growing state, or the orchestrator if it routes it
   elsewhere.
+  Closed 2026-11-29 in 2d.2 without a change: compact runs offline, so it
+  cannot bound a running manager's index, and every open, compaction's
+  included, already rebuilds that index from live specs and the
+  checkpoint backlog's spec copies alone, so a restart bounds it. Dropping
+  keys once sealed would be a running-manager memory optimisation that
+  changes no answer; route it to a memory item if a soak shows it matters.
 - [x] (from 2b.2b) The overlay now holds every completion and rglookup
   until its segment seals (up to `histSegmentAge`, 1h, or
   `histSegmentBytes`, 256MiB of records), where Phase 1 dropped them each
@@ -2852,11 +2883,20 @@ called ready, or explicitly deferred with the owner.
   `TestLogStoreIncrementalBackupIdentity` now requires that the ops
   recorded up to each crash, and those of the tick that completes,
   include no `remove IDENTITY`. M29 fails it (`[IDENTITY]` recorded).
-- [ ] (from 2c.1 review round 4, 2026-11-29) `forgetContents` keeps
+- [x] (from 2c.1 review round 4, 2026-11-29) `forgetContents` keeps
   `segShipped` without a test noticing (mutant M5), which is equivalent
   only while no code deletes sealed segments locally. If compaction (E6)
   ever deletes them, reset it there and add a test. Owner: 2d.2 (E6
   compact).
+  Closed 2026-11-29 in 2d.2 without a change: compaction deletes sealed
+  segments only offline, under the store lock, and `segShipped` is the
+  in-memory state of a running store's backup, which each open starts
+  afresh from what the backup holds. A merged segment takes its run's last
+  number, so no store ever has fewer sealed segments after a compaction
+  than one, and the next tick after `forgetContents` sets `segShipped`
+  again whenever any exists. M5 stays equivalent. A backup that holds the
+  merged run's old segments keeps them, as the tick ships a number once;
+  they hold the same history as the merged one.
 - [ ] (from 2c.2 review, 2026-11-29) Test-strength follow-ups for E5:
   (1) `TestClientBackupDBSelfContained` (E5 test 2) runs on a live-only
   store; add a variant with a sealed and an open segment (a probe showed
@@ -2895,7 +2935,7 @@ called ready, or explicitly deferred with the owner.
   2,000 chunks of about 1,000 64KiB blocks. Not measured; reading in
   segment and block order would read each block once. Owner:
   phase2-gate, which runs `dbstart` on converted stores.
-- [ ] (from 2d.1 review round 3, 2026-11-29) `CompactDBFileStats`
+- [x] (from 2d.1 review round 3, 2026-11-29) `CompactDBFileStats`
   (`jobqueue/store_compact.go`) takes `dbFile` unresolved: it stats,
   locks and compacts the path as configured. When E6 makes it convert a
   bbolt file before compacting, through `convertBoltDB`, it must resolve
@@ -2904,6 +2944,13 @@ called ready, or explicitly deferred with the owner.
   beside the configured path, else the conversion renames the link
   itself and leaves the bbolt file at its target. Owner: 2d.2 (E6
   compact).
+  Resolved 2026-11-29 in 2d.2: `CompactDBFileStats` takes the lock beside
+  `dbFile` as configured, resolves a link with `resolveDBFile`, converts
+  through `convertOnOpen` with the sidecar beside the configured path, and
+  names the configured path in `errNotStoreDir`. `TestStoreCompact` covers
+  a link to a bbolt file in another directory (converted and compacted at
+  the target, link kept, lock beside the link, progress read beside the
+  link) and a link to an unrecognised file (refused naming the link).
 - [ ] (from 2d.1 review round 3, 2026-11-29) `setLocalDBAside` and
   `syncLocalDB` (`cmd/cloud.go`) rename a `ManagerDBFile` that is a
   symbolic link itself to `dbFile + ".old"` and put the synced database at
@@ -2912,7 +2959,7 @@ called ready, or explicitly deferred with the owner.
   unchanged, but it differs from E2's rule that the store works at the
   link's target. Recommend keeping it as it is, and saying so in the
   spec if kept. Owner: phase2-gate (decide or keep).
-- [ ] (from 2d.1 review round 4, 2026-11-29) Tidy-ups left by 2d.1, none
+- [x] (from 2d.1 review round 4, 2026-11-29) Tidy-ups left by 2d.1, none
   blocking:
   - `linkedPath` (`jobqueue/store_open.go`): the `base == "." || ".."`
     branch is dead (mutant M32 equivalent); remove it.
@@ -2933,3 +2980,49 @@ called ready, or explicitly deferred with the owner.
     `store_history_read.go`; consider a clearer name when F5 removes the
     bbolt oracle.
   Owner: 2d.2.
+  Resolved 2026-11-29 in 2d.2: the dead `linkedPath` branch is gone; the
+  open names `dbFile` as configured in `ErrDBUnreadable` and
+  `errNotStoreOrFile` (`TestStoreOpenSymlinkedDBFile`, red before naming
+  the target), and a link that cannot be followed (an unsearchable
+  target directory) is now `ErrDBUnreadable` naming it too, where it was
+  the bare `lstat` error; the lock limit is stated in E2 (amended 2026-11-29: give
+  every manager of a store the same `managerdbfile`), as a second lock at
+  the target would be taken in a directory the store may not own; a
+  history query that a close overtakes now returns `errDBClosed`
+  (`closedOr`, `TestHistoryQueriedWhileClosing` through the new
+  `logFrameReadHook`, red before with "file already closed"); the stale
+  comments now speak of Phase 1's `history.bolt` in the past. The test
+  file's name is left to F5, which removes the oracle it is named for.
+- [ ] (from 2d.2, 2026-11-29) `wr manager compact` now converts a bbolt
+  file to a store directory, so `wrdev.sh compact-fixture`, which made a
+  compacted bbolt copy of a fixture, makes a store directory instead and
+  its closing `stat -c %s` reports the directory's size. F5 deletes the
+  mode as planned; until then do not use it to make bbolt fixtures.
+  Owner: 2e (F5).
+- [ ] (from 2d.2, 2026-11-29) `CompactStats` and the exported
+  `CompactDBFile` (no caller in the tree; its test compares its sizes with
+  `CompactDBFileStats`') live in `jobqueue/db.go`, as does
+  `compactBoltDBFile`, which only bbolt tests now call. F5, deleting
+  `db.go`, must move `CompactStats` (used by `cmd/manager.go`) to
+  `store_compact.go`, and decide whether `CompactDBFile` stays. Also
+  (from 2d.2 review, 2026-11-29): `CompactDBFileStats` no longer returns
+  stripped or unreadable counts, so `cmd/manager.go`'s `compactReport`
+  clause for `JobsStripped` and `compactUnreadableReport` (with the
+  `JobsUnreadable` warning that calls it) are unreachable; drop them, and
+  those `CompactStats` fields, with the move. Owner: 2e (F5).
+- [ ] (from 2d.2 review, 2026-11-29) Spec decision: D2's footer dep group
+  postings (`depGroups`, completions' DepGroups), its dep groups seen
+  section and the in-memory dep group to segments index built from them
+  are written by every fold and merge but read by no query (dependency
+  resolution reads the reverse dep group postings, and `depGroupEverSeen`
+  the depgroup records). Decide whether to drop them from the segment
+  format and the index, which cost memory per dep group, or name the query
+  that needs them. Owner: phase-2 gate (spec decision).
+- [ ] (from 2d.2 review, 2026-11-29) `TestServerWebI`'s paginated search
+  assertion ("paginated details … Search=true and limit=0",
+  `jobqueue/serverWebI_test.go:1201`, expected 2 got 1) failed once under
+  `make race` while concurrent mutant runs added CPU load; its collect
+  loop gives each read a 100ms `SetReadDeadline`. An unloaded rerun
+  passed. It is not a flake until a load-matched A/B (the same extra load
+  before and after the 2d.2 change) shows it fails without the change
+  too. Owner: phase-2 gate.

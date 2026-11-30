@@ -348,15 +348,15 @@ func TestManagerCompactReportsStrippedOutput(t *testing.T) {
 	})
 }
 
-func TestManagerCompactHelpSaysCompactIsRequired(t *testing.T) {
-	Convey("E3.1: compact's help ends by saying an old database must be compacted once", t, func() {
-		lastParagraph := `A database created by wr 0.37.2 or earlier must be compacted once before
-the manager will start on it. wr versions 0.37.0 to 0.37.2 kept the output
-of every successfully completed command in the database, up to about 16KB
-each; compact removes it and reports how many completed commands it was
-removed from. Later compactions skip this. compact refuses (exiting
-non-zero, leaving the database untouched) a database with a newer schema
-version than this wr supports, or with a malformed schema stamp.`
+func TestManagerCompactHelpSaysAnOldDatabaseIsConverted(t *testing.T) {
+	Convey("compact's help ends by saying an old database is converted first, without its output", t, func() {
+		lastParagraph := `A database made by an older wr, a single BoltDB file, is first converted to
+a directory, as starting the manager would, keeping the BoltDB file beside
+it as <db>.bolt-pre-<version> for rollback (needing free disk about its
+size). Completed commands' output, which wr versions 0.37.0 to 0.37.2 kept
+in the database, is not converted. compact refuses (exiting non-zero,
+leaving the database untouched) a BoltDB file with a newer schema version
+than this wr supports, or with a malformed schema stamp.`
 
 		So(managerCompactCmd.Long, ShouldEndWith, "\n\n"+lastParagraph)
 	})

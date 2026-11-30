@@ -73,5 +73,5 @@ every checkpoint, and the 1f.6 review round 2 incidental on compact's
 lock-failure wording and its untested rename failure
 ([incidentals.md](incidentals.md)).
 
-- [ ] implemented
-- [ ] reviewed
+- [x] implemented
+- [x] reviewed

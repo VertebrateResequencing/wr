@@ -279,12 +279,10 @@ func (c *histFacetCluster) memSize() int {
 // facets returns the facets of the record at index idx of block, and whether c
 // has them.
 func (c *histFacetCluster) facets(block, idx uint32) (archivedJobFacets, bool) {
-	i, found := slices.BinarySearchFunc(c.entries, histFacetEntry{block: block, idx: idx}, compareFacetEntries)
-	if !found || c.entries[i].class == histClassUnknown {
+	e, found := c.entry(block, idx)
+	if !found || e.class == histClassUnknown {
 		return archivedJobFacets{}, false
 	}
-
-	e := c.entries[i]
 
 	return histFacets(c.classes[e.class], e.start, e.end), true
 }
@@ -294,6 +292,21 @@ func (c *histFacetCluster) facets(block, idx uint32) (archivedJobFacets, bool) {
 func histFacets(cl histClass, start, end int64) archivedJobFacets {
 	return archivedJobFacets{StartTime: time.Unix(0, start).UTC(), EndTime: time.Unix(0, end).UTC(), State: cl.state,
 		Exitcode: cl.exitcode, FailReason: cl.failReason, Lost: cl.lost}
+}
+
+// entry returns c's entry of the record at index idx of block, and whether c,
+// which may be nil, has one.
+func (c *histFacetCluster) entry(block, idx uint32) (histFacetEntry, bool) {
+	if c == nil {
+		return histFacetEntry{}, false
+	}
+
+	i, found := slices.BinarySearchFunc(c.entries, histFacetEntry{block: block, idx: idx}, compareFacetEntries)
+	if !found {
+		return histFacetEntry{}, false
+	}
+
+	return c.entries[i], true
 }
 
 // readFacetCluster reads facets frame cluster of sealed segment seg, as a

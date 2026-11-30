@@ -146,7 +146,7 @@ func TestDBSchemaVersionCheckOnOpen(t *testing.T) {
 			_, err = os.Stat(dbFile)
 			So(err, ShouldBeNil)
 
-			_, err = CompactDBFileStats(dbFile)
+			_, err = compactBoltDBFile(dbFile)
 			So(err, ShouldBeNil)
 
 			testDB, _, err := initDB(ctx, dbFile, bkFile, internal.Development, false)

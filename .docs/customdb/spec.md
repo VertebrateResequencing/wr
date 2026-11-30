@@ -864,6 +864,12 @@ whatever the hot path does meanwhile. A failed checkpoint is logged as
 `checkpointFailedLogMsg = "checkpoint failed"` at error at most once a minute
 with `failures`.
 
+Amended 2026-11-29 (item 2d.2): the merge also drops the live entries
+recovery dropped (Recovery step 4's lost deletes) that it holds with no
+record as late as their key's completion, so they ride along in no later
+checkpoint. Only those keys: at a cut, an entry whose delete or rerun
+record is after the cut looks the same.
+
 ### Folder and history
 
 The folder is one background goroutine, never on a reply path. At least once
@@ -2747,6 +2753,11 @@ directory, since a restore leaves it at the target. Before this, a
 dangling link failed the open (`mkdir <db>: file exists`), and a
 conversion or restore renamed or replaced the link itself, building the
 store beside it.
+Amended 2026-11-29 (item 2d.2): the open's errors name `dbFile` as
+configured, not the link's target. As the lock is beside `dbFile` as
+configured alone, two managers configured through different links to one
+target do not exclude each other, where bbolt's flock on its file did;
+configure every manager of a store with the same `managerdbfile`.
 
 Wiping before the S3 missing-file download loses no dev-mode restore:
 today `initDB` downloads first and then wipes both copies, so the wipe
@@ -3101,6 +3112,25 @@ older wr is needed. Phase 1: compact on an unconverted bbolt file compacts it as
 bbolt exactly as today (`db_compact.go` survives until Phase 2), so
 `wrdev.sh compact-fixture` keeps passing; on a store directory it returns
 `errCompactNotSupported` (unreleased; Phase 2 deletes it).
+
+Amended 2026-11-29 (item 2d.2). A segment is small when its records'
+uncompressed bytes, which its last fold frame notes, are below
+`histSegmentBytes`, as the folder fills one; a run's segments total at
+most `histSegmentBytes`, so a merged segment is no bigger than a full
+one, and a run of one is left as it is. The merged segment holds each
+key's record from the newest segment of the run holding one, copied
+undecoded with its facets, and its rglookups in its postings frames
+alone, where readers read them; its one fold frame notes its bytes.
+Compact takes the lock and converts as a manager start does (E2,
+amended 2026-11-29), at a link's target, with the lock and the
+`.upgrade` sidecar beside `dbFile` as configured, but its lock errors
+are the open's or flock's own, not `ErrDBUnreadable`'s advice to start
+wr again. It compacts only an existing `dbFile`: with nothing there it
+returns `os.Stat`'s error and creates nothing, putting back no `.corrupt`
+or `.sync` that a manager start would (E2 order, step 2). Its checkpoint
+is the only one it makes. Nothing is decoded,
+so no record is counted unreadable (a conversion refuses an undecodable
+one, E1), and the std a conversion drops is not counted as stripped.
 
 **Package:** `jobqueue/`, `cmd/`
 **File:** `jobqueue/store_compact.go`, `cmd/manager.go`

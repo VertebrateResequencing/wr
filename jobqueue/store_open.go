@@ -185,21 +185,22 @@ func callRestoreHook(at restorePoint) error {
 	return nil
 }
 
-// dbFileFormOf says what is at dbFile, following a symlink. Something that is
-// neither a directory nor a regular file is an error, not unrecognised, so
-// that restore never replaces it.
-func dbFileFormOf(dbFile string) (dbFileForm, error) {
+// dbFileFormOf says what is at dbFile, following a symlink, naming it as name,
+// dbFile as configured, in its errors. Something that is neither a directory
+// nor a regular file is an error, not unrecognised, so that restore never
+// replaces it.
+func dbFileFormOf(dbFile, name string) (dbFileForm, error) {
 	info, err := os.Stat(dbFile)
 
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
 		return dbFileAbsent, nil
 	case err != nil:
-		return dbFileAbsent, unreadableOr(err, dbFile)
+		return dbFileAbsent, unreadableOr(err, name)
 	case info.IsDir():
 		return dbFileStore, nil
 	case !info.Mode().IsRegular():
-		return dbFileAbsent, fmt.Errorf("%w: %s; it has been left untouched", errNotStoreOrFile, dbFile)
+		return dbFileAbsent, fmt.Errorf("%w: %s; it has been left untouched", errNotStoreOrFile, name)
 	}
 
 	isTar, err := hasTarMagic(dbFile)
@@ -213,7 +214,7 @@ func dbFileFormOf(dbFile string) (dbFileForm, error) {
 // openDBFileForm is openLogStoreAt once any conversion is done, whether one
 // was, converted.
 func openDBFileForm(ctx context.Context, cfg storeConfig, converted bool) (*logStore, string, error) {
-	form, err := dbFileFormOf(cfg.dbFile)
+	form, err := dbFileFormOf(cfg.dbFile, cfg.configuredDBFile)
 
 	switch {
 	case err != nil:
@@ -233,7 +234,7 @@ func openDBFileForm(ctx context.Context, cfg storeConfig, converted bool) (*logS
 	}
 
 	if err != nil {
-		return nil, "", unreadableOr(err, cfg.dbFile)
+		return nil, "", unreadableOr(err, cfg.configuredDBFile)
 	}
 
 	s.upgraded = converted
@@ -789,11 +790,23 @@ type storeLock struct {
 // The lock is flock(2), as bbolt's is: Linux NFS clients carry it to the
 // server as a whole-file POSIX lock, so it excludes managers on other hosts.
 func lockStore(ctx context.Context, dbFile string) (*storeLock, error) {
+	lock, err := takeStoreLock(ctx, dbFile)
+	if err != nil && !errors.Is(err, ErrDBLocked) {
+		return nil, unreadableOr(err, dbFile)
+	}
+
+	return lock, err
+}
+
+// takeStoreLock is lockStore with an error other than ErrDBLocked as the lock
+// file's open or flock gave it, rather than worded for a manager start, for
+// `wr manager compact` (see CompactDBFileStats).
+func takeStoreLock(ctx context.Context, dbFile string) (*storeLock, error) {
 	path := dbFile + storeLockSuffix
 
 	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE, dbFilePermission)
 	if err != nil {
-		return nil, unreadableOr(err, dbFile)
+		return nil, err
 	}
 
 	if err = flockWithin(ctx, f, managerDBOpenTimeout); err != nil {
@@ -847,7 +860,7 @@ func openLogStoreInOrder(ctx context.Context, cfg storeConfig, lock *storeLock) 
 // openLogStoreAt is openLogStoreInOrder without the lock.
 func openLogStoreAt(ctx context.Context, cfg storeConfig) (*logStore, string, error) {
 	if err := undoRestoreLeftovers(ctx, cfg.dbFile); err != nil {
-		return nil, "", unreadableOr(err, cfg.dbFile)
+		return nil, "", unreadableOr(err, cfg.configuredDBFile)
 	}
 
 	converted, err := convertOnOpen(ctx, cfg)
@@ -1075,13 +1088,13 @@ func flockWithin(ctx context.Context, f *os.File, timeout time.Duration) error {
 	}
 }
 
-// lockFailure is lockStore's error for a flock that failed with err.
+// lockFailure is takeStoreLock's error for a flock that failed with err.
 func lockFailure(err error, path, dbFile string) error {
 	if errors.Is(err, syscall.EWOULDBLOCK) {
 		return fmt.Errorf("%w: %s", ErrDBLocked, dbFile)
 	}
 
-	return unreadableOr(fmt.Errorf("lock %s: %w", path, err), dbFile)
+	return fmt.Errorf("lock %s: %w", path, err)
 }
 
 // prepareStoreDir makes sure dir is a store this wr can read before anything
@@ -1316,8 +1329,9 @@ func mayFollowLink(dbFile string, followed int) error {
 // relative, with its directory's links followed before any ".." in it, so that
 // one goes up from where a linked directory leads rather than from the link.
 // Its last element is left unresolved, for resolveDBFile to follow if it is a
-// link (unless it is "." or ".."), as is all of it if its directory does not
-// exist, which no ".." then passes through.
+// link, as is all of it if its directory does not exist, which no ".." then
+// passes through. A last element of "." or ".." joins the resolved directory
+// as the kernel would take it.
 func linkedPath(link, target string) (string, error) {
 	if !filepath.IsAbs(target) {
 		target = filepath.Dir(link) + string(filepath.Separator) + target
@@ -1325,10 +1339,6 @@ func linkedPath(link, target string) (string, error) {
 
 	i := strings.LastIndexByte(target, filepath.Separator) // target holds one now
 	dir, base := target[:i+1], target[i+1:]
-
-	if base == "" || base == "." || base == ".." {
-		dir, base = target, ""
-	}
 
 	resolved, err := filepath.EvalSymlinks(dir)
 	if errors.Is(err, fs.ErrNotExist) {

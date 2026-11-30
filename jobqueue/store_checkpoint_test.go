@@ -279,6 +279,44 @@ func TestLogStoreCheckpointWaitsForAppends(t *testing.T) {
 	})
 }
 
+// TestCheckpointMergeDropsFoldedLive checks which of the live entries recovery
+// dropped a checkpoint merge drops by its own replay: one whose key's
+// completion, still in the merge's overlay rather than a segment, is of the
+// seq after its latest record, but not one whose latest record is as late as
+// the completion, as a rerun's spec record after it makes it.
+func TestCheckpointMergeDropsFoldedLive(t *testing.T) {
+	if runnermode || servermode {
+		return
+	}
+
+	ctx := context.Background()
+
+	Convey("Given a checkpoint merge of a store with no history segments, holding live entries of keys "+
+		"recovery dropped, and their completions unfolded", t, func() {
+		s, _ := openTestLogStore(t, ctx)
+
+		Reset(func() { So(s.close(ctx), ShouldBeNil) })
+
+		m := &checkpointMerge{s: s, state: newLogState()}
+		outranked, rerun, unlisted := segTestKey(1), segTestKey(2), segTestKey(3)
+
+		for _, k := range []logKey{outranked, rerun, unlisted} {
+			m.state.live[k] = &logLive{specSeq: 5}
+			m.state.history[k] = 6
+		}
+
+		m.state.live[rerun].specSeq = 6
+
+		Convey("dropFoldedLive drops each listed key whose completion is of the seq after its latest record, "+
+			"keeping one whose latest record is as late", func() {
+			m.dropFoldedLive([]logKey{outranked, rerun})
+
+			So(slices.SortedFunc(maps.Keys(m.state.live), compareLogKeys), ShouldResemble,
+				slices.SortedFunc(slices.Values([]logKey{rerun, unlisted}), compareLogKeys))
+		})
+	})
+}
+
 // miscountTrailer makes the checkpoint at path end in a trailer count 2 above
 // its trailer frame's, placed so that the frame it points at is that trailer
 // frame, whole but 16 bytes shorter than such a count needs.

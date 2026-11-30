@@ -1105,7 +1105,7 @@ func storedJobRecordFields(handle codec.Handle, record []byte) []string {
 }
 
 // TestDBCompactRoundTrip covers D2 acceptance test 1: a stopped-manager db file
-// with churn (free pages) compacts, via the exported CompactDBFile, to a valid
+// with churn (free pages) compacts, via compactBoltDBFile, to a valid
 // db whose top-level buckets and every job / lookup / counter round-trip
 // identically to the original, and whose output size is <= the input.
 func TestDBCompactRoundTrip(t *testing.T) {
@@ -1163,11 +1163,11 @@ func TestDBCompactRoundTrip(t *testing.T) {
 
 		So(testDB.close(ctx), ShouldBeNil)
 
-		Convey("CompactDBFile shrinks it and preserves every bucket/job/lookup", func() {
-			beforeSize, afterSize, errcmp := CompactDBFile(dbFile)
+		Convey("compactBoltDBFile shrinks it and preserves every bucket/job/lookup", func() {
+			stats, errcmp := compactBoltDBFile(dbFile)
 			So(errcmp, ShouldBeNil)
-			So(beforeSize, ShouldBeGreaterThan, 0)
-			So(afterSize, ShouldBeLessThanOrEqualTo, beforeSize)
+			So(stats.BeforeSize, ShouldBeGreaterThan, 0)
+			So(stats.AfterSize, ShouldBeLessThanOrEqualTo, stats.BeforeSize)
 
 			reDB, _, errr := initDB(ctx, dbFile, dbBackup, internal.Development, false)
 			So(errr, ShouldBeNil)

@@ -232,7 +232,7 @@ func lockStoreResolving(ctx context.Context, cfg *storeConfig) (*storeLock, erro
 	}
 
 	if cfg.dbFile, err = resolveDBFile(cfg.dbFile); err != nil {
-		return nil, errors.Join(err, lock.release())
+		return nil, errors.Join(unreadableOr(err, cfg.configuredDBFile), lock.release())
 	}
 
 	return lock, nil

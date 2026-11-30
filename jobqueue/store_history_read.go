@@ -678,7 +678,8 @@ func (s *logStore) retrieveCompleteJobsByKeys(keys []string) ([]*Job, error) {
 }
 
 // viewHistoryKeys calls fn with a historyRead of the overlay entries, and
-// unlooked keys, of keys alone, or returns errDBClosed once s is closed.
+// unlooked keys, of keys alone, or returns errDBClosed once s is closed, also
+// for a read of fn's that failed once s closed (see closedOr).
 func (s *logStore) viewHistoryKeys(keys []logKey, fn func(r *historyRead) error) error {
 	if s.isClosed() {
 		return errDBClosed
@@ -707,7 +708,7 @@ func (s *logStore) viewHistoryKeys(keys []logKey, fn func(r *historyRead) error)
 
 	r.segs = s.segs()
 
-	return fn(r)
+	return s.closedOr(fn(r))
 }
 
 // retrieveCompleteJobsByRepGroup returns the history entry's job of each key
@@ -794,7 +795,8 @@ func (s *logStore) spendArchivedBytesByRepGroup(repgroup string, budget *archive
 }
 
 // viewHistory calls fn with a historyRead of the whole overlay, whose lookups
-// are repGroup's, or returns errDBClosed once s is closed.
+// are repGroup's, or returns errDBClosed once s is closed, also for a read of
+// fn's that failed once s closed (see closedOr).
 func (s *logStore) viewHistory(repGroup string, fn func(r *historyRead) error) error {
 	if s.isClosed() {
 		return errDBClosed
@@ -816,7 +818,7 @@ func (s *logStore) viewHistory(repGroup string, fn func(r *historyRead) error) e
 
 	r.segs = s.segs()
 
-	return fn(r)
+	return s.closedOr(fn(r))
 }
 
 // unsealedSamples returns how many of values, samples of kind of reqGroup,
@@ -831,6 +833,17 @@ func unsealedSamples(segs *histIndex, reqGroup string, kind histSampleKind, valu
 	}
 
 	return n
+}
+
+// closedOr returns errDBClosed in place of err, a history read's error, once s
+// is closed: the read checked isClosed before it began, but takes no closeMu
+// (see isClosed), so a close can overtake it and close the file it reads.
+func (s *logStore) closedOr(err error) error {
+	if err != nil && s.isClosed() {
+		return errDBClosed
+	}
+
+	return err
 }
 
 // foldedReverseDeps calls fn with the key of each reverse dep group posting

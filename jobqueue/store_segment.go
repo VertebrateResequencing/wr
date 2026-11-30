@@ -127,8 +127,8 @@ var (
 	errHistFooterMalformed = errors.New("malformed history segment footer")
 )
 
-// histSampleKind is which learned requirement a sample is of, as history.bolt's
-// jobRAM, jobDisk and jobSecs buckets.
+// histSampleKind is which learned requirement a sample is of, as Phase 1's
+// history.bolt's jobRAM, jobDisk and jobSecs buckets.
 type histSampleKind uint8
 
 const (
@@ -424,8 +424,9 @@ func (b *histFooterBuilder) repGroupEnds() []histGroupEnd {
 }
 
 // noteRepGroup notes repGroup as a rep group ever added, with an empty posting
-// if it has no rglookup in the segment, as history.bolt's repgroups held every
-// rep group ever added, whether or not a modify since dropped its rglookups.
+// if it has no rglookup in the segment, as Phase 1's history.bolt's repgroups
+// held every rep group ever added, whether or not a modify since dropped its
+// rglookups.
 func (b *histFooterBuilder) noteRepGroup(repGroup string) {
 	if _, ok := b.lookups[repGroup]; ok {
 		return
@@ -576,6 +577,28 @@ func (w *histSegmentWriter) addConvertedCompletion(c *historyFolded) error {
 	return nil
 }
 
+// addRecord adds rec, a whole record, to w's blocks, returning the number of
+// the block it is in and its index there.
+func (w *histSegmentWriter) addRecord(rec []byte) (uint32, uint32, error) {
+	ref, err := w.cw.add(rec)
+	if err != nil {
+		return 0, 0, err
+	}
+
+	w.raw += int64(len(rec))
+
+	return uint32(len(w.cw.offsets)), ref.Idx, nil //nolint:gosec // block counts fit
+}
+
+// append appends j, as the completed-job record addCompletion writes, to dst.
+func (j *histJobRecord) append(dst []byte) []byte {
+	dst = appendHistRecHeader(dst, histRecJob, j.seq, j.key)
+	dst = binary.AppendUvarint(dst, uint64(len(j.spec)))
+	dst = append(dst, j.spec...)
+
+	return append(dst, j.state...)
+}
+
 // histSegmentNumbers returns the numbers of the sealed segments in dir,
 // ascending.
 func histSegmentNumbers(dir string) ([]uint32, error) {
@@ -721,7 +744,8 @@ func parseHistKeyList(r *flatReader) []logKey {
 }
 
 // histGroupEnd is a rep group's latest end time among the segment's
-// completions, as a unix time in seconds, as history.bolt's repgroupEndTime.
+// completions, as a unix time in seconds, as Phase 1's history.bolt's
+// repgroupEndTime.
 type histGroupEnd struct {
 	name string
 	end  int64
@@ -769,7 +793,7 @@ type histFooter struct {
 	maxSeq        uint64
 	keys          []histKeyEntry
 	endTimes      []histEndTime
-	repGroups     []histPosting // rglookups, as history.bolt's repgroupToKey
+	repGroups     []histPosting // rglookups, as Phase 1's history.bolt's repgroupToKey
 	repGroupOffs  []uint64
 	depGroups     []histPosting // completions' DepGroups
 	revDeps       []histPosting // completions' Dependencies.DepGroups()
@@ -1101,21 +1125,21 @@ func sortedHistPostings(postings map[string]map[logKey]struct{}) []histPosting {
 }
 
 // histFooterBuilder gathers a segment's footer as its records are added. Its
-// rep group postings are its rglookups, but those a drop after them dropped,
-// as history.bolt's repgroupToKey holds rglookups alone: a job can be looked
-// up under one rep group and complete under another, in another segment. Its
-// dep group postings are of each key's record of the highest seq, as such a
+// rep group postings are its rglookups, but those a drop after them dropped, as
+// Phase 1's history.bolt's repgroupToKey held rglookups alone: a job can be
+// looked up under one rep group and complete under another, in another segment.
+// Its dep group postings are of each key's record of the highest seq, as such a
 // posting is valid only while the key index maps its key to that record, but
-// its rep group end times and dep groups seen are of every record not of a
-// seq at or below one before it of its key, as a key can complete under one
-// rep group, be moved to another and complete again. history.bolt's rep group
-// end times grow the same way with every completion it folds; its dep groups
-// seen are instead noted when a job is added. Its reverse dep group postings
-// are of every completion, but those of a lower seq than a drop of their key
-// in the segment, as history.bolt keeps a key's postings across its
-// completions and a modify drops them all: so a completion before a modify of
-// its key in the segment puts none, and one after it still does (see
-// historyLookupChanges.dropSeqs).
+// its rep group end times and dep groups seen are of every record not of a seq
+// at or below one before it of its key, as a key can complete under one rep
+// group, be moved to another and complete again. Phase 1's history.bolt's rep
+// group end times grew the same way with every completion it folded; its dep
+// groups seen were instead noted when a job was added. Its reverse dep group
+// postings are of every completion, but those of a lower seq than a drop of
+// their key in the segment, as Phase 1's history.bolt kept a key's postings
+// across its completions and a modify dropped them all: so a completion before
+// a modify of its key in the segment puts none, and one after it still does, as
+// Phase 1's fold did.
 //
 // It is also what queries read of the folder's open segment (see histOpen),
 // which can hold an hour of completions and rglookups, so it keeps its key
@@ -1167,8 +1191,8 @@ func newHistFooterBuilder() histFooterBuilder {
 
 // complete notes j's record: the dep groups its job depends on, with its seq,
 // and, unless the segment holds a record of its key of the same or a higher
-// seq, which history.bolt's putComplete would skip as already folded, its rep
-// group end time and dep groups, and its key's entry and postings.
+// seq, which Phase 1's history.bolt's putComplete skipped as already folded,
+// its rep group end time and dep groups, and its key's entry and postings.
 func (b *histFooterBuilder) complete(j *histFoldJob) {
 	b.maxSeq = max(b.maxSeq, j.seq)
 	b.noteRevDeps(j.key, j.seq, j.deps)
@@ -1335,14 +1359,12 @@ func (w *histSegmentWriter) addCompletion(c *historyFolded) error {
 	rec = append(rec, spec...)
 	w.rec = appendFlatRunState(rec, &rs)
 
-	ref, err := w.cw.add(w.rec)
+	block, idx, err := w.addRecord(w.rec)
 	if err != nil {
 		return err
 	}
 
-	w.raw += int64(len(w.rec))
-	block := uint32(len(w.cw.offsets)) //nolint:gosec // block counts fit
-	w.pend.complete = append(w.pend.complete, newHistFoldJob(c, block, ref.Idx))
+	w.pend.complete = append(w.pend.complete, newHistFoldJob(c, block, idx))
 
 	return nil
 }

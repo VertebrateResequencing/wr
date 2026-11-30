@@ -118,6 +118,10 @@ var (
 	// first.
 	logAppendedHook func() //nolint:gochecknoglobals // a test seam
 
+	// logFrameReadHook is called by readFrameRecords between taking the file
+	// it reads and reading it.
+	logFrameReadHook atomic.Pointer[func()] //nolint:gochecknoglobals // a test seam
+
 	// logSegmentFileHook is called by every read of a record file through
 	// segmentFile, before it opens the file or finds it open, so holding it
 	// holds a reader once it has copied its Refs and taken its hold.
@@ -272,6 +276,33 @@ func (s *logStore) appendChange(c *logQueuedChange) {
 
 		clog.Error(s.ctx, "Database operation updateJobAfterChange failed", "err", err)
 	}
+}
+
+// recoverLogStore is openBackedLogStore without starting the store's
+// background goroutines, which the caller then starts (see startBackground).
+func recoverLogStore(ctx context.Context, dir string, inc *incBackup) (*logStore, error) {
+	identity, err := prepareStoreDir(dir)
+	if err != nil {
+		return nil, err
+	}
+
+	s := newLogStore(ctx, dir)
+	s.inc = inc
+	s.identity = identity
+
+	next, err := s.recover(ctx)
+	if err != nil {
+		return nil, errors.Join(err, s.closeFiles(), s.closeOpen())
+	}
+
+	if s.w, err = wal.NewWriter(dir, next, walSegmentSize, s.writeFailed); err != nil {
+		return nil, errors.Join(err, s.closeFiles(), s.closeOpen())
+	}
+
+	s.openNext = next
+	s.foldTo = s.state.folded
+
+	return s, nil
 }
 
 // changePanicked handles a panic, r, appending a queued change: it logs it with
@@ -488,26 +519,11 @@ func (q *logChangeQueue) wait() {
 // incremental backups (spec E4) from before recovery, so that recovery keeps
 // the wal files the backup may still need, and its ticker started if periodic.
 func openBackedLogStore(ctx context.Context, dir string, inc *incBackup) (*logStore, error) {
-	identity, err := prepareStoreDir(dir)
+	s, err := recoverLogStore(ctx, dir, inc)
 	if err != nil {
 		return nil, err
 	}
 
-	s := newLogStore(ctx, dir)
-	s.inc = inc
-	s.identity = identity
-
-	next, err := s.recover(ctx)
-	if err != nil {
-		return nil, errors.Join(err, s.closeFiles(), s.closeOpen())
-	}
-
-	if s.w, err = wal.NewWriter(dir, next, walSegmentSize, s.writeFailed); err != nil {
-		return nil, errors.Join(err, s.closeFiles(), s.closeOpen())
-	}
-
-	s.openNext = next
-	s.foldTo = s.state.folded
 	s.startBackground()
 
 	return s, nil
@@ -525,18 +541,20 @@ func (s *logStore) startBackground() {
 
 // replayFromCheckpoint replays the log from the checkpoint's walFrom (see
 // replay), drops the live entries the log's lost deletes would have ended (see
-// dropFoldedLive), and moves the folded position back to the log's end if it is
-// past it (see rewindFoldedTo). Only then does it remove a last wal file with
-// a torn header, so that a crash in between never leaves history's folded
-// position past a log that no longer has the file (see replay). It returns the
-// number the next wal file must have.
+// dropFoldedLive), noting their keys, and moves the folded position back to
+// the log's end if it is past it (see rewindFoldedTo). Only then does it
+// remove a last wal file with a torn header, so that a crash in between never
+// leaves history's folded position past a log that no longer has the file
+// (see replay). It returns the number the next wal file must have.
 func (s *logStore) replayFromCheckpoint(ctx context.Context) (uint32, error) {
 	next, logEnd, torn, err := s.replay(ctx, s.ckptFrom)
 	if err != nil {
 		return 0, err
 	}
 
-	if err = s.rewindFoldedTo(ctx, logEnd, s.state.dropFoldedLive()); err != nil || torn == 0 {
+	s.droppedLive = s.state.dropFoldedLive()
+
+	if err = s.rewindFoldedTo(ctx, logEnd, len(s.droppedLive)); err != nil || torn == 0 {
 		return next, err
 	}
 
@@ -1827,6 +1845,17 @@ type logStore struct {
 	// identity tells this store's incremental backup from another store's
 	// (see storeIdentity).
 	identity string
+
+	// droppedLive, guarded by ckptMu, are the keys of the live entries
+	// recovery dropped (see logState.dropFoldedLive), which a checkpoint drops
+	// too, as the previous checkpoint or the wal still holds them, so that no
+	// later open drops them again (see checkpointMerge.dropFoldedLive).
+	droppedLive []logKey
+
+	// manualCheckpoints, set before the background goroutines start, stops
+	// the checkpointer making any, so that only the caller's do, as
+	// compaction's (see compactStoreDir).
+	manualCheckpoints bool
 
 	ctx context.Context //nolint:containedctx // for the store's own log lines
 	ch  codec.Handle

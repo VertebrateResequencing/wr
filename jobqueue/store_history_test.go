@@ -585,6 +585,55 @@ func durableFolded(dir string) historyPos {
 	return footer.folded
 }
 
+// TestHistoryQueriedWhileClosing checks that a history query that a close
+// overtakes, closing the file it reads, fails with errDBClosed, as one that
+// starts after the close does, not with the closed file's error.
+func TestHistoryQueriedWhileClosing(t *testing.T) {
+	if runnermode || servermode {
+		return
+	}
+
+	ctx := context.Background()
+
+	Convey("Given a completion of segrg in the overlay", t, func() {
+		pauseLogFolder()
+
+		s, _ := openTestLogStore(t, ctx)
+		jobs := testLogJobs("closed while querying", segTestRepGroup, 1)
+
+		_, err := s.storeNewJobsGuarded(ctx, jobs, false, nil)
+		So(err, ShouldBeNil)
+		So(archiveConcurrently(s, jobs, segTestEnd), ShouldBeNil)
+
+		Convey("a rep group query whose read of it the store's close overtakes fails with errDBClosed", func() {
+			closeOnFrameRead(ctx, s)
+
+			_, errr := s.retrieveCompleteJobsByRepGroup(segTestRepGroup)
+			So(errr, ShouldEqual, errDBClosed)
+		})
+
+		Convey("a read of its job by key that the store's close overtakes fails with errDBClosed", func() {
+			closeOnFrameRead(ctx, s)
+
+			_, _, errr := s.historyJob(mustLogKey(jobs[0]))
+			So(errr, ShouldEqual, errDBClosed)
+		})
+	})
+}
+
+// closeOnFrameRead makes the first read of a log frame after it close s, until
+// the Convey block ends.
+func closeOnFrameRead(ctx context.Context, s *logStore) {
+	var once sync.Once
+
+	hook := func() {
+		once.Do(func() { So(s.close(ctx), ShouldBeNil) })
+	}
+
+	logFrameReadHook.Store(&hook)
+	Reset(func() { logFrameReadHook.Store(nil) })
+}
+
 func TestHistoryQueriesFromSegments(t *testing.T) {
 	if runnermode || servermode {
 		return

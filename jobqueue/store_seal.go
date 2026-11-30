@@ -784,6 +784,16 @@ func callFoldWrittenHook() error {
 	return nil
 }
 
+// histSegmentLimit returns histSegmentBytes, or what logHistSegmentBytes
+// makes it.
+func histSegmentLimit() int64 {
+	if n := logHistSegmentBytes.Load(); n > 0 {
+		return n
+	}
+
+	return histSegmentBytes
+}
+
 // append appends j's fold frame entry to dst.
 func (j *histFoldJob) append(dst []byte) []byte {
 	dst = append(dst, j.key[:]...)
@@ -817,13 +827,7 @@ func (w *histSegmentWriter) due() bool {
 
 // full reports whether w holds histSegmentBytes of records.
 func (w *histSegmentWriter) full() bool {
-	maxBytes := int64(histSegmentBytes)
-
-	if n := logHistSegmentBytes.Load(); n > 0 {
-		maxBytes = n
-	}
-
-	return w.raw >= maxBytes
+	return w.raw >= histSegmentLimit()
 }
 
 // openSegmentFor returns the open segment, first finishing the seal of one
