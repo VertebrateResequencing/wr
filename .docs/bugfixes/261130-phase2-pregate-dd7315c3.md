@@ -258,9 +258,53 @@
     netgo,reliability_repro; netgo,reliability_repro,reliability) clean;
     `make lint` 0 issues; `make test` 1336 passed, 25 skipped; `make race`
     1336 passed, 24 skipped (37 packages). Logs in `<scratchpad>/impl-e5/`.
-- [ ] `/tmp/wr-store-backup-*` directories leak on the dev host, probably
+- [x] `/tmp/wr-store-backup-*` directories leak on the dev host, probably
   from aborted `openLogBackupFileInspector` runs; clean up on every path
   (incidentals.md, 2c.2 review).
+  - Cause: the only creator is the test-only `openLogBackupFileInspector`
+    (`jobqueue/store_log_inspect_test.go`), which restored into
+    `os.MkdirTemp("", "wr-store-backup-")` and removed it only in its
+    closer (its own error paths did clean up). Two paths skip the closer:
+    a failed `So` between the open and the close (several callers close
+    inline after assertions, e.g. the crash-point loops in
+    `store_backup_tick_test.go` and `backupHoldsOrRefuses`; a failing `So`
+    panics past them), and a test binary killed or timed out with an
+    inspector open. Every one of the 16 leftovers holds a fully restored
+    store with its `queue.db.lock`, so each was an open that succeeded and
+    was never closed. No product code creates these dirs.
+  - Red command:
+    `CGO_ENABLED=1 go test -tags netgo --count 1 ./jobqueue -run 'TestLogBackupInspectorTempDir'`
+    (new; it runs the test binary as `TestLogBackupInspectorChild`, which
+    opens an inspector and never closes it, once returning and once killed,
+    with `TMPDIR` pointed into the test's own temp dir so the red run leaks
+    nothing). Failing output at 5c8001fe:
+
+    ```text
+    Line 313:
+    expected /tmp/TestLogBackupInspectorTempDir1460458904/001/wr-store-backup-3968949607 not to exist, but Lstat gave error <nil>
+    Line 325:
+    expected /tmp/TestLogBackupInspectorTempDir1460458904/001/wr-store-backup-865992355 not to exist, but Lstat gave error <nil>
+    --- FAIL: TestLogBackupInspectorTempDir (0.07s)
+    ```
+
+  - Approach: the restore dir is now a `newTestTempDir("store-backup")`
+    (`wrtest-<pid>-store-backup-*`), the package's existing tracked temp
+    dir: the closer still removes it at once, `TestMain` removes one a test
+    abandoned when the binary exits, and `reapDeadTestTempDirs` removes one
+    a killed binary left at the next run's start. A SIGKILL cannot run a
+    defer, so the reaper is the only cleanup that path can have.
+  - Files: `jobqueue/store_log_inspect_test.go` (fix, the regression test
+    `TestLogBackupInspectorTempDir` and its child).
+  - The 16 dirs on the dev host all hold `history.bolt`, which only builds
+    before 2d.1 wrote, no process holds a file or cwd in any of them, and
+    nothing reaps the old name: safe to remove by hand.
+  - No hot path touched (test-only file), so no `make speed`.
+  - Gates: `go vet` (netgo; netgo,race; netgo,reliability;
+    netgo,reliability_repro; netgo,reliability_repro,reliability) clean;
+    `make lint` 0 issues; `make test` 1337 passed, 26 skipped; `make race`
+    1337 passed, 25 skipped (37 packages). `/tmp/wr-store-backup-*` stayed
+    at 16 and no `wrtest-*-store-backup-*` dir was left after either run.
+    Logs in `<scratchpad>/impl-leak/`.
 - [ ] Vestigial single-kind seams: `storeKind`, `ServerConfig.storeKind`,
   `forEachStore`, `WR_TEST_STORE` and the change-ahead seam. Decision:
   remove, keeping A5 recordings replayable (incidentals.md, 2e.1).

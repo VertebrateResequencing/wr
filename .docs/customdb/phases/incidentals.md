@@ -2978,10 +2978,15 @@ called ready, or explicitly deferred with the owner.
   the checkpoint's `walFrom`, so the backup now starts its wal files there
   and spec "Location, lock, conversion, restore and backup" is amended
   2026-11-30.
-- [ ] (from 2c.2 review, 2026-11-29) Sixteen `/tmp/wr-store-backup-*`
+- [x] (from 2c.2 review, 2026-11-29) Sixteen `/tmp/wr-store-backup-*`
   directories were left on the dev host, the newest from 07:31 that day,
   probably from aborted `openLogBackupFileInspector` runs. Find what
   leaks them and clean up on every path. Owner: phase2-gate.
+  Done in pre-gate item 4
+  (`.docs/bugfixes/261130-phase2-pregate-dd7315c3.md`): the test-only
+  opener skipped its cleanup when a test failed an assertion before closing
+  it or was killed; it now restores into a `newTestTempDir`, which
+  `TestMain` removes at exit and a later run reaps after a kill.
 - [ ] (from 2d.1, 2026-11-29) The prod-scale numbers in the 1f.8 entry
   were taken on local disk, as `/nfs/hgi` was full. Repeat them on NFS
   with `TestLogStoreStartupProbe` on a copy of

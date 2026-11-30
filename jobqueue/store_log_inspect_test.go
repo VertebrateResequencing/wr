@@ -28,11 +28,14 @@ package jobqueue
 // The log store's storeInspector (spec A2).
 
 import (
+	"bufio"
 	"context"
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -54,9 +57,62 @@ const logStoreFlushPoll = time.Millisecond
 
 var _ storeInspector = (*logStore)(nil)
 
+// envStoreBackupChild makes TestLogBackupInspectorChild (the child half of
+// TestLogBackupInspectorTempDir) do its work instead of skipping. Its value
+// says how the child leaves the inspector it opens: storeBackupChildAbandon or
+// storeBackupChildKilled.
+const envStoreBackupChild = "WR_TEST_STORE_BACKUP_CHILD"
+
+const (
+	// storeBackupChildAbandon has the child return without closing its
+	// inspector, as a failed assertion before the close does.
+	storeBackupChildAbandon = "abandon"
+
+	// storeBackupChildKilled has the child wait, its inspector open, to be
+	// killed, as a test timeout or an interrupted run does.
+	storeBackupChildKilled = "killed"
+)
+
+// storeBackupChildWait bounds how long a storeBackupChildKilled child waits to
+// be killed, should its parent fail to.
+const storeBackupChildWait = time.Minute
+
 //nolint:gochecknoinits // registers this store kind's file opener
 func init() {
 	storeFileOpeners = append(storeFileOpeners, openLogBackupFileInspector)
+}
+
+// TestLogBackupInspectorChild is the child half of
+// TestLogBackupInspectorTempDir: it opens an inspector over a log store's
+// backup, reports the directory that restored it into, and never closes it.
+func TestLogBackupInspectorChild(t *testing.T) {
+	mode := os.Getenv(envStoreBackupChild)
+	if mode == "" {
+		t.Skip("child of TestLogBackupInspectorTempDir")
+	}
+
+	ctx := context.Background()
+
+	Convey("A log store's backup opened by an inspector that is never closed", t, func() {
+		src, err := newTestTempDir("inspector-src")
+		So(err, ShouldBeNil)
+
+		s := openStoreIn(ctx, storeKindLog, src)
+		So(inspectorOf(s).forceBackup(), ShouldBeNil)
+		So(s.close(ctx), ShouldBeNil)
+
+		inspector, _, err := openLogBackupFileInspector(filepath.Join(src, testStoreBackupFile))
+		So(err, ShouldBeNil)
+
+		restored, ok := inspector.(*logStore)
+		So(ok, ShouldBeTrue)
+
+		fmt.Println("\n" + tempDirChildReport + filepath.Dir(restored.dir)) //nolint:forbidigo
+
+		if mode == storeBackupChildKilled {
+			time.Sleep(storeBackupChildWait)
+		}
+	})
 }
 
 // openLogBackupFileInspector is the storeFileOpeners entry for a log store's
@@ -64,7 +120,9 @@ func init() {
 // backup writes (E4). It restores the backup at path into a store in a new
 // temporary directory, as a manager restores a missing db file from its
 // backup (spec E2), so that path itself is never changed. Closing it closes
-// the store and removes the directory.
+// the store and removes the directory. The directory is a newTestTempDir, so
+// one a test never closes, because an assertion failed first or the binary was
+// killed, is still removed when the binary exits or by a later run's reaper.
 func openLogBackupFileInspector(path string) (storeInspector, func() error, error) {
 	info, err := os.Stat(path)
 	if err != nil {
@@ -82,7 +140,7 @@ func openLogBackupFileInspector(path string) (storeInspector, func() error, erro
 		return nil, nil, fmt.Errorf("%w: %s", errNotSelfContainedBackup, path)
 	}
 
-	dir, err := os.MkdirTemp("", "wr-store-backup-")
+	dir, err := newTestTempDir("store-backup")
 	if err != nil {
 		return nil, nil, err
 	}
@@ -100,6 +158,84 @@ func openLogBackupFileInspector(path string) (storeInspector, func() error, erro
 	}
 
 	return s, func() error { return errors.Join(s.close(ctx), os.RemoveAll(dir)) }, nil
+}
+
+func TestLogBackupInspectorTempDir(t *testing.T) {
+	if runnermode || servermode {
+		return
+	}
+
+	tmp := t.TempDir()
+	t.Setenv("TMPDIR", tmp)
+
+	Convey("Given a test that opens an inspector over a log store's backup and never closes it", t, func() {
+		Convey("the directory it restored into is removed when its test binary exits", func() {
+			dir := runStoreBackupChild(t, storeBackupChildAbandon)
+			So(dir, ShouldStartWith, tmp)
+			So(dir, shouldNotExist)
+		})
+
+		Convey("the directory it restored into is reaped by a later run after its test binary is killed", func() {
+			dir := runStoreBackupChild(t, storeBackupChildKilled)
+			So(dir, ShouldStartWith, tmp)
+
+			_, err := os.Stat(dir)
+			So(err, ShouldBeNil)
+
+			reapDeadTestTempDirs()
+
+			So(dir, shouldNotExist)
+		})
+	})
+}
+
+// runStoreBackupChild runs this test binary as TestLogBackupInspectorChild in
+// mode, killing it once it reports if mode is storeBackupChildKilled, and
+// returns the directory it reported once it has exited.
+func runStoreBackupChild(t *testing.T, mode string) string {
+	t.Helper()
+
+	cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run", "^TestLogBackupInspectorChild$") //nolint:gosec
+
+	cmd.Env = append(os.Environ(), envStoreBackupChild+"="+mode)
+
+	if mode == storeBackupChildAbandon {
+		out, err := cmd.CombinedOutput()
+		So(err, ShouldBeNil)
+
+		return childReportedDir(string(out))
+	}
+
+	stdout, err := cmd.StdoutPipe()
+	So(err, ShouldBeNil)
+	So(cmd.Start(), ShouldBeNil)
+
+	dir := ""
+	scanner := bufio.NewScanner(stdout)
+
+	for dir == "" && scanner.Scan() {
+		dir = childReportedDir(scanner.Text())
+	}
+
+	So(cmd.Process.Kill(), ShouldBeNil)
+
+	err = cmd.Wait()
+	So(err, ShouldNotBeNil)
+	So(dir, ShouldNotBeEmpty)
+
+	return dir
+}
+
+// childReportedDir returns the directory a child reported in out with
+// tempDirChildReport, or "" if it reported none.
+func childReportedDir(out string) string {
+	for line := range strings.SplitSeq(out, "\n") {
+		if reported, found := strings.CutPrefix(strings.TrimSpace(line), tempDirChildReport); found {
+			return reported
+		}
+	}
+
+	return ""
 }
 
 // openTestLogStore opens a log store in a new directory, closed when the
