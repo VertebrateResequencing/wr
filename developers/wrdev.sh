@@ -162,12 +162,26 @@ is_ours() {
   a0=$(tr '\0' '\n' 2>/dev/null < "/proc/${1:-none}/cmdline" | head -n 1)
   [ -n "$a0" ] && our_bins | grep -qxF -- "$a0"
 }
+# safe_kill kills the manager pid if it is ours, then waits, for up to
+# SAFE_KILL_WAIT_TENTHS tenths of a second, for it to exit, so that a cleanup
+# that then removes its database does not race the files it still has open
+# (which NFS would keep as .nfs* files, leaving the directory behind).
+SAFE_KILL_WAIT_TENTHS=300
 safe_kill() {
-  local pid="$1"
+  local pid="$1" i
   [ -n "$pid" ] || return 0
   if ! ps -p "$pid" >/dev/null 2>&1; then echo "manager pid $pid already stopped"; return 0; fi
-  if is_ours "$pid"; then kill -9 "$pid" && echo "killed our manager pid $pid"; else
-    echo "refusing to kill pid $pid (running process is not our isolated binary)"; fi
+  if ! is_ours "$pid"; then
+    echo "refusing to kill pid $pid (running process is not our isolated binary)"
+    return 0
+  fi
+  kill -9 "$pid" || return 1
+  echo "killed our manager pid $pid"
+  for ((i = 0; i < SAFE_KILL_WAIT_TENTHS; i++)); do
+    ps -p "$pid" >/dev/null 2>&1 || return 0
+    sleep 0.1
+  done
+  echo "our manager pid $pid had not exited $((SAFE_KILL_WAIT_TENTHS / 10))s after kill -9"
 }
 mgr_pid() { cat "$1/pid" 2>/dev/null; }
 
@@ -370,45 +384,34 @@ cmd_limit_monitor() {  # drain/stall monitor for the single limit-group workload
   [ "$drained" -eq 1 ]
 }
 
-cmd_backup_stall_check() {  # backup-stall-check [dbGB] [N] [limit] [runsec] - reliable4 DB-backup freeze/churn
-  # FAITHFUL, PORTABLE repro of the CONFIRMED production stall root: on a LARGE DB the
-  # periodic backup (db.backupToBackupFile does a full-file CopyFile every 30s) freezes
-  # the manager - GBs of I/O + the bolt read-tx mmaplock held for the whole copy - so
-  # archive/touch RPCs time out past the TTR -> jobs falsely lost -> confirmed-dead ->
-  # rerun churn. It needs PROD mode (dev never backs up - which is exactly why the
-  # dev-manager reproducers all drained cleanly) + a genuinely big DB. This inflates a
-  # FRESH dbGB DB from scratch (no pre-existing/production DB needed - portable to any
-  # machine), starts an isolated PROD-mode manager on it, runs N sleep jobs (which
-  # CANNOT fail, so any delayed/lost/badjob is pure backup-induced churn), and watches
-  # for churn + manager freezes coinciding with backups. Healthy code: drains with ~0
-  # delayed and no freezes. Pre-fix: churns. Set WRDEV_ROOT to a disk with room for ~2x
-  # dbGB (the DB + its backup); that env var is where all DB files are stored.
+cmd_backup_stall_check() {  # backup-stall-check [N] [limit] [runsec] - reliable4 DB-backup freeze/churn
+  # FAITHFUL repro of the CONFIRMED production stall root: on a LARGE DB the periodic backup
+  # froze the manager - GBs of I/O while the store's writes waited on it - so archive/touch
+  # RPCs timed out past the TTR -> jobs falsely lost -> confirmed-dead -> rerun churn. It needs
+  # PROD mode (dev never backs up - which is exactly why the dev-manager reproducers all
+  # drained cleanly) + a genuinely big DB. It COPIES the big DB WRDEV_PRISTINE_DB names (a
+  # bbolt file, which the manager converts at its start, or a store directory), starts an
+  # isolated PROD-mode manager on it, runs N sleep jobs (which CANNOT fail, so any
+  # delayed/lost/badjob is pure backup-induced churn), and watches for churn + manager freezes
+  # coinciding with backups. Healthy code: drains with ~0 delayed and no freezes. Pre-fix:
+  # churns. A record-dense DB is what reproduced: millions of real complete-job records, such as
+  # /nfs/hgi/wr/sb10-bigdb/pristine10 (3,000,000 jobs). Its generator wrote bbolt records
+  # directly and went with bbolt (spec F5), so the DB must exist already; the pristine copy is
+  # never mutated. Set WRDEV_ROOT to a disk with room for ~2x the DB (the DB + its backup); that
+  # env var is where all DB files are stored.
   need_bin; ensure_config
-  local dbgb="${1:-8}" n="${2:-8000}" limit="${3:-2000}" runsec="${4:-30}" records="${5:-2100000}" flgb="${6:-2}"
+  local n="${1:-8000}" limit="${2:-2000}" runsec="${3:-30}"
   local pr="$PROD_RUN" plog="$PROD_RUN/log"
+  [ -n "${WRDEV_PRISTINE_DB:-}" ] && [ -e "${WRDEV_PRISTINE_DB}" ] \
+    || die "set WRDEV_PRISTINE_DB to a big record-dense DB to copy (eg. /nfs/hgi/wr/sb10-bigdb/pristine10)"
   cmd_prod_stop >/dev/null 2>&1; sleep 2
-  # start from a clean slate: fresh inflated DB AND fresh log, so the churn metrics
-  # (badjob delta, delayed, freezes) reflect only this run. dbGB must be big enough
-  # that each backup CopyFile takes long enough to stall archives past the TTR - the
-  # threshold depends on your storage speed, so raise dbGB (or lower it once fixed).
+  # start from a clean slate: a fresh copy of the DB AND a fresh log, so the churn metrics
+  # (badjob delta, delayed, freezes) reflect only this run. The DB must be big enough that
+  # each backup takes long enough to stall archives past the TTR - the threshold depends on
+  # your storage speed.
   mkdir -p "$pr"; rm -rf "${pr:?}/db" "${pr:?}/db".* "${pr:?}/db_bk"* "${pr:?}/log" 2>/dev/null
-  # A record-dense DB is what reproduces: ~$records real complete-job records + a
-  # large persisted freelist (~${flgb}GB) so every archive commit rewrites a big
-  # freelist AND the full-file backup copies GBs. Padding-only DBs (few big values,
-  # ~empty freelist) do NOT reproduce even when larger - see the generator header.
-  # Set WRDEV_PRISTINE_DB to a pre-generated big DB to COPY it (fast) instead of
-  # regenerating (2.1M records takes ~20min); that pristine copy is never mutated.
-  if [ -n "${WRDEV_PRISTINE_DB:-}" ] && [ -e "${WRDEV_PRISTINE_DB}" ]; then
-    echo "copying pristine DB ${WRDEV_PRISTINE_DB} -> $pr/db"
-    cp -RLf "${WRDEV_PRISTINE_DB}" "$pr/db" || { rm -rf "${pr:?}/db"; die "could not copy pristine DB"; }
-  else
-    echo "inflating a fresh record-dense DB at $pr/db ($records records, ~${dbgb}GB, ~${flgb}GB freelist)"
-    WR_INFLATE_DB="$pr/db" WR_INFLATE_RECORDS="$records" WR_INFLATE_GB="$dbgb" WR_INFLATE_FREELIST_GB="$flgb" \
-      timeout "${WRDEV_INFLATE_TIMEOUT:-2400}" \
-      go -C "$REPO" test -tags reliability_repro ./jobqueue/ -run TestReliable4InflateDB -count=1 \
-        -timeout "${WRDEV_INFLATE_TIMEOUT:-2400}s" >/dev/null 2>&1 \
-      || die "DB inflation failed (is $WRDEV_ROOT on a disk with room for ~2x ${dbgb}GB?)"
-  fi
+  echo "copying pristine DB ${WRDEV_PRISTINE_DB} -> $pr/db"
+  cp -RLf "${WRDEV_PRISTINE_DB}" "$pr/db" || { rm -rf "${pr:?}/db"; die "could not copy pristine DB"; }
   echo "db size: $(du -sb "$pr/db" 2>/dev/null | cut -f1) bytes"
   echo "starting isolated PROD-mode manager (backups ON) on the big DB"
   local startout
@@ -447,7 +450,7 @@ cmd_backup_stall_check() {  # backup-stall-check [dbGB] [N] [limit] [runsec] - r
   echo "## VERDICT: maxDelayed=$maxdelayed badjobDelta=$badjobdelta maxStatusRPC=${maxrpc}ms"
   if [ "$maxdelayed" -gt 50 ] || [ "$badjobdelta" -gt 200 ] || [ "$maxrpc" -gt 1500 ]; then
     verdict=1
-    echo "BACKUP-STALL REPRODUCED: sleep jobs churned and/or the manager froze during backups of the ${dbgb}GB DB (FAILS until the backup fix lands)"
+    echo "BACKUP-STALL REPRODUCED: sleep jobs churned and/or the manager froze during backups of the big DB (FAILS until the backup fix lands)"
   else
     echo "NO STALL: jobs drained cleanly despite backups (the fix works)"
   fi
@@ -460,654 +463,6 @@ cmd_backup_stall_check() {  # backup-stall-check [dbGB] [N] [limit] [runsec] - r
   return "$verdict"
 }
 
-cmd_backup_stall_fast() {  # backup-stall-fast [archivers] [seconds] [pauseMs] - FAST in-process repro/iterate
-  # Deterministic, NO LSF and NO manager: opens a pre-generated record-dense big DB
-  # via the REAL initDB (production, backups ON) and hammers db.archiveJob from many
-  # goroutines - exactly what the server's archive RPC handler does. It measures each
-  # archive's wall-clock latency; during each periodic full-file backup the archive
-  # commits stall, and any archive over the TTR would be falsely lost -> churn. This is
-  # the FAST iteration harness for backup-stall fixes (seconds to run, no cluster).
-  # A/B a candidate fix via the WR_EXP_* env knobs (see db.go). Requires WRDEV_PRISTINE_DB
-  # (a big DB from the generator); it is COPIED to a scratch path each run (the run
-  # mutates it) so the pristine copy is reused across iterations.
-  need_repo
-  local archivers="${1:-50}" seconds="${2:-180}" pausems="${3:-100}"
-  local pristine="${WRDEV_PRISTINE_DB:-}"
-  { [ -n "$pristine" ] && [ -f "$pristine" ]; } \
-    || die "set WRDEV_PRISTINE_DB to a generated big DB (see backup-stall-check / TestReliable4InflateDB)"
-  local work="$WRDEV_ROOT/stall_work_db"
-  mkdir -p "$WRDEV_ROOT"
-  echo "copying pristine DB $pristine -> $work (mutated by the run)"
-  cp -f "$pristine" "$work" || die "could not copy pristine DB"
-  rm -f "${work}_bk" "${work}_bk.tmp" 2>/dev/null
-  echo "in-process backup-stall: archivers=$archivers seconds=$seconds pauseMs=$pausems"
-  echo "  EXP knobs: NOFREELISTSYNC=${WR_EXP_NOFREELISTSYNC:-} BACKUP_K=${WR_EXP_BACKUP_K:-} THROTTLE_MBPS=${WR_EXP_BACKUP_THROTTLE_MBPS:-} PREGROW_MB=${WR_EXP_PREGROW_MB:-} ARCHIVEDB=${WR_EXP_ARCHIVE_DB:-}"
-  osunset
-  WR_STALL_DB="$work" WR_STALL_ARCHIVERS="$archivers" WR_STALL_SECONDS="$seconds" WR_STALL_PAUSE_MS="$pausems" \
-    timeout $((seconds + 360)) go -C "$REPO" test -tags reliability_repro ./jobqueue/ \
-      -run TestReliable4BackupStall -count=1 -v -timeout $((seconds + 300))s 2>&1 \
-    | grep -aE 'STALL|INFLATE|DUMP|BACKUP|relevant|goroutine|PASS|FAIL|panic|^ok |^---' | grep -avE 'no test files'
-  local rc=${PIPESTATUS[0]}
-  rm -f "$work" "${work}_bk" "${work}_bk.tmp" 2>/dev/null
-  return "$rc"
-}
-
-cmd_writestorm_freeze() {  # writestorm-freeze [N] [archivers] - reliable4 FULL prod-freeze repro (A/B)
-  # The FAITHFUL freeze repro: on a big freelist-bloated DB, fire an N-job
-  # updateJobAfterChange storm and TIME db.archiveJob (the prod freeze victim). The
-  # freeze is CPU-bound freelist.Free/spill per commit, so it reproduces in-process
-  # (no LSF, no manager, no real commands run - SAFE). PRE-FIX: goroutines explode
-  # ~=N AND a synchronous archive is starved past the 60s client floor (freeze ->
-  # falsely-lost -> churn) => the test FAILS. POST-FIX (single coalescing writer):
-  # goroutines bounded AND archive stays well under 60s => PASS. Confirmed A/B on the
-  # version-0 original pristine10 (~4.6GB freelist, N=100k): pre-fix maxArchiveLat 1m13s /
-  # 99k goroutines; post-fix under the floor. Needs a big DB (WR_WSFREEZE_DB or
-  # WRDEV_PRISTINE_DB) + RAM for N goroutines; each run COPIES it into $WRDEV_ROOT (which needs
-  # room for it) and mutates only that copy, removed again below. wr no longer opens that
-  # version-0 original, and its compact-fixture copy has no freelist, so it cannot show a
-  # freelist-bound freeze: for a freelist A/B, generate a freelist-bloated DB with
-  # TestReliable4InflateDB (WR_INFLATE_FREELIST_GB sets the freelist; see backup-stall-check).
-  # To A/B the fix itself, run this in a pre-fix `git worktree` vs the fixed tree.
-  need_repo
-  local n="${1:-100000}" archivers="${2:-8}"
-  local db="${WR_WSFREEZE_DB:-${WRDEV_PRISTINE_DB:-}}"
-  { [ -n "$db" ] && [ -f "$db" ]; } \
-    || die "set WR_WSFREEZE_DB (or WRDEV_PRISTINE_DB) to a big freelist DB (see backup-stall-check / TestReliable4InflateDB)"
-  local work="$WRDEV_ROOT/wsfreeze_work_db" rc=0
-  mkdir -p "$WRDEV_ROOT"
-  echo "in-process write-storm freeze: N=$n archivers=$archivers"
-  echo "  DB $db ($(ls -la "$db" | awk '{print $5}') bytes; COPIED to $work, never mutated in place)"
-  osunset
-  WRDEV_ROOT="$WRDEV_ROOT" WR_WSFREEZE_DB="$db" WR_WSFREEZE_N="$n" WR_WSFREEZE_ARCHIVERS="$archivers" \
-    timeout 2400 go -C "$REPO" test -tags reliability_repro ./jobqueue/ \
-      -run TestReliable4WriteStormFreeze -count=1 -v -timeout 39m 2>&1 \
-    | grep -aE 'WSFREEZE|FREEZE|PASS|FAIL|panic|^ok |^---' | grep -avE 'no test files'
-  rc=${PIPESTATUS[0]}
-  # the Go test removes its own copy, but only if it lives to run its cleanup: a
-  # timeout-killed or interrupted run would otherwise leave the whole DB behind.
-  rm -f "$work" "${work}_bk" 2>/dev/null
-  return "$rc"
-}
-
-cmd_archive_rate() {  # archive-rate [archivers] [seconds] [thinkMs] - reliable4 FINDING 2 SCALE GATE
-  # SCALE GATE for reliable4 FINDING 2 (.docs/reliable4/prod-run-20260817.md): a SUSTAINED
-  # archive rate on a 10GB-class DB must not queue up on the single bbolt write lock. It
-  # recreates the measured production regime in-process and SAFELY (no LSF, no manager, no
-  # real job command ever executes): ARCHIVERS concurrent "runners", each doing think-then-
-  # synchronously-archive on a COPY of a big freelist-bloated DB opened through the real
-  # initDB, so every commit pays production's real freelist/page cost - measured at ~109ms
-  # per single-archive transaction on the version-0 original pristine10, ie. ~9 archives/s if
-  # each archive commits its own (production drained at ~12/s). Its compact-fixture copy has no
-  # freelist, so for a freelist A/B generate a freelist-bloated DB with TestReliable4InflateDB
-  # (WR_INFLATE_FREELIST_GB sets the freelist; see backup-stall-check). The think time is
-  # JITTERED so the archivers do not run in lockstep: 660 archives arriving in the same
-  # microsecond all land in ONE of bbolt's 10ms batching windows and coalesce even WITHOUT the
-  # fix, which would make this gate pass vacuously. Jittered arrivals reproduce production spacing, where bbolt's Batch
-  # stops coalescing at all (it detaches its batch the instant one starts, so arrivals
-  # further apart than MaxBatchDelay each get a transaction of their own).
-  #
-  # It reports what production reported: archive throughput, mean/p50/p99/max archive
-  # latency and archive queue depth. PROD PRE-FIX NUMBERS TO BEAT (~660 runners): queue ~600
-  # deep, ~12 archives/s, MEAN block 43.0s, tail over the 60s ClientMinRequestTimeout floor
-  # (which is what put successfully exited compress jobs into `delayed`). GATE (the doc's
-  # targets): mean < 5s and p99 < 60s, and zero archives over the client floor.
-  #
-  # A MISSING or INVALID measurement is a FAIL, never a PASS: no ARCHRATE-SUMMARY line, an
-  # unparseable or zero archive count, zero depth samples, a non-zero go test exit and any
-  # archive error all exit 1 (fast-failing archives would otherwise look like low latency).
-  # Needs WR_ARCHRATE_DB (or WRDEV_PRISTINE_DB) = a big DB from the generator (see
-  # backup-stall-check / TestReliable4InflateDB); each run COPIES it into $WRDEV_ROOT (which
-  # needs room for it) and mutates only that copy, removed again below.
-  # A/B the fix by running this in a pre-fix `git worktree` vs the fixed tree.
-  need_repo
-  local archivers="${1:-660}" secs="${2:-180}" thinkms="${3:-3800}"
-  local maxmeanms="${WRDEV_ARCHRATE_MAX_MEAN_MS:-5000}" maxp99ms="${WRDEV_ARCHRATE_MAX_P99_MS:-60000}"
-  local db="${WR_ARCHRATE_DB:-${WRDEV_PRISTINE_DB:-}}" gorc=0
-  { [ -n "$db" ] && [ -f "$db" ]; } \
-    || die "set WR_ARCHRATE_DB (or WRDEV_PRISTINE_DB) to a big freelist DB (see backup-stall-check / TestReliable4InflateDB)"
-  local out="$WRDEV_ROOT/archive-rate.out" work="$WRDEV_ROOT/archrate_work_db"
-  mkdir -p "$WRDEV_ROOT"
-  echo "reliable4 FINDING 2 archive-rate gate: $archivers archivers, ${thinkms}ms think time, ${secs}s window"
-  echo "  DB $db ($(ls -la "$db" | awk '{print $5}') bytes; COPIED to $work, never mutated in place)"
-  echo "  prod pre-fix numbers to beat: queue ~600 deep, ~12 archives/s, mean block 43000ms, tail >60000ms"
-  echo "  gate: mean <= ${maxmeanms}ms, p99 <= ${maxp99ms}ms, 0 archives over the 60s client floor"
-  osunset
-  WRDEV_ROOT="$WRDEV_ROOT" WR_ARCHRATE_DB="$db" WR_ARCHRATE_ARCHIVERS="$archivers" \
-    WR_ARCHRATE_SECONDS="$secs" WR_ARCHRATE_THINK_MS="$thinkms" \
-    timeout $((secs + 1800)) go -C "$REPO" test -tags reliability_repro ./jobqueue/ \
-      -run TestReliable4ArchiveRate -count=1 -v -timeout $((secs + 1700))s > "$out" 2>&1 || gorc=$?
-  grep -aE 'ARCHRATE|PASS|FAIL|panic|^ok |^---' "$out" | grep -avE 'no test files'
-
-  local sum archives mean p99 maxms rate meandepth maxdepth overfloor errs
-  sum=$(grep -aoE 'ARCHRATE-SUMMARY .*' "$out" | tail -1)
-  ar_num(){ echo "$sum" | grep -aoE "$1=[0-9]+" | grep -aoE '[0-9]+$' | head -1; }
-  archives=$(ar_num archives); mean=$(ar_num meanMs); p99=$(ar_num p99Ms); maxms=$(ar_num maxMs)
-  meandepth=$(ar_num meanDepth); maxdepth=$(ar_num maxDepth); overfloor=$(ar_num overFloor)
-  errs=$(ar_num errors)
-  rate=$(echo "$sum" | grep -aoE 'rate=[0-9.]+' | cut -d= -f2)
-  for v in archives mean p99 maxms meandepth maxdepth overfloor errs; do
-    case "${!v}" in (*[!0-9]*|'') eval "$v=-1" ;; esac
-  done
-
-  echo "## VERDICT: archives=$archives rate=${rate:-?}/s meanLatency=${mean}ms p99=${p99}ms max=${maxms}ms" \
-       "queueDepth mean=$meandepth max=$maxdepth overClientFloor=$overfloor archiveErrors=$errs goExit=$gorc"
-  # a gate that PASSES when the measurement is missing is worse than no gate, so an absent
-  # summary line, an unreadable/zero archive count, and an unreadable depth sample are all
-  # hard FAILURES rather than "0ms, PASS".
-  local verdict=0 unmeasured=""
-  [ -n "$sum" ] || unmeasured="the run produced no ARCHRATE-SUMMARY line (test crashed, timed out, skipped, or could not open the DB?)"
-  [ -z "$unmeasured" ] && [ "$archives" -le 0 ] \
-    && unmeasured="no archive completed, so no latency was measured (archives=$archives)"
-  [ -z "$unmeasured" ] && { [ "$mean" -lt 0 ] || [ "$p99" -lt 0 ]; } \
-    && unmeasured="could not read meanMs/p99Ms out of the summary line"
-  [ -z "$unmeasured" ] && [ "$maxdepth" -lt 0 ] \
-    && unmeasured="could not read a queue-depth sample, so the queue was never observed"
-  if [ -n "$unmeasured" ]; then
-    verdict=1
-    echo "FAIL (NOT MEASURED): $unmeasured"
-    echo "  => this gate only reports PASS on a real measurement; inspect $out"
-  elif [ "$gorc" -ne 0 ] || [ "$errs" -ne 0 ]; then
-    verdict=1
-    echo "FAIL (TEST FAILED): the reproducer itself failed (go test exit $gorc, archive errors $errs), so the"
-    echo "  latency numbers above are not a valid measurement of a healthy archive path; inspect $out"
-  elif [ "$mean" -gt "$maxmeanms" ] || [ "$p99" -gt "$maxp99ms" ] || [ "$overfloor" -gt 0 ]; then
-    verdict=1
-    echo "FAIL: the archive path is queueing on the single bolt write lock again"
-    echo "  => pending archives must be folded into ONE db.Update per commit, each waiter replied to"
-    echo "     individually (see archiveWriter/applyArchives in jobqueue/db.go)"
-  else
-    echo "PASS: a sustained $archivers-archiver rate on a $(( $(ls -la "$db" | awk '{print $5}') / 1073741824 ))GB-class DB" \
-         "stays at ${mean}ms mean / ${p99}ms p99 with the queue never deeper than $maxdepth"
-  fi
-  echo "## CLEANUP"
-  rm -f "$work" "${work}_bk" 2>/dev/null
-  return "$verdict"
-}
-cmd_archive_ceiling() {  # archive-ceiling [lowArchivers] [highArchivers] [seconds] [thinkMs] - THROUGHPUT CEILING GATE
-  # SCALE GATE for the production symptom of 2026-08-27 07:58-08:08
-  # (.docs/reliable4/prod-validation-260827.md, "Limit stress test"), reproduced as a SYMPTOM
-  # rather than as any particular mechanism, so that ANY fix which removes it passes and a
-  # "fix" that changes the mechanism without helping does not:
-  #
-  #   1. archive RPC latency walked to the 60s ClientMinRequestTimeout floor and pinned there
-  #      (max per minute 11.0s -> 29.4s -> 47.7s -> 51.6s -> 59.9s; a grep for >= 60s returns
-  #      ZERO, which is the client giving up, not reassurance);
-  #   2. 470 runner-side `failed to update server with cmd's final state` err="receive time out"
-  #      in the single minute 08:06 - completed work whose report was lost;
-  #   3. throughput did not scale: ~8.7 completions/s at ~20 runners, ~14/s at 1,143. 57x the
-  #      concurrency for ~1.6x the throughput, one minute of it BELOW the 20-runner rate.
-  #
-  # Symptom 3 is the primary assertion because a RATIO between two concurrency levels measured
-  # in the same run is far less sensitive to this shared host's load (85-122 on 8 cores) than
-  # any absolute latency is. Symptoms 1 and 2 are asserted as well, being the sharper failures:
-  # no archive may reach the client floor, and none may cross it.
-  #
-  # Farm-safe and in-process, exactly like archive-rate: no LSF job, no manager, no real job
-  # command ever runs. LOW then HIGH archiver counts drive think-then-synchronously-archive
-  # against ONE copy of a big DB opened through the real initDB, with the think time JITTERED so
-  # arrivals are not in lockstep (see archive-rate's header for why that is load-bearing).
-  #
-  # WHAT IT MEASURED, AND WHAT THAT SETTLED (2026-08-27, this host, load ~122). Production's
-  # ingredients were reproduced as closely as an in-process run can: the 6.89GiB version-0
-  # original pristine6 DB with its 3202MiB freelist (its compact-fixture copy has no freelist,
-  # so for a freelist A/B generate a freelist-bloated DB with TestReliable4InflateDB, whose
-  # WR_INFLATE_FREELIST_GB sets the freelist; see backup-stall-check), ON NFS (/nfs/hgi, the
-  # filesystem production's own DB lives on), with the periodic full-file backup FORCED ON and
-  # MEASURED streaming 27,347MB at 75.8MB/s, which is production's own ~80MB/s continuous copy.
-  #
-  #   at HEAD:              low 8.37/s (mean 102ms, max 270ms), high 363.88/s (mean 851ms,
-  #                         max 1620ms) => 43.5x for 57.1x the concurrency, 0 over the floor
-  #   with 25KB Cmds        low 8.37/s, high 334.31/s (max 2032ms) => 39.9x, 0 over the floor.
-  #   (production's         100x bigger records cost 8% of the throughput, so record size is
-  #    portal_builder size) not the ceiling either
-  #   ONE TRANSACTION       low 8.18/s, high 21.32/s (MEAN 69,995ms, p99 91,158ms), queue 1,108
-  #   PER ARCHIVE           deep, 1,827 archives past the 60s client floor => 2.61x for 57.1x
-  #   (mutation)            => RED, and it is production's symptom to the digit
-  #
-  # Production measured 8.7/s -> ~14/s (1.6x for 57x), latency pinned at the floor, 470 reports
-  # lost in one minute. So the mutation - strictly one bolt write transaction per archive -
-  # reproduces ALL THREE production symptoms, and HEAD does not reproduce any of them. The
-  # coalescing archive writer (f7e36bc, in the deployed fb5df01) is what separates them.
-  #
-  # That leaves a sharp question rather than a fix: production runs the code that measures
-  # 363/s here and behaves like the code that measures 21/s. The two are indistinguishable from
-  # outside, so EITHER the writer is not batching in production - most likely because something
-  # UPSTREAM of db.archiveJob serialises completions, so it only ever has one archive pending
-  # (q.Get under the queue mutex, against SatisfyDependency holding it per completion, is the
-  # obvious candidate at production's 112,486 dep-group memberships) - OR the 60s is not in the
-  # archive at all. Both are answered by a mutex/block profile of the live manager under
-  # saturation, which is the deferred production profile in prod-validation-260827.md.
-  #
-  # So at HEAD this PASSES. It is a regression gate on the scaling the archive path HAS, and a
-  # reproducer of the production symptom whenever that scaling is lost. What it does NOT cover
-  # is the server's per-completion work - it calls db.archiveJob directly, as archive-rate does;
-  # report-storm at production's shape (80,000-job live set, 1,143 real client runners, same DB
-  # on NFS, backups ON) also drained clean at ~350/s with a 5.1s worst archive, but its jobs
-  # have no dep groups. Use report-storm / report-storm-lsf for the whole-server shape.
-  #
-  # Gate: throughputFactor >= WRDEV_AC_MIN_FACTOR (10; prod managed 1.6), no archive over
-  # WRDEV_AC_MAX_LAT_MS (30000, half the client floor) in either phase, and ZERO archives at or
-  # over the floor. A MISSING or NON-DISCRIMINATING measurement is a FAIL, never a PASS: no
-  # summary line, a phase that archived nothing, an unparseable figure, backups asked for but
-  # never seen to stream, or a workload whose offered high rate could not have shown the factor
-  # in the first place.
-  # Needs WR_AC_DB (or WRDEV_PRISTINE_DB) = a big DB from the generator; each run COPIES it into
-  # WRDEV_AC_WORK (default $WRDEV_ROOT), which needs room for it plus its backup, and removes
-  # the copy again. PUT THAT ON NFS: on local disk the run says nothing about production's
-  # filesystem.
-  need_repo
-  local low="${1:-20}" high="${2:-1143}" secs="${3:-180}" thinkms="${4:-2300}"
-  local minfactor="${WRDEV_AC_MIN_FACTOR:-10}" maxlatms="${WRDEV_AC_MAX_LAT_MS:-30000}"
-  local backup="${WRDEV_AC_BACKUP:-1}" work="${WRDEV_AC_WORK:-$WRDEV_ROOT}"
-  local cmdbytes="${WRDEV_AC_CMD_BYTES:-256}"
-  local db="${WR_AC_DB:-${WRDEV_PRISTINE_DB:-}}" gorc=0
-  { [ -n "$db" ] && [ -f "$db" ]; } \
-    || die "set WR_AC_DB (or WRDEV_PRISTINE_DB) to a big freelist DB (see backup-stall-check / TestReliable4InflateDB)"
-  local out="$WRDEV_ROOT/archive-ceiling.out"
-  mkdir -p "$WRDEV_ROOT" "$work"
-  echo "reliable4 throughput-ceiling gate: ${low} then ${high} archivers, ${thinkms}ms think time,"
-  echo "  ${secs}s per phase, cmdBytes=${cmdbytes}, backups=${backup}, work=$work"
-  echo "  DB $db ($(ls -la "$db" | awk '{print $5}') bytes; COPIED into $work, never mutated in place)"
-  echo "  prod symptom to reproduce: 20 runners -> 8.7/s, 1143 -> ~14/s (1.6x for 57x), archive"
-  echo "  latency pinned at the 60s client floor, 470 final-state reports lost in one minute."
-  echo "  gate: throughputFactor >= ${minfactor}x, no archive over ${maxlatms}ms, 0 at/over the floor."
-  echo "  A MISSING or NON-DISCRIMINATING measurement is a FAIL, not a PASS."
-  osunset
-  WRDEV_ROOT="$WRDEV_ROOT" WR_AC_DB="$db" WR_AC_WORK="$work" WR_AC_BACKUP="$backup" \
-    WR_AC_LOW="$low" WR_AC_HIGH="$high" WR_AC_SECONDS="$secs" WR_AC_THINK_MS="$thinkms" \
-    WR_AC_CMD_BYTES="$cmdbytes" \
-    timeout $((secs * 2 + 2400)) go -C "$REPO" test -tags reliability_repro ./jobqueue/ \
-      -run TestReliable4ArchiveCeiling -count=1 -v -timeout $((secs * 2 + 2300))s > "$out" 2>&1 || gorc=$?
-  grep -aE 'ARCHCEIL|PASS|FAIL|panic|^ok |^---' "$out" | grep -avE 'no test files'
-
-  local sum lowrate highrate factor lowmax highmax overfloor errs archives backupmb lowarch higharch
-  sum=$(grep -aoE 'ARCHCEIL-SUMMARY .*' "$out" | tail -1)
-  lowrate=$(ac_float "$sum" lowRate); highrate=$(ac_float "$sum" highRate)
-  factor=$(ac_float "$sum" throughputFactor)
-  lowarch=$(bk_num "$sum" lowArchivers); higharch=$(bk_num "$sum" highArchivers)
-  lowmax=$(bk_num "$sum" lowMaxMs); highmax=$(bk_num "$sum" highMaxMs)
-  overfloor=$(bk_num "$sum" overFloor); errs=$(bk_num "$sum" errors)
-  archives=$(bk_num "$sum" archives); backupmb=$(bk_num "$sum" backupMb)
-  for v in lowarch higharch lowmax highmax overfloor errs archives backupmb; do
-    case "${!v}" in (*[!0-9-]*|'') eval "$v=-1" ;; esac
-  done
-
-  echo "## VERDICT: low=${lowarch}@${lowrate:-?}/s high=${higharch}@${highrate:-?}/s" \
-       "throughputFactor=${factor:-?}x (min ${minfactor}x) lowMax=${lowmax}ms highMax=${highmax}ms" \
-       "(max ${maxlatms}ms) overClientFloor=$overfloor archives=$archives archiveErrors=$errs" \
-       "backupMb=$backupmb goExit=$gorc"
-
-  local verdict=0 unmeasured=""
-  [ -n "$sum" ] || unmeasured="the run produced no ARCHCEIL-SUMMARY line (test crashed, timed out, skipped, or could not open the DB?)"
-  [ -z "$unmeasured" ] && { [ -z "$lowrate" ] || [ -z "$highrate" ] || [ -z "$factor" ]; } \
-    && unmeasured="could not read lowRate/highRate/throughputFactor out of the summary line"
-  [ -z "$unmeasured" ] && { [ "$lowmax" -lt 0 ] || [ "$highmax" -lt 0 ] || [ "$overfloor" -lt 0 ] \
-    || [ "$archives" -lt 0 ] || [ "$lowarch" -le 0 ] || [ "$higharch" -le 0 ]; } \
-    && unmeasured="could not read a latency, the over-floor count, the archive total or an archiver count"
-  [ -z "$unmeasured" ] && [ "$archives" -le 0 ] \
-    && unmeasured="no archive completed, so neither phase measured anything (archives=$archives)"
-  [ -z "$unmeasured" ] && [ "$(ac_gt "$lowrate" 0)" != "1" ] \
-    && unmeasured="the low-concurrency phase archived nothing per second, so there is no baseline to scale against"
-  [ -z "$unmeasured" ] && [ "$backup" = "1" ] && [ "$backupmb" -le 0 ] \
-    && unmeasured="backups were forced ON but no backup bytes were seen streaming, so production's continuous full-DB copy was NOT present and this run is not the environment it claims"
-  # a workload that could not have shown the factor even on a perfect system proves nothing: the
-  # OFFERED high rate has to exceed the low phase's achieved rate by at least the threshold.
-  local offeredhigh=""
-  [ -z "$unmeasured" ] && offeredhigh=$(awk -v a="$higharch" -v t="$thinkms" 'BEGIN{printf "%.2f", a/(t/1000)}')
-  [ -z "$unmeasured" ] && [ "$(ac_gt "$offeredhigh" "$(awk -v a="$lowrate" -v f="$minfactor" 'BEGIN{printf "%.4f", a*f}')")" != "1" ] \
-    && unmeasured="the high phase only offered ${offeredhigh}/s against a ${lowrate}/s baseline, which cannot demonstrate a ${minfactor}x factor however well the write path behaves (raise highArchivers or lower thinkMs)"
-
-  if [ -n "$unmeasured" ]; then
-    verdict=1
-    echo "FAIL (NOT MEASURED): $unmeasured"
-    echo "  => this gate only reports PASS on a real, discriminating measurement; inspect $out"
-  elif [ "$gorc" -ne 0 ] || [ "$errs" -ne 0 ]; then
-    verdict=1
-    echo "FAIL (TEST FAILED): the reproducer itself failed (go test exit $gorc, archive errors $errs), so"
-    echo "  the figures above are not a valid measurement of a healthy archive path; inspect $out"
-  elif [ "$overfloor" -gt 0 ]; then
-    verdict=1
-    echo "FAIL: $overfloor archives took at least the 60s ClientMinRequestTimeout floor to complete,"
-    echo "  so their reports would have been LOST exactly as production's 470 were (symptom 2)"
-  elif [ "$lowmax" -gt "$maxlatms" ] || [ "$highmax" -gt "$maxlatms" ]; then
-    verdict=1
-    echo "FAIL: an archive took ${lowmax}ms (low) / ${highmax}ms (high), over the ${maxlatms}ms bound, so"
-    echo "  latency is walking towards the client floor as production's did (symptom 1)"
-  elif [ "$(ac_gt "$factor" "$minfactor")" != "1" ]; then
-    verdict=1
-    echo "FAIL: ${higharch} archivers achieved only ${factor}x the throughput of ${lowarch} (min ${minfactor}x),"
-    echo "  so throughput does not scale with concurrency - production's symptom 3 (1.6x for 57x)"
-    echo "  => the completions are serialising somewhere; find WHERE before choosing a mechanism"
-  else
-    echo "PASS: ${higharch} archivers reached ${highrate}/s against ${lowarch} archivers' ${lowrate}/s"
-    echo "      (${factor}x for $(awk -v a="$higharch" -v b="$lowarch" 'BEGIN{printf "%.1f", a/b}')x the concurrency),"
-    echo "      worst archive ${highmax}ms, none at the client floor, with ${backupmb}MB of backup copied"
-  fi
-  echo "## CLEANUP"
-  rm -f "$work/archceil_work_db" "$work/archceil_work_db_bk" "$work/archceil_work_db_bk.tmp" 2>/dev/null
-  return "$verdict"
-}
-
-# ac_float extracts a `key=<float>` value from the ARCHCEIL-SUMMARY line, printing nothing when
-# the key is absent (so the caller FAILs NOT MEASURED rather than treating it as zero).
-ac_float() {  # <line> <key>
-  printf '%s\n' "$1" | grep -aoE "$2=[0-9]+\.[0-9]+" | tail -1 | cut -d= -f2
-}
-
-# ac_gt prints 1 when the first float argument is >= the second, else 0. Used because the shell's
-# own [ ] cannot compare the fractional rates and factors this gate is built on.
-ac_gt() {  # <a> <b>
-  awk -v a="${1:-0}" -v b="${2:-0}" 'BEGIN{print (a+0 >= b+0) ? 1 : 0}'
-}
-
-cmd_add_storm() {  # add-storm [lowClients] [highClients] [seconds] [thinkMs] - ADD-PATH LATENCY GATE
-  # SCALE GATE for the production symptom PROFILED on 2026-08-27 16:35-17:16 on
-  # farm22-ibackup01 (/nfs/hgi/wr/sb10-pprof/prof260827/, binary v0.37.2 = 11fb939), which the
-  # manager's own log states plainly: 33,585 "slow request" warnings in 40 minutes, 28,815 of
-  # them method=add, p50 12.8s / p90 16.8s / max 40.0s, and 20,524 of those adds carried
-  # selector="jobs=1" - a SINGLE job, a handful of small keys, taking over ten seconds.
-  #
-  # WHAT THE PROFILES SAY IS HAPPENING. The process is not busy (30s CPU profile = 4.79s, 16%
-  # of ONE core on 8). The goroutine dump has 763 goroutines parked inside bbolt's DB.Batch
-  # (524 storeLookups + 131 storeEncodedJobs + 108 storeLimitGroups) and 29 more queued in
-  # bbolt.(*DB).beginRWTx - ie. 29 WRITE TRANSACTIONS in flight at once on a database with
-  # exactly one writer. The mutex profile puts 4,478s (85%) of the delay on that writer lock
-  # under bbolt.(*batch).run - the DB.Batch path, ie. the ADD path - against 480s (9%) for the
-  # archive writer and 295s (6%) for the best-effort writer. So the two purpose-built
-  # coalescing writers are NOT the contention; the add path is, and the 4,767 slow jarchives
-  # are queued behind it.
-  #
-  # THE MECHANISM is transaction fragmentation on the add path. One single-job add asks bbolt
-  # for ~4-5 separate write transactions: Server.createJobs unconditionally calls
-  # storeLimitGroups (and for a job naming its group without a `:limit` suffix that map is
-  # EMPTY, so it is a transaction that stores nothing at all), then db.storeNewJobData fans out
-  # one Batch per bucket. bbolt's Batch cannot fold them, because batch.run() detaches db.batch
-  # the instant a batch starts, so the next arrival opens a fresh batch on a fresh 10ms timer
-  # whether or not the previous transaction has committed. Every transaction then pays a FIXED
-  # cost that dwarfs its payload - bbolt rewrites the whole freelist and fdatasyncs twice - and
-  # an add's latency becomes that fixed cost times its queue position.
-  #
-  # WHAT THIS GATE MEASURES. Through the REAL server over the REAL socket with REAL clients (so
-  # a fix anywhere on the add path shows up and none is assumed), against a COPY of a big
-  # production-shaped DB, LOW then HIGH client concurrency, each client looping
-  # think-then-add-ONE-job with a JITTERED think time (arrivals in lockstep would land in one
-  # 10ms bbolt window and coalesce even unfixed, which would pass vacuously):
-  #   - the SYMPTOM: client-observed add latency, and how many adds crossed the manager's own
-  #     10s slow-request threshold or the 60s ClientMinRequestTimeout floor;
-  #   - the SCALING: high-phase throughput over low-phase throughput, a ratio measured in one
-  #     run and therefore far less sensitive to this shared host's load (~120 on 8 cores) than
-  #     any absolute latency;
-  #   - the MECHANISM, countable rather than inferred: writeTxns/add, from the bolt txid delta
-  #     across the phase, plus the peak goroutines parked in DB.Batch and queued in beginRWTx,
-  #     the two numbers the production dump reported (763 and 28).
-  #
-  # Farm-safe: no LSF job, no bsub, no real command; the scheduler is the mock one and its
-  # "runners" just park, bounded by one limit group. Nothing outside WRDEV_ROOT is written.
-  #
-  # Gate, symptom first: no add may reach the 60s client floor, none may cross the manager's
-  # own 10s slow-request threshold (production crossed it 28,815 times), highP50 <=
-  # WRDEV_AS_MAX_P50_MS (5000), and throughputFactor >= WRDEV_AS_MIN_FACTOR (10). txnsPerAdd
-  # <= WRDEV_AS_MAX_TXNS_PER_ADD (1.00) is a BACKSTOP, not the primary check: one add's writes
-  # belong in one transaction. Read it with maxBeginRWTx beside it, because under deep enough
-  # saturation bbolt starts coalescing out of sheer queue length and txnsPerAdd falls below 1
-  # while the path is still broken - the measured 11fb939 run had txnsPerAdd 0.75 with 610
-  # transactions queued at once. A MISSING or NON-DISCRIMINATING measurement is a FAIL, never
-  # a PASS.
-  #
-  # WR_AS_DB (or WRDEV_PRISTINE_DB) must be a big production-shaped DB; a copy of
-  # /nfs/hgi/wr/sb10-bigdb/prod.db made with 'wrdev.sh compact-fixture' is the closest available. The
-  # version-0 original (7.38GiB, 476,531 free pages = 24.6%, so 3.6MiB of freelist per commit,
-  # against production's own 9.10GiB / 99,443 pages / 0.8MiB after its 2026-08-25 compaction)
-  # OVERSTATED the per-transaction fixed cost; the compacted copy drops that freelist, and the
-  # run reports the cost so it can be read for what it is. Each run COPIES it into WRDEV_AS_WORK (default
-  # $WRDEV_ROOT, which needs room for it plus its backup) and removes the copy again. PUT THAT
-  # ON NFS: on local disk the run says nothing about production's filesystem.
-  #
-  # MUTATION CONTROL (proves the gate measures the fragmentation, and is NOT a fix):
-  # WRDEV_AS_BATCH_DELAY_MS=500 widens bbolt's coalescing window via the existing
-  # db.setBatchTuning, folding the concurrent Batch calls into one transaction. If the gate is
-  # RED without it and GREEN with it, what it is measuring is the fragmentation.
-  need_repo
-  local low="${1:-20}" high="${2:-700}" secs="${3:-120}" thinkms="${4:-2000}"
-  local minfactor="${WRDEV_AS_MIN_FACTOR:-10}" maxp50="${WRDEV_AS_MAX_P50_MS:-5000}"
-  local maxtxns="${WRDEV_AS_MAX_TXNS_PER_ADD:-1.00}"
-  local backup="${WRDEV_AS_BACKUP:-1}" work="${WRDEV_AS_WORK:-$WRDEV_ROOT}"
-  local cmdbytes="${WRDEV_AS_CMD_BYTES:-256}"
-  local db="${WR_AS_DB:-${WRDEV_PRISTINE_DB:-}}" gorc=0
-  { [ -n "$db" ] && [ -f "$db" ]; } \
-    || die "set WR_AS_DB (or WRDEV_PRISTINE_DB) to a big production-shaped DB (eg. a copy of /nfs/hgi/wr/sb10-bigdb/prod.db made with '$0 compact-fixture')"
-  local out="$WRDEV_ROOT/add-storm.out"
-  mkdir -p "$WRDEV_ROOT" "$work"
-  echo "add-path latency gate: ${low} then ${high} clients each adding ONE job per ${thinkms}ms,"
-  echo "  ${secs}s per phase, cmdBytes=${cmdbytes}, backups=${backup}, work=$work"
-  echo "  DB $db ($(ls -la "$db" | awk '{print $5}') bytes; COPIED into $work, never mutated in place)"
-  echo "  prod symptom to reproduce: 28,815 slow adds in 23min, p50 12.8s / max 40.0s, 20,524 of"
-  echo "  them adding ONE job; 763 goroutines parked in DB.Batch, 29 queued in beginRWTx."
-  echo "  gate: overSlow == 0, highP50 <= ${maxp50}ms, throughputFactor >= ${minfactor}x,"
-  echo "  txnsPerAdd <= ${maxtxns}. A MISSING or NON-DISCRIMINATING measurement is a FAIL."
-  [ -n "${WRDEV_AS_BATCH_DELAY_MS:-}${WRDEV_AS_BATCH_SIZE:-}" ] \
-    && echo "  MUTATION CONTROL: bbolt batching widened to delay=${WRDEV_AS_BATCH_DELAY_MS:-default}ms size=${WRDEV_AS_BATCH_SIZE:-default}"
-  osunset
-  WRDEV_ROOT="$WRDEV_ROOT" WR_AS_DB="$db" WR_AS_WORK="$work" WR_AS_BACKUP="$backup" \
-    WR_AS_LOW="$low" WR_AS_HIGH="$high" WR_AS_SECONDS="$secs" WR_AS_THINK_MS="$thinkms" \
-    WR_AS_CMD_BYTES="$cmdbytes" \
-    WR_AS_BATCH_DELAY_MS="${WRDEV_AS_BATCH_DELAY_MS:-}" WR_AS_BATCH_SIZE="${WRDEV_AS_BATCH_SIZE:-}" \
-    timeout $((secs * 2 + 2400)) go -C "$REPO" test -tags reliability_repro ./jobqueue/ \
-      -run TestReliable4AddStorm -count=1 -v -timeout $((secs * 2 + 2300))s > "$out" 2>&1 || gorc=$?
-  grep -aE 'ADDSTORM|PASS|FAIL|panic|^ok |^---' "$out" | grep -avE 'no test files'
-
-  local sum lowrate highrate factor lowp50 highp50 highp99 highmax overslow overfloor errs
-  local adds txnsperadd maxbatch maxbeginrw backupmb lowcl highcl timedout
-  sum=$(grep -aoE 'ADDSTORM-SUMMARY .*' "$out" | tail -1)
-  lowrate=$(ac_float "$sum" lowRate); highrate=$(ac_float "$sum" highRate)
-  factor=$(ac_float "$sum" throughputFactor); txnsperadd=$(ac_float "$sum" txnsPerAdd)
-  lowcl=$(bk_num "$sum" lowClients); highcl=$(bk_num "$sum" highClients)
-  lowp50=$(bk_num "$sum" lowP50Ms); highp50=$(bk_num "$sum" highP50Ms)
-  highp99=$(bk_num "$sum" highP99Ms); highmax=$(bk_num "$sum" highMaxMs)
-  overslow=$(bk_num "$sum" overSlow); overfloor=$(bk_num "$sum" overFloor)
-  timedout=$(bk_num "$sum" timedOut)
-  errs=$(bk_num "$sum" errors); adds=$(bk_num "$sum" adds)
-  maxbatch=$(bk_num "$sum" maxBatchParked); maxbeginrw=$(bk_num "$sum" maxBeginRWTx)
-  backupmb=$(bk_num "$sum" backupMb)
-  for v in lowcl highcl lowp50 highp50 highp99 highmax overslow overfloor timedout errs adds \
-           maxbatch maxbeginrw backupmb; do
-    case "${!v}" in (*[!0-9-]*|'') eval "$v=-1" ;; esac
-  done
-
-  echo "## VERDICT: low=${lowcl}@${lowrate:-?}/s high=${highcl}@${highrate:-?}/s" \
-       "throughputFactor=${factor:-?}x (min ${minfactor}x) lowP50=${lowp50}ms highP50=${highp50}ms" \
-       "(max ${maxp50}ms) highP99=${highp99}ms highMax=${highmax}ms overSlow=$overslow" \
-       "overClientFloor=$overfloor clientTimedOut=$timedout txnsPerAdd=${txnsperadd:-?} (max ${maxtxns})" \
-       "maxBatchParked=$maxbatch maxBeginRWTx=$maxbeginrw adds=$adds addErrors=$errs" \
-       "backupMb=$backupmb goExit=$gorc"
-
-  local verdict=0 unmeasured=""
-  [ -n "$sum" ] || unmeasured="the run produced no ADDSTORM-SUMMARY line (test crashed, timed out, skipped, or could not open the DB?)"
-  [ -z "$unmeasured" ] && { [ -z "$lowrate" ] || [ -z "$highrate" ] || [ -z "$factor" ] || [ -z "$txnsperadd" ]; } \
-    && unmeasured="could not read lowRate/highRate/throughputFactor/txnsPerAdd out of the summary line"
-  [ -z "$unmeasured" ] && { [ "$lowp50" -lt 0 ] || [ "$highp50" -lt 0 ] || [ "$overslow" -lt 0 ] \
-    || [ "$adds" -lt 0 ] || [ "$lowcl" -le 0 ] || [ "$highcl" -le 0 ]; } \
-    && unmeasured="could not read a latency, the over-threshold count, the add total or a client count"
-  [ -z "$unmeasured" ] && [ "$adds" -le 0 ] \
-    && unmeasured="no add completed, so neither phase measured anything (adds=$adds)"
-  [ -z "$unmeasured" ] && [ "$(ac_gt "$lowrate" 0)" != "1" ] \
-    && unmeasured="the low-concurrency phase added nothing per second, so there is no baseline to scale against"
-  [ -z "$unmeasured" ] && [ "$maxbeginrw" -lt 0 ] \
-    && unmeasured="no goroutine dump was sampled, so the write-transaction queue was never observed"
-  [ -z "$unmeasured" ] && [ "$backup" = "1" ] && [ "$backupmb" -le 0 ] \
-    && unmeasured="backups were forced ON but no backup bytes were seen streaming, so production's continuous full-DB copy was NOT present and this run is not the environment it claims"
-  # a workload that could not have shown the factor even on a perfect system proves nothing.
-  local offeredhigh=""
-  [ -z "$unmeasured" ] && offeredhigh=$(awk -v c="$highcl" -v t="$thinkms" 'BEGIN{printf "%.2f", c/(t/1000)}')
-  [ -z "$unmeasured" ] && [ "$(ac_gt "$offeredhigh" "$(awk -v a="$lowrate" -v f="$minfactor" 'BEGIN{printf "%.4f", a*f}')")" != "1" ] \
-    && unmeasured="the high phase only offered ${offeredhigh}/s against a ${lowrate}/s baseline, which cannot demonstrate a ${minfactor}x factor however well the add path behaves (raise highClients or lower thinkMs)"
-
-  if [ -n "$unmeasured" ]; then
-    verdict=1
-    echo "FAIL (NOT MEASURED): $unmeasured"
-    echo "  => this gate only reports PASS on a real, discriminating measurement; inspect $out"
-  elif [ "$gorc" -ne 0 ] || [ "$errs" -ne 0 ]; then
-    verdict=1
-    echo "FAIL (TEST FAILED): the reproducer itself failed (go test exit $gorc, and $errs adds failed"
-    echo "  for a reason OTHER than outliving the client's request timeout), so the figures above are"
-    echo "  not a valid measurement of the add path; inspect $out"
-  elif [ "$overfloor" -gt 0 ] || [ "$timedout" -gt 0 ]; then
-    verdict=1
-    echo "FAIL: $overfloor adds reached the 60s ClientMinRequestTimeout floor and $timedout of them"
-    echo "  gave up with 'receive time out' - on a job the manager may well have stored anyway."
-    echo "  That is the worst form of the symptom: the client and the database now disagree"
-    echo "  => txnsPerAdd=${txnsperadd}, peak ${maxbatch} goroutines parked in DB.Batch and ${maxbeginrw}"
-    echo "     write transactions queued on bbolt's single writer lock"
-  elif [ "$overslow" -gt 0 ]; then
-    verdict=1
-    echo "FAIL: $overslow adds crossed the manager's own 10s slow-request threshold, which is"
-    echo "  production's symptom exactly (28,815 slow adds, 20,524 of them adding ONE job)"
-    echo "  => txnsPerAdd=${txnsperadd}, peak ${maxbatch} goroutines parked in DB.Batch and ${maxbeginrw}"
-    echo "     write transactions queued on bbolt's single writer lock"
-  elif [ "$highp50" -gt "$maxp50" ]; then
-    verdict=1
-    echo "FAIL: the median add took ${highp50}ms at ${highcl} clients, over the ${maxp50}ms bound, so add"
-    echo "  latency is walking towards the slow-request threshold as production's did"
-  elif [ "$(ac_gt "$factor" "$minfactor")" != "1" ]; then
-    verdict=1
-    echo "FAIL: ${highcl} clients achieved only ${factor}x the add throughput of ${lowcl} (min ${minfactor}x),"
-    echo "  so add throughput does not scale with concurrency"
-    echo "  => the adds are serialising somewhere; ${maxbeginrw} write transactions were queued at once"
-  elif [ "$(ac_gt "$maxtxns" "$txnsperadd")" != "1" ]; then
-    verdict=1
-    echo "FAIL: the add path cost ${txnsperadd} bolt write transactions per job added (max ${maxtxns}), so"
-    echo "  one add is still fragmented across several transactions, each paying a full commit's"
-    echo "  fixed cost (freelist rewrite + two fdatasyncs) for a few small keys"
-    echo "  => fold an add's bucket writes into ONE transaction, and coalesce concurrent adds into"
-    echo "     it, as archiveWriter/applyArchives already do for the archive path"
-  else
-    echo "PASS: ${highcl} clients reached ${highrate}/s against ${lowcl} clients' ${lowrate}/s"
-    echo "      (${factor}x for $(awk -v a="$highcl" -v b="$lowcl" 'BEGIN{printf "%.1f", a/b}')x the concurrency),"
-    echo "      median add ${highp50}ms, worst ${highmax}ms, none over the slow-request threshold,"
-    echo "      at ${txnsperadd} write transactions per job with ${backupmb}MB of backup copied"
-  fi
-  echo "## CLEANUP"
-  rm -f "$work/addstorm_work_db" "$work/addstorm_work_db_bk" "$work/addstorm_work_db_bk.tmp" 2>/dev/null
-  return "$verdict"
-}
-
-cmd_compact_fixture() {  # compact-fixture <src> <dst> - a compacted, current-schema COPY of a big fixture
-  # wr refuses to open a database written before its schema version was stamped (version 0,
-  # such as the originals /nfs/hgi/wr/sb10-bigdb/pristine6, pristine10 and prod.db) until
-  # `wr manager compact` has rewritten it. This copies <src> to <dst> (cp -p) and compacts only
-  # the copy, so <src> is never opened for writing and stays usable by older trees. Compaction
-  # drops the original's freelist, so figures measured on a copy are not like for like with
-  # figures measured on its original. A successful run leaves the <dst>.lock that compact takes
-  # beside <dst>, as a manager run on <dst> would.
-  #
-  # Refuses, before writing anything, if <dst> exists, if <src> and <dst> are the same file, if
-  # <src>.aslmanifest exists, or the manifest beside <src>'s symlink target does (an
-  # add-storm-fixture fixture embeds its own <src>.jobcwd path in its commands, so it is
-  # regenerated with add-storm-fixture from a compacted base, never copied), or if the dev
-  # manager is up. compact runs under a private copy of the dev manager's isolated config,
-  # pointed at <dst>, and refuses unless wr resolves that to <dst> on localhost and our dev
-  # port. On any exit it removes that config; on a refusal after it, a failed compaction, an
-  # interrupt (SIGINT, SIGTERM, or an outer timeout's SIGTERM) or any other early exit it also
-  # stops the cp or compaction it started, removes <dst>, compact's <dst>.compact-* temp and
-  # the <dst>.lock compact takes (unless it was there before), and removes any directories it
-  # created for <dst> that are left empty.
-  need_bin
-  local src="${1:-}" dst="${2:-}" manifest
-  { [ -n "$src" ] && [ -n "$dst" ]; } || die "usage: $0 compact-fixture <src> <dst>"
-  [ -f "$src" ] || die "compact-fixture: $src is not a file"
-  for manifest in "$src.aslmanifest" "$(realpath -e -- "$src").aslmanifest"; do
-    { [ ! -e "$manifest" ] && [ ! -L "$manifest" ]; } \
-      || die "REFUSING: $manifest exists, so $src is an add-storm-fixture fixture whose commands embed its .jobcwd path; regenerate it with '$0 add-storm-fixture' on a compacted base instead of copying it"
-  done
-  [ ! "$src" -ef "$dst" ] || die "REFUSING: $src and $dst are the same file"
-  { [ ! -e "$dst" ] && [ ! -L "$dst" ]; } || die "REFUSING: $dst already exists"
-  local pid; pid=$(mgr_pid "$DEV_RUN")
-  if [ -n "$pid" ] && ps -p "$pid" >/dev/null 2>&1 && is_ours "$pid"; then
-    die "REFUSING: the dev manager (pid $pid) is up; stop it with '$0 stop' first"
-  fi
-  port_free "$DEV_PORT"
-
-  local adst d; adst=$(realpath -m -- "$dst")
-  # cf_cleanup reads these globals: the exit trap can run after this function's locals are gone.
-  # CF_MADE_DIR is the outermost directory of <dst> that this run creates, if any.
-  CF_CONFIG="" CF_DST="" CF_PID="" CF_DONE=0 CF_MADE_DIR="" CF_DST_DIR=$(dirname "$adst")
-  CF_TEMPS_BEFORE=$(compgen -G "$adst.compact-*" || true)
-  CF_LOCK_BEFORE=0; { [ -e "$adst.lock" ] || [ -L "$adst.lock" ]; } && CF_LOCK_BEFORE=1
-  d="$CF_DST_DIR"
-  while [ ! -e "$d" ] && [ ! -L "$d" ]; do CF_MADE_DIR="$d" d=$(dirname "$d"); done
-  trap 'cf_cleanup' EXIT
-  trap 'exit 130' INT TERM
-  mkdir -p "$CF_DST_DIR" || die "could not create the directory of $adst"
-  # the compaction's own config: the dev manager's isolated one, with its database at the copy.
-  # Kept apart from $CONFIG_DIR, which every other mode rewrites without that line, and private
-  # to this run, so concurrent compactions into different <dst>s cannot rewrite each other's.
-  mkdir -p "$WRDEV_ROOT" || die "could not create $WRDEV_ROOT"
-  CF_CONFIG=$(mktemp -d "$WRDEV_ROOT/compact-fixture-config.XXXXXX") \
-    || die "could not make a private config directory under $WRDEV_ROOT"
-  private_config "$CF_CONFIG"
-  printf 'managerdbfile: "%s"\n' "$adst" >> "$CONFIG_DIR/.wr_config.development.yml"
-  # wr lets ~/.wr_config*.yml, ./.wr_config*.yml and env vars override WR_CONFIG_DIR, so ask wr
-  # itself where the database is before copying anything
-  local conf v
-  conf=$(cd "$CONFIG_DIR" && osunset && timeout 60 "$WR" conf --deployment development 2>&1) \
-    || die "wr conf --deployment development failed"
-  v=$(conf_value "$conf" ManagerDBFile)
-  [ "$v" = "$adst" ] || die "REFUSING: development resolves ManagerDBFile to '$v', not $adst (see wr conf)"
-  v=$(conf_value "$conf" ManagerHost)
-  [ "$v" = "localhost" ] || die "REFUSING: development resolves ManagerHost to '$v', not localhost (see wr conf)"
-  v=$(conf_value "$conf" ManagerPort)
-  [ "$v" = "$DEV_PORT" ] || die "REFUSING: development resolves to port '$v', not our isolated $DEV_PORT (see wr conf)"
-
-  # cp and compact run in the background and are waited for, so a signal runs the traps at
-  # once instead of after a copy or compaction that can take minutes
-  echo "copying $src ($(stat -c %s "$src") bytes) -> $adst"
-  CF_DST="$adst"
-  local rc=0
-  cp -p -- "$src" "$adst" &
-  CF_PID=$!
-  wait "$CF_PID" || rc=$?
-  CF_PID=""
-  [ "$rc" -eq 0 ] || die "could not copy $src to $adst (room for ~2x its size beside $adst?); removed it"
-  echo "compacting $adst"
-  ( cd "$CONFIG_DIR" && osunset && exec timeout 7200 "$WR" manager compact --deployment development ) 2>&1 &
-  CF_PID=$!
-  wait "$CF_PID" || rc=$?
-  CF_PID=""
-  [ "$rc" -eq 0 ] || die "compact-fixture: wr manager compact failed (exit $rc); removed $adst"
-  CF_DONE=1
-  echo "compact-fixture: $adst is a compacted copy of $src ($(stat -c %s "$adst") bytes)"
-}
-
-# cf_cleanup is compact-fixture's exit trap. It stops the cp or compaction (timeout, which passes
-# the signal on to wr) still running as our background job, by the pid we recorded when starting
-# it. Unless the compaction finished, it removes the copy, and every <dst>.compact-* temp and the
-# <dst>.lock that were not there before we started, and then every directory of the copy this
-# run created that is now empty. It always removes the private config.
-cf_cleanup() {
-  local t d
-  if [ -n "${CF_PID:-}" ] && jobs -p | grep -qxF -- "$CF_PID"; then
-    kill -TERM "$CF_PID" 2>/dev/null
-    wait "$CF_PID" 2>/dev/null
-  fi
-  if [ "${CF_DONE:-0}" != 1 ] && [ -n "${CF_DST:-}" ]; then
-    rm -f -- "$CF_DST"
-    [ "${CF_LOCK_BEFORE:-1}" = 1 ] || rm -f -- "$CF_DST.lock"
-    while IFS= read -r t; do
-      [ -n "$t" ] || continue
-      printf '%s\n' "${CF_TEMPS_BEFORE:-}" | grep -qxF -- "$t" || rm -f -- "$t"
-    done < <(compgen -G "$CF_DST.compact-*")
-  fi
-  if [ "${CF_DONE:-0}" != 1 ] && [ -n "${CF_MADE_DIR:-}" ]; then
-    d="$CF_DST_DIR"
-    while rmdir -- "$d" 2>/dev/null && [ "$d" != "$CF_MADE_DIR" ]; do d=$(dirname "$d"); done
-  fi
-  if [ -n "${CF_CONFIG:-}" ]; then
-    rm -f -- "$CF_CONFIG/.wr_config.development.yml" "$CF_CONFIG/.wr_config.production.yml"
-    rmdir -- "$CF_CONFIG" 2>/dev/null
-  fi
-  return 0
-}
-
 cmd_add_storm_fixture() {  # add-storm-fixture [jobs] [selfAddPct] [depGroups] - BUILD the safe incomplete-job fixture add-storm-lsf needs
   # add-storm-lsf needs a database that looks like production's did when the add storm happened:
   # production had 118,213 INCOMPLETE jobs with dependencies, dep groups and limit groups, and
@@ -1117,7 +472,7 @@ cmd_add_storm_fixture() {  # add-storm-fixture [jobs] [selfAddPct] [depGroups] -
   # one of those conditions, so this command manufactures them, harmlessly.
   #
   # WHAT IT PRODUCES. On top of WRDEV_PRISTINE_DB (a complete-only base of production size - a
-  # copy of /nfs/hgi/wr/sb10-bigdb/pristine6 made with 'wrdev.sh compact-fixture'), N jobs that
+  # copy of /nfs/hgi/wr/sb10-bigdb/pristine6, a bbolt file the manager converts), N jobs that
   # are:
   #  - HARMLESS by construction. Every command starts with the safe prefix "echo aslfix", which is
   #    recorded in the manifest. add-storm-lsf re-checks every incomplete job before it lets
@@ -1147,7 +502,7 @@ cmd_add_storm_fixture() {  # add-storm-fixture [jobs] [selfAddPct] [depGroups] -
   # group and job cwd. That cwd is <fixture>.jobcwd - it belongs to the FIXTURE, not to the
   # generation run, so deleting this run's work dir cannot break the fixture's jobs. It gathers one
   # wr_cwd subdirectory per job run, and is safe to delete between runs. add-storm-lsf REFUSES any fixture without a matching manifest, before it starts a
-  # manager, which is what stops an unstamped database (prod.db, or a compact-fixture copy of it,
+  # manager, which is what stops an unstamped database (prod.db, or a copy of it,
   # and its 118,213 real live jobs)
   # from ever reaching a scheduler.
   #
@@ -1166,7 +521,7 @@ cmd_add_storm_fixture() {  # add-storm-fixture [jobs] [selfAddPct] [depGroups] -
   # the self-adding commands embed this path unquoted, and asl_prefix_audit matches it literally
   case "$jobcwd" in (*[!A-Za-z0-9._/-]*) die "the fixture path '$out' may only contain letters, digits and ._/-" ;; esac
   { [ -n "$base" ] && [ -f "$base" ]; } \
-    || die "set WRDEV_PRISTINE_DB to a big COMPLETE-ONLY base database (eg. a copy of /nfs/hgi/wr/sb10-bigdb/pristine6 made with '$0 compact-fixture', or make one with '$0 backup-stall-check'); this command adds the incomplete jobs itself"
+    || die "set WRDEV_PRISTINE_DB to a big COMPLETE-ONLY base database (eg. a copy of /nfs/hgi/wr/sb10-bigdb/pristine6); this command adds the incomplete jobs itself"
   case "$n$selfpct$dgroups" in (*[!0-9]*) die "jobs, selfAddPct and depGroups must be numbers" ;; esac
   # the default (log) store is a directory, which mv would move INTO an earlier fixture's
   # directory, and a file there is an earlier fixture too: never replace either
@@ -1212,8 +567,7 @@ cmd_add_storm_fixture() {  # add-storm-fixture [jobs] [selfAddPct] [depGroups] -
   pre=$(asl_incomplete_total)
   if [ "$pre" != "0" ]; then
     echo "FAIL (UNSAFE BASE): $base carries $pre incomplete job(s) (-1 means unreadable), so it is"
-    echo "  not a complete-only base. Nothing was added. Use a copy of /nfs/hgi/wr/sb10-bigdb/pristine6"
-    echo "  made with '$0 compact-fixture', or generate a base with '$0 backup-stall-check'."
+    echo "  not a complete-only base. Nothing was added. Use a copy of /nfs/hgi/wr/sb10-bigdb/pristine6."
     return 1
   fi
   echo "base check: 0 incomplete jobs, so every incomplete job in the fixture is one this command made"
@@ -1388,9 +742,9 @@ cmd_add_storm_lsf() {  # add-storm-lsf [adders] [preKillSec] [postRestartSec] [l
   # TIER-B (real LSF) validation of the add-path coalescing writer landed in dc54666, which took
   # an add's bolt commit OFF the calling goroutine and onto a shared newJobsWriter. DEVELOPERS.md
   # §3 requires this for a reliability change, on the grounds that "in-process tests have
-  # repeatedly passed while real LSF failed": the in-process gate (add-storm) has a real server, a
-  # real socket and real clients but a MOCK scheduler - no bsub, no runner, no command ever runs -
-  # so it can neither watch the new writer compete with archiveWriter/bestEffortWriter under real
+  # repeatedly passed while real LSF failed": the in-process gate (add-storm, retired with bbolt) had a real server, a
+  # real socket and real clients but a MOCK scheduler - no bsub, no runner, no command ever ran -
+  # so it could neither watch the new writer compete with archiveWriter/bestEffortWriter under real
   # runner traffic, nor kill the manager and ask what it kept.
   #
   # THE LOAD IT RUNS. A fixture from `add-storm-fixture` (see its header) supplies production's
@@ -1424,9 +778,9 @@ cmd_add_storm_lsf() {  # add-storm-lsf [adders] [preKillSec] [postRestartSec] [l
   #     (production's symptom: 28,815 slow adds in 23 minutes, p50 12.8s), while the recovered
   #     population archives and adds jobs of its own.
   #
-  # WHAT IT DOES NOT COVER: throughput scaling (add-storm's job - this runs tens of adders, not
-  # 700, and gates no rate) and write-transaction COUNTS (no txid sampling; that is add-storm's
-  # mechanism measurement). The manager-side slow-add count is reported, not gated, because it
+  # WHAT IT DOES NOT COVER: throughput scaling (the retired add-storm's job - this runs tens of adders, not
+  # 700, and gates no rate) and write-transaction COUNTS (no txid sampling; that was the retired
+  # add-storm's mechanism measurement). The manager-side slow-add count is reported, not gated, because it
   # cannot be separated from the restart window. inFlightAtKill is the sharpest case - an
   # acknowledgement crossing the kill - and it is reported, not gated, because whether an add is
   # mid-flight at one instant is luck; more adders make it likelier.
@@ -1436,7 +790,7 @@ cmd_add_storm_lsf() {  # add-storm-lsf [adders] [preKillSec] [postRestartSec] [l
   #  1. WRDEV_PRISTINE_DB must have a <db>.aslmanifest written by `add-storm-fixture`, whose size
   #     and mtime still match the file. No manifest, or a mismatch, and this command REFUSES
   #     BEFORE STARTING ANY MANAGER. That is what keeps an unstamped database out - notably
-  #     /nfs/hgi/wr/sb10-bigdb/prod.db and its compact-fixture copies, copies of real production
+  #     /nfs/hgi/wr/sb10-bigdb/prod.db and its copies, copies of real production
   #     with 118,213 live jobs (measured 2026-08-28) whose commands a real bsub would RUN AS YOU. Set WRDEV_ASL_BOLTBUCKETS to a
   #     boltbuckets binary (eg. /nfs/hgi/wr/sb10-pprof/boltbuckets/boltbuckets) for an additional
   #     OFFLINE jobslive count against the manifest; it is a cross-check, not a dependency.
@@ -1487,7 +841,7 @@ cmd_add_storm_lsf() {  # add-storm-lsf [adders] [preKillSec] [postRestartSec] [l
   # LAYER 1, before any manager exists: the fixture must be stamped, and the stamp must still
   # describe the file it sits beside.
   local mf="$db.aslmanifest" minc mprefix mblock mfixrg mkidrg mjobcwd msize mmtime asize amtime mver
-  [ -f "$mf" ] || die "REFUSING to open $db: no $mf sidecar. This command raises a limit group and lets a database's incomplete jobs RUN on real LSF, so it only opens a fixture stamped by '$0 add-storm-fixture'. An unstamped database can hold somebody else's live jobs - /nfs/hgi/wr/sb10-bigdb/prod.db and its compact-fixture copies hold 118,213 - whose commands would then run as you"
+  [ -f "$mf" ] || die "REFUSING to open $db: no $mf sidecar. This command raises a limit group and lets a database's incomplete jobs RUN on real LSF, so it only opens a fixture stamped by '$0 add-storm-fixture'. An unstamped database can hold somebody else's live jobs - /nfs/hgi/wr/sb10-bigdb/prod.db and its copies hold 118,213 - whose commands would then run as you"
   mver=$(asl_manifest_field "$mf" aslfixture)
   [ "$mver" != "1" ] || die "REFUSING to open $db: it is a version 1 fixture, whose self-adding jobs bake in the wr binary and WR_CONFIG_DIR of the root that generated it, so they would add to that root's manager (or fail) instead of this run's. Regenerate it with '$0 add-storm-fixture'"
   [ "$mver" = "2" ] || die "REFUSING to open $db: $mf is not an aslfixture version 2 manifest"
@@ -2048,7 +1402,7 @@ cmd_report_storm() {  # report-storm [jobs] [runners] [limit] [seconds] - reliab
   # job / must-reserve / receive-time-out / other) for started+touch+archive, archive latency
   # max/p50/p99, reserves, reconnects, and the live queue breakdown; final VERDICT = drained or churned.
   # Optional big-DB confound (adds realistic archive-commit latency + periodic backups):
-  #   WR_RS_DB=<a copy of /nfs/hgi/wr/sb10-bigdb/pristine10 made with 'wrdev.sh compact-fixture'>
+  #   WR_RS_DB=<a copy of /nfs/hgi/wr/sb10-bigdb/pristine10>
   #   (serve() opens a mutable COPY of it under WRDEV_ROOT, removed again below; needs ~2x its
   #   size there)
   # Other env knobs: WR_RS_TTR_MS (server ItemTTR, default 60000 = real), WR_RS_CMD_MS (simulated
@@ -2124,7 +1478,7 @@ cmd_report_storm_lsf() {  # report-storm-lsf [jobs] [limit] [runsec] - LSF-scale
   ensure_config
   [ -n "${WR_RS_BKDIR:-}" ] && echo "backup filesystem: $WRDEV_PROD_BKFILE (separate from DB on $pr/db)"
   [ -n "${WRDEV_PRISTINE_DB:-}" ] && [ -e "${WRDEV_PRISTINE_DB}" ] \
-    || die "set WRDEV_PRISTINE_DB to a big pre-generated DB (make one with: $0 backup-stall-check, or see its header)"
+    || die "set WRDEV_PRISTINE_DB to a big pre-generated DB (eg. a copy of /nfs/hgi/wr/sb10-bigdb/pristine10)"
   cmd_prod_stop >/dev/null 2>&1; sleep 2
   mkdir -p "$pr"; rm -rf "${pr:?}/db" "${pr:?}/db".* "${pr:?}/db_bk"* "${pr:?}/log" 2>/dev/null
   echo "copying pristine DB ${WRDEV_PRISTINE_DB} -> $pr/db (mutated by this run)"
@@ -2248,10 +1602,10 @@ cmd_unsuspend_burst() {  # unsuspend-burst [jobs] [pprofPort] - reliable4 PROD F
   # burst that did not leave all N jobs ready.
   #
   # REQUIRES WRDEV_PRISTINE_DB = a big DB to copy: a copy of the real production copy
-  # /nfs/hgi/wr/sb10-bigdb/prod.db made with 'wrdev.sh compact-fixture' (its version-0 original,
+  # /nfs/hgi/wr/sb10-bigdb/prod.db (its version-0 original,
   # whose freelist compaction drops, was the most faithful for the SUSTAINED >60s freeze;
-  # NB it recovers its own live jobs, so use only with -s local) or a compact-fixture copy
-  # of a record-dense pristine* DB (see backup-stall-check; all-complete, no live recovery -
+  # NB it recovers its own live jobs, so use only with -s local) or a copy
+  # of a record-dense pristine* DB ( all-complete, no live recovery -
   # the clean choice for the bw-explosion signature). WRDEV_ROOT needs room for ~2x the DB (copy
   # + backup); point it at a roomy filesystem (e.g. /nfs/hgi/wr/...), NOT a small home.
   # Goroutine dumps are classified then deleted so they cannot fill the disk.
@@ -2259,7 +1613,7 @@ cmd_unsuspend_burst() {  # unsuspend-burst [jobs] [pprofPort] - reliable4 PROD F
   local n="${1:-100000}" pprof="${2:-6062}"
   local pr="$PROD_RUN" plog="$PROD_RUN/log"
   [ -n "${WRDEV_PRISTINE_DB:-}" ] && [ -e "${WRDEV_PRISTINE_DB}" ] \
-    || die "set WRDEV_PRISTINE_DB to a big DB (e.g. a copy of /nfs/hgi/wr/sb10-bigdb/pristine10 or .../prod.db made with '$0 compact-fixture')"
+    || die "set WRDEV_PRISTINE_DB to a big DB (e.g. a copy of /nfs/hgi/wr/sb10-bigdb/pristine10 or .../prod.db)"
   cmd_prod_stop >/dev/null 2>&1; sleep 2
   mkdir -p "$pr"; rm -rf "${pr:?}/db" "${pr:?}/db".* "${pr:?}/db_bk"* "${pr:?}/log" 2>/dev/null
   echo "copying pristine DB ${WRDEV_PRISTINE_DB} -> $pr/db (mutated by this run)"
@@ -2325,7 +1679,7 @@ cmd_unsuspend_burst() {  # unsuspend-burst [jobs] [pprofPort] - reliable4 PROD F
     else
       echo "  NB the storm here drained without any single committer blocking >=1min (this synthetic freelist"
       echo "  commits faster than prod's). For the sustained >60s freeze use a bigger burst and/or"
-      echo "  WRDEV_PRISTINE_DB=<a copy of /nfs/hgi/wr/sb10-bigdb/prod.db made with '$0 compact-fixture'>;"
+      echo "  WRDEV_PRISTINE_DB=<a copy of /nfs/hgi/wr/sb10-bigdb/prod.db>;"
       echo "  the bw explosion above"
       echo "  IS the DB-size-independent primary signature and the clean pre/post-fix A/B gate."
     fi
@@ -3202,9 +2556,10 @@ cmd_control_rpc_history() {  # control-rpc-history [archived] [groups] [live] - 
   # heap 348MB -> 12,143MB with multi-second GC pauses; the operator could not un-suspend the
   # queue at all, and `-a` (the only history-free route) was the sole workaround.
   #
-  # This is an end-to-end gate on the REAL binary: it seeds a database with `archived`
+  # This is an end-to-end gate on the REAL binary: it seeds a store with `archived`
   # archived jobs spread over `groups` RepGroups (via TestReliable4SeedArchivedHistory -
-  # bulk-inserted, because running that many jobs through the queue would take hours), points
+  # written straight into a sealed history segment, because running that many jobs through
+  # the queue would take hours), points
   # an isolated PROD-mode manager at it (prod mode preserves the DB; dev mode wipes it), adds
   # `live` ready jobs in the FIRST of those RepGroups behind a limit group set to 0 - so they
   # are a real live backlog that can NEVER be scheduled, no runner is ever launched and no LSF
@@ -3236,9 +2591,9 @@ cmd_control_rpc_history() {  # control-rpc-history [archived] [groups] [live] - 
   # every group's, so with a small history the pre-fix code passes too and the gate proves
   # nothing (WRDEV_HS_MIN_PERGROUP / WRDEV_HS_MIN_ARCHIVED).
   #
-  # Disk: the seeded DB is ~5KB per archived job (production-sized records plus bolt page and
-  # index overhead) and prod mode also keeps a backup copy, so the defaults need ~2GB free in
-  # $PROD_RUN; both are removed in CLEANUP below. A/B the fix by running this in a pre-fix
+  # Disk: the seeded store is ~250 bytes per archived job (production-sized records, which
+  # compress well in a history segment) and prod mode also keeps a backup copy, so the
+  # defaults need ~100MB free in $PROD_RUN; both are removed in CLEANUP below. A/B the fix by running this in a pre-fix
   # `git worktree` vs the fixed tree - but note the pre-fix side DECODES the whole history
   # into RAM, so give the machine room for it.
   need_repo; need_bin; ensure_config
@@ -3279,8 +2634,8 @@ cmd_control_rpc_history() {  # control-rpc-history [archived] [groups] [live] - 
   done
 
   echo "=== starting the isolated prod-mode manager on that DB ==="
-  # the default (log) store converts the seeded bbolt file at this start (75s for 200,000 jobs
-  # on NFS), longer than prod-start's 90s default allows for on a slow day
+  # a tree from before spec F5 seeds a bbolt file, which the log store converts at this start
+  # (75s for 200,000 jobs on NFS), longer than prod-start's 90s default allows for on a slow day
   PROD_START_TIMEOUT=$BIGDB_START_TIMEOUT cmd_prod_start local 2>&1 | sed 's/^/  /'
   if [ "${PIPESTATUS[0]}" -ne 0 ]; then
     echo "control-rpc-history aborted - the prod-mode manager did not start" >&2
@@ -3528,12 +2883,13 @@ cmd_dep_granularity_check() {  # dep-granularity-check [waiters] [members] [grou
   # died.
   #
   # This is an end-to-end gate on the REAL binary, and it covers the ADD path as well as
-  # recovery. It builds a fixture database of `members` live jobs in one dep group, one live
+  # recovery. It builds a fixture store of `members` live jobs in one dep group, one live
   # job in each of the other `groups`-1 groups, and `waiters` live jobs depending on the big
-  # group (via TestDepGranularityFixture, which stores them through db.storeNewJobs so
-  # bucketRDTK and bucketDepGroups hold what the real add path puts there, and writes
-  # bucketDTK itself as the pre-upgrade data it is - see that test for why BOTH of those
-  # matter, and .docs/dep-granularity/scale-gate.md for the recorded numbers). It then points
+  # group (via TestDepGranularityFixture, which adds them through the store's add path, so the
+  # store holds the dep group postings the real add path makes; see
+  # .docs/dep-granularity/scale-gate.md for the recorded numbers). A tree from before spec F5
+  # generates a bbolt file instead, which the log store converts at the manager's start. It
+  # then points
   # an isolated PROD-mode manager at a COPY of it (prod mode preserves the DB; dev mode wipes
   # it), measures the recovery window between two log lines that exist in both trees, samples
   # `wr manager status` inside that window, and finally times `wr add` of one more member
@@ -3549,21 +2905,23 @@ cmd_dep_granularity_check() {  # dep-granularity-check [waiters] [members] [grou
   # copy THIS script over there and hand the pre-fix run the fixture through
   # WRDEV_DEPGRAN_DB: pristine means the product code under test, not the harness, and REPO
   # is resolved from this script's own path so the pre-fix worktree builds and measures the
-  # pre-fix binary. That only works because the fixture writes bucketDTK itself; leave those
-  # entries to storeNewJobs and the pre-fix binary finds no member keys to expand, allocates
+  # pre-fix binary. Such an A/B needs a bbolt fixture that a tree from before spec F5 made,
+  # whose generator wrote bucketDTK itself: the pre-fix binary resolves dep groups through
+  # that bucket alone, and finds no member keys to expand in a fixture without it, allocates
   # nothing quadratically and hands back a false PASS.
   #
   # A MISSING or INVALID measurement is a FAIL, never a PASS: no DEPGRAN-FIXTURE line from
   # the generator, an unreadable or zero peakRssMb, a manager that never reached recovery at
   # all, or (in a run that did finish recovering) an unreadable recoverySec/addSec or an add
   # that did not add its one job all exit 1. The DEPGRAN-SUMMARY line itself is printed from
-  # the measurements rather than parsed back out of them, so unlike archive-rate there is no
+  # the measurements rather than parsed back out of them, so unlike the retired archive-rate there is no
   # case where it can go missing while the verdict is still reached. A run whose
   # start line appeared but whose finish line never did is a PLAIN FAIL rather than "not
   # measured": that is the pre-fix outcome this gate exists to catch, and peakRssMb is still
   # reported from the samples taken before the death.
   #
-  # Disk: the fixture is ~110MB at the default shape and each run copies it, so $WRDEV_ROOT
+  # Disk: the fixture is ~110MB at the default shape (a bbolt one; a store is smaller) and each
+  # run copies it, so $WRDEV_ROOT
   # needs room for two of them plus the manager's own backup; the copy is removed in CLEANUP
   # below and the fixture itself is kept, so a second run (the other side of an A/B) can be
   # handed it through WRDEV_DEPGRAN_DB. Memory: the PRE-FIX run is the one that needs headroom - it retains
@@ -3634,7 +2992,7 @@ cmd_dep_granularity_check() {  # dep-granularity-check [waiters] [members] [grou
 
 # dep_granularity_run is cmd_dep_granularity_check's body, split out so that the cleanup
 # above cannot swallow the verdict: the exit status is captured and returned, exactly as
-# archive-rate does with its pipeline.
+# the retired archive-rate did with its pipeline.
 dep_granularity_run() {
   local waiters="$1" members="$2" groups="$3" maxrssmb="$4" maxrecsec="$5" maxaddsec="$6"
   local abortrssmb="$7" waitsec="$8" biggroup="$9" blocker="${10}" supplied="${11}"
@@ -3651,12 +3009,13 @@ dep_granularity_run() {
 
   echo "=== fixture ==="
   if [ -n "$supplied" ]; then
-    [ -f "$supplied" ] || { echo "FAIL (NOT MEASURED): WRDEV_DEPGRAN_DB=$supplied does not exist"; return 1; }
+    [ -e "$supplied" ] || { echo "FAIL (NOT MEASURED): WRDEV_DEPGRAN_DB=$supplied does not exist"; return 1; }
     fixture="$supplied"
-    echo "  using the supplied fixture $fixture ($(stat -c %s "$fixture") bytes); generation skipped."
+    echo "  using the supplied fixture $fixture ($(du -sb "$fixture" | cut -f1) bytes); generation skipped."
     echo "  its shape is whatever built it: the waiters/members/groups arguments only label the summary."
   else
-    rm -f "$fixture" "${fixture}_bk"
+    # a tree from before spec F5 generates a bbolt file, a later one a store directory
+    rm -rf "${fixture:?}" "${fixture}_bk"
     # `|| true` because `set -u` is on and a non-zero `go test` would end the run before the
     # verdict machinery below could report it. Nothing is lost by ignoring the exit status:
     # a generator that failed is caught by the missing DEPGRAN-FIXTURE line two lines down,
@@ -3674,12 +3033,12 @@ dep_granularity_run() {
     echo "  ${seed:-<no DEPGRAN-FIXTURE line; see $out>}"
     [ -n "$seed" ] || { echo "FAIL (NOT MEASURED): the fixture generator produced no DEPGRAN-FIXTURE line"; return 1; }
   fi
-  [ -f "$fixture" ] || { echo "FAIL (NOT MEASURED): no fixture database at $fixture"; return 1; }
+  [ -e "$fixture" ] || { echo "FAIL (NOT MEASURED): no fixture database at $fixture"; return 1; }
 
   safe_kill "$(mgr_pid "$PROD_RUN")" >/dev/null 2>&1
   dep_granularity_sweep
   rm -rf "$PROD_RUN" 2>/dev/null; mkdir -p "$PROD_RUN"
-  cp "$fixture" "$PROD_RUN/db" || { echo "FAIL (NOT MEASURED): could not copy the fixture"; return 1; }
+  cp -R "$fixture" "$PROD_RUN/db" || { echo "FAIL (NOT MEASURED): could not copy the fixture"; return 1; }
 
   echo "=== starting the isolated prod-mode manager on a copy of it ==="
   : > "$mgrout"
@@ -4695,12 +4054,12 @@ cmd_prodsim() {  # prodsim [hours] [simMinuteSecs] [scale] - PRODUCTION-SHAPED S
 prodsim_start_manager() {  # (re)start the isolated prod-mode manager for prodsim with pprof on
   assert_isolated production "$PROD_PORT" "$PROD_WEB" "$PROD_RUN"
   local dbg=""; [ "${WRDEV_DEBUG:-0}" = "1" ] && dbg="--debug"
-  local t0 rc pid fl; fl=$(prodsim_freelist_state "$PROD_RUN/db"); t0=$(date +%s%3N)
+  local t0 rc pid; t0=$(date +%s%3N)
   # shellcheck disable=SC2086 # deliberate word-splitting of the optional --debug flag
   osunset; env WR_JOBNAME_TOKEN="$PROD_JOBTOKEN" WR_PPROF_ADDR="localhost:$PS_PP" timeout 1800 "$WR" manager start \
     --deployment production -s "$PS_SCHED" $dbg >> "$PS_OUT/manager-start.out" 2>&1
   rc=$?; pid=$(mgr_pid "$PROD_RUN")
-  echo "$(date +%s)	start	rc=$rc	pid=$pid	ms=$(( $(date +%s%3N) - t0 ))	db_mb=$(( $(stat -L -c %s "$PROD_RUN/db" 2>/dev/null || echo 0) >> 20 ))	load=$(cut -d' ' -f1 /proc/loadavg)	freelistAtOpen=$fl	db=$(readlink -f "$PROD_RUN/db")" >> "$PS_OUT/restarts.tsv"
+  echo "$(date +%s)	start	rc=$rc	pid=$pid	ms=$(( $(date +%s%3N) - t0 ))	db_mb=$(prodsim_db_mb)	load=$(cut -d' ' -f1 /proc/loadavg)	db=$(readlink -f "$PROD_RUN/db")" >> "$PS_OUT/restarts.tsv"
   # a CPU profile and goroutine dumps of the manager's first minute (post-recovery reconnect storm)
   mkdir -p "$PS_OUT/profiles"
   ( local ts; ts=$(date +%s); curl -s -m 45 "http://localhost:$PS_PP/debug/pprof/profile?seconds=30" \
@@ -4757,7 +4116,7 @@ prodsim_stop() {  # [clean|crash] the stop half of prodsim_restart, measured int
   else
     # wr manager stop SIGTERMs whatever pid the pid file names, unverified; if our manager died
     # and its pid was reused, that could be anyone's process, so only stop a pid running our binary
-    local alive="-" tok="-" bkm0 bkm1 fl="-"
+    local alive="-" tok="-" bkm0 bkm1
     bkm0=$(stat -L -c %Y "$PROD_RUN/db_bk" 2>/dev/null)
     if [ -n "$pid" ] && is_ours "$pid"; then
       # wr manager stop waits 120s plus 1s per 50MiB of database for the final backup; a
@@ -4768,26 +4127,22 @@ prodsim_stop() {  # [clean|crash] the stop half of prodsim_restart, measured int
       # the token be gone: record both, so a soak can count stops that broke that rule
       if ps -p "$pid" >/dev/null 2>&1; then alive=y; else alive=n; fi
       if [ -e "$PROD_RUN/client.token" ]; then tok=kept; else tok=deleted; fi
-      fl=$(prodsim_freelist_state "$PROD_RUN/db")
     fi
     bkm1=$(stat -L -c %Y "$PROD_RUN/db_bk" 2>/dev/null)
     if [ -n "$pid" ] && ps -p "$pid" >/dev/null 2>&1; then safe_kill "$pid" >/dev/null; rc="killed"; fi
-    extra="	aliveAtReturn=$alive	token=$tok	freelist=$fl	bkMtime=${bkm0:-none}->${bkm1:-none}"
+    extra="	aliveAtReturn=$alive	token=$tok	bkMtime=${bkm0:-none}->${bkm1:-none}"
   fi
   prodsim_orphan_snapshot "$kind"
   cp -f "$PROD_RUN/log" "$PS_OUT/manager.log.$(date +%s)" 2>/dev/null
-  echo "$(date +%s)	stop	rc=$rc	pid=$pid	ms=$(( $(date +%s%3N) - t0 ))	kind=$kind	db_mb=$(( $(stat -L -c %s "$PROD_RUN/db" 2>/dev/null || echo 0) >> 20 ))	load=$(cut -d' ' -f1 /proc/loadavg)${extra:-}" >> "$PS_OUT/restarts.tsv"
+  echo "$(date +%s)	stop	rc=$rc	pid=$pid	ms=$(( $(date +%s%3N) - t0 ))	kind=$kind	db_mb=$(prodsim_db_mb)	load=$(cut -d' ' -f1 /proc/loadavg)${extra:-}" >> "$PS_OUT/restarts.tsv"
 }
 
-# prodsim_freelist_state prints whether the bbolt file's newest meta page records a synced
-# freelist ("synced"), none ("unsynced": the next open must walk the file), or "unreadable"
-prodsim_freelist_state() {
-  python3 - "$1" <<'PY' 2>/dev/null || echo unreadable
-import struct, sys
-f = open(sys.argv[1], 'rb'); m0 = f.read(80); ps = struct.unpack_from('<I', m0, 24)[0]; f.seek(ps); m1 = f.read(80)
-best = max((m for m in (m0, m1) if struct.unpack_from('<I', m, 16)[0] == 0xED0CDAED), key=lambda m: struct.unpack_from('<Q', m, 64)[0])
-print('unsynced' if struct.unpack_from('<Q', best, 48)[0] == 0xFFFFFFFFFFFFFFFF else 'synced')
-PY
+# prodsim_db_mb prints the size in MiB of the prodsim manager's database: the
+# total of the files of its store directory, through any symbolic link to it, or
+# 0 if it cannot be read.
+prodsim_db_mb() {
+  local bytes; bytes=$(du -sbL "$PROD_RUN/db" 2>/dev/null | cut -f1)
+  echo $(( ${bytes:-0} >> 20 ))
 }
 
 # prodsim_orphan_snapshot records which of our LSF jobs are in RUN as a manager stops or dies,
@@ -4836,7 +4191,9 @@ prodsim_cleanup() {  # idempotent: stop the restarter, prodsim, our manager, and
     | while read -r j; do timeout 30 bkill -r "$j" >/dev/null 2>&1; done
   local left
   for _ in $(seq 1 12); do
-    left=$(timeout 60 bjobs -J "${PROD_JOB_PREFIX}*" -o stat -noheader 2>/dev/null | wc -l)
+    # bjobs also lists our recently finished jobs (DONE, EXIT, ZOMBI), which are not left behind
+    left=$(timeout 60 bjobs -J "${PROD_JOB_PREFIX}*" -o stat -noheader 2>/dev/null \
+      | grep -cE '^(PEND|PROV|RUN|WAIT|UNKWN|[PUS]SUSP)$')
     [ "${left:-0}" -eq 0 ] && break
     sleep 10
   done
@@ -5016,57 +4373,6 @@ cmd_crash_recovery() {  # end-to-end Idea-1 crash-recovery on an isolated prod-m
   return "$verdict"
 }
 
-cmd_remap_stall_check() {  # remap-stall-check [backupSecs] - prodsim FINDING 2: backup read tx + mmap growth
-  # prodsim FINDING 2 (.docs/bugfixes/260927-prodsim-findings.md, fixed by #632): the periodic
-  # backup copies the DB inside one bolt read transaction; a commit that grows the file past
-  # bbolt's mmap size then waits in db.mmap for that transaction with the write lock held, and
-  # every new read queues behind it, so every DB read and write stalls for the rest of the copy
-  # (soak: 583 slow requests in one minute, up to 64.6s, the moment the 7GB DB crossed 7168MiB).
-  # FAILS on develop until #632 merges; with #632 the manager maps its DB with headroom, so the
-  # same writes no longer cross the mapping.
-  #
-  # In-process, farm-safe: TestProdsimBackupRemapStall drives wr's own initDB and
-  # backupToBackupFile, with the copy slowed to backupSecs, on a DB in $WRDEV_ROOT (NFS, as
-  # production). PASS = a trivial read stays under half the copy's length even when writes cross
-  # the default mapping; FAIL = it waits for the copy (pre-fix: 6.5s of an 8s copy), or nothing
-  # was measured. #632's untagged TestDBBackupRemap is the deterministic gate; this measures how
-  # long the stall is on a real filesystem at a production-like copy pace.
-  need_repo
-  local secs="${1:-8}" dir="$WRDEV_ROOT/remapcheck" out="$WRDEV_ROOT/remap-stall-check.out" rc
-  mkdir -p "$dir" || die "could not make $dir"
-  WR_PRODSIM_REMAP_DIR="$dir" WR_PRODSIM_REMAP_BACKUP_SECS="$secs" \
-    go -C "$REPO" test -tags reliability_repro ./jobqueue/ -run '^TestProdsimBackupRemapStall$' -count=1 -v \
-    -timeout 30m > "$out" 2>&1
-  rc=$?
-  grep -a 'PRODSIM-REMAP' "$out"
-  rm -rf "$dir"
-  if ! grep -aq 'PRODSIM-REMAP crossesMmap=true' "$out"; then echo "FAIL: nothing measured; see $out"; return 1; fi
-  [ "$rc" -eq 0 ] && { echo "PASS"; return 0; }
-  echo "FAIL: reads waited for the backup copy once a write crossed the mmap size"; return 1
-}
-
-cmd_freelist_check() {  # freelist-check [maxFreePages] - prodsim FINDING: every commit rewrote the whole freelist
-  # The reliability_repro freelist probe (jobqueue/prodsim_freelist_test.go), pointed at the
-  # manager's own open (openManagerBolt), so it gates #642's NoFreelistSync fix: a one-key commit
-  # on a manager-opened DB must not cost more as the freelist grows. Runs on $WRDEV_ROOT (NFS, as
-  # production), plus the fix's own untagged tests in jobqueue/db_coldstart_test.go.
-  need_repo
-  local maxp="${1:-262144}" out="$WRDEV_ROOT/freelist-check.out"
-  # the probe measures these steps only, and the verdict needs the largest one asked for
-  case "$maxp" in (65536|262144|1048576) ;; (*) die "freelist-check: maxFreePages must be 65536, 262144 or 1048576" ;; esac
-  mkdir -p "$WRDEV_ROOT/flcheck"
-  WR_PRODSIM_FREELIST_DIR="$WRDEV_ROOT/flcheck" WR_PRODSIM_FREELIST_MAX_PAGES="$maxp" \
-    go -C "$REPO" test -tags netgo,reliability_repro ./jobqueue/ \
-    -run 'TestProdsimFreelistCommitCost|TestManagerDBCommitFreelistCost|TestManagerDBFreelistCrashSafety|TestManagerDBStaleFreelist' \
-    -count=1 -v -timeout 30m > "$out" 2>&1
-  local rc=$?
-  grep -aE 'PRODSIM-FREELIST-COST|^(--- |ok|FAIL)' "$out"
-  rm -rf "$WRDEV_ROOT/flcheck"
-  if ! grep -aq "PRODSIM-FREELIST-COST manager free_pages=$maxp" "$out"; then echo "FAIL: nothing measured; see $out"; return 1; fi
-  [ "$rc" -eq 0 ] && { echo "PASS"; return 0; }
-  echo "FAIL: see $out"; return 1
-}
-
 cmd_selfconnect_check() {  # selfconnect-check - prodsim FINDING: a redialling client blocked the manager's rebind
   # develop's gates for #641's port reservation: the untagged TestManagerPortSelfConnect and
   # TestManagerPortReservationRelease, and the slow reliability_repro
@@ -5203,20 +4509,13 @@ wrdev.sh - isolated wr reliability testing (see ../DEVELOPERS.md). NOT part of t
                         and exits 1 unless it does. Set WRDEV_DEBUG=1 (manager --debug, like
                         prod) + padKB~25 so per-reserve log lines match production's ~25KB cmds
                         (the suspected stall trigger). confirmed_dead shows n/a without WRDEV_DEBUG=1.
-  backup-stall-check [dbGB] [N] [limit] [runsec] [records] [freelistGB]
-                        FAITHFUL LSF repro: inflates a fresh RECORD-DENSE DB from scratch
-                        (records real complete-jobs + a large persisted freelist; portable),
-                        runs an isolated PROD-mode manager (backups ON) + N sleep jobs, showing
-                        the periodic full-file DB backup freeze the manager -> archive timeouts ->
-                        churn (defaults 8 8000 2000 30 2100000 2). Fails (exit 1) until the backup
-                        fix lands. WRDEV_DEBUG=1 runs the manager with --debug, which the
-                        confirmed_dead count needs; without it confirmed_dead shows n/a.
-                        WRDEV_ROOT holds the DB + backup (needs ~2x dbGB free). Set WRDEV_PRISTINE_DB
-                        to COPY a pre-generated DB instead of regenerating. A/B a fix with WR_EXP_*.
-  backup-stall-fast [archivers] [seconds] [pauseMs]
-                        FAST in-process repro (no LSF/manager): opens WRDEV_PRISTINE_DB via the real
-                        initDB (backups ON) and hammers db.archiveJob, timing each; archives over the
-                        TTR would churn. Seconds to run - the iteration harness for fixes (WR_EXP_*).
+  backup-stall-check [N] [limit] [runsec]
+                        FAITHFUL LSF repro: copies the big record-dense DB WRDEV_PRISTINE_DB names
+                        (required; eg. /nfs/hgi/wr/sb10-bigdb/pristine10), runs an isolated PROD-mode
+                        manager (backups ON) + N sleep jobs, showing the periodic DB backup freezing
+                        the manager -> archive timeouts -> churn (defaults 8000 2000 30). Fails
+                        (exit 1) unless the jobs drain with maxDelayed <= 50, badjob delta <= 200
+                        and every status RPC <= 1500ms.
   monitor [halfN]       watch drain / churn counts / control-RPC latency; exits 1 unless fully drained
   probe [secs] [slowms] read the dev web /status_ws feed via wsprobe
   web-burst [N]         reproduce the status-bar freeze-under-burst (local + slow reader)
@@ -5311,7 +4610,7 @@ wrdev.sh - isolated wr reliability testing (see ../DEVELOPERS.md). NOT part of t
                         FAIL = a threshold exceeded, recovery started and never finished (the
                         pre-fix outcome), 'wr manager status' non-responsive or never sampled, OR
                         nothing was measured.
-                        WRDEV_DEPGRAN_DB=<file> measures a pre-built fixture instead of generating
+                        WRDEV_DEPGRAN_DB=<path> measures a pre-built fixture instead of generating
                         one, which is how the pre-fix worktree (8b9ba00) gets a fixture at all;
                         WRDEV_DEPGRAN_ABORT_RSS_MB (16000) caps the pre-fix run's memory.
   runner-started-timeout-check
@@ -5320,102 +4619,12 @@ wrdev.sh - isolated wr reliability testing (see ../DEVELOPERS.md). NOT part of t
   ttrmiss-check [jobs] [runners] [archiveDelayMs]
                         reliable4 in-process TTR-miss archive-reject churn: a starved/dead runner's
                         late success is rejected + re-run (knobs WR_TTRMISS_TOUCH / _RUNNER_DEAD)
-  writestorm-freeze [N] [archivers]
-                        reliable4 FULL prod-freeze A/B repro (in-process, SAFE): fires an N-job
-                        updateJobAfterChange storm on a big freelist DB (WR_WSFREEZE_DB / WRDEV_PRISTINE_DB)
-                        and times db.archiveJob. Pre-fix a synchronous archive is starved past the 60s
-                        client floor (freeze->churn) + goroutines explode ~=N; post-fix bounded + under
-                        the floor (defaults 100000 8). Confirmed pre-fix 1m13s @ N=100k on the
-                        version-0 original pristine10; use a compact-fixture copy of it now.
-  archive-rate [archivers] [seconds] [thinkMs]
-                        reliable4 FINDING 2 SCALE GATE (in-process, SAFE - no LSF/manager/commands):
-                        N concurrent "runners" think-then-synchronously-archive on a COPY of a big
-                        freelist-bloated DB (WR_ARCHRATE_DB / WRDEV_PRISTINE_DB) opened via the real
-                        initDB, so the arrival rate outruns the transaction rate exactly as production
-                        did (defaults 660 180 3800). Reports archive throughput, mean/p50/p99/max
-                        latency and queue depth. Prod pre-fix: queue ~600 deep, ~12/s, mean block
-                        43000ms, tail over the 60s client floor. PASS = mean <= 5000ms, p99 <= 60000ms
-                        and nothing over the floor (WRDEV_ARCHRATE_MAX_MEAN_MS / _MAX_P99_MS); FAIL =
-                        the archives queue on the one write lock again, OR nothing was measured, OR
-                        the reproducer itself failed (non-zero go test exit / any archive error).
-  archive-ceiling [lowArchivers] [highArchivers] [seconds] [thinkMs]
-                        reliable4 THROUGHPUT-CEILING GATE (in-process, SAFE - no LSF/manager/
-                        commands): reproduces the 2026-08-27 production SYMPTOM rather than any
-                        fix's mechanism, so any change that removes it passes. LOW then HIGH
-                        archiver counts think-then-synchronously-archive against ONE copy of a
-                        big DB (WR_AC_DB / WRDEV_PRISTINE_DB) opened via the real initDB, with
-                        the periodic full-DB backup FORCED ON by default and its streamed bytes
-                        MEASURED, and with the copy placed in WRDEV_AC_WORK (default \$WRDEV_ROOT)
-                        so the run can be taken on NFS as production is (defaults 20 1143 180
-                        2300). Prod symptom: 20 runners -> 8.7/s, 1143 -> ~14/s (1.6x for 57x),
-                        archive latency pinned at the 60s client floor, 470 final-state reports
-                        lost in one minute. PASS = throughputFactor >= WRDEV_AC_MIN_FACTOR (10),
-                        no archive over WRDEV_AC_MAX_LAT_MS (30000) in either phase, and ZERO at
-                        or over the floor; FAIL = throughput does not scale, latency walks to the
-                        floor, reports would be lost, OR nothing discriminating was measured (no
-                        summary, an empty phase, unparseable figures, backups asked for but never
-                        seen streaming, or a high phase that could not have shown the factor).
-                        MEASURED 2026-08-27 on NFS with 27,347MB of backup streamed at 75.8MB/s:
-                        8.37/s -> 363.88/s, 43.5x for 57.1x, worst archive 1620ms, none near the
-                        floor, so it PASSES at HEAD; 25KB Cmds (production's size) only cost 8%.
-                        Mutated to ONE bolt transaction per archive it goes RED and reproduces
-                        ALL THREE production symptoms: 8.18/s -> 21.32/s (2.61x for 57.1x), mean
-                        archive 69,995ms, queue 1,108 deep, 1,827 archives past the 60s floor.
-                        So it is both a regression gate on the scaling the archive path HAS and a
-                        reproducer of the symptom whenever that scaling is lost. It does not
-                        cover the server's per-completion work (it calls db.archiveJob directly);
-                        see report-storm / report-storm-lsf. WRDEV_AC_BACKUP=0 A/Bs the backup
-                        ingredient away, WRDEV_AC_CMD_BYTES the record size.
-  add-storm [lowClients] [highClients] [seconds] [thinkMs]
-                        ADD-PATH LATENCY GATE for the 2026-08-27 PROFILED production symptom
-                        (/nfs/hgi/wr/sb10-pprof/prof260827/, binary v0.37.2 = 11fb939): 33,585
-                        "slow request" warnings in 40min, 28,815 of them method=add, p50 12.8s /
-                        max 40.0s, and 20,524 adding ONE job. The profiles pin it: 763 goroutines
-                        parked in bbolt's DB.Batch, 28 write transactions queued in beginRWTx, and
-                        85% of the writer-lock delay under bbolt.(*batch).run - the ADD path, not
-                        the archive or best-effort writers, which have coalescing writers and
-                        contribute 9% and 6%. In-process but END TO END and farm-safe (real server,
-                        real socket, real clients; mock scheduler, no LSF job, no command ever
-                        runs): LOW then HIGH client counts each loop think-then-add-ONE-job with a
-                        JITTERED think time against a COPY of a big production-shaped DB
-                        (WR_AS_DB / WRDEV_PRISTINE_DB) with backups ON, copy placed in
-                        WRDEV_AS_WORK (default \$WRDEV_ROOT) so the run is taken on NFS as
-                        production is (defaults 20 700 120 2000). Reports the symptom (add
-                        latency, adds over the 10s slow-request threshold and the 60s client
-                        floor), the scaling (high/low throughput ratio, load-robust), and the
-                        MECHANISM counted rather than inferred: bolt write transactions per job
-                        added (txid delta) plus peak goroutines parked in DB.Batch / queued in
-                        beginRWTx, the two numbers the production dump gave (763 and 29). An add that fails
-                        BECAUSE it outlived the client's 60s timeout is counted as the symptom
-                        (timedOut), not as a broken harness; any other failure is the latter.
-                        PASS = overSlow 0,
-                        highP50 <= WRDEV_AS_MAX_P50_MS (5000), throughputFactor >=
-                        WRDEV_AS_MIN_FACTOR (10) and txnsPerAdd <= WRDEV_AS_MAX_TXNS_PER_ADD
-                        (1.00); FAIL = an add crosses a threshold production crossed, throughput
-                        does not scale, an add still costs several transactions, OR nothing
-                        discriminating was measured. WRDEV_AS_BATCH_DELAY_MS=500 is the MUTATION
-                        CONTROL (widens bbolt's coalescing window via the existing
-                        db.setBatchTuning; not a fix) - RED without it and GREEN with it is the
-                        proof the gate measures the fragmentation. WRDEV_AS_BACKUP=0 A/Bs the
-                        backup ingredient away, WRDEV_AS_CMD_BYTES the record size.
-  compact-fixture <src> <dst>
-                        cp -p <src> to <dst> and run 'wr manager compact' on <dst> only, under the
-                        dev manager's isolated config pointed at <dst>: the way to get a copy of a
-                        version-0 original (/nfs/hgi/wr/sb10-bigdb/pristine6, pristine10, prod.db),
-                        which wr refuses to open, that it will open. <src> is never opened for
-                        writing. Compaction drops the original's freelist. Refuses if <dst>
-                        exists, if <src> and <dst> are the same file, if <src>.aslmanifest or its
-                        symlink target's manifest exists (regenerate such a fixture with
-                        add-storm-fixture on a compacted base), if the dev manager is up, or if wr
-                        does not resolve the config to <dst> on localhost; removes <dst> and
-                        compact's temp file if the compaction fails or is interrupted.
   add-storm-fixture [jobs] [selfAddPct] [depGroups]
                         BUILDS the fixture add-storm-lsf needs, because a complete-only database
                         removes the condition the add path interacts with: production had 118,213
                         INCOMPLETE jobs with dependencies, dep groups and limit groups while the
                         add storm happened. On top of WRDEV_PRISTINE_DB (a COMPLETE-ONLY base of
-                        production size - a compact-fixture copy of /nfs/hgi/wr/sb10-bigdb/
-                        pristine6) it adds N jobs (defaults 20000 5 200) that are harmless by
+                        production size - a copy of /nfs/hgi/wr/sb10-bigdb/pristine6) it adds N jobs (defaults 20000 5 200) that are harmless by
                         construction (every command starts "echo aslfix"), dependent (half join a
                         dep group, half DEPEND on one), and blocked at limit 0 so opening the
                         fixture makes nothing dispatchable; selfAddPct% of them are
@@ -5433,7 +4642,7 @@ wrdev.sh - isolated wr reliability testing (see ../DEVELOPERS.md). NOT part of t
                         jobs; needs ~3x the base free under WRDEV_ROOT.
   add-storm-lsf [adders] [preKillSec] [postRestartSec] [limit] [thinkMs]
                         REAL-LSF (Tier B) validation of the add-path coalescing writer that
-                        add-storm gates in-process (DEVELOPERS.md §3: "in-process tests have
+                        the retired add-storm gated in-process (DEVELOPERS.md §3: "in-process tests have
                         repeatedly passed while real LSF failed"). Isolated PROD-mode manager
                         (backups ON, -s lsf) on a COPY of an add-storm-fixture fixture, whose
                         limit group it raises so the recovered incomplete population runs on real
@@ -5452,7 +4661,7 @@ wrdev.sh - isolated wr reliability testing (see ../DEVELOPERS.md). NOT part of t
                         REQUIRES WRDEV_PRISTINE_DB to carry a matching <db>.aslmanifest: without
                         one, or on a size/mtime mismatch, it REFUSES BEFORE STARTING A MANAGER,
                         which is what keeps an unstamped database out - prod.db and its
-                        compact-fixture copies are copies of real production with 118,213 live
+                        copies are copies of real production with 118,213 live
                         jobs whose commands a real bsub would RUN AS YOU. It then re-checks the recovered count and audits EVERY incomplete
                         job's command (only the exact forms the generator writes pass) before
                         raising the limit. It rewrites <fixture>.jobcwd/wradd.sh for its own
@@ -5498,7 +4707,7 @@ wrdev.sh - isolated wr reliability testing (see ../DEVELOPERS.md). NOT part of t
                         the unbounded per-change 'go db.bolt.Batch' storm. An embedded goroutine
                         classifier reports the freeze signature (bw Batch-blocked / bwmax / in_commit /
                         total) + control-RPC latency (defaults 100000 6062). REQUIRES
-                        WRDEV_PRISTINE_DB=<big DB> (a compact-fixture copy of pristine10 or
+                        WRDEV_PRISTINE_DB=<big DB> (a copy of pristine10 or
                         prod.db). Post-fix gate: bw stays
                         low (bbolt only), and every status RPC answers under WRDEV_UB_MAX_STATUS_MS
                         (60000, the client floor) with all N jobs un-suspended.
@@ -5549,11 +4758,6 @@ wrdev.sh - isolated wr reliability testing (see ../DEVELOPERS.md). NOT part of t
                         'completed job'), so the sentinel is present in both. It is the only thing
                         that pins the cmd/runner.go call sites, which no unit test can reach, and
                         the only end-to-end check of the manager log with --debug on, as prod had it.
-  remap-stall-check [backupSecs]
-                        prodsim FINDING 2 (in-process, farm-safe): a write that grows the DB past
-                        bbolt's mmap size while the backup copy holds its read tx must not stall
-                        reads for the rest of the copy (pre-fix: 1ms -> 6.5s of an 8s copy). FAILS
-                        on develop until #632 merges (default backupSecs 8)
   retention-check [rounds] [jobs] [cmdKB] [pprofPort]
                         prodsim FINDING 1 (local scheduler, farm-safe): rounds of jobs with
                         KB-long commands, each round under its own limit group (as wrstat's
@@ -5562,14 +4766,6 @@ wrdev.sh - isolated wr reliability testing (see ../DEVELOPERS.md). NOT part of t
                         +24MB per 1000 20KB jobs, linear) or nothing was measured. FAILS on
                         develop until #633 merges
                         (defaults 6 1000 20 6074; bound WRDEV_RC_MAX_GROWTH_MB=32)
-  freelist-check [maxFreePages]
-                        prodsim FINDING (in-process, farm-safe): every bbolt commit rewrote the
-                        whole freelist, so a one-key commit cost grew with the free pages. Times
-                        one-key commits on a DB opened as the manager opens it, with 0 up to
-                        maxFreePages (65536, 262144 or 1048576; default 262144) free pages, on
-                        \$WRDEV_ROOT, plus #642's untagged freelist tests. FAIL = a commit at
-                        256Ki+ free pages costs over 10x the empty-freelist one, a test failed,
-                        or nothing was measured
   selfconnect-check     prodsim FINDING (in-process, farm-safe): a client redialling the manager's
                         port could self-connect and block the manager's rebind on restart. Runs
                         #641's port reservation tests and the slow reliability_repro
@@ -5637,24 +4833,16 @@ main() {
     exec-impossible-retries) cmd_exec_impossible_retries "${2:-20}" "${3:-120}" "${4:-2}" ;;
     transient-start-retries) cmd_transient_start_retries "${2:-20}" "${3:-300}" "${4:-2}" "${5:-2}" ;;
     ttrmiss-check) cmd_ttrmiss_check "${2:-60}" "${3:-20}" "${4:-1500}" ;;
-    archive-rate) cmd_archive_rate "${2:-660}" "${3:-180}" "${4:-3800}" ;;
-    archive-ceiling) cmd_archive_ceiling "${2:-20}" "${3:-1143}" "${4:-180}" "${5:-2300}" ;;
-    add-storm) cmd_add_storm "${2:-20}" "${3:-700}" "${4:-120}" "${5:-2000}" ;;
     add-storm-lsf) cmd_add_storm_lsf "${2:-24}" "${3:-120}" "${4:-120}" "${5:-30}" "${6:-1000}" ;;
-    compact-fixture) cmd_compact_fixture "${2:-}" "${3:-}" ;;
     add-storm-fixture) cmd_add_storm_fixture "${2:-20000}" "${3:-5}" "${4:-200}" ;;
     confirm-dead-leak) cmd_confirm_dead_leak "${2:-40}" "${3:-localhost}" ;;
-    writestorm-freeze) cmd_writestorm_freeze "${2:-100000}" "${3:-8}" ;;
     report-storm) cmd_report_storm "${2:-5000}" "${3:-200}" "${4:-2000}" "${5:-120}" ;;
     report-storm-profile) cmd_report_storm_profile "${2:-50000}" "${3:-1000}" "${4:-2000}" "${5:-240}" ;;
     report-storm-lsf) cmd_report_storm_lsf "${2:-100000}" "${3:-2000}" "${4:-1}" ;;
     unsuspend-burst) cmd_unsuspend_burst "${2:-100000}" "${3:-6062}" ;;
     limit-drain) cmd_limit_drain "${2:-60000}" "${3:-2000}" "${4:-30}" "${5:-0}" ;;
-    backup-stall-check) cmd_backup_stall_check "${2:-8}" "${3:-8000}" "${4:-2000}" "${5:-30}" "${6:-2100000}" "${7:-2}" ;;
-    backup-stall-fast) cmd_backup_stall_fast "${2:-50}" "${3:-180}" "${4:-100}" ;;
+    backup-stall-check) cmd_backup_stall_check "${2:-8000}" "${3:-2000}" "${4:-30}" ;;
     runner-log-bytes) cmd_runner_log_bytes "${2:-30}" "${3:-180}" "${4:-2}" "${5:-20}" ;;
-    remap-stall-check) cmd_remap_stall_check "${2:-8}" ;;
-    freelist-check) cmd_freelist_check "${2:-262144}" ;;
     selfconnect-check) cmd_selfconnect_check ;;
     retention-check) cmd_retention_check "${2:-6}" "${3:-1000}" "${4:-20}" "${5:-6074}" ;;
     prodsim) cmd_prodsim "${2:-2}" "${3:-6}" "${4:-1}" ;;

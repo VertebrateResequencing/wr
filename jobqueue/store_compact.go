@@ -525,6 +525,15 @@ func (m *histMerge) facetEntry(facets map[uint32]*histFacetCluster, i int,
 	return fe, &c.classes[fe.class], nil
 }
 
+// CompactStats reports what CompactDBFileStats did.
+type CompactStats struct {
+	// BeforeSize and AfterSize are the database's size in bytes before and
+	// after compaction: a bbolt file's, or the total of a store directory's
+	// files.
+	BeforeSize int64
+	AfterSize  int64
+}
+
 // CompactDBFileStats is the entry point for the offline `wr manager compact`
 // subcommand (spec E6), which compacts an existing database. Holding the
 // store lock (dbFile + ".lock", beside dbFile as configured), it handles what

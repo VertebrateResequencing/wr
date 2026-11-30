@@ -29,19 +29,19 @@ package jobqueue
 // them, say what they cost in an ordinary production manager log, so that a
 // burst can be attributed to a writer without a code change (spec A3).
 //
-// It follows archivefold.go: atomics only, no lock on any write path, no
-// behaviour derived from the figures, and periodic summaries at WARN (the level
-// the manager's server handler passes without --debug) every
+// It uses atomics only, takes no lock on any write path, derives no behaviour
+// from the figures, and logs periodic summaries at WARN (the level the
+// manager's server handler passes without --debug) every
 // archiveFoldReportInterval, never a line per write. A writer or wait with
 // nothing to report in an interval logs nothing, so an idle manager adds no
 // log volume.
 //
-//   - "db writer" (dbWriterStatsLogMsg), one line per writer that ran a
-//     transaction: txs and items, meanLock/maxLock (waiting for its write turn
-//     and bbolt's single write lock, before the transaction body ran) and
-//     meanHold/maxHold (the transaction itself, including its commit). The
-//     log store's writer has its own line, writer=log, with the batches,
-//     records and bytes it made durable and meanSync/maxSync (logWriterReport).
+//   - "db writer" (dbWriterStatsLogMsg): the log store's writer has a line,
+//     writer=log, with the batches, records and bytes it made durable and
+//     meanSync/maxSync (logWriterReport); and its folder a line of the
+//     writerStats form, txs and items, meanLock/maxLock (waiting before the
+//     transaction body ran), meanHold/maxHold (the transaction itself) and
+//     maxLag.
 //   - "add wait" (addWaitLogMsg): n, p50, p99 and max of how long adds waited
 //     for storeNewJobsGuarded.
 //   - "reservation wait" (reservationWaitLogMsg): n, p50, p99 and max of how
@@ -70,8 +70,8 @@ const (
 	reservationWaitLogMsg = "reservation wait"
 
 	// statsDurationPrecision is what the summaries round durations to. Finer than
-	// archivefold.go's millisecond, because a healthy add, reservation or
-	// transaction lock wait is well under one.
+	// a millisecond, because a healthy add, reservation or transaction lock
+	// wait is well under one.
 	statsDurationPrecision = time.Microsecond
 
 	// histogramSubBits is log2 of the number of linear sub-buckets each power of
@@ -90,34 +90,22 @@ const (
 	percent = 100
 )
 
-// dbWriterNames are the writer= values of the "db writer" line.
+// archiveFoldReportInterval is how often the store's writers and the server's
+// waits are summarised (the "db writer", "add wait" and "reservation wait"
+// lines). It has to be long enough that the lines are trivial volume in a
+// production log at warn (one line a minute, and none at all while idle), and
+// short enough to localise a saturation window that lasted minutes -
+// production's 07:58-08:08 stress test walked to the client floor over six
+// minutes. It is a package var (not user-configurable) purely so tests can
+// shorten it, exactly as recoveryHeartbeatInterval is.
 //
-//nolint:gochecknoglobals // a constant table
-var dbWriterNames = [dbWriterCount]string{"newJobs", "addChunk", "archive", "bestEffort", "batch"}
-
-// dbWriter names one of the bbolt store's writers in the "db writer" line.
-type dbWriter int
-
-const (
-	// dbWriterNewJobs is the coalescing new jobs writer; its items are adds.
-	dbWriterNewJobs dbWriter = iota
-	// dbWriterAddChunk is one chunk of an add too big for one transaction; its
-	// items are the chunk's records.
-	dbWriterAddChunk
-	// dbWriterArchive is the coalescing archive writer; its items are archives.
-	dbWriterArchive
-	// dbWriterBestEffort is the coalescing best-effort writer; its items are
-	// the queued writes it applied.
-	dbWriterBestEffort
-	// dbWriterBatch is every write outside write turns: bolt.Batch calls (wr
-	// mod, wr remove, limit groups, envs), which bbolt may coalesce into fewer
-	// transactions than the txs counted, and the serving-time rerun writes'
-	// own transactions (updateUncoalesced). Its items are the records they
-	// wrote.
-	dbWriterBatch
-	// dbWriterCount is the number of writers.
-	dbWriterCount
-)
+// Read it ONLY when a store opens or the server starts, which hand it to their
+// reporters: a reporter goroutine reading this var would have no
+// happens-before edge with the next test that shortens it - a data race that
+// aborts the whole `make race` run at its first lane.
+//
+//nolint:gochecknoglobals // internal tuning knob; a var only so tests can vary it
+var archiveFoldReportInterval = time.Minute
 
 // writerSummary is one interval's worth of a writerStats.
 type writerSummary struct {
@@ -152,9 +140,24 @@ func (w *writerStats) observeLag(lag time.Duration) {
 	storeMax(&w.maxLag, uint64(max(lag, 0)))
 }
 
+// storeMax raises target to value if value is the larger. A compare-and-swap
+// loop rather than a mutex, so the archive write path stays lock-free.
+func storeMax(target *atomic.Uint64, value uint64) {
+	for {
+		current := target.Load()
+		if value <= current {
+			return
+		}
+
+		if target.CompareAndSwap(current, value) {
+			return
+		}
+	}
+}
+
 // observe records one transaction, holding the given number of items, that was
-// asked for at asked, whose body began at begun (after its write turn and
-// bbolt's write lock), and which has just ended. A zero begun means the
+// asked for at asked, whose body began at begun (after any wait for its turn),
+// and which has just ended. A zero begun means the
 // transaction never began, so there is nothing to record.
 func (w *writerStats) observe(items int, asked, begun time.Time) {
 	if begun.IsZero() {
@@ -165,6 +168,20 @@ func (w *writerStats) observe(items int, asked, begun time.Time) {
 	addDuration(&w.lockNanos, &w.maxLock, begun.Sub(asked))
 	addDuration(&w.holdNanos, &w.maxHold, time.Since(begun))
 	w.txs.Add(1)
+}
+
+// addDuration adds d to a summing counter and raises its companion maximum,
+// clamping a negative or unset duration to zero.
+func addDuration(total, highest *atomic.Uint64, d time.Duration) {
+	if d < 0 {
+		d = 0
+	}
+
+	//nolint:gosec // a non-negative duration cannot overflow the conversion
+	nanos := uint64(d.Nanoseconds())
+
+	total.Add(nanos)
+	storeMax(highest, nanos)
 }
 
 // take returns and resets this interval's figures. If they hold no
@@ -216,22 +233,6 @@ func (w *writerStats) report(ctx context.Context, name string, interval time.Dur
 	}
 
 	clog.Warn(ctx, dbWriterStatsLogMsg, append(fields, "interval", interval)...)
-}
-
-// dbWriterStats holds every bbolt writer's writerStats.
-type dbWriterStats [dbWriterCount]writerStats
-
-// observe records one transaction by writer; see writerStats.observe.
-func (s *dbWriterStats) observe(writer dbWriter, items int, asked, begun time.Time) {
-	s[writer].observe(items, asked, begun)
-}
-
-// report logs one "db writer" line per writer that ran a transaction since the
-// last report.
-func (s *dbWriterStats) report(ctx context.Context, interval time.Duration) {
-	for writer := range dbWriterCount {
-		s[writer].report(ctx, dbWriterNames[writer], interval)
-	}
 }
 
 // nanosDuration is an accumulated nanosecond count as a reported duration.
@@ -444,7 +445,7 @@ func waitSummaryArgs(summary waitSummary) []any {
 // waitStatsReporter logs the server's wait lines every interval until ctx is
 // done, then once more so the last interval is not lost, and marks wgk done on
 // s.bgWG. interval is passed in, not read from archiveFoldReportInterval here,
-// for the reason db.arFoldInterval is (see archiveFoldReportInterval).
+// for the reason given there.
 func (s *Server) waitStatsReporter(ctx context.Context, interval time.Duration, wgk string) {
 	defer internal.LogPanic(ctx, "jobqueue wait stats reporter", false)
 	defer s.bgWG.Done(wgk)

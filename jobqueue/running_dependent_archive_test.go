@@ -53,9 +53,9 @@ func TestRunningDependentRerunArchiveRaces(t *testing.T) {
 	ctx := context.Background()
 	success := func() *JobEndState { return &JobEndState{Exited: true, Exitcode: 0, EndTime: time.Now()} }
 
-	for _, kind := range []storeKind{storeKindBolt, storeKindLog} {
+	forEachStore(t, func(kind storeKind) {
 		rdaMarkedToRunAgain(t, ctx, kind, success)
-	}
+	})
 
 	Convey("Given a running job that another job depends on directly", t, func() {
 		d, jq, waiter := rdrRunningWaiter(ctx)

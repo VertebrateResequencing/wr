@@ -20,11 +20,12 @@
 #   developers/speed.sh [quick|full]
 #
 # quick (make speed): the benchmarks, plus report-storm and
-#   dep-granularity-check. About 30 minutes with a baseline.
-# full (make speed-full): quick, plus add-storm, archive-rate and
-#   archive-ceiling on copies of big production-shaped DBs. Over an hour with
-#   a baseline. Needs SPEED_BIG_DB, or WR_AS_DB / WR_ARCHRATE_DB / WR_AC_DB for
-#   each scenario.
+#   dep-granularity-check. About 30 minutes with a baseline. Each tree's run
+#   of dep-granularity-check generates its own fixture: a bbolt file in a tree
+#   from before spec F5, a store directory after it.
+# full (make speed-full): the same as quick. Its big-DB scenarios, add-storm,
+#   archive-rate and archive-ceiling, drove bbolt in process and were retired
+#   with it (spec F5).
 #
 # Knobs (env or make variables):
 #   SPEED_BASE=<ref>|<dir>|none  baseline; default the merge-base of HEAD and
@@ -78,7 +79,7 @@ SPEED_ALPHA="${SPEED_ALPHA:-0.05}"
 BENCHSTAT_VERSION="${BENCHSTAT_VERSION:-v0.0.0-20260929162123-406019bb8b68}"
 
 QUICK_SCENARIOS="report-storm dep-granularity-check"
-FULL_SCENARIOS="$QUICK_SCENARIOS add-storm archive-rate archive-ceiling"
+FULL_SCENARIOS="$QUICK_SCENARIOS"
 if [ "$MODE" = full ]; then SPEED_SCENARIOS="${SPEED_SCENARIOS:-$FULL_SCENARIOS}"; fi
 SPEED_SCENARIOS="${SPEED_SCENARIOS:-$QUICK_SCENARIOS}"
 [ "$SPEED_SCENARIOS" = none ] && SPEED_SCENARIOS=""
@@ -88,19 +89,12 @@ case "$SPEED_LAYOUTS" in (''|0|*[!0-9]*) die "SPEED_LAYOUTS must be a whole numb
 for s in $SPEED_SCENARIOS; do
   case " $FULL_SCENARIOS " in (*" $s "*) ;; (*) die "unknown scenario $s (the local ones are: $FULL_SCENARIOS)" ;; esac
 done
-for s in $SPEED_SCENARIOS; do
-  case "$s" in
-    add-storm) [ -n "${WR_AS_DB:-${SPEED_BIG_DB:-}}" ] || die "add-storm needs SPEED_BIG_DB or WR_AS_DB" ;;
-    archive-rate) [ -n "${WR_ARCHRATE_DB:-${SPEED_BIG_DB:-}}" ] || die "archive-rate needs SPEED_BIG_DB or WR_ARCHRATE_DB" ;;
-    archive-ceiling) [ -n "${WR_AC_DB:-${SPEED_BIG_DB:-}}" ] || die "archive-ceiling needs SPEED_BIG_DB or WR_AC_DB" ;;
-  esac
-done
 
 # The benchmarks, per package. Top-level names are anchored; sub-benchmarks
 # all run.
 BENCH_PKGS=(jobqueue queue limiter)
 declare -A BENCH_RE=(
-  [jobqueue]='^Benchmark(AddJobs|UpdateJobState|ArchiveJobs|ArchiveSpacedArrivals|ReadyBacklogSnapshot|BuildSchedulerGroupsBacklog|RACCycleCounted|RepGroupStatusDetails|JobKey|ModifyLiveJobsReverseLookup|JobCleanup|JobCleanupDepth1|JobCleanupDepth8|AddDepGroupMember)$'
+  [jobqueue]='^Benchmark(AddJobs|UpdateJobState|ArchiveJobs|ReadyBacklogSnapshot|BuildSchedulerGroupsBacklog|RACCycleCounted|RepGroupStatusDetails|JobKey|ModifyLiveJobsReverseLookup|JobCleanup|JobCleanupDepth1|JobCleanupDepth8|AddDepGroupMember)$'
   [queue]='^BenchmarkQueueLifecycle$'
   [limiter]='^BenchmarkLimiter'
 )
@@ -112,7 +106,8 @@ mkdir -p "$RUN"
 WORKTREES=()
 cleanup() {
   [ "${SPEED_KEEP:-0}" = 1 ] && return 0
-  rm -f "$RUN"/*.test "$RUN"/speedjudge "$RUN"/wrdev-*/wr "$RUN"/wrdev-*/wsprobe "$RUN"/wrdev-*/depgran_fixture_db
+  rm -f "$RUN"/*.test "$RUN"/speedjudge "$RUN"/wrdev-*/wr "$RUN"/wrdev-*/wsprobe
+  rm -rf "$RUN"/wrdev-*/depgran_fixture_db
   for w in "${WORKTREES[@]}"; do git -C "$REPO" worktree remove --force "$w" >/dev/null 2>&1 || true; done
 }
 trap cleanup EXIT
@@ -142,19 +137,6 @@ tree_dir() {
   TREE_DIR="$RUN/tree-$label"
   git -C "$REPO" worktree add --detach "$TREE_DIR" "$sha" >/dev/null 2>&1 || die "could not make a worktree of $spec"
   WORKTREES+=("$TREE_DIR")
-  sync_big_db_copies "$TREE_DIR"
-}
-
-# sync_big_db_copies <dir> gives an older tree this tree's copyBigDBSynced, so
-# its big-DB scenarios also write their DB copy to disk before the measured
-# window opens. Without it, writeback of the copy stalls a commit in that
-# tree's window and not in this one's (bugfix 261119 item M).
-sync_big_db_copies() {
-  local jq="$1/jobqueue"
-  [ -e "$jq/bigdb_copy_sync_test.go" ] && return 0
-  grep -qs 'wsfCopyFile(dbFile, work)' "$jq"/reliable4_*_test.go || return 0
-  cp "$REPO/jobqueue/bigdb_copy_sync_test.go" "$jq/"
-  sed -i 's/wsfCopyFile(dbFile, work)/copyBigDBSynced(dbFile, work)/' "$jq"/reliable4_*_test.go
 }
 
 HEAD_DIR="$REPO"
@@ -233,9 +215,6 @@ scenario_args() {
   case "$1" in
     report-storm) echo "${SPEED_RS_ARGS:-20000 500 2000 300}" ;;
     dep-granularity-check) echo "${SPEED_DG_ARGS:-}" ;;
-    add-storm) echo "${SPEED_AS_ARGS:-}" ;;
-    archive-rate) echo "${SPEED_AR_ARGS:-}" ;;
-    archive-ceiling) echo "${SPEED_AC_ARGS:-}" ;;
   esac
 }
 
@@ -257,23 +236,8 @@ scenario_line() {
       [ -n "$(kv "$sum" peakRssMb)" ] || return 0
       printf 'BenchmarkScenarioDepGranularity 1 %s peak-rss-MB %s recovery-sec %s add-sec\n' \
         "$(kv "$sum" peakRssMb)" "$(kv "$sum" recoverySec)" "$(kv "$sum" addSec)" ;;
-    add-storm)
-      sum=$(grep -aoE 'ADDSTORM-SUMMARY .*' "$f" | tail -1); [ -n "$sum" ] || return 0
-      printf 'BenchmarkScenarioAddStorm 1 %s adds/s %s p50-ms %s p99-ms %s max-ms %s txns/add\n' \
-        "$(kv "$sum" highRate)" "$(kv "$sum" highP50Ms)" "$(kv "$sum" highP99Ms)" \
-        "$(kv "$sum" highMaxMs)" "$(kv "$sum" txnsPerAdd)" ;;
-    archive-rate)
-      sum=$(grep -aoE 'ARCHRATE-SUMMARY .*' "$f" | tail -1); [ -n "$sum" ] || return 0
-      printf 'BenchmarkScenarioArchiveRate 1 %s archives/s %s mean-ms %s p99-ms %s max-ms\n' \
-        "$(kv "$sum" rate)" "$(kv "$sum" meanMs)" "$(kv "$sum" p99Ms)" "$(kv "$sum" maxMs)" ;;
-    archive-ceiling)
-      sum=$(grep -aoE 'ARCHCEIL-SUMMARY .*' "$f" | tail -1); [ -n "$sum" ] || return 0
-      printf 'BenchmarkScenarioArchiveCeiling 1 %s archives/s %s throughput-factor %s p99-ms %s max-ms\n' \
-        "$(kv "$sum" highRate)" "$(kv "$sum" throughputFactor)" "$(kv "$sum" highP99Ms)" "$(kv "$sum" highMaxMs)" ;;
   esac
 }
-
-[ -n "${SPEED_BIG_DB:-}" ] && export WRDEV_PRISTINE_DB="$SPEED_BIG_DB"
 
 FAILED=()
 if [ -n "$SPEED_SCENARIOS" ]; then
@@ -290,7 +254,8 @@ if [ -n "$SPEED_SCENARIOS" ]; then
         echo "scenario: $s round $round/$SPEED_SCENARIO_COUNT, $l"
         rc=0
         # shellcheck disable=SC2046
-        WRDEV_REPO="$(dir_of "$l")" WRDEV_ROOT="$RUN/wrdev-$l" "$WRDEV" "$s" $(scenario_args "$s") >"$out" 2>&1 || rc=$?
+        WRDEV_REPO="$(dir_of "$l")" WRDEV_ROOT="$RUN/wrdev-$l" \
+          "$WRDEV" "$s" $(scenario_args "$s") >"$out" 2>&1 || rc=$?
         line=$(scenario_line "$s" "$out")
         if [ -n "$line" ]; then
           echo "$line" >>"$RUN/$l.scenarios"

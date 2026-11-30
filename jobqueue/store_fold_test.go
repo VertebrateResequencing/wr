@@ -402,15 +402,40 @@ type learnedStepsStore interface {
 	flush() error
 }
 
-// openBoltStepsStore returns a new bbolt store as a learnedStepsStore.
-func openBoltStepsStore(t *testing.T, ctx context.Context) learnedStepsStore {
-	t.Helper()
+// foldLearned is learned requirements of ram MB and secs seconds, with no disk,
+// as the bbolt store learned them in these tests' "as bbolt does" values,
+// recorded when wr still had it.
+func foldLearned(ram, secs int) jqs.Requirements {
+	return jqs.Requirements{RAM: ram, Time: time.Duration(secs) * time.Second, DiskSet: true}
+}
 
-	bdb, _ := openTestStore(t, ctx, storeKindBolt)
-	steps, ok := bdb.(learnedStepsStore)
-	So(ok, ShouldBeTrue)
+// replacedElsewhereFromBolt is what replacedElsewhereProbe gave of the bbolt
+// store after replacedElsewhereSteps with modify and no folds, recorded when
+// wr still had it: each archive's end time and sample under the rep and req
+// group it ran under.
+func replacedElsewhereFromBolt(modify bool) replacedElsewhereAnswers {
+	a := replacedElsewhereAnswers{
+		times: map[string]time.Time{
+			foldElsewhereRepGroups[0]: foldWorkloadBase.Add(time.Hour),
+			foldElsewhereRepGroups[1]: foldWorkloadBase.Add(2 * time.Hour),
+			foldElsewhereRepGroups[2]: foldWorkloadBase.Add(3 * time.Hour),
+		},
+		has: []bool{true, true, true},
+		learned: map[string]jqs.Requirements{
+			foldSpecReqGroups[0]: foldLearned(300, 3605),
+			foldSpecReqGroups[1]: foldLearned(600, 7203),
+			foldSpecReqGroups[2]: foldLearned(900, 10801),
+		},
+		samples: 9,
+	}
 
-	return steps
+	if modify {
+		a.times[foldElsewhereRepGroups[0]] = foldWorkloadBase.Add(time.Hour + time.Minute)
+		a.learned[foldSpecReqGroups[0]] = foldLearned(600, 3661)
+		a.samples = 11
+	}
+
+	return a
 }
 
 func TestStoreFoldLearned(t *testing.T) {
@@ -422,11 +447,10 @@ func TestStoreFoldLearned(t *testing.T) {
 
 	Convey("Given completions, releases and a bury in req group q, each exit then kicked, modified and delayed", t,
 		func() {
-			bdb, _ := openTestStore(t, ctx, storeKindBolt)
-			boltSteps, ok := bdb.(learnedStepsStore)
-			So(ok, ShouldBeTrue)
-
-			bolt := learnedSteps(ctx, boltSteps, func(job *Job) { bdb.queueJobChangeAhead(ctx, job, nil, delayChange) })
+			// bolt is what the bbolt store learned from the same steps, as wr
+			// learned it before customdb.
+			bolt := learnedAnswers{changes: 1, rec: jqs.Requirements{RAM: 900, Time: 3605 * time.Second, Disk: 1,
+				DiskSet: true}, samples: 10}
 
 			resume := pauseLogFolder()
 			s, dir := openTestLogStore(t, ctx)
@@ -438,9 +462,6 @@ func TestStoreFoldLearned(t *testing.T) {
 					So(s.updateJobAfterChangeDurable(job), ShouldBeNil)
 				})
 
-				So(bolt.rec.RAM, ShouldEqual, 900)
-				So(bolt.rec.Time, ShouldEqual, 3605*time.Second)
-				So(bolt.changes, ShouldBeGreaterThan, 0)
 				So(logged, ShouldResemble, bolt)
 
 				exitStats := 0
@@ -556,7 +577,11 @@ func TestStoreFoldSpecPrecedence(t *testing.T) {
 
 	Convey("Given a job archived under req group q1, added again under q2, archived again and added again under "+
 		"q3, all in one fold interval", t, func() {
-		fromBolt := readdSteps(ctx, openBoltStepsStore(t, ctx), func() {})
+		fromBolt := map[string]jqs.Requirements{
+			foldSpecReqGroups[0]: foldLearned(300, 3605),
+			foldSpecReqGroups[1]: foldLearned(600, 7203),
+			foldSpecReqGroups[2]: foldLearned(0, 0),
+		}
 
 		pauseLogFolder()
 
@@ -583,7 +608,11 @@ func TestStoreFoldSpecPrecedence(t *testing.T) {
 
 	Convey("Given a job added under req group q1, modified keeping its key into req group mq, archived, added "+
 		"again under q2 and archived again, all in one fold interval", t, func() {
-		fromBolt := modifySpecSteps(ctx, openBoltStepsStore(t, ctx), func() {})
+		fromBolt := map[string]jqs.Requirements{
+			foldModifyReqGroup:   foldLearned(300, 3605),
+			foldSpecReqGroups[0]: foldLearned(0, 0),
+			foldSpecReqGroups[1]: foldLearned(600, 3605),
+		}
 
 		pauseLogFolder()
 
@@ -609,7 +638,10 @@ func TestStoreFoldSpecPrecedence(t *testing.T) {
 
 	Convey("Given a job added under req group q1, archived twice and kept live each time, then modified "+
 		"keeping its key into req group mq and archived again, all in one fold interval", t, func() {
-		fromBolt := keptLiveSpecSteps(ctx, openBoltStepsStore(t, ctx), func() {})
+		fromBolt := map[string]jqs.Requirements{
+			foldModifyReqGroup:   foldLearned(900, 3605),
+			foldSpecReqGroups[0]: foldLearned(600, 3605),
+		}
 
 		pauseLogFolder()
 
@@ -800,7 +832,7 @@ func TestStoreFoldReplacedAfterFold(t *testing.T) {
 
 	Convey("Given a job of req group q added and folded, archived, added again under q and archived again, "+
 		"and the same steps in bbolt", t, func() {
-		boltSamples, fromBolt := replacedAfterFoldSteps(ctx, openBoltStepsStore(t, ctx), func() {})
+		boltSamples, fromBolt := foldReplacedSamples, foldLearned(900, 3605)
 
 		pauseLogFolder()
 
@@ -865,7 +897,7 @@ func TestStoreFoldManyCompletesEachKeyTwice(t *testing.T) {
 
 	Convey("Given 20 jobs of req group q added and each archived twice, kept live the first time, and the "+
 		"same steps in bbolt", t, func() {
-		fromBolt := manyCompletesSteps(ctx, openBoltStepsStore(t, ctx))
+		fromBolt := foldManyCompletesSamples
 
 		pauseLogFolder()
 
@@ -927,12 +959,8 @@ func TestStoreFoldReplacedElsewhere(t *testing.T) {
 		Convey("Given a job of rep group rg1 and req group q1 added and folded, then archived, "+again+" into "+
 			"rep group rg2 and req group q2, archived, "+again+" into rg3 and q3 and archived, and the same "+
 			"steps in bbolt", t, func() {
-			bs, ok := openBoltStepsStore(t, ctx).(replacedElsewhereStore)
-			So(ok, ShouldBeTrue)
-
 			noFold := func() {}
-			replacedElsewhereSteps(ctx, bs, modify, noFold, noFold, noFold)
-			fromBolt := replacedElsewhereProbe(bs)
+			fromBolt := replacedElsewhereFromBolt(modify)
 
 			So(fromBolt.has, ShouldResemble, []bool{true, true, true})
 			So(fromBolt.times, ShouldHaveLength, len(foldElsewhereRepGroups))
@@ -1175,9 +1203,8 @@ func TestStoreFoldModifiedCompletionKeepsSamples(t *testing.T) {
 			return learnedAnswers{rec: *rec, samples: samples}
 		}
 
-		bolt := steps(openBoltStepsStore(t, ctx))
-		So(bolt.samples, ShouldBeGreaterThan, 0)
-		So(bolt.rec.RAM, ShouldEqual, foldTestMBRound)
+		bolt := learnedAnswers{rec: foldLearned(300, 3605), samples: 3}
+		bolt.rec.Disk = 1
 
 		pauseLogFolder()
 
@@ -1220,8 +1247,6 @@ func TestStoreFoldLearnedKeyOrderMax(t *testing.T) {
 
 			return s.refreshReqGroupRecs(foldTestReqGroup).RAM
 		}
-
-		So(steps(openBoltStepsStore(t, ctx)), ShouldEqual, foldTestMBRound)
 
 		pauseLogFolder()
 
@@ -2173,11 +2198,11 @@ func TestStoreFoldReplay(t *testing.T) {
 	ctx := context.Background()
 
 	for _, workload := range foldWorkloads {
-		Convey("Given a recording against bbolt of "+workload.name+", with every history query and a re-add "+
-			"after each step", t, func() {
+		Convey("Given a recording against a log store of "+workload.name+", with every history query and a "+
+			"re-add after each step", t, func() {
 			path := filepath.Join(t.TempDir(), "workload.rec")
 
-			recording := openRecordingStoreIn(t, ctx, storeKindBolt, path)
+			recording := openRecordingStoreIn(t, ctx, storeKindLog, path)
 			workload.run(ctx, recording)
 			So(recording.close(ctx), ShouldBeNil)
 

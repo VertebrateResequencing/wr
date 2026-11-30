@@ -31,6 +31,8 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"io/fs"
+	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -42,16 +44,53 @@ import (
 
 const boltImportPath = "go.etcd.io/bbolt"
 
-// boltOnlyFiles are the non-test jobqueue files allowed to reach bbolt and the
-// *db type directly (spec A1 acceptance test 1). store_history_bolt.go, the log
-// store's Phase 1 bbolt history, left the list with history.bolt (2d.1).
-var boltOnlyFiles = []string{ //nolint:gochecknoglobals
-	"dependency.go", "writeturns.go", "reqstat_cache.go", "archivefold.go", "store_bolt.go",
-	"store_convert.go",
+// boltImporters are the files of the tree allowed to import bbolt (spec F5
+// acceptance test 1, which replaced A1 test 1's list once bbolt was retired):
+// the converter, which keeps a read-only bbolt reader, and its tests, relative
+// to the module root.
+var boltImporters = []string{ //nolint:gochecknoglobals
+	"jobqueue/store_convert.go", "jobqueue/store_convert_test.go",
 }
 
 func TestStoreInterface(t *testing.T) {
-	Convey("Outside the bbolt files, no jobqueue source imports bbolt or uses the db type", t, func() {
+	Convey("Given the tree, bbolt is imported only by jobqueue/store_convert.go and its tests (F5 test 1)", t,
+		func() {
+			importers, checked := treeBoltImporters(t, "..")
+
+			So(checked, ShouldBeGreaterThan, 0)
+			So(importers, ShouldContain, "jobqueue/store_convert.go")
+			So(slices.DeleteFunc(importers, func(path string) bool { return slices.Contains(boltImporters, path) }),
+				ShouldBeEmpty)
+		})
+
+	Convey("The import search finds a bbolt import, or one of its subpackages, in a file of any directory "+
+		"of the module, but not in a nested module, a testdata directory or one go ignores", t, func() {
+		root := t.TempDir()
+		bolt := "package x\n\nimport _ \"" + boltImportPath + "\"\n"
+		boltErrors := "package x\n\nimport _ \"" + boltImportPath + "/errors\"\n"
+		plain := "package x\n\nimport _ \"fmt\"\n"
+
+		for path, src := range map[string]string{
+			"go.mod":                 "module example.com/x\n",
+			"a.go":                   plain,
+			"cmd/b_test.go":          bolt,
+			"deep/er/c.go":           boltErrors,
+			"nested/go.mod":          "module example.com/nested\n",
+			"nested/d.go":            bolt,
+			"jobqueue/testdata/e.go": bolt,
+			".docs/f.go":             bolt,
+			"_old/g.go":              bolt,
+		} {
+			So(os.MkdirAll(filepath.Dir(filepath.Join(root, path)), 0o700), ShouldBeNil)
+			So(os.WriteFile(filepath.Join(root, path), []byte(src), 0o600), ShouldBeNil)
+		}
+
+		importers, checked := treeBoltImporters(t, root)
+		So(checked, ShouldEqual, 3)
+		So(importers, ShouldResemble, []string{"cmd/b_test.go", "deep/er/c.go"})
+	})
+
+	Convey("No jobqueue source uses the identifier db as a type", t, func() {
 		violations, checked := storeBoundaryViolations(t)
 
 		So(checked, ShouldBeGreaterThan, 0)
@@ -99,9 +138,88 @@ func TestStoreInterface(t *testing.T) {
 	})
 }
 
-// storeBoundaryViolations parses every non-test, non-bbolt .go file in this
-// package and returns a description of each bbolt import and each use of the
-// identifier db as a type, along with the number of files checked.
+// treeBoltImporters returns, sorted and relative to root, the .go files of the
+// module at root that import bbolt or one of its subpackages, along with the
+// number of files checked. Like the go tool, it skips directories named
+// testdata or starting with "." or "_", and any holding a nested module.
+func treeBoltImporters(t *testing.T, root string) ([]string, int) {
+	t.Helper()
+
+	var (
+		importers []string
+		checked   int
+	)
+
+	fset := token.NewFileSet()
+
+	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+
+		if d.IsDir() {
+			return skipNonModuleTreeDir(root, path, d.Name())
+		}
+
+		if !strings.HasSuffix(path, ".go") {
+			return nil
+		}
+
+		f, errp := parser.ParseFile(fset, path, nil, parser.ImportsOnly)
+		if errp != nil {
+			return errp
+		}
+
+		checked++
+
+		if importsBolt(f) {
+			rel, errr := filepath.Rel(root, path)
+			if errr != nil {
+				return errr
+			}
+
+			importers = append(importers, filepath.ToSlash(rel))
+		}
+
+		return nil
+	})
+	So(err, ShouldBeNil)
+
+	slices.Sort(importers)
+
+	return importers, checked
+}
+
+// skipNonModuleTreeDir returns filepath.SkipDir for the directory at path,
+// named name, if the go tool would not build it as part of the module at root.
+func skipNonModuleTreeDir(root, path, name string) error {
+	if path == root {
+		return nil
+	}
+
+	if name == "testdata" || strings.HasPrefix(name, ".") || strings.HasPrefix(name, "_") {
+		return filepath.SkipDir
+	}
+
+	if _, err := os.Stat(filepath.Join(path, "go.mod")); err == nil {
+		return filepath.SkipDir
+	}
+
+	return nil
+}
+
+// importsBolt reports whether f imports bbolt or one of its subpackages.
+func importsBolt(f *ast.File) bool {
+	return slices.ContainsFunc(f.Imports, func(imp *ast.ImportSpec) bool {
+		path, err := strconv.Unquote(imp.Path.Value)
+
+		return err == nil && (path == boltImportPath || strings.HasPrefix(path, boltImportPath+"/"))
+	})
+}
+
+// storeBoundaryViolations parses every non-test .go file in this package and
+// returns a description of each bbolt import and each use of the identifier db
+// as a type, along with the number of files checked.
 func storeBoundaryViolations(t *testing.T) ([]string, int) {
 	t.Helper()
 
@@ -145,11 +263,7 @@ func snippetStoreBoundaryViolations(t *testing.T, src string) []string {
 }
 
 func storeBoundaryApplies(path string) bool {
-	if strings.HasSuffix(path, "_test.go") || path == "db.go" || strings.HasPrefix(path, "db_") {
-		return false
-	}
-
-	return !slices.Contains(boltOnlyFiles, path)
+	return !strings.HasSuffix(path, "_test.go") && path != "store_convert.go"
 }
 
 func fileStoreBoundaryViolations(fset *token.FileSet, f *ast.File) []string {
@@ -256,15 +370,4 @@ func namesDBType(expr ast.Expr) bool {
 	}
 
 	return false
-}
-
-// boltDB returns s's store as the bbolt *db, for tests that inspect bbolt
-// internals directly.
-func (s *Server) boltDB() *db {
-	bdb, ok := s.db.(*db)
-	if !ok {
-		panic("server store is not a *db")
-	}
-
-	return bdb
 }

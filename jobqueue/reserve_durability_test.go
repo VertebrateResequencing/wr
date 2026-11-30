@@ -295,23 +295,3 @@ func TestRecoversIntoRun(t *testing.T) {
 		So(recoversIntoRun(&Job{State: JobStateDelayed, Host: reserveDurabilityHost, Pid: 1}), ShouldBeFalse)
 	})
 }
-
-// recoveredJob returns the job with key that recoverIncompleteJobs recovers.
-func recoveredJob(t *testing.T, database *db, key string) *Job {
-	t.Helper()
-
-	recovered, _, err := database.recoverIncompleteJobs()
-	if err != nil {
-		t.Fatalf("recoverIncompleteJobs failed: %v", err)
-	}
-
-	for _, job := range recovered {
-		if job.Key() == key {
-			return job
-		}
-	}
-
-	t.Fatalf("job %s was not recovered", key)
-
-	return nil
-}

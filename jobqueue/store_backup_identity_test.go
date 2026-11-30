@@ -635,7 +635,7 @@ func TestLogStoreIncrementalBackupIdentityEachTick(t *testing.T) {
 		"its complete jobs, that has made its first backup tick", t, func() {
 		withManualBackupTicks()
 
-		boltFile, snapshot := boltRestoreBackup(ctx, t)
+		boltFile, snapshot := boltRestoreBackup(t)
 
 		cfg := incBackupConfig(t, internal.Production)
 		copyTestFile(boltFile, cfg.dbFile)

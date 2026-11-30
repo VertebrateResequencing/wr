@@ -269,8 +269,7 @@ func openMissingLogStore(ctx context.Context, cfg storeConfig) (*logStore, strin
 
 // backupToRestore returns the backup cfg names, or nil if there is none. An
 // S3 backup is restored from only by a manager that makes backups there: one
-// in production deployment, or with forceBackups; a local one by any, as
-// initDB restores.
+// in production deployment, or with forceBackups; a local one by any.
 func backupToRestore(cfg storeConfig) (backupTarget, error) {
 	if !restoresFrom(cfg) {
 		return nil, nil //nolint:nilnil // no backup is not an error
@@ -608,6 +607,50 @@ func readFileAt(path string, off int64, n int) ([]byte, error) {
 	return buf, nil
 }
 
+// openErrorThatIsNotCorruption returns the error an open should fail with when
+// an attempt to open an existing database file failed for a reason that says
+// nothing about what the file contains, or nil when the file really might be
+// damaged and the restore-from-backup path should run.
+//
+// That path unlinks the database and copies an older backup over it, losing
+// every job recorded since that backup, so it must only ever see an error that
+// is evidence of damage. A lock timeout is not: another wr manager is running
+// and still writing to the file, and it would keep writing to a deleted inode
+// and lose everything at exit, while this manager came up on a stale backup on
+// a fresh inode where the flock protects nothing (spec E7). Nor are the rest:
+// they all mean the file could not be reached at all - most often because
+// somebody made the database read-only, or mounted its filesystem read-only,
+// before copying or inspecting it, which is the ordinary careful thing to do.
+//
+// The guidance in the returned error points at the errno it wraps rather than
+// at the file, because for several of these the file is blameless: the process
+// or the machine is out of descriptors, or there is too little memory to map
+// the database.
+//
+// Everything else stays "corrupt (?)" and still restores from backup, since
+// that is what the restore path exists for: bbolt's ErrInvalid,
+// ErrVersionMismatch and ErrChecksum reading a file being converted, a file too
+// short to hold two meta pages, and any error not named below. (A bbolt lock
+// timeout is claimed by boltOpenErrorThatIsNotCorruption.) A new case that is not evidence of damage
+// belongs in this switch.
+func openErrorThatIsNotCorruption(err error, dbFile string) error {
+	switch {
+	case errors.Is(err, fs.ErrPermission), // includes EACCES and EPERM
+		errors.Is(err, syscall.EROFS),  // read-only filesystem
+		errors.Is(err, syscall.EISDIR), // a directory where the database should be
+		errors.Is(err, syscall.EIO),    // the device could not be read
+		errors.Is(err, syscall.EMFILE), // this process is out of file descriptors
+		errors.Is(err, syscall.ENFILE), // the machine is out of file descriptors
+		errors.Is(err, syscall.ENOMEM), // too little memory to map the database
+		errors.Is(err, syscall.ESTALE), // a stale handle on a network filesystem
+		errors.Is(err, syscall.ELOOP):  // symlinks the path could not be resolved through
+		return fmt.Errorf("%w %s (%w); it has been left untouched, so resolve "+
+			"the reported problem and start wr again", ErrDBUnreadable, dbFile, err)
+	}
+
+	return nil
+}
+
 // extractStoreBackup writes each member of the self-contained backup at path
 // into dir, refusing a file that is not a tar of regular files named without
 // a directory.
@@ -757,8 +800,8 @@ func openSelfContainedLogStore(ctx context.Context, cfg storeConfig) (*logStore,
 }
 
 // restoreCorruptLogStore restores the log store at cfg.dbFile, which cause
-// says is corrupt, from cfg's backup and opens it, with the messages initDB
-// gives for a corrupt bbolt file. With no backup, or one that cannot be
+// says is corrupt, from cfg's backup and opens it, with the messages a corrupt
+// bbolt file got. With no backup, or one that cannot be
 // restored, it returns cause, and dbFile is left as it was.
 func restoreCorruptLogStore(ctx context.Context, cfg storeConfig, cause error) (*logStore, string, error) {
 	backup, err := backupToRestore(cfg)

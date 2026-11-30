@@ -51,6 +51,16 @@ lets every live job's spec be addressed by file and offset.
     store resolves through its own `depReader` over its in-memory dep-group
     sets) and `reqstat_cache.go` (`putStat` goes; the folder calls
     `invalidate`). `running_dependent.go` loses bbolt in Phase 0 (A1).
+    Amended 2026-11-30 (item 2e.1): what the log store shares from the
+    deleted files moves by responsibility: the store's errors, constants and
+    vocabulary to `store.go`, an add's results and dependent guard to
+    `store_add.go`, the run state to `store_runstate.go`, limit-group
+    planning to `store_limits.go`, history paging and budgets to
+    `store_history_page.go`, learned-requirement samples to
+    `reqstat_samples.go`, the conversion's progress reporter to
+    `store_convert_progress.go`, `CompactStats` to `store_compact.go`, and
+    the converter's bucket names, schema checks, record decoding and run-state
+    overlay to `store_convert.go`.
   - `store_stats.go`: per-writer and wait-distribution stats.
   - `store_flat.go`: the flat spec and run-state codec.
   - `store_log.go`: `logStore`, its write path and in-memory indexes.
@@ -3104,8 +3114,10 @@ takes only a contiguous run of segment numbers, the merged segment takes the
 run's last number, and the drops inside the run are applied to the postings
 it merges, its rglookups and reverse dep group postings alike, and kept in
 the merged footer, where they still drop earlier segments' postings.
-`CompactStats` before/after are the directory's total bytes; unreadable records
-are counted as today. Refusal while a manager runs is unchanged. On an
+`CompactStats` before/after are the directory's total bytes, and it reports
+nothing else: nothing is decoded, so no record is unreadable (amended
+2026-11-29 below; F5 drops its stripped and unreadable fields). Refusal while
+a manager runs is unchanged. On an
 unconverted bbolt file, compact first runs `convertBoltDB` (same steps,
 free-space check and crash safety as E1), then compacts the new store, so no
 older wr is needed. Phase 1: compact on an unconverted bbolt file compacts it as

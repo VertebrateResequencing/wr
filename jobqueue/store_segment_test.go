@@ -1168,9 +1168,10 @@ func segRegroupedCompletions() (first, second historyFolded) {
 	return first, second
 }
 
-// segRegroupedEnds returns the rep group end times history.bolt holds once
-// segRegroupedCompletions' first and second are folded: each rep group's, as
-// repgroupEndTime grows with every completion (TestHistoryBoltRegroupedEnds).
+// segRegroupedEnds returns the rep group end times history.bolt held once
+// segRegroupedCompletions' first and second were folded: each rep group's, as
+// bbolt's repgroupEndTime grew with every completion. A bbolt store gave these
+// at commit 29b86170 (testdata/README.md, "bolt/").
 func segRegroupedEnds(first, second historyFolded) []histGroupEnd {
 	return []histGroupEnd{
 		{name: "segA", end: first.job.EndTime.Unix()},

@@ -417,7 +417,7 @@ func TestStoreDevWipe(t *testing.T) {
 
 			Convey("with the leftovers of a conversion and a restore, an open removes them all without converting",
 				func() {
-					plantConversionLeftovers(ctx, t, cfg)
+					plantConversionLeftovers(cfg)
 					plantRestoreLeftovers(cfg.dbFile)
 
 					olderPres := []string{cfg.dbFile + storeWipeBoltPreOld, cfg.dbBkFile + storeWipeBoltPreOld}
@@ -684,16 +684,16 @@ func TestStoreDevWipe(t *testing.T) {
 		})
 	})
 
-	Convey("A production bolt store whose db file is missing is recreated from its S3 backup at the url's key, "+
-		"with no deployment suffix", t, func() {
-		cfg := storeWipeSeeded(ctx, t, storeKindBolt)
+	Convey("A production store whose db file is missing is recreated from its S3 backup at the url's key, "+
+		"with no deployment suffix, a bbolt file an older wr made, converting it", t, func() {
+		cfg := storeWipeSeeded(ctx, t, storeKindLog)
 		cfg.deployment = internal.Production
 		cfg.wipeDevDB = true
 		cfg.dbBkFile = storeWipeS3Backup
 
-		backup, err := os.ReadFile(cfg.dbFile)
+		backup, err := os.ReadFile(filepath.Join(boltFixtureDir, boltFixtureOneJob))
 		So(err, ShouldBeNil)
-		So(os.Remove(cfg.dbFile), ShouldBeNil)
+		So(os.RemoveAll(cfg.dbFile), ShouldBeNil)
 
 		fake := withFakeS3Objects()
 		fake.mu.Lock()
@@ -791,18 +791,9 @@ func soStoreHoldsNoJobs(s store) {
 // ".converting" directory whose SOURCE names it, so a conversion resumed
 // before the wipe would store that job. A pre-named file goes beside the
 // backup too.
-func plantConversionLeftovers(ctx context.Context, t *testing.T, cfg storeConfig) {
-	t.Helper()
-
-	boltDir := t.TempDir()
-	s := openStoreIn(ctx, storeKindBolt, boltDir)
-
-	_, err := s.storeNewJobsGuarded(ctx, []*Job{testDBJob("echo converted", storeLockRepGroup)}, false, nil)
-	So(err, ShouldBeNil)
-	So(s.close(ctx), ShouldBeNil)
-
+func plantConversionLeftovers(cfg storeConfig) {
 	pre := cfg.dbFile + storeWipeBoltPre
-	So(os.Rename(filepath.Join(boltDir, "queue.db"), pre), ShouldBeNil)
+	copyBoltFixtureTo(boltFixtureOneJob, pre)
 
 	converting := cfg.dbFile + ".converting"
 	So(os.Mkdir(converting, dbUnreadableDirMode), ShouldBeNil)

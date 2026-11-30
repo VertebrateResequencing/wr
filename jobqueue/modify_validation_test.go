@@ -371,8 +371,8 @@ func newModifierValidationHarnessForJobs(t *testing.T, jobs []*Job) *modifierVal
 
 	ctx, cancel := context.WithCancel(context.Background())
 	tmpDir := t.TempDir()
-	testDB, _, err := initDB(ctx, filepath.Join(tmpDir, "queue.db"),
-		filepath.Join(tmpDir, "queue.db.bak"), internal.Development, false)
+	testDB, _, err := openStore(ctx, storeConfig{dbFile: filepath.Join(tmpDir, "queue.db"),
+		dbBkFile: filepath.Join(tmpDir, "queue.db.bak"), deployment: internal.Development})
 	So(err, ShouldBeNil)
 
 	ch := new(codec.BincHandle)
@@ -442,7 +442,7 @@ type modifierStoreSnapshot struct {
 
 type modifierValidationHarness struct {
 	cancel context.CancelFunc
-	db     *db
+	db     store
 	server *Server
 	sock   *captureSocket
 	client *Client

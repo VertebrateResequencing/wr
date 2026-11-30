@@ -37,13 +37,77 @@ import (
 	"github.com/VertebrateResequencing/wr/limiter"
 )
 
+const (
+	// dbDelimiter separates the parts of a compound key, as bbolt's lookup
+	// keys did.
+	dbDelimiter = "_::_"
+
+	// dbFilePermission is the mode of the files a store creates.
+	dbFilePermission = 0o600
+)
+
+// managerDBOpenTimeout bounds how long a manager's open waits for the store
+// lock (and the converter's for a bbolt file's lock) before failing with
+// ErrDBLocked (spec E7). Without it a second manager started while the first is
+// still in its startup window would block indefinitely and then acquire the
+// database the instant the winner exits - which collides with the documented
+// rollback procedure, since it would start writing to the file being restored.
+//
+// 30s is not derived from ServerShutdownWaitTime: the lock is held well past it,
+// because a close makes a final backup before releasing it, which at
+// production's size on NFS can alone exceed 30s. It sits between the
+// bounded waits inside a shutdown and the at least 120s wr manager stop itself
+// allows (daemonStopGiveup), so a start racing a prompt shutdown still wins the
+// lock while a start racing a slow one fails with a message naming the file
+// rather than lurking until the winner exits. The cost is real and accepted: a restart
+// that overlaps a slow shutdown can now fail and need retrying.
+//
+// It is a package var (not user-configurable) purely so tests can shorten it,
+// which is also what keeps their harness deadlines short.
+//
+//nolint:gochecknoglobals // internal tuning knob; a var only so tests can vary it
+var managerDBOpenTimeout = 30 * time.Second
+
+// ErrDBLocked is returned by lockStore when another wr manager holds
+// the database file lock. It is deliberately NOT treated as a corrupt database: the
+// restore-from-backup path would unlink the live file out from under the running
+// manager and come up on a stale backup, on a fresh inode so the flock protects
+// nothing (spec E7).
+var ErrDBLocked = errors.New("another wr manager holds this database")
+
+// ErrDBUnreadable is returned by an open when the database exists but could not
+// be opened for a reason that says nothing about its contents.
+var ErrDBUnreadable = errors.New("could not open the database file")
+
+// errDBClosed is returned when an operation is attempted on a closed database.
+var errDBClosed = errors.New("database closed")
+
+// jobExitUpdatePollInterval is how often retrieveJobStd polls for in-progress
+// updateJobAfterExit() calls to complete.
+const jobExitUpdatePollInterval = 10 * time.Millisecond
+
 // storeKind picks the store implementation openStore opens.
 type storeKind uint8
 
-// storeKindLog comes first, so is the default.
+// storeKindLog, the log store, is the only kind, and the default.
+const storeKindLog storeKind = iota
+
+// archiveOutcome is what writing the archive of a job's successful completion
+// did.
+type archiveOutcome int
+
 const (
-	storeKindLog  storeKind = iota // the log store
-	storeKindBolt                  // bbolt; removed with it
+	// archiveNotWritten failed to write anything.
+	archiveNotWritten archiveOutcome = iota
+	// archiveRemovedLive recorded the job complete and removed it from the live
+	// jobs.
+	archiveRemovedLive
+	// archiveKeptLive recorded the job complete but kept it live, to run again
+	// (see Job.archiveOutcomeLocked).
+	archiveKeptLive
+	// archiveAlreadyWritten wrote nothing, because another archive of the same
+	// completion already had (see Job.archivedEndTime).
+	archiveAlreadyWritten
 )
 
 // pendingCommit is one write's durability: WaitWithin reports done false while
@@ -53,9 +117,21 @@ type pendingCommit interface {
 	WaitWithin(d time.Duration) (done bool, err error)
 }
 
+// jobChangeAhead is a job's change, prepared by prepareJobChange ahead of the
+// change it records, for queueJobChangeAhead to record once the change is made.
+// The log store prepares none (it records each change afresh); the bbolt store
+// encoded the job's live record ahead in one, and a recording of it maps them
+// (see store_record.go).
+type jobChangeAhead struct{}
+
+// outdate makes queueJobChangeAhead record the job afresh, for a change that
+// turned out not to be the one prepared. A store that prepares none records
+// every change afresh, so it does nothing.
+func (a *jobChangeAhead) outdate() {}
+
 // store is how the server reaches its persistent storage: the live jobs, their
 // history, and the environments, limits and learned requirements beside them.
-// *db, over bbolt, and *logStore implement it.
+// *logStore implements it.
 //
 // The rerun guard methods carry an ordering promise: an archive recorded after
 // a guard registered sees it, and the addStored function a store gives
@@ -95,10 +171,8 @@ type store interface {
 	expectJobExitUpdate() func()
 	archiveCompletion(key string, job *Job) (archiveOutcome, error)
 
-	// prepareJobChange may return nil: the log store always does, bbolt only
-	// once closed or when it cannot encode the job. The log store's
-	// queueJobChangeAhead given nil records the change afresh; bbolt's makes
-	// the change to the job and records nothing.
+	// prepareJobChange may return nil, as the log store always does; its
+	// queueJobChangeAhead given nil records the change afresh.
 	prepareJobChange(ctx context.Context, job *Job,
 		change func(*Job)) *jobChangeAhead
 	queueJobChangeAhead(ctx context.Context, job *Job, ahead *jobChangeAhead,
@@ -143,10 +217,9 @@ type store interface {
 // startup message for the user. Before anything else it takes the store lock
 // beside cfg.dbFile (see lockStore), which the store holds until it closes.
 // Then it wipes the store if cfg asks for a development wipe (see
-// wipeDevStore). storeKindBolt opens bbolt (see initDB) and storeKindLog the
-// log store in spec E2's order (see openLogStoreInOrder), converting a bbolt
-// file at dbFile and restoring from backup as that says; it does not yet make
-// incremental backups (item 1f.5).
+// wipeDevStore). It opens the log store in spec E2's order (see
+// openLogStoreInOrder), converting a bbolt file at dbFile and restoring from
+// backup as that says.
 //
 // If the WR_STORE_RECORD env var names a file, the store returned records every
 // call made to it there (see recordingStore); otherwise it is not wrapped at
@@ -194,18 +267,7 @@ func openStoreKind(ctx context.Context, cfg storeConfig) (s store, msg string, e
 		return nil, "", errors.Join(err, lock.release())
 	}
 
-	if cfg.kind == storeKindLog {
-		return openLogStoreInOrder(ctx, cfg, lock)
-	}
-
-	bdb, msg, err := initDB(ctx, cfg.dbFile, cfg.dbBkFile, cfg.deployment, cfg.forceBackups)
-	if err != nil {
-		return nil, msg, errors.Join(err, lock.release())
-	}
-
-	bdb.storeLock = lock
-
-	return bdb, msg, nil
+	return openLogStoreInOrder(ctx, cfg, lock)
 }
 
 // storeConfig is what openStore needs to open a store.
@@ -213,8 +275,8 @@ type storeConfig struct {
 	dbFile, dbBkFile, deployment string
 	// configuredDBFile is dbFile as configured, before lockStoreResolving
 	// follows any symbolic link at it. The ".upgrade" sidecar that `wr manager
-	// start` and `wr manager status` read is beside it, as bbolt's was, and
-	// the open's messages and logs name it, as initDB's did.
+	// start` and `wr manager status` read is beside it, and the open's
+	// messages and logs name it.
 	configuredDBFile        string
 	wipeDevDB, forceBackups bool
 	kind                    storeKind
@@ -227,7 +289,7 @@ func lockStoreResolving(ctx context.Context, cfg *storeConfig) (*storeLock, erro
 	cfg.configuredDBFile = cfg.dbFile
 
 	lock, err := lockStore(ctx, cfg.dbFile)
-	if err != nil || cfg.kind != storeKindLog {
+	if err != nil {
 		return lock, err
 	}
 

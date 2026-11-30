@@ -271,13 +271,8 @@ func TestServerSchedulerQueuesAvoidPreserved(t *testing.T) {
 	Convey("Given a server db and a queue", t, func() {
 		tmpdir := t.TempDir()
 
-		testDB, _, err := initDB(
-			ctx,
-			filepath.Join(tmpdir, "queue.db"),
-			filepath.Join(tmpdir, "queue.db.bak"),
-			internal.Development,
-			false,
-		)
+		testDB, _, err := openStore(ctx, storeConfig{dbFile: filepath.Join(tmpdir, "queue.db"),
+			dbBkFile: filepath.Join(tmpdir, "queue.db.bak"), deployment: internal.Development})
 		So(err, ShouldBeNil)
 
 		defer func() {
@@ -326,9 +321,7 @@ func TestServerSchedulerQueuesAvoidPreserved(t *testing.T) {
 		}
 
 		Convey("On a fresh db (no learned recommendations) queues_avoid is preserved", func() {
-			recRAM, errr := testDB.recommendedReqGroupMemory(reqGroup)
-			So(errr, ShouldBeNil)
-			So(recRAM, ShouldEqual, 0)
+			So(testDB.refreshReqGroupRecs(reqGroup).RAM, ShouldEqual, 0)
 
 			groupsSeen, missing, _ := runGrouping(300, 8, 300)
 			So(groupsSeen, ShouldBeGreaterThan, 0)
@@ -338,9 +331,7 @@ func TestServerSchedulerQueuesAvoidPreserved(t *testing.T) {
 		Convey("Once recommendations are learned, queues_avoid is still preserved", func() {
 			seedReqGroupRAMRecommendation(server, reqGroup, 800)
 
-			recRAM, errr := testDB.recommendedReqGroupMemory(reqGroup)
-			So(errr, ShouldBeNil)
-			So(recRAM, ShouldBeGreaterThan, 0)
+			So(testDB.refreshReqGroupRecs(reqGroup).RAM, ShouldBeGreaterThan, 0)
 
 			groupsSeen, missing, learnedRAMGroups := runGrouping(300, 8, 300)
 			So(groupsSeen, ShouldBeGreaterThan, 0)

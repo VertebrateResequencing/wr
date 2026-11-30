@@ -1117,9 +1117,9 @@ type crashChild struct {
 func openCrashChild(t *testing.T, dir string, round int) (*crashChild, []*Job) {
 	t.Helper()
 
-	kind := storeKindBolt
-	if os.Getenv(envCrashChildKind) == storeKindName(storeKindLog) {
-		kind = storeKindLog
+	kind := storeKindLog
+	if name := os.Getenv(envCrashChildKind); name != storeKindName(kind) {
+		t.Fatalf("%s=%q: want %s", envCrashChildKind, name, storeKindName(kind))
 	}
 
 	wrapper := os.Getenv(envCrashChildWrapper)

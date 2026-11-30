@@ -49,7 +49,6 @@ import (
 	"github.com/VertebrateResequencing/wr/jobqueue"
 	"github.com/fatih/color"
 	. "github.com/smartystreets/goconvey/convey"
-	bolt "go.etcd.io/bbolt"
 )
 
 const (
@@ -661,17 +660,7 @@ func TestCloudDeployUploadsLocalDB(t *testing.T) {
 			"ExportStore", func() {
 			exports := recordExportStoreCalls(t, "", errCloudTestExport)
 
-			db, err := bolt.Open(config.ManagerDBFile, ownerReadWrite, nil)
-			So(err, ShouldBeNil)
-			So(db.Update(func(tx *bolt.Tx) error {
-				b, errc := tx.CreateBucket([]byte("jobslive"))
-				if errc != nil {
-					return errc
-				}
-
-				return b.Put([]byte("key"), []byte("value"))
-			}), ShouldBeNil)
-			So(db.Close(), ShouldBeNil)
+			copyBoltFixture(boltFixtureSchema3, config.ManagerDBFile)
 
 			want, err := os.ReadFile(config.ManagerDBFile)
 			So(err, ShouldBeNil)
@@ -894,9 +883,7 @@ func TestCloudTeardownSetsLocalDBAside(t *testing.T) {
 
 		Convey("and a stale bbolt file at db.old, teardown's rename step for an S3 backup location makes "+
 			"db.old the store directory, leaving no db and logging no warning", func() {
-			db, err := bolt.Open(old, ownerReadWrite, nil)
-			So(err, ShouldBeNil)
-			So(db.Close(), ShouldBeNil)
+			copyBoltFixture(boltFixtureSchema3, old)
 
 			logged := clog.ToBufferAtLevel("warn")
 
@@ -1044,14 +1031,7 @@ func TestCloudTeardownSyncsLocalDB(t *testing.T) {
 		dir := t.TempDir()
 		dbFile := filepath.Join(dir, "db")
 
-		db, err := bolt.Open(dbFile, ownerReadWrite, nil)
-		So(err, ShouldBeNil)
-		So(db.Update(func(tx *bolt.Tx) error {
-			_, errc := tx.CreateBucket([]byte("jobslive"))
-
-			return errc
-		}), ShouldBeNil)
-		So(db.Close(), ShouldBeNil)
+		copyBoltFixture(boltFixtureSchema3, dbFile)
 
 		want, err := os.ReadFile(dbFile)
 		So(err, ShouldBeNil)

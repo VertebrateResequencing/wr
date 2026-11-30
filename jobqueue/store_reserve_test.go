@@ -34,7 +34,6 @@ import (
 	"context"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strconv"
 	"sync"
 	"sync/atomic"
@@ -57,7 +56,7 @@ const (
 	reserveTestRequestTimeout = 800 * time.Millisecond
 	reserveTestBound          = 200 * time.Millisecond
 
-	// reserveTestHold is how long C3's stalls hold syncs (or bbolt's drain),
+	// reserveTestHold is how long C3's stalls hold syncs,
 	// and reserveTestAnswered how soon a runner must be answered despite one.
 	reserveTestHold     = 2 * time.Second
 	reserveTestAnswered = time.Second
@@ -145,26 +144,11 @@ func startReserveTestManager(t *testing.T, ctx context.Context, kind storeKind,
 ) *reserveTestManager {
 	t.Helper()
 
-	return startReserveTestManagerThen(t, ctx, kind, configure, nil)
-}
-
-// startReserveTestManagerThen is startReserveTestManager, also calling
-// afterStop, if not nil, when the Convey block ends: once the manager has
-// stopped, or once the start has failed.
-func startReserveTestManagerThen(t *testing.T, ctx context.Context, kind storeKind,
-	configure func(*ServerConfig), afterStop func(),
-) *reserveTestManager {
-	t.Helper()
-
 	var m *reserveTestManager
 
 	Reset(func() {
 		if m != nil {
 			m.stop(ctx)
-		}
-
-		if afterStop != nil {
-			afterStop()
 		}
 	})
 
@@ -201,25 +185,12 @@ func startAbandonTestManager(t *testing.T, ctx context.Context, kind storeKind) 
 
 	configure := func(c *ServerConfig) { c.Timings.ReleaseDelayMin = time.Millisecond }
 
-	if kind == storeKindLog {
-		pauseLogFolder()
+	pauseLogFolder()
 
-		syncs := &reserveTestSyncs{}
-		syncs.install()
+	syncs := &reserveTestSyncs{}
+	syncs.install()
 
-		return startReserveTestManager(t, ctx, kind, configure), syncs.holdFor
-	}
-
-	drains := &boltDrainHold{}
-	drains.install()
-
-	m := startReserveTestManagerThen(t, ctx, kind, configure, drains.uninstall)
-
-	return m, func(d time.Duration) time.Time {
-		drains.holdFor(d)
-
-		return time.Now().Add(d)
-	}
+	return startReserveTestManager(t, ctx, kind, configure), syncs.holdFor
 }
 
 // connect returns a new client of the manager, disconnected when the Convey
@@ -331,33 +302,6 @@ func TestStoreReserveHealthy(t *testing.T) {
 			So(live, ShouldBeTrue)
 			So(recovered.State, ShouldEqual, JobStateReserved)
 			So(recovered.ReservedBy, ShouldEqual, m.jq.clientid)
-
-			m.stop(ctx)
-			reserveTestHandedOutLine(t, logPath, reserveTestBound)
-		})
-	})
-
-	Convey("Given a manager on a healthy bbolt store holding a ready job, whose drains each take 200ms", t, func() {
-		reserveTestReportAtStop()
-
-		hold := &boltDrainHold{}
-		hold.install()
-
-		logPath, logCtx := managerLogContext(t, ctx)
-		m := startReserveTestManager(t, logCtx, storeKindBolt, nil)
-
-		Reset(hold.uninstall)
-
-		key := m.add("healthy bolt")
-
-		Convey("a runner reserving it gets the job, and the next reservation wait line counts it as "+
-			"durable", func() {
-			hold.delayEach(reserveTestBound)
-
-			reserved, err := m.jq.Reserve(reserveTestWait)
-			So(err, ShouldBeNil)
-			So(reserved, ShouldNotBeNil)
-			So(reserved.Key(), ShouldEqual, key)
 
 			m.stop(ctx)
 			reserveTestHandedOutLine(t, logPath, reserveTestBound)
@@ -620,7 +564,7 @@ func TestStoreReserveAbandonKeepsLastAttempt(t *testing.T) {
 
 	ctx := context.Background()
 
-	for _, kind := range []storeKind{storeKindLog, storeKindBolt} {
+	forEachStore(t, func(kind storeKind) {
 		Convey("Given a manager on a "+storeKindName(kind)+" store holding a job whose first attempt failed", t,
 			func() {
 				m, hold := startAbandonTestManager(t, ctx, kind)
@@ -651,7 +595,7 @@ func TestStoreReserveAbandonKeepsLastAttempt(t *testing.T) {
 					So(managerLiveStd(m, key), ShouldResemble, abandonTestLiveStd)
 				})
 			})
-	}
+	})
 }
 
 // failFirstAttempt reserves, starts and fails the keyed job of m in a
@@ -1045,7 +989,7 @@ func TestStoreReserveLimitGroupsGivenBack(t *testing.T) {
 // TestStoreReserveReleaseLost covers spec C3 acceptance test 8: a crash after
 // an abandoned reservation became durable, but before its release did, leaves
 // the job reserved by a runner that never had it, which a manager then treats
-// as any reserved job whose runner vanished, as it does on bbolt.
+// as any reserved job whose runner vanished.
 func TestStoreReserveReleaseLost(t *testing.T) {
 	if runnermode || servermode {
 		return
@@ -1113,7 +1057,7 @@ func TestStoreReserveReleaseLost(t *testing.T) {
 			m.stop(ctx)
 
 			Convey("the job recovers reserved by that runner, with no start record, and a manager on it treats "+
-				"it as a reserved job whose runner vanished, as one on bbolt does", func() {
+				"it as a reserved job whose runner vanished", func() {
 				recovered, live := reopenedLogJob(ctx, crashed, key)
 				So(live, ShouldBeTrue)
 				So(recovered.State, ShouldEqual, JobStateReserved)
@@ -1125,19 +1069,9 @@ func TestStoreReserveReleaseLost(t *testing.T) {
 					So(rs.StartTime.IsZero(), ShouldBeTrue)
 				}
 
-				boltDir := t.TempDir()
-				boltStore := openStoreIn(ctx, storeKindBolt, boltDir)
-				_, err = boltStore.storeNewJobsGuarded(ctx, []*Job{recovered}, false, nil)
-				So(err, ShouldBeNil)
-				So(boltStore.updateJobRunStateDurable(recovered), ShouldBeNil)
-				So(boltStore.close(ctx), ShouldBeNil)
-
 				onLog := reserveTestVanishedRunner(ctx, m.serverConfig, storeKindLog, crashed, key)
-				onBolt := reserveTestVanishedRunner(ctx, m.serverConfig, storeKindBolt,
-					filepath.Join(boltDir, "queue.db"), key)
 
 				So(onLog, ShouldResemble, reserveTestRecovered{inRun: true, reservedBy: client.String(), lost: true})
-				So(onBolt, ShouldResemble, onLog)
 			})
 		})
 	})
@@ -1242,126 +1176,6 @@ func TestStoreReserveWriteFailures(t *testing.T) {
 
 			_, live := reopenedLogJob(ctx, m.serverConfig.DBFile, key)
 			So(live, ShouldBeTrue)
-		})
-	})
-}
-
-// TestStoreReserveBolt covers spec C3 acceptance tests 10 and 11: bbolt's
-// reservation is done only once the drain that covers it is, a manager on it
-// abandons a reservation held past its bound, and a store closed under a held
-// drain leaves its reservation done and nothing running.
-func TestStoreReserveBolt(t *testing.T) {
-	if runnermode || servermode {
-		return
-	}
-
-	const (
-		shortHold  = 300 * time.Millisecond
-		shortWait  = 50 * time.Millisecond
-		longWait   = time.Second
-		goroutines = time.Second
-	)
-
-	ctx := context.Background()
-
-	Convey("Given a bbolt store whose best-effort drains can be held, holding a job", t, func() {
-		// the store's own goroutines end when it closes, so only a count from
-		// before it opened can show one the reservation left behind.
-		before := runtime.NumGoroutine()
-
-		hold := &boltDrainHold{}
-		hold.install()
-
-		s := openStoreIn(ctx, storeKindBolt, t.TempDir())
-		closed := false
-
-		Reset(func() {
-			if !closed {
-				So(s.close(ctx), ShouldBeNil)
-			}
-
-			hold.uninstall()
-		})
-
-		job := testDBJob("echo store reserve bolt", reserveTestRepGroup)
-		_, err := s.storeNewJobsGuarded(ctx, []*Job{job}, false, nil)
-		So(err, ShouldBeNil)
-
-		job.State = JobStateReserved
-
-		Convey("when its drain is held for 300ms, a reservation is not done within 50ms but is within 1s", func() {
-			hold.holdFor(shortHold)
-
-			commit, err := s.reserveRunState(job)
-			So(err, ShouldBeNil)
-
-			done, err := commit.WaitWithin(shortWait)
-			So(err, ShouldBeNil)
-			So(done, ShouldBeFalse)
-
-			done, err = commit.WaitWithin(longWait)
-			So(err, ShouldBeNil)
-			So(done, ShouldBeTrue)
-		})
-
-		Convey("when its drain is held for 2s and it is closed after a reservation is not done within its "+
-			"bound, close returns nil once the hold ends, the reservation is done, and no goroutine is left", func() {
-			hold.holdFor(reserveTestHold)
-
-			commit, err := s.reserveRunState(job)
-			So(err, ShouldBeNil)
-
-			done, err := commit.WaitWithin(reserveTestBound)
-			So(err, ShouldBeNil)
-			So(done, ShouldBeFalse)
-
-			closed = true
-
-			So(s.close(ctx), ShouldBeNil)
-
-			done, err = commit.WaitWithin(0)
-			So(err, ShouldBeNil)
-			So(done, ShouldBeTrue)
-
-			So(pollUntilFor(goroutines, func() bool { return runtime.NumGoroutine() <= before }), ShouldBeTrue)
-		})
-	})
-
-	Convey("Given a bbolt manager whose reservations wait at most 200ms and whose drains are held for 2s, "+
-		"holding a ready job", t, func() {
-		hold := &boltDrainHold{}
-		hold.install()
-
-		m := startReserveTestManager(t, ctx, storeKindBolt, nil)
-
-		Reset(hold.uninstall)
-		Reset(setClientMinRequestTimeout(reserveTestRequestTimeout))
-
-		key := m.add("bolt held")
-
-		Convey("a runner reserving it gets no job, and the job is ready, with no runner also once the hold has "+
-			"ended and the manager is restarted", func() {
-			hold.holdFor(reserveTestHold)
-
-			reserved, err := m.jq.Reserve(reserveTestBound / 2)
-			So(err, ShouldBeNil)
-			So(reserved, ShouldBeNil)
-
-			item, _ := m.queued(key)
-			So(item.Stats().State, ShouldEqual, queue.ItemStateReady)
-
-			hold.holdFor(0)
-			m.restart(ctx)
-
-			item, job := m.queued(key)
-			So(item.Stats().State, ShouldEqual, queue.ItemStateReady)
-
-			job.RLock()
-			state, reservedBy := job.State, job.ReservedBy
-			job.RUnlock()
-
-			So(state, ShouldEqual, JobStateReady)
-			So(reservedBy.IsNil(), ShouldBeTrue)
 		})
 	})
 }
@@ -1533,39 +1347,4 @@ type reserveTestRecovered struct {
 	inRun      bool
 	reservedBy string
 	lost       bool
-}
-
-// boltDrainHold holds bbolt's best-effort drains, through
-// bestEffortSwappedHook, until a time, or delays each.
-type boltDrainHold struct {
-	until atomic.Int64
-	delay atomic.Int64
-}
-
-// install makes h hold the drains of bbolt stores until the Convey block
-// ends. Call it before any store is opened, and only once every store the
-// test opens is closed is the hook removed, as Reset runs in order.
-func (h *boltDrainHold) install() {
-	bestEffortSwappedHook = h.wait
-}
-
-// uninstall removes the hook; call it once every store is closed.
-func (h *boltDrainHold) uninstall() {
-	bestEffortSwappedHook = nil
-}
-
-// wait is the hook. A drain's hook runs once it has taken the writes queued
-// for it, so a delay holds every write it covers for at least that long.
-func (h *boltDrainHold) wait() {
-	time.Sleep(max(time.Until(time.Unix(0, h.until.Load())), time.Duration(h.delay.Load())))
-}
-
-// delayEach delays every drain from now on by d.
-func (h *boltDrainHold) delayEach(d time.Duration) {
-	h.delay.Store(int64(d))
-}
-
-// holdFor holds every drain from now until d has passed.
-func (h *boltDrainHold) holdFor(d time.Duration) {
-	h.until.Store(time.Now().Add(d).UnixNano())
 }

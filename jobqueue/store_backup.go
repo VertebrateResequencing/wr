@@ -88,6 +88,33 @@ const backupPreDownloadName = "backup-pre" + storeTmpExt
 // restore did not.
 const backupDownloadName = "backup" + storeTmpExt
 
+// backupCopySyncInterval is how many bytes a backupCopyWriter writes before
+// forcing writeback of that region (see backupCopyWriter.pace). It caps
+// the delay a concurrent foreground fdatasync (a bbolt commit, or the log
+// store's wal sync that a reservation waits for) can suffer to roughly one
+// interval's worth of backup writeback, independent of the DB's size. 8 MiB,
+// the freeze-floor minimum the bbolt store was tuned to, cost each such sync up
+// to about 150ms on NFS (about 50MB/s), past phase 1's 50ms reservation target
+// (.docs/bugfixes/261111-reserve-tail-nfs-4766eb70.md); 1 MiB costs about
+// 20ms there and copies at about the same speed.
+const backupCopySyncInterval = 1024 * 1024
+
+//nolint:gochecknoglobals // prod-inert test seams for exercising the backup copy's pacing.
+var (
+	// backupCopySyncBytes is the pacing interval backupCopyWriters use; it defaults to
+	// backupCopySyncInterval and is a var only so tests can shrink it to exercise
+	// pacing on a small DB. Production never changes it.
+	backupCopySyncBytes int64 = backupCopySyncInterval
+
+	// backupPaceHook, when non-nil, is called at the start of each
+	// backupCopyWriter.pace(). It is nil in production and exists only so tests
+	// can observe that the backup copy is being paced.
+	backupPaceHook func()
+)
+
+// s3ProfilePathParts is the number of parts in a "profile@path" S3 spec.
+const s3ProfilePathParts = 2
+
 // backupForm is what a backupTarget holds.
 type backupForm uint8
 
@@ -158,8 +185,8 @@ type backupTarget interface {
 	list() ([]backupEntry, error)
 
 	// put writes the file name of a store backup, replacing any there, with
-	// what write writes: locally through a .tmp file, paced as copyBackup
-	// paces, then renamed into place, durably; on S3 as one object. It makes
+	// what write writes: locally through a .tmp file, paced by a
+	// backupCopyWriter, then renamed into place, durably; on S3 as one object. It makes
 	// the backup's directory if need be.
 	put(name string, write func(w io.Writer) error) error
 
@@ -658,6 +685,100 @@ func (t dirTarget) location() string {
 	return t.path
 }
 
+// backupCopyWriter streams a big write to f - a backup file, a checkpoint or a
+// history segment - forcing writeback every syncEvery bytes via pace(). Without
+// this the writes accumulate as gigabytes of dirty (e.g. NFS) pages that starve
+// a concurrent foreground fdatasync, such as the wal sync a reservation waits
+// for, freezing the manager for the write's duration (what froze bbolt's
+// periodic full-file backup copy).
+type backupCopyWriter struct {
+	f            *os.File
+	written      int64
+	sinceSync    int64
+	syncedOffset int64
+	prevOffset   int64 // previous paced chunk (SFR pipeline: one chunk behind)
+	prevLength   int64
+	syncEvery    int64
+
+	// keepCached keeps the paced ranges in the page cache, for a file read
+	// soon after it is written, as a checkpoint's records are (by folds and
+	// queries, through their Refs).
+	keepCached bool
+}
+
+// pace bounds the backup copy's dirty-page backlog for the bytes written since the
+// last pace. On Linux it starts asynchronous writeback of the just-written range
+// and waits on the previous one (cheap, pipelined, no full-file round-trip);
+// elsewhere it falls back to a full fsync (portable, but adds copy duration).
+func (w *backupCopyWriter) pace() error {
+	if backupPaceHook != nil {
+		backupPaceHook()
+	}
+
+	curOffset, curLength := w.syncedOffset, w.written-w.syncedOffset
+	if handled, err := backupPaceRange(w.f, curOffset, curLength, w.prevOffset, w.prevLength, !w.keepCached); handled {
+		w.prevOffset, w.prevLength = curOffset, curLength
+		w.syncedOffset = w.written
+
+		return err
+	}
+
+	return w.f.Sync()
+}
+
+// writePacedChunk writes the leading syncEvery-bounded slice of p to the backup
+// file, advancing w.written and w.sinceSync, and paces once if that slice completes
+// a syncEvery interval. Sizing each slice to the interval boundary keeps pacing at
+// most one interval behind regardless of len(p). It returns the bytes consumed and
+// the first error (a short write or a pace failure).
+func (w *backupCopyWriter) writePacedChunk(p []byte) (int, error) {
+	chunk := p[:min(int64(len(p)), w.syncEvery-w.sinceSync)]
+
+	n, err := w.f.Write(chunk)
+	w.written += int64(n)
+	w.sinceSync += int64(n)
+
+	if err != nil {
+		return n, err
+	}
+
+	if w.sinceSync < w.syncEvery {
+		return n, nil
+	}
+
+	w.sinceSync = 0
+
+	return n, w.pace()
+}
+
+// Write streams p to the backup file, pacing writeback every syncEvery bytes. It
+// splits p into sub-writes that each land on a syncEvery boundary, so a single
+// write larger than syncEvery (a caller can hand us one) still paces once per
+// interval instead of accumulating an unbounded dirty-page backlog behind one late
+// pace. It returns the bytes consumed from p and the first error encountered.
+func (w *backupCopyWriter) Write(p []byte) (int, error) {
+	if w.syncEvery <= 0 {
+		n, err := w.f.Write(p)
+		w.written += int64(n)
+
+		return n, err
+	}
+
+	var total int
+
+	for len(p) > 0 {
+		n, err := w.writePacedChunk(p)
+		total += n
+		p = p[n:]
+
+		if err != nil {
+			return total, err
+		}
+	}
+
+	return total, nil
+}
+
 // fileSum returns the sha256 of the file at path.
 func fileSum(path string) ([sha256.Size]byte, error) {
 	var sum [sha256.Size]byte
@@ -733,6 +854,16 @@ func backupTarHeader(name string, size int64) *tar.Header {
 		Mode:     dbFilePermission,
 		ModTime:  time.Now(),
 	}
+}
+
+// stripBucketFromS3Path removes the first directory from the given path. If
+// there are no directories, returns an error.
+func stripBucketFromS3Path(path string) (string, error) {
+	if _, after, ok := strings.Cut(path, "/"); ok {
+		return after, nil
+	}
+
+	return "", Error{Err: ErrS3DBBackupPath}
 }
 
 // tarSegments writes to tw the sealed history segments, then the open one's

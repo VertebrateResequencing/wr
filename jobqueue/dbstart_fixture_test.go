@@ -27,17 +27,18 @@
 
 package jobqueue
 
-// The generator of developers/soak/dbstart's golden test data (spec F3): the
-// same two psimjobs written through a bbolt store and through a log store, so
-// that dbstart before F3 (which read bbolt) can print golden.tsv from the
-// first and the test can check dbstart over the second prints the same:
+// The generator of developers/soak/dbstart's golden test data (spec F3): two
+// psimjobs written through a log store, over which the test checks dbstart
+// prints golden.tsv, what dbstart before F3, which read bbolt, printed for the
+// same jobs written through a bbolt store (until bbolt was retired, spec F5,
+// this wrote that bbolt store too):
 //
 //   CGO_ENABLED=1 WR_DBSTART_FIXTURE=<new dir> go test -tags "netgo reliability_repro" \
 //     ./jobqueue -run 'TestWriteDBStartFixture' -v
 //
-// writes <dir>/bolt.db and the log store <dir>/store, whose complete job is in
-// a sealed history segment (until 2026-11-29, item 2d.1, it was a Phase 1
-// store, its history in history.bolt, which this wr refuses to open).
+// writes the log store <dir>/store, whose complete job is in a sealed history
+// segment (until 2026-11-29, item 2d.1, it was a Phase 1 store, its history in
+// history.bolt, which this wr refuses to open).
 
 import (
 	"context"
@@ -68,10 +69,9 @@ func TestWriteDBStartFixture(t *testing.T) {
 
 	ctx := context.Background()
 
-	Convey("dbstart's fixture is written through a bbolt and a log store", t, func() {
+	Convey("dbstart's fixture is written through a log store", t, func() {
 		So(os.MkdirAll(dir, 0o700), ShouldBeNil)
 
-		writeDBStartFixture(ctx, filepath.Join(dir, "bolt.db"), storeKindBolt)
 		writeDBStartFixture(ctx, filepath.Join(dir, "store"), storeKindLog)
 	})
 }

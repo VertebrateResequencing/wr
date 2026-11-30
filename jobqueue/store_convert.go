@@ -41,6 +41,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"hash/crc32"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -56,6 +57,7 @@ import (
 	"github.com/VertebrateResequencing/wr/jobqueue/wal"
 	"github.com/ugorji/go/codec"
 	bolt "go.etcd.io/bbolt"
+	berrors "go.etcd.io/bbolt/errors"
 	"golang.org/x/sys/unix"
 )
 
@@ -121,6 +123,76 @@ var (
 
 // boltMetaMagic is the magic of a bbolt file's meta pages.
 const boltMetaMagic uint32 = 0xED0CDAED
+
+//nolint:gochecknoglobals // bucket names are shared BoltDB keys.
+var (
+	bucketJobsLive     = []byte("jobslive")
+	bucketJobsComplete = []byte("jobscomplete")
+	bucketRTK          = []byte("repgroupToKey")
+	bucketRGs          = []byte("repgroups")
+	bucketLGs          = []byte("limitgroups")
+	bucketDTK          = []byte("depgroupToKey")
+	bucketDepGroups    = []byte("depgroups")
+	bucketRDTK         = []byte("reverseDepgroupToKey")
+	bucketEnvs         = []byte("envs")
+	bucketStdO         = []byte("stdo")
+	bucketStdE         = []byte("stde")
+	bucketJobRAM       = []byte("jobRAM")
+	bucketJobDisk      = []byte("jobDisk")
+	bucketJobSecs      = []byte("jobSecs")
+	bucketRGEndTime    = []byte("repgroupEndTime") //nolint:gochecknoglobals
+)
+
+// runStateCRCBytes is the length of the CRC-32C of the live record that starts
+// a run-state record.
+const runStateCRCBytes = 4
+
+//nolint:gochecknoglobals // a read-only lookup table, built once.
+var runStateCRCTable = crc32.MakeTable(crc32.Castagnoli)
+
+// dbSchemaVersion values. A bbolt database records the version its contents are
+// known to satisfy. A database with no recorded version is version 0: it may
+// hold anything older wr versions wrote. No wr writes bbolt databases any more
+// (spec F5), so currentDBSchemaVersion is the last version; the converter reads
+// every version up to it.
+const (
+	// dbSchemaVersionRunState means the database may hold bucketJobRunState
+	// records, which a manager that does not overlay them would ignore. (1
+	// meant no bucketJobsComplete record held std, and 0, or no stamp, that
+	// one might.)
+	dbSchemaVersionRunState uint64 = 2
+
+	// currentDBSchemaVersion is the version the last bbolt wr created a
+	// database at, and the newest version the converter reads.
+	currentDBSchemaVersion = dbSchemaVersionRunState
+
+	dbSchemaVersionBytes = 8
+)
+
+//nolint:gochecknoglobals // bucket names are shared BoltDB keys.
+var (
+	bucketMeta           = []byte("meta")
+	metaKeySchemaVersion = []byte("schemaVersion")
+
+	// bucketJobRunState holds a job's run-state record, keyed as in
+	// bucketJobsLive.
+	bucketJobRunState = []byte("jobRunState")
+)
+
+var (
+	errBadDBSchemaVersion = errors.New("malformed database schema version")
+	errDBSchemaTooNew     = errors.New("database schema version is newer than this wr supports")
+)
+
+// histSampleBuckets are the learned-requirement sample buckets, by
+// histSampleKind.
+var histSampleBuckets = [histSampleKinds][]byte{ //nolint:gochecknoglobals // a constant table
+	bucketJobRAM, bucketJobDisk, bucketJobSecs,
+}
+
+// rgEndTimeBytes is how many bytes the end time in a bbolt file's
+// repgroupEndTime bucket takes.
+const rgEndTimeBytes = 8
 
 // convertPoint is a point in a conversion that logConvertHook is called at.
 type convertPoint uint8
@@ -281,8 +353,19 @@ func boltSourceSchema(path string) (version uint64, err error) {
 	return dbFileSchemaVersion(src)
 }
 
+// checkDBSchemaVersion returns errDBSchemaTooNew, naming dbFile, if version is
+// newer than currentDBSchemaVersion; otherwise nil.
+func checkDBSchemaVersion(dbFile string, version uint64) error {
+	if version <= currentDBSchemaVersion {
+		return nil
+	}
+
+	return fmt.Errorf("%w: %s has schema version %d, this wr supports up to %d; use a newer wr",
+		errDBSchemaTooNew, dbFile, version, currentDBSchemaVersion)
+}
+
 // failed returns err, a step's error, as the conversion's. One of bbolt's
-// reading the bbolt file that openErrorThatIsNotCorruption does not claim
+// reading the bbolt file that boltOpenErrorThatIsNotCorruption does not claim
 // means the file is corrupt: the conversion is abandoned (see abandon) and
 // the error wraps errStoreCorrupt. A claimed one is returned as that function
 // words it. One wrapping errBoltUnconvertible is abandoned too, but the file
@@ -292,7 +375,7 @@ func boltSourceSchema(path string) (version uint64, err error) {
 func (c *boltConversion) failed(err error) error {
 	switch {
 	case errors.Is(err, errConvertSourceRead):
-		if claimed := openErrorThatIsNotCorruption(err, c.source); claimed != nil {
+		if claimed := boltOpenErrorThatIsNotCorruption(err, c.source); claimed != nil {
 			return claimed
 		}
 
@@ -302,6 +385,18 @@ func (c *boltConversion) failed(err error) error {
 	}
 
 	return err
+}
+
+// boltOpenErrorThatIsNotCorruption is openErrorThatIsNotCorruption for an
+// error of bbolt's reading the file being converted, which also claims a
+// timeout taking the bbolt file's lock: an older wr manager, which does not
+// take the store lock, still holds the file, so it is not corrupt.
+func boltOpenErrorThatIsNotCorruption(err error, dbFile string) error {
+	if errors.Is(err, berrors.ErrTimeout) {
+		return fmt.Errorf("%w: %s", ErrDBLocked, dbFile)
+	}
+
+	return openErrorThatIsNotCorruption(err, dbFile)
 }
 
 // abandon undoes the conversion of a bbolt file that failed for cause: it
@@ -534,6 +629,20 @@ func (b *storeBuild) convertLookupEntry(complete *bolt.Bucket, entry []byte) err
 	return b.convertComplete(k, v)
 }
 
+func lookupEntryJobKey(lookupKey []byte) []byte {
+	idx := bytes.LastIndex(lookupKey, []byte(dbDelimiter))
+	if idx == -1 {
+		return nil
+	}
+
+	jobKeyStart := idx + len(dbDelimiter)
+	if jobKeyStart >= len(lookupKey) {
+		return nil
+	}
+
+	return lookupKey[jobKeyStart:]
+}
+
 // convertLookup adds an rglookup of k under repGroup to the segments.
 func (b *storeBuild) convertLookup(repGroup string, k logKey) error {
 	b.lookedGroups[repGroup] = struct{}{}
@@ -579,6 +688,25 @@ func (b *storeBuild) convertComplete(k logKey, v []byte) error {
 	}
 
 	return b.jobDone()
+}
+
+// decodeStoredJob decodes, with the codec handle ch, a Job a bbolt store
+// encoded in one of its job records, as a conversion reads them, checking its
+// Dependencies and Behaviours and dropping cleanups it cannot do.
+func decodeStoredJob(encoded []byte, ch codec.Handle) (*Job, error) {
+	job := &Job{}
+
+	if err := codec.NewDecoderBytes(encoded, ch).Decode(job); err != nil {
+		return nil, err
+	}
+
+	if err := checkStoredElements(job.Dependencies, job.Behaviours); err != nil {
+		return nil, err
+	}
+
+	job.dropImpossibleCleanups()
+
+	return job, nil
 }
 
 // convertUnlooked converts each completed job of tx's jobscomplete that
@@ -701,6 +829,71 @@ func (b *storeBuild) convertRepGroups(tx *bolt.Tx) error {
 
 		return nil
 	})
+}
+
+// eachSourceLiveJob calls fn with each job in live, the live bucket of tx, and
+// its key, in key order, overlaid with its run-state record if it has one
+// written over exactly its live record, until fn or a decode returns an error.
+// A stale run-state record, or one whose body fails to decode, is not applied,
+// the live record being the durable fallback, as a bbolt manager's recovery
+// did.
+func eachSourceLiveJob(tx *bolt.Tx, live *bolt.Bucket, ch codec.Handle, fn func(key []byte, job *Job) error) error {
+	runStates := newSourceRunStates(tx)
+
+	return live.ForEach(func(key, encoded []byte) error {
+		if encoded == nil {
+			return nil
+		}
+
+		job, err := decodeStoredJob(encoded, ch)
+		if err != nil {
+			return fmt.Errorf("live job %q: %w", key, err)
+		}
+
+		overlaySourceRunState(job, encoded, runStates.recordFor(key), ch)
+
+		return fn(key, job)
+	})
+}
+
+// sourceRunStates steps through the run-state bucket of the bbolt file being
+// converted in key order alongside a walk of its live bucket, so each live
+// job's run-state record is read without a Get per job. A file without the
+// bucket walks as empty.
+type sourceRunStates struct {
+	cursor *bolt.Cursor
+	key    []byte
+	value  []byte
+}
+
+// newSourceRunStates returns a sourceRunStates positioned at the first
+// run-state record in tx.
+func newSourceRunStates(tx *bolt.Tx) *sourceRunStates {
+	w := &sourceRunStates{}
+
+	if bucket := tx.Bucket(bucketJobRunState); bucket != nil {
+		w.cursor = bucket.Cursor()
+		w.key, w.value = w.cursor.First()
+	}
+
+	return w
+}
+
+// recordFor returns liveKey's run-state record, or nil if it has none. Calls
+// must be in ascending liveKey order.
+func (w *sourceRunStates) recordFor(liveKey []byte) []byte {
+	for w.key != nil && bytes.Compare(w.key, liveKey) < 0 {
+		w.key, w.value = w.cursor.Next()
+	}
+
+	if w.key == nil || !bytes.Equal(w.key, liveKey) {
+		return nil
+	}
+
+	value := w.value
+	w.key, w.value = w.cursor.Next()
+
+	return value
 }
 
 // freeSpace returns how many bytes are free to this process on dir's
@@ -1134,8 +1327,8 @@ func unconvertibleError(err error) error {
 }
 
 // depGroups returns the dep groups ever added: depgroups' keys, or, if tx
-// has no depgroups bucket, each dep group named in depgroupToKey, as initDB
-// back-fills depgroups from it.
+// has no depgroups bucket, each dep group named in depgroupToKey, as a bbolt
+// manager back-filled depgroups from it.
 func depGroups(tx *bolt.Tx) ([][]byte, error) {
 	seen, err := sourceBucket(tx, bucketDepGroups)
 	if err != nil {
@@ -1175,9 +1368,7 @@ func (b *storeBuild) addLiveJobs(tx *bolt.Tx) error {
 
 	var addErr error
 
-	reader := &db{ch: b.ch}
-
-	_, err = reader.eachLiveJobTx(tx, &runStateRecovery{}, func(key []byte, job *Job) error {
+	err = eachSourceLiveJob(tx, live, b.ch, func(key []byte, job *Job) error {
 		addErr = b.addLiveJob(std, key, job)
 
 		return addErr
@@ -1368,6 +1559,40 @@ func (b *storeBuild) writeCheckpoint() error {
 	return nil
 }
 
+// overlaySourceRunState applies record, a run-state record, to job, decoded
+// from its live record live, if record was written over exactly live and its
+// body decodes.
+func overlaySourceRunState(job *Job, live, record []byte, ch codec.Handle) {
+	encodedRunState, matches := runStateOver(live, record)
+	if !matches {
+		return
+	}
+
+	var runState jobRunState
+
+	if codec.NewDecoderBytes(encodedRunState, ch).Decode(&runState) != nil {
+		return
+	}
+
+	runState.applyTo(job)
+}
+
+// runStateOver returns the encoded jobRunState in record, and true, if record
+// was written over exactly the live record live; otherwise nil and false.
+// The match is by CRC-32C, so a stale record matches a changed live record by
+// chance with odds of about 1 in 2^32.
+func runStateOver(live, record []byte) ([]byte, bool) {
+	if len(record) < runStateCRCBytes {
+		return nil, false
+	}
+
+	if binary.BigEndian.Uint32(record) != crc32.Checksum(live, runStateCRCTable) {
+		return nil, false
+	}
+
+	return record[runStateCRCBytes:], true
+}
+
 // sourceKeys returns a copy of each key of tx's bucket name, tx being of the
 // bbolt file being converted, in key order.
 func sourceKeys(tx *bolt.Tx, name []byte) ([][]byte, error) {
@@ -1487,4 +1712,40 @@ func convertVersion() string {
 	}
 
 	return ServerVersion
+}
+
+// dbFileSchemaVersion returns the schema version recorded in bdb, or 0 if none
+// is recorded.
+func dbFileSchemaVersion(bdb *bolt.DB) (uint64, error) {
+	var version uint64
+
+	err := bdb.View(func(tx *bolt.Tx) error {
+		var errv error
+
+		version, errv = readDBSchemaVersion(tx)
+
+		return errv
+	})
+
+	return version, err
+}
+
+// readDBSchemaVersion returns the schema version recorded in tx's database, or 0
+// if none is recorded.
+func readDBSchemaVersion(tx *bolt.Tx) (uint64, error) {
+	b := tx.Bucket(bucketMeta)
+	if b == nil {
+		return 0, nil
+	}
+
+	v := b.Get(metaKeySchemaVersion)
+	if v == nil {
+		return 0, nil
+	}
+
+	if len(v) != dbSchemaVersionBytes {
+		return 0, fmt.Errorf("%w: %d bytes", errBadDBSchemaVersion, len(v))
+	}
+
+	return binary.BigEndian.Uint64(v), nil
 }

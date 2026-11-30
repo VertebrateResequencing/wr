@@ -796,12 +796,8 @@ func TestLogStoreCheckpointOpenSegment(t *testing.T) {
 
 	Convey("Given a job archived, added again into another rep group and req group, and archived again, both "+
 		"archives folded into the open history segment, not yet sealed, and the same steps in bbolt", t, func() {
-		bs, ok := openBoltStepsStore(t, ctx).(replacedElsewhereStore)
-		So(ok, ShouldBeTrue)
-
 		noFold := func() {}
-		replacedElsewhereSteps(ctx, bs, false, noFold, noFold, noFold)
-		fromBolt := replacedElsewhereProbe(bs)
+		fromBolt := replacedElsewhereFromBolt(false)
 
 		pauseLogFolder()
 

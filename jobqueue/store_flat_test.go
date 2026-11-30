@@ -55,8 +55,8 @@ var transitionChangedFields = []string{
 }
 
 func TestFlatCodec(t *testing.T) {
-	Convey("Given a bbolt-encoding db", t, func() {
-		bdb := &db{ch: new(codec.BincHandle)}
+	Convey("Given the codec handle bbolt records were encoded with", t, func() {
+		ch := new(codec.BincHandle)
 
 		Convey("the fixture sets every field encodeJob persists", func() {
 			So(zeroPersistedFields(fullFlatJob()), ShouldBeEmpty)
@@ -65,21 +65,21 @@ func TestFlatCodec(t *testing.T) {
 		Convey("a Job with every persisted field set flat-decodes to what bbolt decodes", func() {
 			job := fullFlatJob()
 
-			So(flatRoundTrip(bdb, job), ShouldResemble, persistedCopy(bboltRoundTrip(bdb, job)))
+			So(flatRoundTrip(ch, job), ShouldResemble, persistedCopy(bboltRoundTrip(ch, job)))
 		})
 
 		Convey("cleanup behaviours are dropped with CwdMatters and kept without, as bbolt's decode does", func() {
 			job := fullFlatJob()
 
-			got := flatRoundTrip(bdb, job)
+			got := flatRoundTrip(ch, job)
 
-			So(got, ShouldResemble, persistedCopy(bboltRoundTrip(bdb, job)))
+			So(got, ShouldResemble, persistedCopy(bboltRoundTrip(ch, job)))
 			So(got.Behaviours, ShouldHaveLength, 1)
 
 			job.CwdMatters = false
-			got = flatRoundTrip(bdb, job)
+			got = flatRoundTrip(ch, job)
 
-			So(got, ShouldResemble, persistedCopy(bboltRoundTrip(bdb, job)))
+			So(got, ShouldResemble, persistedCopy(bboltRoundTrip(ch, job)))
 			So(got.Behaviours, ShouldHaveLength, 2)
 		})
 
@@ -89,13 +89,13 @@ func TestFlatCodec(t *testing.T) {
 			job.EndTime = time.Date(2026, 7, 1, 13, 0, 0, 0, time.UTC)
 			job.ReadyTime = time.Date(2026, 7, 1, 11, 0, 0, 1, time.FixedZone("x", -(5*3600+30*60+17)))
 
-			So(flatRoundTrip(bdb, job), ShouldResemble, persistedCopy(bboltRoundTrip(bdb, job)))
+			So(flatRoundTrip(ch, job), ShouldResemble, persistedCopy(bboltRoundTrip(ch, job)))
 		})
 
 		Convey("a zero Job round-trips as bbolt's does", func() {
 			job := &Job{}
 
-			So(flatRoundTrip(bdb, job), ShouldResemble, persistedCopy(bboltRoundTrip(bdb, job)))
+			So(flatRoundTrip(ch, job), ShouldResemble, persistedCopy(bboltRoundTrip(ch, job)))
 		})
 
 		Convey("empty but non-nil slices and maps stay non-nil, as bbolt's do", func() {
@@ -107,9 +107,9 @@ func TestFlatCodec(t *testing.T) {
 				WaitingForDepGroups: []string{},
 			}
 
-			got := flatRoundTrip(bdb, job)
+			got := flatRoundTrip(ch, job)
 
-			So(got, ShouldResemble, persistedCopy(bboltRoundTrip(bdb, job)))
+			So(got, ShouldResemble, persistedCopy(bboltRoundTrip(ch, job)))
 			So(got.LimitGroups, ShouldNotBeNil)
 			So(got.WaitingForDepGroups, ShouldNotBeNil)
 			So(got.Behaviours, ShouldNotBeNil)
@@ -122,7 +122,7 @@ func TestFlatCodec(t *testing.T) {
 
 			var decoded logRunState
 			So(decodeFlatRunState(appendFlatRunState(nil, &rs), &decoded), ShouldBeNil)
-			So(decoded, ShouldResemble, bboltRunStateRoundTrip(bdb, rs))
+			So(decoded, ShouldResemble, bboltRunStateRoundTrip(ch, rs))
 			So(decoded.Requirements.Other, ShouldNotBeNil)
 			So(decoded.ModifiedReqs.Other, ShouldNotBeNil)
 		})
@@ -135,10 +135,10 @@ func TestFlatCodec(t *testing.T) {
 			}
 
 			dst := &Job{}
-			So(decodeFlatSpec(mustFlatSpec(bdb, first), dst, bdb.ch), ShouldBeNil)
-			So(decodeFlatSpec(mustFlatSpec(bdb, second), dst, bdb.ch), ShouldBeNil)
+			So(decodeFlatSpec(mustFlatSpec(ch, first), dst, ch), ShouldBeNil)
+			So(decodeFlatSpec(mustFlatSpec(ch, second), dst, ch), ShouldBeNil)
 
-			want := persistedCopy(bboltRoundTrip(bdb, second))
+			want := persistedCopy(bboltRoundTrip(ch, second))
 			dropRunState(want)
 
 			So(persistedCopy(dst), ShouldResemble, want)
@@ -153,7 +153,7 @@ func TestFlatCodec(t *testing.T) {
 				job := &Job{Cmd: "one blob field"}
 				set(job)
 
-				So(flatRoundTrip(bdb, job), ShouldResemble, persistedCopy(bboltRoundTrip(bdb, job)))
+				So(flatRoundTrip(ch, job), ShouldResemble, persistedCopy(bboltRoundTrip(ch, job)))
 			}
 		})
 
@@ -173,7 +173,7 @@ func TestFlatCodec(t *testing.T) {
 					req.CoresSet, req.DiskSet, req.OtherSet = set(0), set(1), set(2)
 				}
 
-				So(flatRoundTrip(bdb, job), ShouldResemble, persistedCopy(bboltRoundTrip(bdb, job)))
+				So(flatRoundTrip(ch, job), ShouldResemble, persistedCopy(bboltRoundTrip(ch, job)))
 			}
 		})
 
@@ -202,19 +202,19 @@ func TestFlatCodec(t *testing.T) {
 
 			got := &Job{}
 			decoded.applyTo(got)
-			So(decodeFlatSpec(mustFlatSpec(bdb, specFrom), got, bdb.ch), ShouldBeNil)
+			So(decodeFlatSpec(mustFlatSpec(ch, specFrom), got, ch), ShouldBeNil)
 
-			So(fieldsNotFrom(got, bboltRoundTrip(bdb, specFrom), bboltRoundTrip(bdb, stateFrom)), ShouldBeEmpty)
+			So(fieldsNotFrom(got, bboltRoundTrip(ch, specFrom), bboltRoundTrip(ch, stateFrom)), ShouldBeEmpty)
 		})
 
 		Convey("appending to a decoded byte slice does not change the record", func() {
-			spec := mustFlatSpec(bdb, fullFlatJob())
+			spec := mustFlatSpec(ch, fullFlatJob())
 			rs := newLogRunState(fullFlatJob())
 			state := appendFlatRunState(nil, &rs)
 			specBefore, stateBefore := bytes.Clone(spec), bytes.Clone(state)
 
 			job := &Job{}
-			So(decodeFlatSpec(spec, job, bdb.ch), ShouldBeNil)
+			So(decodeFlatSpec(spec, job, ch), ShouldBeNil)
 
 			var decoded logRunState
 			So(decodeFlatRunState(state, &decoded), ShouldBeNil)
@@ -231,16 +231,16 @@ func TestFlatCodec(t *testing.T) {
 		Convey("a spec whose blob is not Binc is malformed", func() {
 			noBlob := fullFlatJob()
 			noBlob.Dependencies, noBlob.Behaviours, noBlob.MountConfigs = nil, nil, nil
-			spec := mustFlatSpec(bdb, noBlob)
+			spec := mustFlatSpec(ch, noBlob)
 
 			corrupt := appendFlatBytes(spec[:len(spec)-1], []byte{0xff, 0xff, 0xff})
 
-			So(decodeFlatSpec(corrupt, &Job{}, bdb.ch), ShouldWrap, errFlatMalformed)
+			So(decodeFlatSpec(corrupt, &Job{}, ch), ShouldWrap, errFlatMalformed)
 		})
 
 		Convey("a spec whose blob holds a nil Behaviour or Dependency is malformed", func() {
 			for _, job := range nilElementJobs() {
-				err := decodeFlatSpec(mustFlatSpec(bdb, job), &Job{}, bdb.ch)
+				err := decodeFlatSpec(mustFlatSpec(ch, job), &Job{}, ch)
 
 				So(err, ShouldWrap, errFlatMalformed)
 				So(err, ShouldWrap, errNilStoredElement)
@@ -249,10 +249,11 @@ func TestFlatCodec(t *testing.T) {
 
 		Convey("a bbolt record holding a nil Behaviour or Dependency does not decode", func() {
 			for _, job := range nilElementJobs() {
-				encoded, err := bdb.encodeJob(job)
-				So(err, ShouldBeNil)
+				var encoded []byte
 
-				decoded, err := bdb.decodeJob(encoded)
+				So(codec.NewEncoderBytes(&encoded, ch).Encode(job), ShouldBeNil)
+
+				decoded, err := decodeStoredJob(encoded, ch)
 
 				So(err, ShouldWrap, errNilStoredElement)
 				So(decoded, ShouldBeNil)
@@ -275,10 +276,10 @@ func TestFlatCodec(t *testing.T) {
 
 		Convey("a version byte of 0 is malformed", func() {
 			rs := newLogRunState(fullFlatJob())
-			spec, state := mustFlatSpec(bdb, fullFlatJob()), appendFlatRunState(nil, &rs)
+			spec, state := mustFlatSpec(ch, fullFlatJob()), appendFlatRunState(nil, &rs)
 			spec[0], state[0] = 0, 0
 
-			So(decodeFlatSpec(spec, &Job{}, bdb.ch), ShouldWrap, errFlatMalformed)
+			So(decodeFlatSpec(spec, &Job{}, ch), ShouldWrap, errFlatMalformed)
 			So(decodeFlatRunState(state, &logRunState{}), ShouldWrap, errFlatMalformed)
 		})
 
@@ -323,7 +324,7 @@ func TestFlatCodec(t *testing.T) {
 			huge := binary.AppendUvarint(nil, 1<<24)
 
 			noBlob := &Job{LimitGroups: []string{"a"}}
-			spec := patchAtFirstDiff(mustFlatSpec(bdb, noBlob), mustFlatSpec(bdb, &Job{LimitGroups: []string{}}), huge)
+			spec := patchAtFirstDiff(mustFlatSpec(ch, noBlob), mustFlatSpec(ch, &Job{LimitGroups: []string{}}), huge)
 
 			withOther := logRunState{jobRunState: jobRunState{
 				Requirements: &jqs.Requirements{Other: map[string]string{"k": "v"}},
@@ -336,7 +337,7 @@ func TestFlatCodec(t *testing.T) {
 			var specErr, stateErr error
 
 			allocated := bytesAllocated(func() {
-				specErr = decodeFlatSpec(spec, &Job{}, bdb.ch)
+				specErr = decodeFlatSpec(spec, &Job{}, ch)
 				stateErr = decodeFlatRunState(state, &logRunState{})
 			})
 
@@ -350,13 +351,13 @@ func TestFlatCodec(t *testing.T) {
 			rs := newLogRunState(stateFrom)
 
 			got := &Job{}
-			So(decodeFlatSpec(mustFlatSpec(bdb, specFrom), got, bdb.ch), ShouldBeNil)
+			So(decodeFlatSpec(mustFlatSpec(ch, specFrom), got, ch), ShouldBeNil)
 
 			var decoded logRunState
 			So(decodeFlatRunState(appendFlatRunState(nil, &rs), &decoded), ShouldBeNil)
 			decoded.applyTo(got)
 
-			So(fieldsNotFrom(got, bboltRoundTrip(bdb, specFrom), bboltRoundTrip(bdb, stateFrom)), ShouldBeEmpty)
+			So(fieldsNotFrom(got, bboltRoundTrip(ch, specFrom), bboltRoundTrip(ch, stateFrom)), ShouldBeEmpty)
 		})
 
 		Convey("a run state record round-trips every logRunState field", func() {
@@ -364,7 +365,7 @@ func TestFlatCodec(t *testing.T) {
 
 			var got logRunState
 			So(decodeFlatRunState(appendFlatRunState(nil, &rs), &got), ShouldBeNil)
-			So(got, ShouldResemble, bboltRunStateRoundTrip(bdb, rs))
+			So(got, ShouldResemble, bboltRunStateRoundTrip(ch, rs))
 		})
 
 		Convey("a decoded run state does not share Requirements with the state decoded before it", func() {
@@ -380,10 +381,10 @@ func TestFlatCodec(t *testing.T) {
 		})
 
 		Convey("a spec whose version byte is 2 does not decode", func() {
-			encoded := mustFlatSpec(bdb, fullFlatJob())
+			encoded := mustFlatSpec(ch, fullFlatJob())
 			encoded[0] = 2
 
-			So(decodeFlatSpec(encoded, &Job{}, bdb.ch), ShouldWrap, errStoreVersionTooNew)
+			So(decodeFlatSpec(encoded, &Job{}, ch), ShouldWrap, errStoreVersionTooNew)
 		})
 
 		Convey("a run state whose version byte is 3 does not decode", func() {
@@ -443,11 +444,11 @@ func TestFlatCodec(t *testing.T) {
 		})
 
 		Convey("every truncation of a spec or run state is an error", func() {
-			spec := mustFlatSpec(bdb, fullFlatJob())
+			spec := mustFlatSpec(ch, fullFlatJob())
 			rs := newLogRunState(fullFlatJob())
 			state := appendFlatRunState(nil, &rs)
 
-			So(truncationsDecoded(spec, func(b []byte) error { return decodeFlatSpec(b, &Job{}, bdb.ch) }), ShouldEqual, 0)
+			So(truncationsDecoded(spec, func(b []byte) error { return decodeFlatSpec(b, &Job{}, ch) }), ShouldEqual, 0)
 			So(truncationsDecoded(state, func(b []byte) error { return decodeFlatRunState(b, &logRunState{}) }), ShouldEqual, 0)
 
 			rs.ReleasedBy = nil
@@ -455,7 +456,7 @@ func TestFlatCodec(t *testing.T) {
 			So(truncationsDecoded(stateV1, func(b []byte) error {
 				return decodeFlatRunState(b, &logRunState{})
 			}), ShouldEqual, 0)
-			So(decodeFlatSpec(append(spec, 0), &Job{}, bdb.ch), ShouldWrap, errFlatMalformed)
+			So(decodeFlatSpec(append(spec, 0), &Job{}, ch), ShouldWrap, errFlatMalformed)
 			So(decodeFlatRunState(append(state, 0), &logRunState{}), ShouldWrap, errFlatMalformed)
 		})
 	})
@@ -489,7 +490,7 @@ func TestFlatCodecAllocations(t *testing.T) {
 		So(err, ShouldBeNil)
 
 		Convey("decoding its spec 1,000 times into a reused Job allocates nothing", func() {
-			want := persistedCopy(bboltRoundTrip(&db{ch: ch}, job))
+			want := persistedCopy(bboltRoundTrip(ch, job))
 			dropRunState(want)
 
 			dst := &Job{}
@@ -558,19 +559,18 @@ func TestFlatCodecAllocations(t *testing.T) {
 
 func FuzzFlatSpec(f *testing.F) {
 	ch := new(codec.BincHandle)
-	bdb := &db{ch: ch}
 
-	full := mustFlatSpec(bdb, fullFlatJob())
+	full := mustFlatSpec(ch, fullFlatJob())
 	noBlob := fullFlatJob()
 	noBlob.Dependencies, noBlob.Behaviours, noBlob.MountConfigs = nil, nil, nil
 
-	tooNew := mustFlatSpec(bdb, noBlob)
+	tooNew := mustFlatSpec(ch, noBlob)
 	tooNew[0] = 2
 
 	f.Add([]byte{})
 	f.Add([]byte{flatVersion})
-	f.Add(mustFlatSpec(bdb, &Job{}))
-	f.Add(mustFlatSpec(bdb, noBlob))
+	f.Add(mustFlatSpec(ch, &Job{}))
+	f.Add(mustFlatSpec(ch, noBlob))
 	f.Add(full)
 	f.Add(full[:len(full)/2])
 	f.Add(tooNew)
@@ -633,15 +633,15 @@ func FuzzFlatRunState(f *testing.F) {
 
 // flatRoundTrip returns the persisted fields of a fresh Job given job's flat
 // spec and flat run state.
-func flatRoundTrip(bdb *db, job *Job) *Job {
-	spec, err := appendFlatSpec(nil, job, bdb.ch)
+func flatRoundTrip(ch codec.Handle, job *Job) *Job {
+	spec, err := appendFlatSpec(nil, job, ch)
 	So(err, ShouldBeNil)
 
 	rs := newLogRunState(job)
 	state := appendFlatRunState(nil, &rs)
 
 	got := &Job{}
-	So(decodeFlatSpec(spec, got, bdb.ch), ShouldBeNil)
+	So(decodeFlatSpec(spec, got, ch), ShouldBeNil)
 
 	var decoded logRunState
 	So(decodeFlatRunState(state, &decoded), ShouldBeNil)
@@ -651,33 +651,36 @@ func flatRoundTrip(bdb *db, job *Job) *Job {
 	return persistedCopy(got)
 }
 
-// bboltRunStateRoundTrip returns rs Binc-encoded and decoded, as bbolt's
-// run-state records hold it.
-func bboltRunStateRoundTrip(bdb *db, rs logRunState) logRunState {
-	encoded, err := bdb.encode(&rs)
-	So(err, ShouldBeNil)
+// bboltRunStateRoundTrip returns rs encoded with ch and decoded, as bbolt's
+// run-state records held it.
+func bboltRunStateRoundTrip(ch codec.Handle, rs logRunState) logRunState {
+	var encoded []byte
+
+	So(codec.NewEncoderBytes(&encoded, ch).Encode(&rs), ShouldBeNil)
 
 	var out logRunState
 
-	So(codec.NewDecoderBytes(encoded, bdb.ch).Decode(&out), ShouldBeNil)
+	So(codec.NewDecoderBytes(encoded, ch).Decode(&out), ShouldBeNil)
 
 	return out
 }
 
-// bboltRoundTrip returns job as bbolt stores and reads it back.
-func bboltRoundTrip(bdb *db, job *Job) *Job {
-	encoded, err := bdb.encodeJob(job)
-	So(err, ShouldBeNil)
+// bboltRoundTrip returns job encoded with ch, as bbolt stored it, and read back
+// as the converter reads bbolt's records.
+func bboltRoundTrip(ch codec.Handle, job *Job) *Job {
+	var encoded []byte
 
-	decoded, err := bdb.decodeJob(encoded)
+	So(codec.NewEncoderBytes(&encoded, ch).Encode(job), ShouldBeNil)
+
+	decoded, err := decodeStoredJob(encoded, ch)
 	So(err, ShouldBeNil)
 
 	return decoded
 }
 
 // mustFlatSpec returns job's flat spec.
-func mustFlatSpec(bdb *db, job *Job) []byte {
-	spec, err := appendFlatSpec(nil, job, bdb.ch)
+func mustFlatSpec(ch codec.Handle, job *Job) []byte {
+	spec, err := appendFlatSpec(nil, job, ch)
 	if err != nil {
 		panic(err)
 	}

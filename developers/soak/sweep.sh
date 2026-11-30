@@ -14,11 +14,11 @@
 #   SWEEP_WRDEV    wrdev.sh to run (this checkout's); another checkout's builds
 #                  from that checkout
 #   SWEEP_PORTS    "devPort devWeb prodPort prodWeb" (51850 51851 51852 51853)
-#   SWEEP_DB_DIR   directory holding compact-fixture copies of the big fixture
-#                  DBs pristine10, pristine6 and prod.db, under those names
-#                  (`wrdev.sh compact-fixture <src> <dst>`; wr refuses the
-#                  version-0 originals); modes whose fixture is missing are
-#                  recorded as SKIPPED-NOFIXTURE
+#   SWEEP_DB_DIR   directory holding copies of the big fixture DBs pristine10,
+#                  pristine6 and prod.db, under those names (bbolt files,
+#                  versioned or not, which a manager converts on its first
+#                  start); modes whose fixture is missing are recorded as
+#                  SKIPPED-NOFIXTURE
 #   SWEEP_ASL_FIXTURE  an add-storm-fixture DB for add-storm-lsf (the one the
 #                  sweep's own add-storm-fixture mode writes)
 #   FIX120K        a 120k-job add-storm-fixture DB for add-storm-lsf-fix120k
@@ -115,8 +115,6 @@ MODES=(
   "confirm-dead-leak|10||"
   "report-storm|30||"
   "report-storm-profile|40||"
-  "remap-stall-check|20||"
-  "freelist-check|40||"
   "selfconnect-check|20||"
   "idle-backlog-cpu|30||"
   "control-rpc-history|60||"
@@ -126,11 +124,6 @@ MODES=(
   "runner-log-bytes|20||"
   "retention-check|30||"
   "web-burst|30||"
-  "backup-stall-fast|30|WRDEV_PRISTINE_DB=${B:+$B/pristine10}|"
-  "writestorm-freeze|40|WRDEV_PRISTINE_DB=${B:+$B/pristine10}|"
-  "archive-rate|30|WRDEV_PRISTINE_DB=${B:+$B/pristine10}|"
-  "archive-ceiling|40|WRDEV_PRISTINE_DB=${B:+$B/pristine6} WRDEV_AC_WORK=$SW/root|"
-  "add-storm|40|WRDEV_PRISTINE_DB=${B:+$B/prod.db} WRDEV_AS_WORK=$SW/root|"
   "add-storm-fixture|60|WRDEV_PRISTINE_DB=${B:+$B/pristine6} WRDEV_ASL_FIXTURE=$SW/aslfixture-sweep.db|"
   "add-storm-lsf|60|WRDEV_PRISTINE_DB=$ASLFIX $BB|"
   "add-storm-lsf-fix120k|60|WRDEV_PRISTINE_DB=$FIX120K $BB|"

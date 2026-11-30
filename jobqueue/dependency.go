@@ -28,71 +28,16 @@ package jobqueue
 // This file contains the dependency related code.
 
 import (
-	"context"
 	"encoding/json"
 	"slices"
-	"sync/atomic"
-
-	bolt "go.etcd.io/bbolt"
 )
 
-// dependencyResolutionChunkSize is how many jobs resolveDependencies resolves
-// per bolt read transaction.
-//
-// One transaction for the whole pass would be fewer transactions still, but that
-// is not safe: a bolt read transaction holds mmaplock.RLock() for its whole
-// life, and a writer whose allocation reaches the end of the current mapping
-// must take mmaplock.Lock() to grow it - while holding db.rwlock, so every other
-// write queues behind it. Measured against bbolt v1.4.3 on a 134 MB file: with a
-// read transaction open, a growing write blocked for the remaining life of that
-// transaction, and so did an unrelated tiny write. The stall is therefore
-// database-wide, reaching add, archive, bury and release, and through them the
-// RPC handlers that hold the queue mutex - which is the production signature
-// this work exists to remove (jtouch 16m38.97s, add 16m33.76s, 14 getin
-// completing in the same second; .docs/reliable4/prod-restart-260825.md Finding
-// 4). One transaction for a whole recovery would set that stall's upper bound to
-// the whole recovery, and production measured recoveries of 21 minutes and
-// 42m56s.
-//
-// Chunking bounds the exposure to one chunk and still gets essentially all of
-// the win: the 150,472 jobs production recovered cost ~151 transactions instead
-// of ~450,000, within 0.03% of the whole-pass ideal. It also leaves the snapshot
-// semantics closer to the per-job resolution this replaced (a snapshot per job)
-// than a pass-wide snapshot would; each job's dependencies resolve independently
-// of every other job's, so a chunk boundary cannot change an answer.
-//
-// It is a package var (not user-configurable) purely so tests can lower it.
-//
-//nolint:gochecknoglobals // internal tuning knob; a var only so tests can vary it
-var dependencyResolutionChunkSize = 1000
-
-// depReader provides the database reads that dependency resolution needs. *db
-// implements it by opening a bolt read transaction per read, which is what a
-// single job's resolution on a control path wants; txDepReader implements it
-// against one caller-supplied read transaction, so resolving a chunk of jobs
-// costs one transaction instead of one or more per job.
+// depReader provides the reads that dependency resolution needs. The log store
+// implements it from its in-memory dep group sets and live jobs.
 type depReader interface {
 	depGroupEverSeen(depGroup string) (bool, error)
 	depGroupsEverSeen(depGroups []string) (map[string]bool, error)
 	checkIfLive(jobKey string) (bool, error)
-}
-
-// txDepReader is a depReader that answers every read from one bolt read
-// transaction.
-type txDepReader struct {
-	tx *bolt.Tx
-}
-
-func (r txDepReader) depGroupEverSeen(depGroup string) (bool, error) {
-	return depGroupEverSeenTx(r.tx, depGroup), nil
-}
-
-func (r txDepReader) depGroupsEverSeen(depGroups []string) (map[string]bool, error) {
-	return depGroupsEverSeenTx(r.tx, depGroups), nil
-}
-
-func (r txDepReader) checkIfLive(jobKey string) (bool, error) {
-	return checkIfLiveTx(r.tx, jobKey), nil
 }
 
 // resolvedJob is a job together with the dependency keys resolved for it. They
@@ -104,132 +49,12 @@ type resolvedJob struct {
 	deps []string
 }
 
-// resolveDependencyChunk resolves the dependencies of the given jobs inside a
-// single bolt read transaction, and returns nothing at all if ctx is cancelled
-// part way through (bolt rolls a View back when its function returns an error,
-// so a cancel cannot leave the transaction open).
-//
-// Only work that reads the database belongs in here. It does also call
-// groups.hasMembers and groups.liveCommandVariants, each of which takes one of
-// depGroupMembers' shard mutexes for a single map read (the latter copying out
-// the matching keys), and job.setWaitingForDepGroups, which takes that Job's
-// own mutex; all are safe because recoverIncompleteJobs decodes a fresh *Job
-// per database record, so these pointers are private to the recovery goroutine
-// and the locks are uncontended. Nothing that can block on another goroutine -
-// the scheduler, the queue, a client write - may be done in here, since the
-// transaction would be held across it (DEVELOPERS.md rule 1).
-func (db *db) resolveDependencyChunk(
-	ctx context.Context, jobs []*Job, groups depGroupState, cache *seenDepGroupCache,
-) ([]resolvedJob, error) {
-	resolved := make([]resolvedJob, 0, len(jobs))
-
-	err := db.bolt.View(func(tx *bolt.Tx) error {
-		reader := cache.depReader(txDepReader{tx: tx})
-
-		for _, job := range jobs {
-			if errc := ctx.Err(); errc != nil {
-				return errc
-			}
-
-			keys, waitingForDepGroups, errd := job.Dependencies.dependencyKeys(reader, groups)
-			if errd != nil {
-				return errd
-			}
-
-			job.setWaitingForDepGroups(waitingForDepGroups)
-
-			resolved = append(resolved, resolvedJob{job: job, deps: keys})
-		}
-
-		return nil
-	})
-	if err != nil {
-		return nil, err
-	}
-
-	return resolved, nil
-}
-
 // depGroupState answers, without a database read, whether a dep group has a
 // live member job, and which jobs with a command key (see Job.commandKey) have a
 // key of their own because they have mounts or a container image.
 type depGroupState interface {
 	hasMembers(depGroup string) bool
 	liveCommandVariants(commandKey string) []string
-}
-
-// newSeenDepGroupCache returns an empty cache that counts the reads it makes
-// into gets.
-func newSeenDepGroupCache(gets *atomic.Uint64) *seenDepGroupCache {
-	return &seenDepGroupCache{seen: make(map[string]bool), gets: gets}
-}
-
-// cachedSeenDepReader is the depReader seenDepGroupCache.depReader returns: the
-// dep-group half of the reads come from the cache's memo, everything else
-// straight from the wrapped reader. It holds the memo and the counter rather than
-// the cache itself, so that it and seenDepGroupCache do not name each other.
-type cachedSeenDepReader struct {
-	depReader
-	seen map[string]bool
-	gets *atomic.Uint64
-}
-
-func (r cachedSeenDepReader) depGroupEverSeen(depGroup string) (bool, error) {
-	if seen, cached := r.seen[depGroup]; cached {
-		return seen, nil
-	}
-
-	seen, err := r.depReader.depGroupEverSeen(depGroup)
-	if err != nil {
-		return false, err
-	}
-
-	r.gets.Add(1)
-	r.seen[depGroup] = seen
-
-	return seen, nil
-}
-
-// depGroupsEverSeen answers each group from the cache, asking the wrapped reader
-// only about the ones the pass has not asked about yet. It asks one group at a
-// time because the wrapped reader is a txDepReader sharing the chunk's already
-// open read transaction, where a get is a bucket read and not a transaction of
-// its own.
-func (r cachedSeenDepReader) depGroupsEverSeen(depGroups []string) (map[string]bool, error) {
-	seen := make(map[string]bool, len(depGroups))
-
-	for _, depGroup := range depGroups {
-		everSeen, err := r.depGroupEverSeen(depGroup)
-		if err != nil {
-			return nil, err
-		}
-
-		seen[depGroup] = everSeen
-	}
-
-	return seen, nil
-}
-
-// seenDepGroupCache memoises "was this dep group ever seen" for the length of
-// one resolution pass, so a never-seen group named by 150,000 live jobs costs
-// one bucketDepGroups get rather than 150,000. bucketDepGroups is only ever
-// added to, and nothing is served during recovery, so a cached answer cannot go
-// stale within a pass.
-//
-// resolveDependencies walks its chunks one at a time, so the memo is only ever
-// used by the goroutine running the pass and needs no lock of its own; the
-// counter is an atomic so a test can read it from another goroutine.
-type seenDepGroupCache struct {
-	seen map[string]bool
-	gets *atomic.Uint64
-}
-
-// depReader wraps reader so that depGroupsEverSeen is answered from the cache,
-// asking reader only about groups the pass has not asked about yet. The wrapper
-// is rebuilt per chunk (each chunk has its own transaction) while the memo it
-// shares lives for the whole pass.
-func (c *seenDepGroupCache) depReader(reader depReader) depReader {
-	return cachedSeenDepReader{depReader: reader, seen: c.seen, gets: c.gets}
 }
 
 // collectDepGroupKey applies the dep-group half of the resolution rule: a group
@@ -486,44 +311,4 @@ func NewDepGroupDependency(depgroup string) *Dependency {
 	return &Dependency{
 		DepGroup: depgroup,
 	}
-}
-
-// resolveDependencies resolves the dependencies of every one of the given jobs,
-// dependencyResolutionChunkSize jobs per bolt read transaction, returning each
-// job paired with its dependency keys in the order given, and setting each job's
-// WaitingForDepGroups.
-//
-// Resolving one job at a time costs at least one read transaction per job, plus
-// one per dependency: prior-state recovery of the 150,472 live jobs production
-// held on 2026-08-25 spent hundreds of thousands of them on a brand-new, wholly
-// cold 7 GB database, single-threaded, before it could enqueue anything. The
-// reads are the same reads, so every answer is unchanged; only the number of
-// transactions is (.docs/bugfixes/260825-2.md).
-//
-// ctx is checked before each job, so a cancelled recovery ends the transaction
-// it is in and never opens the next chunk's.
-//
-// One seenDepGroupCache is built for the whole pass and handed to every chunk, so
-// the "ever seen" answer for a group is read once however many jobs name it:
-// without it the check is per job, and the 150,472 live jobs production recovered
-// naming one never-seen group would cost 150,472 gets.
-func (db *db) resolveDependencies(
-	ctx context.Context, jobs []*Job, groups depGroupState,
-) ([]resolvedJob, error) {
-	resolved := make([]resolvedJob, 0, len(jobs))
-	cache := newSeenDepGroupCache(&db.depGroupSeenGets)
-
-	// max() because slices.Chunk() panics on a chunk size below 1, and
-	// dependencyResolutionChunkSize is a var that a test can set (as
-	// numRPCReaders is).
-	for chunk := range slices.Chunk(jobs, max(1, dependencyResolutionChunkSize)) {
-		chunkResolved, err := db.resolveDependencyChunk(ctx, chunk, groups, cache)
-		if err != nil {
-			return nil, err
-		}
-
-		resolved = append(resolved, chunkResolved...)
-	}
-
-	return resolved, nil
 }

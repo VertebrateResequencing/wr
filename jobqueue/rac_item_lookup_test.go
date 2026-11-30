@@ -491,7 +491,7 @@ func racLookupFixtureBlocking(ctx context.Context, rec *jqs.Requirements,
 	q := queue.New(ctx, "rac-lookup")
 	s := &Server{
 		q:  q,
-		db: &db{reqStats: cache},
+		db: &logStore{reqStats: cache},
 		limiter: limiter.New(func(_ context.Context, name string) *limiter.GroupData {
 			if name == racLookupLimitGroup {
 				return limiter.NewCountGroupData(0)

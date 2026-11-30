@@ -286,8 +286,8 @@ func TestBehaviourRunEnv(t *testing.T) {
 				[]string{"HOME=" + testStoredHome, testEnvVar + "=from_job_env"}))
 			So(err, ShouldBeNil)
 
-			testDB, _, err := initDB(ctx, filepath.Join(t.TempDir(), "queue.db"), "",
-				internal.Development, false)
+			testDB, _, err := openStore(ctx, storeConfig{dbFile: filepath.Join(t.TempDir(), "queue.db"),
+				deployment: internal.Development})
 			So(err, ShouldBeNil)
 
 			defer func() { So(testDB.close(ctx), ShouldBeNil) }()
@@ -314,8 +314,8 @@ func TestBehaviourRunEnv(t *testing.T) {
 			job := &Job{Cwd: cwd, Cmd: testWSCmd, Behaviours: Behaviours{probe}}
 			realWorkSpace(job)
 
-			testDB, _, err := initDB(ctx, filepath.Join(t.TempDir(), "queue.db"), "",
-				internal.Development, false)
+			testDB, _, err := openStore(ctx, storeConfig{dbFile: filepath.Join(t.TempDir(), "queue.db"),
+				deployment: internal.Development})
 			So(err, ShouldBeNil)
 
 			defer func() { So(testDB.close(ctx), ShouldBeNil) }()

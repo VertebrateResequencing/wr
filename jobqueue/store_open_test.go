@@ -70,6 +70,19 @@ const (
 	// be created in it.
 	storeOpenUnwritableDirMode os.FileMode = 0o500
 
+	// storeOpenUnreadableFileMode lets nothing read or write a file.
+	storeOpenUnreadableFileMode os.FileMode = 0
+
+	// dbUnreadableDirMode is the mode of a directory a test makes, or puts
+	// back once it has denied access to it.
+	dbUnreadableDirMode os.FileMode = 0o700
+
+	// dgbDeadlineSlack is how much longer than an open's lock timeout a test
+	// gives the open before declaring it hung. It is a hang detector, not a
+	// latency budget: it turns an unbounded wait for a lock into a named
+	// failure instead of go test's 10-minute panic.
+	dgbDeadlineSlack = 5 * time.Second
+
 	// storePutBackLongName is longer than any file name a file system takes,
 	// so looking for it fails with ENAMETOOLONG, not ENOENT.
 	storePutBackLongName = 300
@@ -587,15 +600,15 @@ func TestStoreOpenUnreadable(t *testing.T) {
 
 		Reset(func() { debug.SetGCPercent(gcPercent) })
 
-		dbFile, dbBkFile := dgbSeededDB(ctx, t)
+		dbFile := copyBoltFixture(t, boltFixtureOneJob)
 		cfg := storeConfig{
 			dbFile:     dbFile,
-			dbBkFile:   dbBkFile,
+			dbBkFile:   dbFile + "_bk",
 			deployment: internal.Development,
-			kind:       storeKindBolt,
+			kind:       storeKindLog,
 		}
 
-		dbUnreadableChmod(dbFile)
+		So(os.Chmod(dbFile, storeOpenUnreadableFileMode), ShouldBeNil)
 
 		result := openStoreBounded(ctx, cfg)
 		closeOpenResult(ctx, result)
@@ -613,6 +626,17 @@ func TestStoreOpenUnreadable(t *testing.T) {
 			So(retry.s, ShouldNotBeNil)
 		})
 	})
+}
+
+// dbUnreadableSkipIfRoot skips the test when the process can open any file
+// whatever its mode, since then there is no way to produce the failure being
+// covered.
+func dbUnreadableSkipIfRoot(t *testing.T) {
+	t.Helper()
+
+	if os.Geteuid() == 0 {
+		t.Skip("root bypasses file modes, so a database the manager cannot open cannot be simulated")
+	}
 }
 
 // storeSnapshot is a store's live and complete jobs of storeRestoreRepGroup,
@@ -646,20 +670,25 @@ func snapshotOf(s store) storeSnapshot {
 	return storeSnapshot{live: described(live), complete: described(complete)}
 }
 
-// boltRestoreBackup creates a closed bbolt database in a new temporary
-// directory, holding seedRestoreJobs' jobs, and returns its path and snapshot.
-func boltRestoreBackup(ctx context.Context, t *testing.T) (string, storeSnapshot) {
+// boltRestoreBackup copies into a new temporary directory a bbolt database
+// holding what seedRestoreJobs(ctx, s, "bolt backup") stored in a bbolt store
+// (testdata/bolt/restore.bolt), and returns its path and snapshot.
+func boltRestoreBackup(t *testing.T) (string, storeSnapshot) {
 	t.Helper()
 
-	dir := t.TempDir()
-	s := openStoreIn(ctx, storeKindBolt, dir)
+	path := copyBoltFixture(t, boltFixtureRestore)
 
-	seedRestoreJobs(ctx, s, "bolt backup")
+	jobs := make([]string, storeRestoreJobs)
+	for i := range jobs {
+		cmd := fmt.Sprintf("echo bolt backup %d", i)
+		jobs[i] = testDBJob(cmd, storeRestoreRepGroup).Key() + " " + cmd
+	}
 
-	snapshot := snapshotOf(s)
-	So(s.close(ctx), ShouldBeNil)
+	snapshot := storeSnapshot{live: jobs[storeRestoreArchived:], complete: jobs[:storeRestoreArchived]}
+	slices.Sort(snapshot.live)
+	slices.Sort(snapshot.complete)
 
-	return filepath.Join(dir, "queue.db"), snapshot
+	return path, snapshot
 }
 
 func TestStoreOpenRestore(t *testing.T) {
@@ -700,7 +729,7 @@ func TestStoreOpenRestore(t *testing.T) {
 			So(os.RemoveAll(f.cfg.dbFile), ShouldBeNil)
 			So(os.Rename(f.backupTar, f.cfg.dbFile), ShouldBeNil)
 
-			other, _ := boltRestoreBackup(ctx, t)
+			other, _ := boltRestoreBackup(t)
 			f.cfg.dbBkFile = other
 
 			result := openRestoring(ctx, f.cfg)
@@ -804,18 +833,14 @@ func TestStoreOpenRestore(t *testing.T) {
 		})
 
 		Convey("with the self-contained backup set aside as .corrupt by an interrupted restore, and a db file "+
-			"created since by a bbolt-kind open, an open fails naming both, removing neither", func() {
+			"put there since, a bbolt file, an open fails naming both, removing neither", func() {
 			So(os.RemoveAll(f.cfg.dbFile), ShouldBeNil)
 			tarSum := sha256Of(f.backupTar)
 			corrupt := f.cfg.dbFile + storeCorruptSuffix
 			So(os.Rename(f.backupTar, corrupt), ShouldBeNil)
 			f.cfg.dbBkFile = filepath.Join(f.dir, "absent")
 
-			boltCfg := f.cfg
-			boltCfg.kind = storeKindBolt
-			created := openRestoring(ctx, boltCfg)
-			So(created.err, ShouldBeNil)
-			closeOpenResult(ctx, created)
+			copyBoltFixtureTo(boltFixtureOneJob, f.cfg.dbFile)
 
 			dbSum := sha256Of(f.cfg.dbFile)
 			restoring := f.cfg.dbFile + storeRestoringSuffix
@@ -965,7 +990,7 @@ func TestStoreOpenRestore(t *testing.T) {
 
 			Convey("and an old bbolt backup, an open converts the backup into the restored store, leaving the "+
 				"backup as it was", func() {
-				backup, want := boltRestoreBackup(ctx, t)
+				backup, want := boltRestoreBackup(t)
 				f.cfg.dbBkFile = backup
 				before := sha256Of(backup)
 
@@ -978,7 +1003,7 @@ func TestStoreOpenRestore(t *testing.T) {
 
 			Convey("and an old bbolt backup larger than the free space, an open fails with errNotEnoughSpace, "+
 				"leaving the corrupt store as it was", func() {
-				backup, _ := boltRestoreBackup(ctx, t)
+				backup, _ := boltRestoreBackup(t)
 				f.cfg.dbBkFile = backup
 
 				info, err := os.Stat(backup)
@@ -1021,7 +1046,7 @@ func TestStoreOpenRestore(t *testing.T) {
 		Convey("with no db file and an old bbolt backup, an open converts the backup into the store", func() {
 			So(os.RemoveAll(f.cfg.dbFile), ShouldBeNil)
 
-			backup, want := boltRestoreBackup(ctx, t)
+			backup, want := boltRestoreBackup(t)
 			f.cfg.dbBkFile = backup
 			before := sha256Of(backup)
 
@@ -1310,7 +1335,7 @@ func TestStoreOpenRestoreS3(t *testing.T) {
 
 		Convey("with an old bbolt backup also as the object at the key itself, an open restores the store "+
 			"backup under the key", func() {
-			bolt, _ := boltRestoreBackup(ctx, t)
+			bolt, _ := boltRestoreBackup(t)
 			putFileObject(fake, bolt, storeRestoreProdKey)
 
 			result := openRestoring(ctx, f.cfg)
@@ -1373,7 +1398,7 @@ func TestStoreOpenRestoreS3(t *testing.T) {
 		f.cfg.deployment = internal.Production
 		f.cfg.dbBkFile = storeWipeS3Backup
 
-		backup, want := boltRestoreBackup(ctx, t)
+		backup, want := boltRestoreBackup(t)
 
 		fake := withFakeS3Objects()
 		putFileObject(fake, backup, storeRestoreProdKey)
@@ -1435,7 +1460,7 @@ func TestStoreOpenRestoreBoltDBFile(t *testing.T) {
 		f := newRestoreFixture(ctx, t)
 		So(os.RemoveAll(f.cfg.dbFile), ShouldBeNil)
 
-		boltBackup, boltWant := boltRestoreBackup(ctx, t)
+		boltBackup, boltWant := boltRestoreBackup(t)
 
 		soRestoredWithoutConverting := func(want storeSnapshot) {
 			result := openRestoring(ctx, f.cfg)
@@ -1704,7 +1729,7 @@ func TestStoreOpenSymlinkedDBFile(t *testing.T) {
 
 		Convey("with an old bbolt backup, an open restores it at the target, reporting the conversion's "+
 			"progress beside the db file as configured", func() {
-			backup, want := boltRestoreBackup(ctx, t)
+			backup, want := boltRestoreBackup(t)
 			cfg.dbBkFile = backup
 
 			var (
@@ -1737,9 +1762,9 @@ func TestStoreOpenSymlinkedDBFile(t *testing.T) {
 		So(os.Mkdir(targetDir, logStoreDirPerm), ShouldBeNil)
 
 		target := filepath.Join(targetDir, convertDBName)
-		f := writeConvertFixture(ctx, target)
+		f := writeConvertFixture(target)
 		original := sha256Of(target)
-		fromBolt := boltAnswersOfCopy(t, ctx, target, f)
+		fromBolt := boltAnswers()
 
 		So(os.Symlink(filepath.Join("elsewhere", convertDBName), filepath.Join(dir, "middle.db")), ShouldBeNil)
 		So(os.Symlink("middle.db", cfg.dbFile), ShouldBeNil)
@@ -1753,7 +1778,7 @@ func TestStoreOpenSymlinkedDBFile(t *testing.T) {
 			soLinkTo(cfg.dbFile, "middle.db")
 			soLinkTo(filepath.Join(dir, "middle.db"), filepath.Join("elsewhere", convertDBName))
 			So(sha256Of(target+convertPreSuffix), ShouldEqual, original)
-			So(besideDBFile(target), ShouldResemble, []string{convertDBName, convertPreName, convertLockName})
+			So(besideDBFile(target), ShouldResemble, []string{convertDBName, convertPreName})
 			soConvertedToSegments(target+convertPreSuffix, target)
 		})
 

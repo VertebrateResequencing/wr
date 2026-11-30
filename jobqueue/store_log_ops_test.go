@@ -50,6 +50,10 @@ const (
 	archivedDepsNewMember = "echo archived deps new member"
 )
 
+// removedDepsOtherGroup is the dep group TestStoreRemovedDependentPostings's
+// dependent depends on once added again.
+const removedDepsOtherGroup = "grox"
+
 // heldWrite is a write whose records were made, taking their seqs, but not yet
 // appended: a best-effort or exit write snapshotted before something else and
 // appended after it.
@@ -1791,42 +1795,27 @@ func TestStoreModifyDropsRepGroupLookups(t *testing.T) {
 
 	ctx := context.Background()
 
-	for _, c := range []struct {
-		kind      storeKind
-		foldFirst bool
-	}{{storeKindBolt, false}, {storeKindLog, false}, {storeKindLog, true}} {
-		Convey(fmt.Sprintf("Given a %s store with a job of rep group A completed and put back live, folded "+
-			"before the modify: %t", storeKindName(c.kind), c.foldFirst), t, func() {
-			var (
-				st modifyLookupStore
-				ls *logStore
-			)
+	for _, foldFirst := range []bool{false, true} {
+		Convey(fmt.Sprintf("Given a log store with a job of rep group A completed and put back live, folded "+
+			"before the modify: %t", foldFirst), t, func() {
+			pauseLogFolder()
 
-			if c.kind == storeKindLog {
-				pauseLogFolder()
+			ls, _ := openTestLogStore(t, ctx)
 
-				ls, _ = openTestLogStore(t, ctx)
-				st = ls
-			} else {
-				st, _ = openTestStore(t, ctx, c.kind)
-			}
+			var st modifyLookupStore = ls
 
 			// beforeModify folds the log store's history if asked to, so
 			// that the modify must drop folded rglookups.
 			beforeModify := func() {
-				if c.foldFirst {
+				if foldFirst {
 					foldOverlay(ls)
 				}
 			}
 
-			// each calls check with st, then, for the log store, once the
-			// modify is folded too, and after reopen.
+			// each calls check with st, then once the modify is folded too,
+			// and after reopen.
 			each := func(check func(st modifyLookupStore)) {
 				check(st)
-
-				if ls == nil {
-					return
-				}
 
 				foldOverlay(ls)
 				check(ls)
@@ -1955,35 +1944,36 @@ func TestStoreArchivedDependentsAfterRestart(t *testing.T) {
 }
 
 // archivedDependentsScenarios runs TestStoreArchivedDependentsAfterRestart's
-// scenarios on a bbolt store and on a log store restarted each of restarts'
-// ways, asserting that every log store queues and updates what bbolt does.
+// scenarios on a log store not restarted and on a log store restarted each of
+// restarts' ways, asserting that every restarted one queues and updates what
+// the one not restarted does.
 func archivedDependentsScenarios(t *testing.T, restarts []archivedDependentsRestart) {
 	t.Helper()
 
 	ctx := context.Background()
 
-	// each runs steps on a bbolt store and, in a Convey each, on a log store
-	// restarted each way between steps' writes and the new member's add,
-	// asserting that every log store queues and updates what bbolt does, and
-	// returns bbolt's answer.
+	// each runs steps on a log store not restarted and, in a Convey each, on
+	// a log store restarted each way between steps' writes and the new
+	// member's add, asserting that every restarted one queues and updates
+	// what the one not restarted does, and returns that one's answer.
 	each := func(steps func(st store, restart func())) newMemberPlan {
-		bdb, _ := openTestStore(t, ctx, storeKindBolt)
-		steps(bdb, func() {})
-		fromBolt := planOfNewMember(ctx, bdb)
+		unrestarted, _ := openTestLogStore(t, ctx)
+		steps(unrestarted, func() {})
+		want := planOfNewMember(ctx, unrestarted)
 
 		for _, r := range restarts {
-			Convey("on a log store "+r.name+" before the add, as on bbolt", func() {
+			Convey("on a log store "+r.name+" before the add, as on one not restarted", func() {
 				if r.paused {
 					pauseLogFolder()
 				}
 
 				s, _ := openTestLogStore(t, ctx)
 				steps(s, func() { s = r.restartLogStore(ctx, s) })
-				So(planOfNewMember(ctx, s), ShouldResemble, fromBolt)
+				So(planOfNewMember(ctx, s), ShouldResemble, want)
 			})
 		}
 
-		return fromBolt
+		return want
 	}
 
 	Convey("Given a member of dep group grow, a dependent of grow, a dependent of that dependent's dep group and "+
@@ -1991,13 +1981,13 @@ func archivedDependentsScenarios(t *testing.T, restarts []archivedDependentsRest
 		"group dependents but not the command's", t, func() {
 		j := newArchivedDependentsJobs()
 
-		fromBolt := each(func(st store, restart func()) {
+		want := each(func(st store, restart func()) {
 			addAndArchive(ctx, st, j.m, j.d, j.e, j.k)
 			restart()
 		})
 
-		So(fromBolt.queued, ShouldResemble, []string{j.d.Cmd, archivedDepsNewMember, j.e.Cmd})
-		So(fromBolt.updated, ShouldBeEmpty)
+		So(want.queued, ShouldResemble, []string{j.d.Cmd, archivedDepsNewMember, j.e.Cmd})
+		So(want.updated, ShouldBeEmpty)
 	})
 
 	Convey("Given the dependent archived, put back live and modified to a new key, which is archived too, an add "+
@@ -2007,7 +1997,7 @@ func archivedDependentsScenarios(t *testing.T, restarts []archivedDependentsRest
 
 		for _, foldFirst := range []bool{false, true} {
 			Convey(fmt.Sprintf("with the archive folded before the modify: %t", foldFirst), func() {
-				fromBolt := each(func(st store, restart func()) {
+				want := each(func(st store, restart func()) {
 					addAndArchive(ctx, st, j.m, j.d)
 
 					if ls, ok := st.(*logStore); ok && foldFirst {
@@ -2022,8 +2012,8 @@ func archivedDependentsScenarios(t *testing.T, restarts []archivedDependentsRest
 					restart()
 				})
 
-				So(fromBolt.queued, ShouldResemble, []string{moved.Cmd, archivedDepsNewMember})
-				So(fromBolt.updated, ShouldBeEmpty)
+				So(want.queued, ShouldResemble, []string{moved.Cmd, archivedDepsNewMember})
+				So(want.updated, ShouldBeEmpty)
 			})
 		}
 	})
@@ -2034,15 +2024,15 @@ func archivedDependentsScenarios(t *testing.T, restarts []archivedDependentsRest
 		same := modifiedCopy(j.d, j.d.Cmd)
 		same.Priority = 7
 
-		fromBolt := each(func(st store, restart func()) {
+		want := each(func(st store, restart func()) {
 			addAndArchive(ctx, st, j.m, j.d)
 			So(st.storeLiveForRerun([]*Job{j.d}), ShouldBeNil)
 			So(st.modifyLiveJobs(ctx, []string{j.d.Key()}, []*Job{same}), ShouldBeNil)
 			restart()
 		})
 
-		So(fromBolt.queued, ShouldResemble, []string{archivedDepsNewMember})
-		So(fromBolt.updated, ShouldResemble, []string{j.d.Cmd})
+		So(want.queued, ShouldResemble, []string{archivedDepsNewMember})
+		So(want.updated, ShouldResemble, []string{j.d.Cmd})
 	})
 
 	Convey("Given the dependent archived, put back live, looked up under another rep group and removed from the "+
@@ -2051,7 +2041,7 @@ func archivedDependentsScenarios(t *testing.T, restarts []archivedDependentsRest
 		other := modifiedCopy(j.d, j.d.Cmd)
 		other.RepGroup = "zzother"
 
-		fromBolt := each(func(st store, restart func()) {
+		want := each(func(st store, restart func()) {
 			addAndArchive(ctx, st, j.m, j.d)
 			So(st.storeLiveForRerun([]*Job{j.d}), ShouldBeNil)
 			So(st.storeRepGroupLookups(ctx, []*Job{other}), ShouldBeNil)
@@ -2059,8 +2049,8 @@ func archivedDependentsScenarios(t *testing.T, restarts []archivedDependentsRest
 			restart()
 		})
 
-		So(fromBolt.queued, ShouldResemble, []string{j.d.Cmd, archivedDepsNewMember})
-		So(fromBolt.updated, ShouldBeEmpty)
+		So(want.queued, ShouldResemble, []string{j.d.Cmd, archivedDepsNewMember})
+		So(want.updated, ShouldBeEmpty)
 	})
 
 	Convey("Given an archived dependent of grox, a dep group whose postings sort straight after grow's, an add "+
@@ -2069,13 +2059,13 @@ func archivedDependentsScenarios(t *testing.T, restarts []archivedDependentsRest
 		after := modifiedCopy(j.d, "echo archived deps dependent of grox")
 		after.Dependencies = Dependencies{NewDepGroupDependency("grox")}
 
-		fromBolt := each(func(st store, restart func()) {
+		want := each(func(st store, restart func()) {
 			addAndArchive(ctx, st, j.m, after)
 			restart()
 		})
 
-		So(fromBolt.queued, ShouldResemble, []string{archivedDepsNewMember})
-		So(fromBolt.updated, ShouldBeEmpty)
+		So(want.queued, ShouldResemble, []string{archivedDepsNewMember})
+		So(want.updated, ShouldBeEmpty)
 	})
 }
 
@@ -2246,10 +2236,11 @@ func TestStoreFoldRetryKeepsReverseDeps(t *testing.T) {
 			}
 		}
 
-		bdb, _ := openTestStore(t, ctx, storeKindBolt)
-		steps(bdb)
-		fromBolt := planOfNewMember(ctx, bdb)
-		So(fromBolt.queued, ShouldContain, newFoldRetryJobs(fillers).d.Cmd)
+		// unfailed is the plan of a log store whose folds do not fail.
+		unfailed, _ := openTestLogStore(t, ctx)
+		steps(unfailed)
+		fromUnfailed := planOfNewMember(ctx, unfailed)
+		So(fromUnfailed.queued, ShouldContain, newFoldRetryJobs(fillers).d.Cmd)
 
 		pauseLogFolder()
 
@@ -2279,13 +2270,13 @@ func TestStoreFoldRetryKeepsReverseDeps(t *testing.T) {
 		logFoldWrittenHook.Store(nil)
 
 		Convey("the fold made again keeps the dependent's reverse dep group postings: after a checkpoint and "+
-			"restart an add of a new member of grow puts it back, as on bbolt", func() {
+			"restart an add of a new member of grow puts it back, as with no failed fold", func() {
 			foldOverlay(s)
 			So(s.checkpoint(), ShouldBeNil)
 
 			s = reopenLogStore(ctx, s)
 
-			So(planOfNewMember(ctx, s), ShouldResemble, fromBolt)
+			So(planOfNewMember(ctx, s), ShouldResemble, fromUnfailed)
 		})
 	})
 }
@@ -2480,16 +2471,6 @@ func TestLogStoreReverseDepsAfterSpecChange(t *testing.T) {
 				return jobKeys(stored.dependents.jobs)
 			}
 
-			bdb, _ := openTestStore(t, ctx, storeKindBolt)
-			first := testDBJob(job.Cmd, job.RepGroup)
-			first.Dependencies = Dependencies{NewDepGroupDependency("g1")}
-			_, err = bdb.storeNewJobsGuarded(ctx, []*Job{first}, false, nil)
-			So(err, ShouldBeNil)
-			removeReadd(bdb)
-
-			fromBolt := updatedByMember(bdb)
-			So(fromBolt, ShouldResemble, []string{job.Key()})
-
 			removeReadd(s)
 
 			eachReopen(ctx, &s, func(st *logStore) {
@@ -2497,7 +2478,7 @@ func TestLogStoreReverseDepsAfterSpecChange(t *testing.T) {
 				So(dependents(st, "g2"), ShouldResemble, []string{job.Key()})
 			})
 
-			So(updatedByMember(s), ShouldResemble, fromBolt)
+			So(updatedByMember(s), ShouldResemble, []string{job.Key()})
 		})
 
 		Convey("deleted while complete, it is still put back by an add of a member of g1", func() {
@@ -2564,16 +2545,18 @@ func TestStoreRemovedDependentPostings(t *testing.T) {
 	}
 
 	for _, scenario := range scenarios {
-		Convey("Given "+scenario.name+", in bbolt and in the log store", t, func() {
-			bdb, _ := openTestStore(t, ctx, storeKindBolt)
-			scenario.steps(bdb)
-			fromBolt := removedDepsPlans(ctx, bdb)
+		Convey("Given "+scenario.name+", in two log stores", t, func() {
+			pauseLogFolder()
 
-			for _, plan := range fromBolt {
+			// unfolded is a log store with nothing folded, checkpointed or
+			// reopened, whose plans the other's must match.
+			unfolded, _ := openTestLogStore(t, ctx)
+			scenario.steps(unfolded)
+			want := removedDepsPlans(ctx, unfolded)
+
+			for _, plan := range want {
 				So(slices.Concat(plan.queued, plan.updated), ShouldContain, newArchivedDependentsJobs().d.Cmd)
 			}
-
-			pauseLogFolder()
 
 			s, _ := openTestLogStore(t, ctx)
 			scenario.steps(s)
@@ -2612,18 +2595,15 @@ func TestStoreRemovedDependentPostings(t *testing.T) {
 						s = reopenLogStore(ctx, s)
 					}},
 			} {
-				Convey(c.name+", new members of grow and of grox put back what they do on bbolt", func() {
-					c.after()
-					So(removedDepsPlans(ctx, s), ShouldResemble, fromBolt)
-				})
+				Convey(c.name+", new members of grow and of grox put back what they do with nothing folded",
+					func() {
+						c.after()
+						So(removedDepsPlans(ctx, s), ShouldResemble, want)
+					})
 			}
 		})
 	}
 }
-
-// removedDepsOtherGroup is the dep group TestStoreRemovedDependentPostings's
-// dependent depends on once added again.
-const removedDepsOtherGroup = "grox"
 
 // removedDepsPlans returns what adds of a new member of grow and then of grox
 // queue and update in st.

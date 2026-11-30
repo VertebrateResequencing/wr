@@ -31,8 +31,10 @@ package jobqueue
 import (
 	"context"
 	"encoding/binary"
+	"encoding/json"
 	"fmt"
 	"math"
+	"os"
 	"slices"
 	"testing"
 	"time"
@@ -74,6 +76,10 @@ const (
 	histEqJobs          = 90
 	histEqAlsoEvery     = 4
 )
+
+// boltHistEqAnswersFile holds histEqAnswers of a bbolt store histEqSeed
+// seeded, recorded when wr still had it.
+const boltHistEqAnswersFile = "testdata/bolt/hist_eq_answers.json"
 
 func TestHistFacetsFromRecordKeyChecked(t *testing.T) {
 	Convey("Given a sealed segment of 2 completions started at the zero time, which have no facets", t, func() {
@@ -351,11 +357,8 @@ func TestHistoryLimitQueryMatchesBolt(t *testing.T) {
 
 	ctx := context.Background()
 
-	Convey("Given jobs of varied facets archived in a bbolt store", t, func() {
-		bdb, _ := openTestStore(t, ctx, storeKindBolt)
-		histEqSeed(ctx, bdb, func() {})
-
-		want := histEqAnswers(bdb)
+	Convey("Given what a bbolt store answered with jobs of varied facets archived in it", t, func() {
+		want := boltHistEqAnswers()
 
 		for _, variant := range []string{"open", "sealed", "half sealed", "reopened open"} {
 			Convey("a log store holding the same in an "+variant+" segment answers every limited query the "+
@@ -397,6 +400,18 @@ func TestHistoryLimitQueryMatchesBolt(t *testing.T) {
 			})
 		}
 	})
+}
+
+// boltHistEqAnswers returns the answers in boltHistEqAnswersFile.
+func boltHistEqAnswers() map[string]string {
+	content, err := os.ReadFile(boltHistEqAnswersFile)
+	So(err, ShouldBeNil)
+
+	var answers map[string]string
+
+	So(json.Unmarshal(content, &answers), ShouldBeNil)
+
+	return answers
 }
 
 // histEqSeed adds and archives the equivalence test's jobs in s in halves,

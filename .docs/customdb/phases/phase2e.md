@@ -55,8 +55,8 @@ First resolve the 0b.1 incidental on unlisted tests that open a bbolt
 1e.1 incidental on two untested abandon details
 ([incidentals.md](incidentals.md)).
 
-- [ ] implemented
-- [ ] reviewed
+- [x] implemented
+- [x] reviewed
 
 ### Item 2e.2: F6 - Documentation
 

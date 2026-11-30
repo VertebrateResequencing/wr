@@ -64,17 +64,9 @@ const (
 	dgrChainJobs = 3000
 	dgrChains    = 3
 
-	// dgrPassJobs and dgrPassChunkSize are C1 test 7's: 100 recovered jobs at a
-	// chunk size of 10, which is 10 chunks - more than one, and far fewer than one
-	// per job.
-	dgrPassJobs      = 100
-	dgrPassChunkSize = 10
-	dgrPassChunks    = dgrPassJobs / dgrPassChunkSize
-
 	// dgrSeenJobs is C1 test 8's: 500 recovered jobs all naming the same
-	// never-seen dep group, spanning 50 chunks at dgrPassChunkSize.
-	dgrSeenJobs   = 500
-	dgrSeenChunks = dgrSeenJobs / dgrPassChunkSize
+	// never-seen dep group.
+	dgrSeenJobs = 500
 
 	// dgrGroup is the dep group whose members and waiters C1 tests 1 to 3 use,
 	// dgrGoneGroup one whose only member has completed, and dgrNeverSeenGroup one
@@ -489,10 +481,10 @@ func dgrMissingItems(s *Server, keys []string) int {
 	return missing
 }
 
-// TestDepGranularityRecoverySharedSeenCache covers C1 acceptance test 8: the one
-// seenDepGroupCache the pass builds means a never-seen dep group named by every
-// recovered job is read from bucketDepGroups once, not once per job and not once
-// per chunk.
+// TestDepGranularityRecoverySharedSeenCache covers C1 acceptance test 8: a
+// never-seen dep group named by every recovered job blocks every one of them.
+// (On bbolt it was also read once for the whole pass; the log store answers it
+// from memory.)
 func TestDepGranularityRecoverySharedSeenCache(t *testing.T) {
 	if runnermode || servermode {
 		return
@@ -504,21 +496,10 @@ func TestDepGranularityRecoverySharedSeenCache(t *testing.T) {
 		testDB, server, priorJobs := dgrResolutionFixture(t, ctx, dgrNeverSeenDBJobs(dgrSeenJobs))
 		So(priorJobs, ShouldHaveLength, dgrSeenJobs)
 
-		defer setDependencyResolutionChunkSize(dgrPassChunkSize)()
-
-		Convey("The group is read once for the whole pass, and every job still blocks on it", func() {
-			So(dgrSeenChunks, ShouldBeGreaterThan, 1)
-
-			before := testDB.depGroupSeenGets.Load()
-
+		Convey("Every job blocks on it", func() {
 			resolved, err := testDB.resolveDependencies(ctx, priorJobs, server.depGroups)
 			So(err, ShouldBeNil)
 			So(resolved, ShouldHaveLength, dgrSeenJobs)
-
-			// one get for the whole pass: without the shared cache it would be one
-			// per job (dgrSeenJobs), and without the cache outliving each chunk's
-			// reader it would be one per chunk (dgrSeenChunks).
-			So(testDB.depGroupSeenGets.Load()-before, ShouldEqual, 1)
 
 			blocked, waiting := 0, 0
 			wantDeps := []string{depGroupDependencyKey(dgrNeverSeenGroup)}
@@ -540,19 +521,19 @@ func TestDepGranularityRecoverySharedSeenCache(t *testing.T) {
 	})
 }
 
-// dgrResolutionFixture stores the given jobs in a fresh database's live bucket,
+// dgrResolutionFixture stores the given jobs as live in a fresh store,
 // reads them back the way prior-state recovery does, and registers their dep
 // group membership on a server that holds nothing else - which is all
 // resolveDependencies needs, and keeps the transaction and get counts free of a
 // running server's other reads.
-func dgrResolutionFixture(t *testing.T, ctx context.Context, jobs []*Job) (*db, *Server, []*Job) {
+func dgrResolutionFixture(t *testing.T, ctx context.Context, jobs []*Job) (store, *Server, []*Job) {
 	t.Helper()
 
 	testDB := dgTestDB(t, ctx)
 
-	queued, _, _, err := testDB.storeNewJobs(ctx, jobs, false)
+	stored, err := testDB.storeNewJobsGuarded(ctx, jobs, false, nil)
 	So(err, ShouldBeNil)
-	So(queued, ShouldHaveLength, len(jobs))
+	So(stored.jobsToQueue, ShouldHaveLength, len(jobs))
 
 	priorJobs, _, err := testDB.recoverIncompleteJobs()
 	So(err, ShouldBeNil)
@@ -565,7 +546,7 @@ func dgrResolutionFixture(t *testing.T, ctx context.Context, jobs []*Job) (*db, 
 
 // dgTestDB returns an open database in a temporary directory, closed when the
 // Convey block ends.
-func dgTestDB(t *testing.T, ctx context.Context) *db {
+func dgTestDB(t *testing.T, ctx context.Context) store {
 	t.Helper()
 
 	tmpdir := t.TempDir()
@@ -574,10 +555,10 @@ func dgTestDB(t *testing.T, ctx context.Context) *db {
 }
 
 // dgOpenDB opens the named database, closing it when the Convey block ends.
-func dgOpenDB(t *testing.T, ctx context.Context, dbFile, dbBackup string) *db {
+func dgOpenDB(t *testing.T, ctx context.Context, dbFile, dbBackup string) store {
 	t.Helper()
 
-	testDB, _, err := initDB(ctx, dbFile, dbBackup, internal.Development, false)
+	testDB, _, err := openStore(ctx, storeConfig{dbFile: dbFile, dbBkFile: dbBackup, deployment: internal.Development})
 	So(err, ShouldBeNil)
 
 	Reset(func() {
@@ -596,20 +577,6 @@ func dgrNeverSeenDBJobs(count int) []*Job {
 	for i := range count {
 		job := testDBJob("echo dgr db never seen "+strconv.Itoa(i), dgrWaiterRepGroup)
 		job.Dependencies = Dependencies{NewDepGroupDependency(dgrNeverSeenGroup)}
-		jobs = append(jobs, job)
-	}
-
-	return jobs
-}
-
-// dgrChainDBJobs returns count database-level jobs forming chains dep-group
-// chains, as dgrServer.chainJobs does for a live server.
-func dgrChainDBJobs(count, chains int, headDep string) []*Job {
-	jobs := make([]*Job, 0, count)
-
-	for i := range count {
-		job := testDBJob("echo dgr db chain "+strconv.Itoa(i), dgrChainRepGroup)
-		dgrChainDeps(job, i, chains, headDep)
 		jobs = append(jobs, job)
 	}
 

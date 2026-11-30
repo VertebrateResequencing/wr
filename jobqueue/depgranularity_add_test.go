@@ -58,21 +58,6 @@ const (
 	dgaMembers = 200
 	dgaWaiters = 500
 
-	// dgaBigMembers is D1 test 2's larger membership, and dgaTxRatio the factor by
-	// which its add may exceed the dgaMembers add's bolt transaction count. The
-	// guard is against an implementation that reads per member;
-	// retrieveIncompleteJobKeysByDepGroup already opened one View per waiter
-	// whatever the membership, so the ratio was ~1.0 pre-change too.
-	dgaBigMembers = 2000
-	dgaTxRatio    = 1.25
-
-	// dgaTxAdds is how many one-member adds each side of that comparison
-	// measures. Stats().TxN counts every read transaction of the server's
-	// database, so the server is paused while they are measured: otherwise the
-	// ready-added callback each add triggers reads it too, and how many of those
-	// callbacks run depends on how many adds arrive while one is running.
-	dgaTxAdds = 20
-
 	dgaGroup          = "depgranularity-add-group"
 	dgaBatchGroup     = "depgranularity-add-batch-group"
 	dgaNeverSeenGroup = "depgranularity-add-never-seen-group"

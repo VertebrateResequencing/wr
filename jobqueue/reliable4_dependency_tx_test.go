@@ -25,25 +25,15 @@
 
 package jobqueue
 
-// Transaction-cost regression tests for dependency resolution
-// (.docs/bugfixes/260825-2.md). Prior-state recovery resolves the dependencies
-// of every live job, and production paid one or more bolt read transactions per
-// job for it: 150,472 of them for jobs with no dependencies at all, against a
-// brand-new (wholly cold) 7 GB database on NFS.
-//
-// The cost is measured with bbolt's own read-transaction counter, Stats().TxN,
-// by the tests in reliable4_dependency_tx_bolt_test.go, so they assert the real
-// number of transactions
-// rather than a proxy for it; a wall-clock gate cannot see the difference on
-// warm local disk. Alongside each count is an assertion that the resolved keys
-// and waited-for dep groups are exactly what they were before the change, for
-// every kind of dependency.
-//
-// The recovery pass is bounded both ways: it must not cost a transaction per job
-// (the bug), and it must not resolve the whole pass in one transaction either,
-// since a read transaction holds bolt's mmaplock for its whole life and a
-// growing write cannot proceed until it ends. Hence the chunk-count assertions
-// at a deliberately small dependencyResolutionChunkSize.
+// Dependency resolution regression tests (.docs/bugfixes/260825-2.md).
+// Prior-state recovery resolves the dependencies of every live job, and
+// production once paid one or more bbolt read transactions per job for it. The
+// fix resolved jobs in chunks, one transaction each; these tests pin that the
+// resolved keys and waited-for dep groups are exactly what they were before
+// that change, for every kind of dependency, and that a dep group dependency
+// resolves to its group's one key however many live members it has. The
+// transaction counts were bbolt's, and went with it (spec F5); the log store
+// answers every read from memory.
 
 import (
 	"context"
@@ -75,29 +65,6 @@ const (
 	// chosen so a per-job transaction is unmistakable in the count.
 	depTxResolutions = 100
 
-	// depTxReadingJobs and depTxReadFreeJobs partition depTxRecoveryJobs'
-	// depTxResolutions jobs by whether resolving one costs a bolt read
-	// transaction. Of the seven kinds it cycles through, five have to ask the
-	// database something - the "ever seen" check for a dep group with no live
-	// member, or the checkIfLive for an essence dependency - which is 70 jobs. The
-	// other 30 have no dependencies at all, or name only depTxLiveGroup, and a dep
-	// group with a live member is answered from memory.
-	depTxReadingJobs  = 70
-	depTxReadFreeJobs = 30
-
-	// depTxChunkSize is the chunk size the multi-chunk tests drive
-	// dependencyResolutionChunkSize down to; it divides depTxResolutions into
-	// more than one chunk, which the production default (1000) would not.
-	depTxChunkSize = 10
-
-	// depTxProdChunkSize is the chunk size production recovers at, and
-	// depTxProdPassJobs a job count that spans more than one chunk of it, so that
-	// "exactly ceil(N/1000)" is a real division rather than the single chunk
-	// depTxResolutions jobs would make of it.
-	depTxProdChunkSize  = 1000
-	depTxProdPassJobs   = 2500
-	depTxProdPassChunks = 3
-
 	// the end-to-end restart fixture: depTxE2EParents jobs carrying
 	// depTxE2EGroup, depTxE2EChildren jobs depending on it, and one job waiting
 	// on depTxE2EFutureGroup, which no job is ever added with.
@@ -118,11 +85,8 @@ const (
 // depTxFixture is a database holding the live jobs, dep groups and dep group
 // history that the dependency-resolution tests resolve against.
 type depTxFixture struct {
-	// s is the store holding the fixture, and db that store when it is a bbolt
-	// *db opened by newDepTxFixture, for the tests that count its
-	// transactions.
-	s  store
-	db *db
+	// s is the store holding the fixture.
+	s store
 
 	// liveGroupKeys are the keys of the live jobs in depTxLiveGroup, and are what
 	// groups records as that group's members. They are no longer an expected
@@ -140,21 +104,18 @@ type depTxFixture struct {
 	groups *depGroupMembers
 }
 
-// newDepTxFixture builds the fixture in a bbolt database. The caller must close
-// fixture.db.
+// newDepTxFixture builds the fixture in a fresh store. The caller must close
+// fixture.s.
 func newDepTxFixture(t *testing.T, ctx context.Context) *depTxFixture {
 	t.Helper()
 
 	tmpdir := t.TempDir()
 
-	testDB, _, err := initDB(ctx, filepath.Join(tmpdir, "queue.db"),
-		filepath.Join(tmpdir, "queue.db.bak"), internal.Development, false)
+	testDB, _, err := openStore(ctx, storeConfig{dbFile: filepath.Join(tmpdir, "queue.db"),
+		dbBkFile: filepath.Join(tmpdir, "queue.db.bak"), deployment: internal.Development})
 	So(err, ShouldBeNil)
 
-	fixture := seedDepTxFixture(ctx, testDB)
-	fixture.db = testDB
-
-	return fixture
+	return seedDepTxFixture(ctx, testDB)
 }
 
 // newDepTxStoreFixture builds the fixture in a fresh store of the given kind,
@@ -202,7 +163,7 @@ func seedDepTxFixture(ctx context.Context, s store) *depTxFixture {
 
 // soResolves resolves deps against the fixture, asserting no error.
 func (f *depTxFixture) soResolves(deps Dependencies) ([]string, []string) {
-	keys, waiting, err := deps.dependencyKeys(f.db, f.groups)
+	keys, waiting, err := deps.dependencyKeys(f.s, f.groups)
 	So(err, ShouldBeNil)
 
 	return keys, waiting
@@ -227,13 +188,13 @@ func TestReliable4DependencyResolutionUnchanged(t *testing.T) {
 		fixture := newDepTxFixture(t, ctx)
 
 		defer func() {
-			So(fixture.db.close(ctx), ShouldBeNil)
+			So(fixture.s.close(ctx), ShouldBeNil)
 		}()
 
 		Convey("No dependencies resolves to no keys and no waited-for groups", func() {
 			var deps Dependencies
 
-			keys, waiting, err := deps.dependencyKeys(fixture.db, fixture.groups)
+			keys, waiting, err := deps.dependencyKeys(fixture.s, fixture.groups)
 			So(err, ShouldBeNil)
 			So(keys, ShouldResemble, []string{})
 			So(waiting, ShouldResemble, []string{})
@@ -242,7 +203,7 @@ func TestReliable4DependencyResolutionUnchanged(t *testing.T) {
 		Convey("A dep group with live members resolves to that group's own key", func() {
 			deps := Dependencies{NewDepGroupDependency(depTxLiveGroup)}
 
-			keys, waiting, err := deps.dependencyKeys(fixture.db, fixture.groups)
+			keys, waiting, err := deps.dependencyKeys(fixture.s, fixture.groups)
 			So(err, ShouldBeNil)
 			So(keys, ShouldResemble, []string{depGroupDependencyKey(depTxLiveGroup)})
 			So(waiting, ShouldResemble, []string{})
@@ -255,7 +216,7 @@ func TestReliable4DependencyResolutionUnchanged(t *testing.T) {
 		Convey("A seen dep group with no live members resolves to no keys", func() {
 			deps := Dependencies{NewDepGroupDependency(depTxGoneGroup)}
 
-			keys, waiting, err := deps.dependencyKeys(fixture.db, fixture.groups)
+			keys, waiting, err := deps.dependencyKeys(fixture.s, fixture.groups)
 			So(err, ShouldBeNil)
 			So(keys, ShouldResemble, []string{})
 			So(waiting, ShouldResemble, []string{})
@@ -264,7 +225,7 @@ func TestReliable4DependencyResolutionUnchanged(t *testing.T) {
 		Convey("A never seen dep group resolves to that group's key and is waited for", func() {
 			deps := Dependencies{NewDepGroupDependency(depTxNeverSeenGroup)}
 
-			keys, waiting, err := deps.dependencyKeys(fixture.db, fixture.groups)
+			keys, waiting, err := deps.dependencyKeys(fixture.s, fixture.groups)
 			So(err, ShouldBeNil)
 			So(keys, ShouldResemble, []string{depGroupDependencyKey(depTxNeverSeenGroup)})
 			So(waiting, ShouldResemble, []string{depTxNeverSeenGroup})
@@ -273,7 +234,7 @@ func TestReliable4DependencyResolutionUnchanged(t *testing.T) {
 		Convey("An essence dependency on a live job resolves to that job's key", func() {
 			deps := Dependencies{NewEssenceDependency(depTxLiveCmd, "")}
 
-			keys, waiting, err := deps.dependencyKeys(fixture.db, fixture.groups)
+			keys, waiting, err := deps.dependencyKeys(fixture.s, fixture.groups)
 			So(err, ShouldBeNil)
 			So(keys, ShouldResemble, []string{fixture.liveKey})
 			So(waiting, ShouldResemble, []string{})
@@ -282,7 +243,7 @@ func TestReliable4DependencyResolutionUnchanged(t *testing.T) {
 		Convey("An essence dependency on a job that is not live resolves to no keys", func() {
 			deps := Dependencies{NewEssenceDependency(depTxGoneCmd, "")}
 
-			keys, waiting, err := deps.dependencyKeys(fixture.db, fixture.groups)
+			keys, waiting, err := deps.dependencyKeys(fixture.s, fixture.groups)
 			So(err, ShouldBeNil)
 			So(keys, ShouldResemble, []string{})
 			So(waiting, ShouldResemble, []string{})
@@ -302,7 +263,7 @@ func TestReliable4DependencyResolutionUnchanged(t *testing.T) {
 			}
 			slices.Sort(want)
 
-			keys, waiting, err := deps.dependencyKeys(fixture.db, fixture.groups)
+			keys, waiting, err := deps.dependencyKeys(fixture.s, fixture.groups)
 			So(err, ShouldBeNil)
 			So(keys, ShouldResemble, want)
 			So(waiting, ShouldResemble, []string{depTxNeverSeenGroup})
@@ -441,15 +402,6 @@ func depTxSoResolvesAsPerJob(ctx context.Context, fixture *depTxFixture, jobs []
 	So(withWaiting, ShouldBeGreaterThan, 0)
 }
 
-// setDependencyResolutionChunkSize sets the dependencyResolutionChunkSize
-// package var to n and returns a function that restores it.
-func setDependencyResolutionChunkSize(n int) func() {
-	prev := dependencyResolutionChunkSize
-	dependencyResolutionChunkSize = n
-
-	return func() { dependencyResolutionChunkSize = prev }
-}
-
 // TestDepGranularityDependencyKeys pins what keeping a dep-group dependency at
 // the granularity the user declared it buys: a group with live members resolves
 // to the group's one key, and the resolved key count does not grow with the
@@ -470,7 +422,7 @@ func TestDepGranularityDependencyKeys(t *testing.T) {
 		fixture := newDepTxFixture(t, ctx)
 
 		defer func() {
-			So(fixture.db.close(ctx), ShouldBeNil)
+			So(fixture.s.close(ctx), ShouldBeNil)
 		}()
 
 		Convey("A dep group with live members resolves to that group's one key", func() {

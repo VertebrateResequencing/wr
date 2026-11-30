@@ -241,17 +241,17 @@ func TestStoreStatsReport(t *testing.T) {
 	Convey("A writer's report carries its lock and hold separately", t, func() {
 		logPath, logCtx := managerLogContext(t, ctx)
 
-		var stats dbWriterStats
+		var stats writerStats
 
 		begun := time.Now()
-		stats.observe(dbWriterArchive, 4, begun.Add(-2*time.Second), begun)
-		stats.report(logCtx, time.Minute)
+		stats.observe(4, begun.Add(-2*time.Second), begun)
+		stats.report(logCtx, foldWriterName, time.Minute)
 
 		elapsed := time.Since(begun)
 
 		lines := logLinesContaining(readLogFile(t, logPath), dbWriterLogMatch)
 		So(lines, ShouldHaveLength, 1)
-		So(logLineValue(lines[0], "writer"), ShouldEqual, "archive")
+		So(logLineValue(lines[0], "writer"), ShouldEqual, foldWriterName)
 		So(logLineValue(lines[0], "txs"), ShouldEqual, "1")
 		So(logLineValue(lines[0], "items"), ShouldEqual, "4")
 		So(storeStatsDuration(t, lines[0], "meanLock"), ShouldEqual, 2*time.Second)
@@ -305,12 +305,12 @@ func TestStoreStatsReport(t *testing.T) {
 	Convey("A writer's report gives its mean lock and hold per transaction", t, func() {
 		logPath, logCtx := managerLogContext(t, ctx)
 
-		var stats dbWriterStats
+		var stats writerStats
 
 		now := time.Now()
-		stats.observe(dbWriterBatch, 1, now.Add(-6*time.Second), now.Add(-4*time.Second))
-		stats.observe(dbWriterBatch, 1, now.Add(-3*time.Second), now.Add(-2*time.Second))
-		stats.report(logCtx, time.Minute)
+		stats.observe(1, now.Add(-6*time.Second), now.Add(-4*time.Second))
+		stats.observe(1, now.Add(-3*time.Second), now.Add(-2*time.Second))
+		stats.report(logCtx, foldWriterName, time.Minute)
 
 		lines := logLinesContaining(readLogFile(t, logPath), dbWriterLogMatch)
 		So(lines, ShouldHaveLength, 1)
@@ -453,10 +453,7 @@ func TestStoreStatsLogLines(t *testing.T) {
 
 				So(reserved, ShouldEqual, 5)
 
-				wantWriter := dbWriterNames[dbWriterNewJobs]
-				if kind == storeKindLog {
-					wantWriter = storeKindName(storeKindLog)
-				}
+				wantWriter := storeKindName(kind)
 
 				var adds, reservations, writers []string
 
@@ -549,10 +546,7 @@ func TestStoreStatsReportedAtStop(t *testing.T) {
 
 				stopped = true
 
-				wantWriter := dbWriterNames[dbWriterNewJobs]
-				if kind == storeKindLog {
-					wantWriter = storeKindName(storeKindLog)
-				}
+				wantWriter := storeKindName(kind)
 
 				logged := readLogFile(t, logPath)
 				So(storeStatsN(t, logLinesContaining(logged, addWaitLogMatch)), ShouldEqual, 1)

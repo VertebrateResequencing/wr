@@ -29,8 +29,8 @@ package jobqueue
 // slowed with the RepGroup's archived history (25.6s median at 3,000 runners).
 // The summary's usage figures need only a handful of each archived record's
 // fields, but it fully decoded every record, Cmd and Env included. The cost is
-// asserted as a count of full archived decodes (db.archivedDecodes), not as a
-// timing bound, and the summary is compared with what the full decode gave.
+// asserted as the store's count of full archived decodes, not as a timing
+// bound, and the summary is compared with what the full decode gave.
 
 import (
 	"context"
@@ -51,7 +51,7 @@ const (
 	statusSummaryDecodeOther    = "status-summary-decode-other"
 	statusSummaryDecodeArchived = 300
 	statusSummaryDecodeLiveKey  = 3
-	statusSummaryDecodeCmdBytes = 4096
+	statusSummaryDecodeCmdBytes = 32768
 )
 
 // TestStatusSummaryWithoutDecodingHistory pins that a RepGroup's detailed
@@ -59,12 +59,12 @@ const (
 // is built without fully decoding any archived job, and that it is exactly the
 // summary the full decode produced.
 func TestStatusSummaryWithoutDecodingHistory(t *testing.T) {
-	Convey("Given a RepGroup with a varied archived history", t, func() {
+	Convey("Given a RepGroup with a varied archived history, folded", t, func() {
 		ctx := context.Background()
 		tmpdir := t.TempDir()
 
-		testDB, _, err := initDB(ctx, filepath.Join(tmpdir, "queue.db"),
-			filepath.Join(tmpdir, "queue.db.bak"), internal.Development, false)
+		testDB, _, err := openStore(ctx, storeConfig{dbFile: filepath.Join(tmpdir, "queue.db"),
+			dbBkFile: filepath.Join(tmpdir, "queue.db.bak"), deployment: internal.Development})
 		So(err, ShouldBeNil)
 
 		defer func() { So(testDB.close(ctx), ShouldBeNil) }()
@@ -73,13 +73,20 @@ func TestStatusSummaryWithoutDecodingHistory(t *testing.T) {
 			statusSummaryDecodeCmdBytes)
 		So(err, ShouldBeNil)
 
+		// the folder folds the history out of the in-memory overlay, which holds
+		// about the last second's completions, into a segment, which is where
+		// a RepGroup's history is read from.
+		ls, ok := testDB.(*logStore)
+		So(ok, ShouldBeTrue)
+		So(ls.foldNow(), ShouldBeNil)
+
 		want := fullDecodeCompleteJobStatus(inspectorOf(testDB), archivedKeys)
 		So(want.Counts[JobStateComplete], ShouldEqual, statusSummaryDecodeArchived-1)
 		So(want.Memory.NumDataValues(), ShouldEqual, statusSummaryDecodeArchived-1)
 		So(want.StartTime.IsZero(), ShouldBeFalse)
 
 		Convey("the detailed summary decodes none of it and matches the full decode exactly", func() {
-			before := testDB.archivedDecodes.Load()
+			before := ls.archivedDecodeCount()
 			allocated := allocatedBytes()
 
 			got, errr := testDB.retrieveCompleteJobStatusByRepGroup(statusSummaryDecodeRepGroup, true)
@@ -90,17 +97,17 @@ func TestStatusSummaryWithoutDecodingHistory(t *testing.T) {
 			perRecord := (allocatedBytes() - allocated) / statusSummaryDecodeArchived
 			So(perRecord, ShouldBeLessThan, statusSummaryDecodeCmdBytes/2)
 
-			So(testDB.archivedDecodes.Load()-before, ShouldEqual, 0)
+			So(ls.archivedDecodeCount()-before, ShouldEqual, 0)
 			So(got, ShouldResemble, want)
 		})
 
 		Convey("the count-only summary still counts without decoding", func() {
-			before := testDB.archivedDecodes.Load()
+			before := ls.archivedDecodeCount()
 
 			got, errr := testDB.retrieveCompleteJobStatusByRepGroup(statusSummaryDecodeRepGroup, false)
 			So(errr, ShouldBeNil)
 
-			So(testDB.archivedDecodes.Load()-before, ShouldEqual, 0)
+			So(ls.archivedDecodeCount()-before, ShouldEqual, 0)
 			So(got.Counts, ShouldResemble, want.Counts)
 		})
 	})
@@ -112,7 +119,7 @@ func TestStatusSummaryWithoutDecodingHistory(t *testing.T) {
 // again, and the RepGroup also has a live-only job, so both must be left out of
 // the summary. It returns the keys of the test RepGroup's jobs that are only
 // archived.
-func seedStatusSummaryHistory(ctx context.Context, testDB *db, count, cmdBytes int) ([]string, error) {
+func seedStatusSummaryHistory(ctx context.Context, testDB store, count, cmdBytes int) ([]string, error) {
 	zone := time.FixedZone("summary", 3600)
 	base := time.Date(2026, 9, 28, 10, 0, 0, 0, zone)
 	padding := strings.Repeat("x", cmdBytes)
@@ -218,8 +225,8 @@ func benchRepGroupStatusDetails(b *testing.B, archived int) {
 	ctx := context.Background()
 	tmpdir := b.TempDir()
 
-	testDB, _, err := initDB(ctx, filepath.Join(tmpdir, "queue.db"),
-		filepath.Join(tmpdir, "queue.db.bak"), internal.Development, false)
+	testDB, _, err := openStore(ctx, storeConfig{dbFile: filepath.Join(tmpdir, "queue.db"),
+		dbBkFile: filepath.Join(tmpdir, "queue.db.bak"), deployment: internal.Development})
 	if err != nil {
 		b.Fatal(err)
 	}
@@ -234,9 +241,18 @@ func benchRepGroupStatusDetails(b *testing.B, archived int) {
 		b.Fatal(err)
 	}
 
-	before := testDB.archivedDecodes.Load()
+	// as TestStatusSummaryWithoutDecodingHistory does, read the history from
+	// a segment, where the folder puts it.
+	ls, ok := testDB.(*logStore)
+	if !ok {
+		b.Fatalf("store is a %T, not a log store", testDB)
+	}
 
-	b.ResetTimer()
+	if err = ls.foldNow(); err != nil {
+		b.Fatal(err)
+	}
+
+	before := ls.archivedDecodeCount()
 
 	for b.Loop() {
 		if _, err = testDB.retrieveCompleteJobStatusByRepGroup(statusSummaryDecodeRepGroup, true); err != nil {
@@ -244,5 +260,5 @@ func benchRepGroupStatusDetails(b *testing.B, archived int) {
 		}
 	}
 
-	b.ReportMetric(float64(testDB.archivedDecodes.Load()-before)/float64(b.N), "decodes/op")
+	b.ReportMetric(float64(ls.archivedDecodeCount()-before)/float64(b.N), "decodes/op")
 }

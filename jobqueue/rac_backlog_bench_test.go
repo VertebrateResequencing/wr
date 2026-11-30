@@ -156,17 +156,17 @@ func racBacklogFixture(b *testing.B) (*Server, *queue.Queue, []*Job) {
 	return s, q, jobs
 }
 
-// racNoStatsDB returns a db with no bolt database whose learned-requirement
+// racNoStatsDB returns a log store with no files whose learned-requirement
 // cache holds, as current, no learned values for each of reqGroups, so a rac
 // cycle over their jobs finds them without loading anything.
-func racNoStatsDB(reqGroups ...string) *db {
+func racNoStatsDB(reqGroups ...string) *logStore {
 	cache := newReqStatCache()
 
 	for _, reqGroup := range reqGroups {
 		cache.entries[reqGroup] = &reqStatEntry{rec: &jqs.Requirements{DiskSet: true}, loaded: true}
 	}
 
-	return &db{reqStats: cache}
+	return &logStore{reqStats: cache}
 }
 
 // racBacklogSetPriorities spreads the jobs' priorities over the given number of

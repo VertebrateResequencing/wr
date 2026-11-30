@@ -28,16 +28,15 @@
 package jobqueue
 
 // DB GENERATOR for the reliable4 FINDING 1 scale gate
-// (.docs/reliable4/prod-run-20260817.md): it builds a manager database whose
+// (.docs/reliable4/prod-run-20260817.md): it builds a manager store whose
 // ARCHIVED history is large, so that developers/wrdev.sh control-rpc-history can
 // point a REAL wr manager at it and time the REAL `wr limit` / `wr suspend -i` /
 // `wr resume -i -z` commands against it.
 //
-// The history is bulk-inserted straight into the three buckets archiveJob writes
-// and retrieveCompleteJobsByRepGroup reads (complete records, the RepGroup+key
-// lookup index, and the rep-groups list), because running hundreds of thousands of
-// jobs through the queue to get the same shape would take hours. Nothing else is
-// pre-populated: the manager under test adds its own live jobs.
+// The history is written straight into one sealed history segment, as a fold
+// would leave it, because running hundreds of thousands of jobs through the
+// queue to get the same shape would take hours. Nothing else is pre-populated:
+// the manager under test adds its own live jobs.
 //
 // Production's shape, for reference: ~2.15M complete records averaging ~1.5KB
 // against ~118k live jobs, and `wr resume -i portal -z` over that history ran
@@ -45,16 +44,16 @@ package jobqueue
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
-	"github.com/VertebrateResequencing/wr/internal"
 	jqs "github.com/VertebrateResequencing/wr/jobqueue/scheduler"
 	"github.com/ugorji/go/codec"
-	bolt "go.etcd.io/bbolt"
 )
 
 const (
@@ -68,14 +67,15 @@ const (
 	historySeedPadding = 1200
 )
 
-// TestReliable4SeedArchivedHistory writes a database with WR_HS_ARCHIVED archived
+// TestReliable4SeedArchivedHistory writes a store with WR_HS_ARCHIVED archived
 // jobs spread evenly over WR_HS_GROUPS RepGroups named <WR_HS_RG_PREFIX><n>, at
-// WR_HS_DB. It is a generator, not an assertion: developers/wrdev.sh
-// control-rpc-history runs it and then measures a real manager serving that DB.
+// WR_HS_DB, which must not exist. It is a generator, not an assertion:
+// developers/wrdev.sh control-rpc-history runs it and then measures a real
+// manager serving that store.
 func TestReliable4SeedArchivedHistory(t *testing.T) {
-	dbFile := os.Getenv("WR_HS_DB")
-	if dbFile == "" {
-		t.Skip("set WR_HS_DB to the database file to create (see wrdev.sh control-rpc-history)")
+	dir := os.Getenv("WR_HS_DB")
+	if dir == "" {
+		t.Skip("set WR_HS_DB to the store directory to create (see wrdev.sh control-rpc-history)")
 	}
 
 	archived := historySeedEnvInt("WR_HS_ARCHIVED", historySeedDefaultArchived)
@@ -93,10 +93,10 @@ func TestReliable4SeedArchivedHistory(t *testing.T) {
 	perGroup := archived / groups
 	started := time.Now()
 
-	seeded, size := seedHistoryDB(t, dbFile, prefix, groups, perGroup)
+	seeded, size := seedHistoryStore(t, dir, prefix, groups, perGroup)
 
 	fmt.Printf("HISTORY-SEED archived=%d groups=%d perGroup=%d bytes=%d recordBytes=%d seconds=%.1f db=%s\n",
-		seeded, groups, perGroup, size, size/int64(seeded), time.Since(started).Seconds(), dbFile)
+		seeded, groups, perGroup, size, size/int64(seeded), time.Since(started).Seconds(), dir)
 }
 
 func historySeedEnvInt(name string, fallback int) int {
@@ -108,66 +108,90 @@ func historySeedEnvInt(name string, fallback int) int {
 	return value
 }
 
-// seedHistoryDB creates dbFile and bulk-inserts perGroup archived jobs into each
-// of groups RepGroups, returning how many records it wrote and the size of the
-// resulting file.
-func seedHistoryDB(t *testing.T, dbFile, prefix string, groups, perGroup int) (int, int64) {
+// seedHistoryStore creates a log store in dir and writes perGroup archived jobs
+// of each of groups RepGroups into its first history segment, returning how
+// many completions it wrote and the size of the store, having checked that the
+// store opens holding them all.
+func seedHistoryStore(t *testing.T, dir, prefix string, groups, perGroup int) (int, int64) {
 	t.Helper()
 
 	ctx := context.Background()
 
-	testDB, _, err := initDB(ctx, dbFile, dbFile+"_bk", internal.Development, false)
+	if _, err := os.Stat(dir); err == nil {
+		t.Fatalf("%s already exists", dir)
+	}
+
+	s, err := openLogStore(ctx, dir)
 	if err != nil {
-		t.Fatalf("could not create %s: %s", dbFile, err)
+		t.Fatalf("could not create a store in %s: %s", dir, err)
 	}
 
-	var encoded []byte
-	if err = codec.NewEncoderBytes(&encoded, testDB.ch).Encode(historySeedJob(prefix)); err != nil {
-		t.Fatalf("could not encode an archived job: %s", err)
+	if err = s.close(ctx); err != nil {
+		t.Fatalf("could not close %s: %s", dir, err)
 	}
 
-	seeded := 0
+	w, err := createHistSegment(dir, 1, new(codec.BincHandle))
+	if err != nil {
+		t.Fatalf("could not create a history segment in %s: %s", dir, err)
+	}
+
+	end := time.Now()
+	seq := uint64(0)
 
 	for g := range groups {
 		repGroup := prefix + strconv.Itoa(g)
 
-		// one transaction per RepGroup: one giant transaction for the whole history
-		// would need the whole thing in memory as dirty pages.
-		err = testDB.bolt.Update(func(tx *bolt.Tx) error {
-			return seedHistoryRepGroup(tx, testDB, repGroup, encoded, perGroup)
-		})
-		if err != nil {
-			t.Fatalf("could not seed %s: %s", repGroup, err)
+		for i := range perGroup {
+			seq++
+
+			if err = addSeededCompletion(w, historySeedJob(prefix, repGroup, i, end), repGroup, seq); err != nil {
+				t.Fatalf("could not add a completion of %s: %s", repGroup, err)
+			}
 		}
-
-		seeded += perGroup
 	}
 
-	if err = testDB.close(ctx); err != nil {
-		t.Fatalf("could not close %s: %s", dbFile, err)
+	if err = w.seal(historyPos{}); err != nil {
+		t.Fatalf("could not seal the history segment in %s: %s", dir, err)
 	}
 
-	info, err := os.Stat(dbFile)
+	checkSeededStore(t, ctx, dir, int(seq))
+
+	size, err := treeBytes(dir)
 	if err != nil {
-		t.Fatalf("could not stat %s: %s", dbFile, err)
+		t.Fatalf("could not size %s: %s", dir, err)
 	}
 
-	return seeded, info.Size()
+	return int(seq), size
 }
 
-// historySeedJob returns a completed job whose encoded size is production-like.
-func historySeedJob(prefix string) *Job {
-	pad := make([]byte, historySeedPadding)
-	for i := range pad {
-		pad[i] = 'd'
+// addSeededCompletion adds job's completion, of seq, and an rglookup of it
+// under repGroup to w.
+func addSeededCompletion(w *histSegmentWriter, job *Job, repGroup string, seq uint64) error {
+	k, err := parseLogKey(job.Key())
+	if err != nil {
+		return err
 	}
 
-	now := time.Now()
+	if err = w.addLookup(repGroup, k, seq); err != nil {
+		return err
+	}
+
+	return w.addCompletion(&historyFolded{key: k, seq: seq, job: job})
+}
+
+// historySeedJob returns job i of repGroup, completed at end, whose encoded
+// size is production-like. Its own RepGroup is prefix, as every seeded job's
+// is, so that the jobs differ only in their Cmd and all fall in one status
+// group, which control-rpc-history's `wr status -z --limit 1` relies on; each
+// is found under repGroup by its rglookup, as a job added again under another
+// RepGroup is.
+func historySeedJob(prefix, repGroup string, i int, end time.Time) *Job {
+	pad := strings.Repeat("d", historySeedPadding)
 
 	return &Job{
-		Cmd: "bash -c 'set -euo pipefail; compress --input /lustre/scratch/" + string(pad[:200]) +
-			" --output /lustre/scratch/out --threads 4'",
-		Cwd:          "/lustre/scratch/" + string(pad),
+		Cmd: "bash -c 'set -euo pipefail; compress --input /lustre/scratch/" + pad[:200] + "/" + repGroup + "/" +
+			strconv.Itoa(i) + " --output /lustre/scratch/out --threads 4'",
+		Cwd:          "/lustre/scratch/" + pad,
 		ReqGroup:     prefix + "-reqgroup",
 		RepGroup:     prefix,
 		Requirements: &jqs.Requirements{RAM: 2000, Time: time.Hour, Cores: 2, Disk: 10, Other: make(map[string]string)},
@@ -176,8 +200,8 @@ func historySeedJob(prefix string) *Job {
 		State:        JobStateComplete,
 		Exited:       true,
 		Exitcode:     0,
-		StartTime:    now.Add(-time.Hour),
-		EndTime:      now,
+		StartTime:    end.Add(-time.Hour),
+		EndTime:      end,
 		PeakRAM:      1500,
 		PeakDisk:     8,
 		CPUtime:      time.Hour,
@@ -185,34 +209,23 @@ func historySeedJob(prefix string) *Job {
 	}
 }
 
-// seedHistoryRepGroup writes n archived records for repGroup inside tx, in every
-// bucket archiveJobTx writes to for a RepGroup: the records themselves, the
-// RepGroup+key lookup index, the rep-groups list and the RepGroup's end time.
-func seedHistoryRepGroup(tx *bolt.Tx, testDB *db, repGroup string, encoded []byte, n int) error {
-	completeBucket := tx.Bucket(bucketJobsComplete)
-	lookupBucket := tx.Bucket(bucketRTK)
+// checkSeededStore fails t unless the store in dir opens holding want
+// completed jobs.
+func checkSeededStore(t *testing.T, ctx context.Context, dir string, want int) {
+	t.Helper()
 
-	if err := tx.Bucket(bucketRGs).Put([]byte(repGroup), nil); err != nil {
-		return err
+	s, err := openLogStore(ctx, dir)
+	if err != nil {
+		t.Fatalf("could not reopen %s: %s", dir, err)
 	}
 
-	if err := updateRGEndTime(tx.Bucket(bucketRGEndTime),
-		&Job{RepGroup: repGroup, EndTime: time.Now()}); err != nil {
-		return err
+	got, errc := s.count(kindComplete)
+
+	if err = errors.Join(errc, s.close(ctx)); err != nil {
+		t.Fatalf("could not close %s: %s", dir, err)
 	}
 
-	for i := range n {
-		// a job key, as the log store's conversion of this file refuses any other
-		key := []byte(byteKey([]byte(repGroup + "-" + strconv.Itoa(i))))
-
-		if err := completeBucket.Put(key, encoded); err != nil {
-			return err
-		}
-
-		if err := lookupBucket.Put(testDB.generateLookupKey(repGroup, key), nil); err != nil {
-			return err
-		}
+	if got != want {
+		t.Fatalf("%s holds %d completed jobs, not %d", dir, got, want)
 	}
-
-	return nil
 }

@@ -6,10 +6,12 @@ they exercise, rather than in ad-hoc scratch paths or package roots.
 
 ## dbcompat/db.golden (DB compatibility fixture)
 
-`dbcompat/db.golden` is a small committed BoltDB fixture used by
+`dbcompat/db.golden` is a small committed BoltDB fixture, first used by
 `jobqueue/reliable2_dbcompat_test.go` to prove that the reworked ("Option R")
 build opens a database already upgraded by current/pre-removal `reliable2` code
-without error or data loss (spec.md section F1).
+without error or data loss (spec.md section F1). Since wr retired bbolt
+(`.docs/customdb/spec.md` F5) `jobqueue/store_convert_test.go` converts it
+instead, and the generator below needs a tree from before then.
 
 It is produced by the committed generator `dbcompat/gen.go` (a `//go:build
 ignore` program, so it is excluded from the normal build and lint). The
@@ -85,6 +87,73 @@ Regenerate it, while the methods still exist, with:
 ```bash
 WR_STORE_RECORD_REGEN=1 CGO_ENABLED=1 go test -tags netgo --count 1 ./jobqueue -run TestStoreRecordRegen
 ```
+
+## bolt/ (bbolt fixtures for the converter's tests)
+
+wr no longer writes bbolt files (`.docs/customdb/spec.md` F5), so the
+converter's tests, and the store tests that open a bbolt file an older wr
+left, copy these committed ones. Each was written through the bbolt store, or
+as raw bbolt records, by the test that now copies it, at commit `29b86170`
+(the last before bbolt was retired), then compacted with `bolt.Compact` and
+given one more transaction that changes nothing, so that both meta pages hold
+the whole content:
+
+- `convert.bolt`: what `writeConvertFixture` describes
+  (`store_convert_test.go`); `convert.json` holds its keys, env keys and req
+  groups, and the `storeDigest` of each of `convertAnswers`' queries as the
+  bbolt store answered them.
+- `restore.bolt`: `seedRestoreJobs(ctx, s, "bolt backup")` in a bbolt store
+  (`boltRestoreBackup`, `store_open_test.go`).
+- `one-job.bolt`: one live job, `echo converted` of rep group `store-lock`.
+- `archived-dependents.bolt`, `live-dependent.bolt`, `modify-lookups.bolt`,
+  `pre-upgrade.bolt` and `reserved.bolt`: the bbolt DBs
+  `TestStoreConvertKeepsArchivedDependents`,
+  `TestStoreConvertRemovedLiveDependent`, `TestStoreConvertKeyChangingModify`,
+  `TestStoreConvertPreUpgradeDB` and `TestLogStoreRecoverReopenedRelease`
+  built (see the `boltFixture*` constants in `store_convert_test.go`).
+- `schema-malformed.bolt` and `schema-3.bolt`: only a `meta` bucket whose
+  `schemaVersion` is the malformed 4 bytes 0, 0, 0, 3, and the 8-byte
+  big-endian 3, for `cmd/manager_test.go` and `cmd/cloud_test.go`.
+
+`hist_eq_answers.json` holds `histEqAnswers` of a bbolt store `histEqSeed`
+seeded, which `TestHistoryLimitQueryMatchesBolt` compares the log store with.
+
+`history_scenario_answers.json` and `hist_learned_samples.json` hold what a
+bbolt store answered, at `29b86170`, to the questions
+`store_history_fold_test.go` asks the log store, recorded by a test run in an
+export of that commit (not committed) that asked them of a bbolt store:
+
+- `history_scenario_answers.json`: `historyScenario.answers` after
+  `newHistoryScenario().stage1`, the `DuplicateBreakdown` its `stage2` returned,
+  and `answers` after `stage2` (`TestLogStoreHistoryMatchesBolt` and
+  `TestLogStoreHistoryFromSegmentsMatchesBolt`).
+- `hist_learned_samples.json`: of a bbolt store holding all of
+  `histLearnedSamples`' samples in its sample buckets (`reqStatCache.putStat`),
+  `loadLearnedReqs` of req groups `q`, `qx` and `boltonly` (rounding 1, 1),
+  how many samples its buckets held, req group `q`'s values of each
+  `histSampleKind` in its key order, and `loadLearnedReqs` of `boltonly` once a
+  disk sample of 50,000 was added (`TestHistorySegmentLearnedSamples`).
+
+Two answers from that run are literals in the tests instead:
+`TestHistorySegmentRemovedReadd`'s plan (queue the new member and the removed
+dependent, update nothing), and `segRegroupedEnds` (`store_segment_test.go`),
+the rep group end times bbolt's `repgroupEndTime` held after a key completed
+under one rep group and then another: both.
+
+They cannot be made again: making them needs the bbolt store. A change to
+`Job` that changes how `storeDigest` encodes a job changes the digests in
+`convert.json`, as it does the recordings below.
+
+## store_record/bolt_*.rec (bbolt recordings)
+
+Recordings, made at commit `29b86170` by the store record/replay harness
+against a bbolt store, that the A5 tests replay against the log store:
+`bolt_workload.rec` is `recordWorkload`'s calls,
+`bolt_learned_between.rec` an archive, a load of its ReqGroup's learned
+requirements and a second archive, and `bolt_dependent/<write>.rec` an add
+reading a started live dependent after each write that left bbolt's live
+record of it other than as it was added (`boltDependentRecording`,
+`store_record_test.go`). Like `removed_methods.rec` they cannot be made again.
 
 ## Status page count delta protocol
 

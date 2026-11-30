@@ -717,8 +717,8 @@ func TestServerRejectsAddWithNilDependency(t *testing.T) {
 		defer cancel()
 
 		tmpDir := t.TempDir()
-		testDB, _, err := initDB(ctx, filepath.Join(tmpDir, "queue.db"),
-			filepath.Join(tmpDir, "queue.db.bak"), internal.Development, false)
+		testDB, _, err := openStore(ctx, storeConfig{dbFile: filepath.Join(tmpDir, "queue.db"),
+			dbBkFile: filepath.Join(tmpDir, "queue.db.bak"), deployment: internal.Development})
 
 		So(err, ShouldBeNil)
 
@@ -829,8 +829,8 @@ func TestServerRejectsAddWithCommaInContainerMountPath(t *testing.T) {
 		defer cancel()
 
 		tmpDir := t.TempDir()
-		testDB, _, err := initDB(ctx, filepath.Join(tmpDir, "queue.db"),
-			filepath.Join(tmpDir, "queue.db.bak"), internal.Development, false)
+		testDB, _, err := openStore(ctx, storeConfig{dbFile: filepath.Join(tmpDir, "queue.db"),
+			dbBkFile: filepath.Join(tmpDir, "queue.db.bak"), deployment: internal.Development})
 
 		So(err, ShouldBeNil)
 
@@ -955,8 +955,8 @@ func TestClientAddErrorNamesTheProblem(t *testing.T) {
 		defer cancel()
 
 		tmpDir := t.TempDir()
-		testDB, _, err := initDB(ctx, filepath.Join(tmpDir, "queue.db"),
-			filepath.Join(tmpDir, "queue.db.bak"), internal.Development, false)
+		testDB, _, err := openStore(ctx, storeConfig{dbFile: filepath.Join(tmpDir, "queue.db"),
+			dbBkFile: filepath.Join(tmpDir, "queue.db.bak"), deployment: internal.Development})
 		So(err, ShouldBeNil)
 
 		defer func() { So(testDB.close(ctx), ShouldBeNil) }()
@@ -1136,8 +1136,8 @@ func TestServerRejectsAddWithNilBehaviour(t *testing.T) {
 		defer cancel()
 
 		tmpDir := t.TempDir()
-		testDB, _, err := initDB(ctx, filepath.Join(tmpDir, "queue.db"),
-			filepath.Join(tmpDir, "queue.db.bak"), internal.Development, false)
+		testDB, _, err := openStore(ctx, storeConfig{dbFile: filepath.Join(tmpDir, "queue.db"),
+			dbBkFile: filepath.Join(tmpDir, "queue.db.bak"), deployment: internal.Development})
 
 		So(err, ShouldBeNil)
 
@@ -1288,8 +1288,8 @@ func TestServerAddDropsImpossibleCleanups(t *testing.T) {
 		defer cancel()
 
 		tmpDir := t.TempDir()
-		testDB, _, err := initDB(ctx, filepath.Join(tmpDir, "queue.db"),
-			filepath.Join(tmpDir, "queue.db.bak"), internal.Development, false)
+		testDB, _, err := openStore(ctx, storeConfig{dbFile: filepath.Join(tmpDir, "queue.db"),
+			dbBkFile: filepath.Join(tmpDir, "queue.db.bak"), deployment: internal.Development})
 
 		So(err, ShouldBeNil)
 

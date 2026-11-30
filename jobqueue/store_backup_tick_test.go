@@ -1399,7 +1399,7 @@ func TestLogStoreIncrementalBackupOfConverted(t *testing.T) {
 	Convey("Given a store converted from bbolt in production deployment and a bbolt file at db_bk", t, func() {
 		withManualBackupTicks()
 
-		boltFile, snapshot := boltRestoreBackup(ctx, t)
+		boltFile, snapshot := boltRestoreBackup(t)
 
 		logPath, logCtx := managerLogContext(t, ctx)
 		cfg := incBackupConfig(t, internal.Production)
@@ -1511,7 +1511,7 @@ func TestLogStoreIncrementalBackupOfConverted(t *testing.T) {
 	Convey("Given a store converted from bbolt in production deployment and no backup", t, func() {
 		withManualBackupTicks()
 
-		boltFile, snapshot := boltRestoreBackup(ctx, t)
+		boltFile, snapshot := boltRestoreBackup(t)
 
 		cfg := incBackupConfig(t, internal.Production)
 		copyTestFile(boltFile, cfg.dbFile)
@@ -1563,7 +1563,7 @@ func TestLogStoreIncrementalBackupOfConverted(t *testing.T) {
 			withManualBackupTicks()
 
 			fake := withFakeS3Objects()
-			boltFile, snapshot := boltRestoreBackup(ctx, t)
+			boltFile, snapshot := boltRestoreBackup(t)
 
 			cfg := incBackupConfig(t, internal.Production)
 			cfg.dbBkFile = storeWipeS3Backup

@@ -129,7 +129,7 @@ func TestStoreModifyRace(t *testing.T) {
 
 	ctx := context.Background()
 
-	for _, kind := range []storeKind{storeKindLog, storeKindBolt} {
+	forEachStore(t, func(kind storeKind) {
 		Convey("Given a manager on a "+storeKindName(kind)+" store holding jobs A and B", t, func() {
 			entry := installModifyRaceEntry()
 			m := startReserveTestManager(t, ctx, kind, nil)
@@ -164,7 +164,7 @@ func TestStoreModifyRace(t *testing.T) {
 				So(lost, ShouldBeEmpty)
 			})
 		})
-	}
+	})
 }
 
 // modifyRaceJobs returns the command of every job in m's queue, by key.

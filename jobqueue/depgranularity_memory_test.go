@@ -94,7 +94,12 @@ type dgmResolution struct {
 func dgmResolve(t *testing.T, ctx context.Context, members int) dgmResolution {
 	t.Helper()
 
+	// the store's folder would otherwise fold the fixture's records while the
+	// heap is measured, freeing or allocating beside the resolution.
+	pauseLogFolder()
+
 	testDB, server, priorJobs := dgrResolutionFixture(t, ctx, dgmFixtureJobs(members))
+	So(inspectorOf(testDB).flush(), ShouldBeNil)
 
 	var (
 		resolved   []resolvedJob
@@ -228,18 +233,19 @@ func TestDepGranularityRecoveredMemberships(t *testing.T) {
 func dgmSeedLiveJobs(ctx context.Context, t *testing.T, config ServerConfig, members int) {
 	t.Helper()
 
-	testDB, _, err := initDB(ctx, config.DBFile, config.DBFileBackup, internal.Development, false)
+	testDB, _, err := openStore(ctx, storeConfig{dbFile: config.DBFile,
+		dbBkFile: config.DBFileBackup, deployment: internal.Development})
 	So(err, ShouldBeNil)
 
 	jobs := dgmFixtureJobs(members)
 
-	queued, _, _, err := testDB.storeNewJobs(ctx, jobs[:members], false)
+	stored, err := testDB.storeNewJobsGuarded(ctx, jobs[:members], false, nil)
 	So(err, ShouldBeNil)
-	So(queued, ShouldHaveLength, members)
+	So(stored.jobsToQueue, ShouldHaveLength, members)
 
-	queued, _, _, err = testDB.storeNewJobs(ctx, jobs[members:], false)
+	stored, err = testDB.storeNewJobsGuarded(ctx, jobs[members:], false, nil)
 	So(err, ShouldBeNil)
-	So(queued, ShouldHaveLength, dgmWaiters)
+	So(stored.jobsToQueue, ShouldHaveLength, dgmWaiters)
 
 	So(testDB.close(ctx), ShouldBeNil)
 }

@@ -134,7 +134,8 @@ func persistRunningJobForRecovery(ctx context.Context, t *testing.T, serverConfi
 	req *scheduler.Requirements, limitGroups []string) string {
 	t.Helper()
 
-	testDB, _, err := initDB(ctx, serverConfig.DBFile, serverConfig.DBFileBackup, internal.Development, false)
+	testDB, _, err := openStore(ctx, storeConfig{dbFile: serverConfig.DBFile,
+		dbBkFile: serverConfig.DBFileBackup, deployment: internal.Development})
 	So(err, ShouldBeNil)
 
 	job := &Job{
@@ -149,11 +150,11 @@ func persistRunningJobForRecovery(ctx context.Context, t *testing.T, serverConfi
 		HostID:       "recover-host-id",
 	}
 
-	jobsToQueue, jobsToUpdate, alreadyAdded, err := testDB.storeNewJobs(ctx, []*Job{job}, false)
+	stored, err := testDB.storeNewJobsGuarded(ctx, []*Job{job}, false, nil)
 	So(err, ShouldBeNil)
-	So(jobsToQueue, ShouldHaveLength, 1)
-	So(jobsToUpdate, ShouldHaveLength, 0)
-	So(alreadyAdded, ShouldResemble, DuplicateBreakdown{})
+	So(stored.jobsToQueue, ShouldHaveLength, 1)
+	So(stored.dependents.jobs, ShouldHaveLength, 0)
+	So(stored.alreadyAdded, ShouldResemble, DuplicateBreakdown{})
 
 	So(testDB.close(ctx), ShouldBeNil)
 

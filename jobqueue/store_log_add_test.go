@@ -863,29 +863,17 @@ func TestLogStoreAdd(t *testing.T) {
 			So(removed, ShouldResemble, []string{"g"})
 		}
 
-		boltDir := t.TempDir()
-		boltStore := openStoreIn(ctx, storeKindBolt, boltDir)
-		steps(boltStore)
-		So(boltStore.close(ctx), ShouldBeNil)
-
-		boltStore = openStoreIn(ctx, storeKindBolt, boltDir)
-		boltLimits, err := boltStore.retrieveStoredLimits([]string{"g"})
-		So(err, ShouldBeNil)
-
-		boltGroup := boltStore.retrieveLimitGroup(ctx, "g")
-		So(boltStore.close(ctx), ShouldBeNil)
-
 		s, _ := openTestLogStore(t, ctx)
 		steps(s)
 
-		Convey("after reopen the log store answers as bbolt does for a never-set group", func() {
+		Convey("after reopen the log store answers as bbolt did for a never-set group: a limit of -1 and an "+
+			"unknown group", func() {
 			reopened := reopenLogStore(ctx, s)
 
 			limits, errr := reopened.retrieveStoredLimits([]string{"g"})
 			So(errr, ShouldBeNil)
-			So(limits, ShouldResemble, boltLimits)
 			So(limits, ShouldResemble, []int64{-1})
-			So(reopened.retrieveLimitGroup(ctx, "g"), ShouldResemble, boltGroup)
+			So(reopened.retrieveLimitGroup(ctx, "g"), ShouldResemble, &limiter.GroupData{})
 			So(inspectedCount(reopened, kindLimit), ShouldEqual, 0)
 		})
 

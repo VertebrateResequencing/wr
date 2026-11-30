@@ -129,6 +129,9 @@ var errBackupClaimed = errors.New("the backup no longer holds this store's ident
 	"shipping to it; this store ships nothing to it while it holds another's: give each manager its own " +
 	"backup location")
 
+// minimumTimeBetweenBackups is the least time between two backups.
+const minimumTimeBetweenBackups = 30 * time.Second
+
 // readRecoveryCuts returns the cuts recoveryCutsFile in dir notes, by wal file
 // number; none if it is not there.
 func readRecoveryCuts(dir string) (map[uint32]int64, error) {

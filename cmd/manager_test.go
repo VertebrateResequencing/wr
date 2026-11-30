@@ -29,7 +29,6 @@ import (
 	"compress/gzip"
 	"context"
 	"crypto/sha256"
-	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -47,7 +46,6 @@ import (
 	"github.com/VertebrateResequencing/wr/internal"
 	"github.com/VertebrateResequencing/wr/jobqueue"
 	. "github.com/smartystreets/goconvey/convey"
-	bolt "go.etcd.io/bbolt"
 )
 
 const (
@@ -69,6 +67,15 @@ const managerStartHelperEnv = "WR_STARTTEST_HELPER"
 // process the start tests run.
 const managerStartHelperName = "TestManagerStartHelperProcess"
 
+// boltFixtureSchemaMalformed and boltFixtureSchema3 are bbolt databases
+// holding only a meta bucket whose schemaVersion is, respectively, the
+// malformed 4 bytes 0, 0, 0, 3 and the 8 byte big-endian 3 (see
+// jobqueue/testdata/README.md).
+const (
+	boltFixtureSchemaMalformed = "../jobqueue/testdata/bolt/schema-malformed.bolt"
+	boltFixtureSchema3         = "../jobqueue/testdata/bolt/schema-3.bolt"
+)
+
 // managerStartTestDBs are the bbolt databases a manager must refuse to start
 // on, as its conversion to the log store refuses them (spec E1): one whose
 // schema stamp is malformed, and one stamped newer than this wr supports. want
@@ -76,13 +83,13 @@ const managerStartHelperName = "TestManagerStartHelperProcess"
 // which the bbolt store refuses until compacted, is not among them: the
 // conversion accepts schema 0, dropping the std of complete jobs itself.
 var managerStartTestDBs = []struct {
-	name  string
-	stamp []byte
-	want  string
+	name    string
+	fixture string
+	want    string
 }{
-	{name: "a database with a malformed schema stamp", stamp: []byte{0, 0, 0, 3},
+	{name: "a database with a malformed schema stamp", fixture: boltFixtureSchemaMalformed,
 		want: "malformed database schema version"},
-	{name: "a database stamped 3", stamp: binary.BigEndian.AppendUint64(nil, 3), want: "schema version 3"},
+	{name: "a database stamped 3", fixture: boltFixtureSchema3, want: "schema version 3"},
 }
 
 // TestManagerDBUpgradeStatusLogMessage covers every state the startup sidecar
@@ -275,7 +282,7 @@ func TestManagerCompactRefusesWhileRunning(t *testing.T) {
 	})
 }
 
-func TestManagerCompactReportsStrippedOutput(t *testing.T) {
+func TestManagerCompactReportsSizes(t *testing.T) {
 	Convey("With no manager running, compact reports what it did", t, func() {
 		oldConfig := config
 		oldCAFile := caFile
@@ -304,46 +311,13 @@ func TestManagerCompactReportsStrippedOutput(t *testing.T) {
 		stats := jobqueue.CompactStats{BeforeSize: 2500000, AfterSize: 1200000}
 		compactDBFile = func(string) (jobqueue.CompactStats, error) { return stats, nil }
 
-		Convey("including how many jobs it removed stored output from", func() {
-			stats.OutputStripped = true
-			stats.JobsStripped = 42
-
-			logged := clog.ToBufferAtLevel("info")
-
-			managerCompactCmd.Run(managerCompactCmd, nil)
-
-			So(exitCode, ShouldEqual, -1)
-			So(logged.String(), ShouldContainSubstring, "compacted "+config.ManagerDBFile+
-				": 2.5 MB -> 1.2 MB; removed output stored by older wr versions from 42 completed jobs")
-		})
-
-		Convey("warning about the completed jobs it could not read", func() {
-			stats.OutputStripped = true
-			stats.JobsUnreadable = 3
-			stats.UnreadableKeys = []string{"k1", "k2"}
-
+		Convey("with its sizes before and after", func() {
 			logged := clog.ToBufferAtLevel("info")
 
 			managerCompactCmd.Run(managerCompactCmd, nil)
 
 			So(exitCode, ShouldEqual, -1)
 			So(logged.String(), ShouldContainSubstring, "compacted "+config.ManagerDBFile+": 2.5 MB -> 1.2 MB")
-			So(logged.String(), ShouldContainSubstring, "could not read 3 completed jobs while removing their "+
-				"stored output, so copied them unchanged: k1, k2 (and 1 more)")
-			So(logged.String(), ShouldNotContainSubstring, "removed output")
-		})
-
-		Convey("with only the sizes when it removed no stored output", func() {
-			stats.OutputStripped = true
-
-			logged := clog.ToBufferAtLevel("info")
-
-			managerCompactCmd.Run(managerCompactCmd, nil)
-
-			So(exitCode, ShouldEqual, -1)
-			So(logged.String(), ShouldContainSubstring, "compacted "+config.ManagerDBFile+": 2.5 MB -> 1.2 MB")
-			So(logged.String(), ShouldNotContainSubstring, "removed output")
-			So(logged.String(), ShouldNotContainSubstring, "could not read")
 		})
 	})
 }
@@ -393,10 +367,10 @@ type managerStartTestEnv struct {
 	env                                             []string
 }
 
-// newManagerStartTestEnv makes a managerStartTestEnv whose database is
-// writeManagerStartTestDB(stamp), and arranges for any manager daemon it
+// newManagerStartTestEnv makes a managerStartTestEnv whose database is a copy
+// of the bbolt fixture at fixture, and arranges for any manager daemon it
 // leaves running to be killed when the test ends.
-func newManagerStartTestEnv(t *testing.T, stamp []byte) *managerStartTestEnv {
+func newManagerStartTestEnv(t *testing.T, fixture string) *managerStartTestEnv {
 	t.Helper()
 
 	dir := t.TempDir()
@@ -422,7 +396,7 @@ func newManagerStartTestEnv(t *testing.T, stamp []byte) *managerStartTestEnv {
 	e.env = append(e.env, "HOME="+home, managerStartHelperEnv+"=1", "WR_MANAGERDIR="+filepath.Join(dir, "wr"),
 		"WR_MANAGERPORT="+port, "WR_MANAGERWEB="+webPort)
 
-	writeManagerStartTestDB(e.dbFile, stamp)
+	copyBoltFixture(fixture, e.dbFile)
 
 	t.Cleanup(e.killDaemon)
 
@@ -489,7 +463,7 @@ func (e *managerStartTestEnv) badLogLines() []string {
 func TestManagerStartRefusesUnsupportedDB(t *testing.T) {
 	for _, db := range managerStartTestDBs {
 		Convey("wr manager start --foreground on "+db.name+" shows the refusal", t, func() {
-			e := newManagerStartTestEnv(t, db.stamp)
+			e := newManagerStartTestEnv(t, db.fixture)
 
 			code, _, stderr := e.run(managerWord, startWord, "--foreground", deploymentFlag, internal.Production)
 
@@ -503,7 +477,7 @@ func TestManagerStartRefusesUnsupportedDB(t *testing.T) {
 func TestManagerStartDaemonShowsRefusal(t *testing.T) {
 	for _, db := range managerStartTestDBs {
 		Convey("wr manager start daemonised on "+db.name+" shows the refusal", t, func() {
-			e := newManagerStartTestEnv(t, db.stamp)
+			e := newManagerStartTestEnv(t, db.fixture)
 
 			code, stdout, stderr := e.run(managerWord, startWord, deploymentFlag, internal.Production)
 			output := stdout + stderr
@@ -1424,7 +1398,7 @@ func TestManagerCompactRefusesNewerDB(t *testing.T) {
 		}
 		caFile = filepath.Join(dir, "ca.pem")
 
-		writeManagerStartTestDB(config.ManagerDBFile, binary.BigEndian.AppendUint64(nil, 3))
+		copyBoltFixture(boltFixtureSchema3, config.ManagerDBFile)
 
 		before := fileSHA256(config.ManagerDBFile)
 
@@ -1442,24 +1416,14 @@ func TestManagerCompactRefusesNewerDB(t *testing.T) {
 	})
 }
 
-// writeManagerStartTestDB creates a bolt database at path whose schema version
-// stamp is stamp.
-func writeManagerStartTestDB(path string, stamp []byte) {
+// copyBoltFixture copies the bbolt fixture at fixture to path, creating its
+// directory.
+func copyBoltFixture(fixture, path string) {
 	So(os.MkdirAll(filepath.Dir(path), 0o700), ShouldBeNil)
 
-	bdb, err := bolt.Open(path, 0o600, &bolt.Options{Timeout: 5 * time.Second})
+	content, err := os.ReadFile(fixture)
 	So(err, ShouldBeNil)
-
-	err = bdb.Update(func(tx *bolt.Tx) error {
-		b, errc := tx.CreateBucket([]byte("meta"))
-		if errc != nil {
-			return errc
-		}
-
-		return b.Put([]byte("schemaVersion"), stamp)
-	})
-	So(err, ShouldBeNil)
-	So(bdb.Close(), ShouldBeNil)
+	So(os.WriteFile(path, content, 0o600), ShouldBeNil)
 }
 
 // fileSHA256 returns the hex SHA-256 of the file at path.

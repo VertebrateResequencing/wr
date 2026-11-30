@@ -45,41 +45,6 @@ import (
 )
 
 const (
-	// c2SmallHistorySize and c2LargeHistorySize are the completed-only history
-	// sizes compared to prove startup does not scale with history. Startup no
-	// longer scans this history, so a 10x size difference must not translate
-	// into a proportional startup-time difference.
-	c2SmallHistorySize = 25000
-	c2LargeHistorySize = 250000
-
-	// c2HistoryScaleLimit is the maximum acceptable ratio largeElapsed /
-	// smallElapsed. A scanning startup would be ~10x (the size ratio); a
-	// non-scanning startup is ~1x, so 4x leaves generous headroom for jitter
-	// while still failing a genuinely history-scaling startup.
-	c2HistoryScaleLimit = 4
-
-	// c2HistoryScaleSlack is how far the large-history startup may exceed the
-	// small one whatever the ratio. Non-scanning startups take a few ms, so on a
-	// busy runner a few ms of noise alone can break the ratio. A scan of the
-	// larger history costs far more than this: decoding it takes over a second,
-	// and even walking its keys without decoding adds tens of ms.
-	c2HistoryScaleSlack = 30 * time.Millisecond
-
-	// c2AbsoluteStartupLimit is the "within a few seconds" absolute bound: even
-	// the large-history startup must be responsive.
-	c2AbsoluteStartupLimit = 5 * time.Second
-
-	// c2StartupSamples is how many times each startup is timed. The figure used
-	// is the FASTEST of them: scheduling noise on a shared runner only ever adds
-	// time, never removes it, so the minimum is the best estimate of the real
-	// startup cost. Taking it for both history sizes keeps the comparison
-	// honest - a genuine O(history) scan is present in every sample, so it still
-	// shows up in the fastest one and still fails the ratio below.
-	c2StartupSamples = 3
-
-	c2HistoryRepGroupPrefix = "reliable2-history-group-"
-	c2SeedRepGroup          = "reliable2-startup-seed"
-
 	// d2ArchivedJobCount is the number of genuinely-archived complete jobs the
 	// D2 scan must count after a restart.
 	d2ArchivedJobCount = 5
@@ -131,7 +96,8 @@ func prepareArchivedJobsInRepGroup(ctx context.Context, t *testing.T, config Ser
 ) {
 	t.Helper()
 
-	testDB, _, err := initDB(ctx, config.DBFile, config.DBFileBackup, internal.Development, false)
+	testDB, _, err := openStore(ctx, storeConfig{dbFile: config.DBFile,
+		dbBkFile: config.DBFileBackup, deployment: internal.Development})
 	So(err, ShouldBeNil)
 
 	jobs := make([]*Job, n)
@@ -139,14 +105,15 @@ func prepareArchivedJobsInRepGroup(ctx context.Context, t *testing.T, config Ser
 		jobs[i] = testDBArchivedJob(fmt.Sprintf("echo d2 %d", i), repGroup, time.Now())
 	}
 
-	jobsToQueue, jobsToUpdate, alreadyAdded, err := testDB.storeNewJobs(ctx, jobs, false)
+	stored, err := testDB.storeNewJobsGuarded(ctx, jobs, false, nil)
 	So(err, ShouldBeNil)
-	So(jobsToQueue, ShouldHaveLength, n)
-	So(jobsToUpdate, ShouldHaveLength, 0)
-	So(alreadyAdded, ShouldResemble, DuplicateBreakdown{})
+	So(stored.jobsToQueue, ShouldHaveLength, n)
+	So(stored.dependents.jobs, ShouldHaveLength, 0)
+	So(stored.alreadyAdded, ShouldResemble, DuplicateBreakdown{})
 
 	for _, job := range jobs {
-		So(testDB.archiveJob(job.Key(), job), ShouldBeNil)
+		_, err = testDB.archiveCompletion(job.Key(), job)
+		So(err, ShouldBeNil)
 	}
 
 	So(testDB.close(ctx), ShouldBeNil)

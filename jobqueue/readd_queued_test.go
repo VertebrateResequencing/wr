@@ -54,10 +54,6 @@ const (
 	// readdQueuedParentDepGroup is the dep group of the job that
 	// TestReaddQueuedKeepsRecord's dependent job waits for.
 	readdQueuedParentDepGroup = "readd_queued_parent"
-
-	// readdQueuedSettle bounds the wait for background database writes to
-	// finish before a stored record is read.
-	readdQueuedSettle = 10 * time.Second
 )
 
 // TestReaddRunningJobSurvivesCrash proves that re-adding a running job with

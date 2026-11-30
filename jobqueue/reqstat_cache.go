@@ -29,14 +29,12 @@ import (
 	"context"
 	"fmt"
 	"math"
-	"strconv"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/VertebrateResequencing/wr/clog"
 	"github.com/VertebrateResequencing/wr/jobqueue/scheduler"
-	bolt "go.etcd.io/bbolt"
 )
 
 // reqStatLoadHook, if not nil, is called at the start of each load of a
@@ -45,12 +43,6 @@ import (
 //
 //nolint:gochecknoglobals // prod-inert test seam, like jobExitSnapshotHook.
 var reqStatLoadHook func(reqGroup string) error
-
-// histSampleBuckets are the learned-requirement sample buckets, by
-// histSampleKind.
-var histSampleBuckets = [histSampleKinds][]byte{ //nolint:gochecknoglobals // a constant table
-	bucketJobRAM, bucketJobDisk, bucketJobSecs,
-}
 
 // reqStatValueDigits is the width of the value in a sample's key (see
 // reqStatKey), wide enough for any int64.
@@ -173,28 +165,6 @@ func (c *reqStatCache) invalidate(reqGroup string) {
 	c.entryLocked(reqGroup).gen++
 }
 
-// putStat puts val for reqGroup in tx's bucket, keyed so it sorts within the
-// ReqGroup. If the Put created a new key, it registers tx.OnCommit to
-// invalidate reqGroup, so the invalidation happens only once the write is
-// committed. An overwrite of an existing key invalidates nothing: stats are
-// stored per distinct value, so only a new key can change a recommendation.
-// Repeated invalidations of one ReqGroup in a transaction are harmless.
-func (c *reqStatCache) putStat(tx *bolt.Tx, bucket []byte, reqGroup string, val int) error {
-	b := tx.Bucket(bucket)
-	key := reqStatKey(reqGroup, val)
-	isNew := b.Get(key) == nil
-
-	if err := b.Put(key, []byte(strconv.Itoa(val))); err != nil {
-		return err
-	}
-
-	if isNew {
-		tx.OnCommit(func() { c.invalidate(reqGroup) })
-	}
-
-	return nil
-}
-
 // reqStatKey returns the key a learned-requirement sample of val for reqGroup
 // has in its bucket, so that a req group's samples sort together, by value
 // for values that are not negative.
@@ -271,18 +241,10 @@ func (c *reqStatCache) warm(jobs []*Job, load reqStatLoad) {
 	}
 }
 
-// loadLearnedReqs reads reqGroup's learned requirements from the jobRAM,
-// jobDisk and jobSecs buckets of bdb: RAM from recommendedReqGroupStat, disk in
-// GB rounded up, and time in seconds, rounding to secRound seconds and mbRound
-// MB. A ReqGroup with no stats gets zero RAM, disk and time.
-func loadLearnedReqs(bdb *bolt.DB, reqGroup string, secRound, mbRound int) (*scheduler.Requirements, error) {
-	return loadLearnedReqsWith(reqGroup, secRound, mbRound, func(kind histSampleKind, round int) (int, error) {
-		return recommendedReqGroupStat(bdb, histSampleBuckets[kind], reqGroup, round)
-	})
-}
-
-// loadLearnedReqsWith is loadLearnedReqs, with stat giving the recommendation,
-// rounded to round, of reqGroup's samples of kind.
+// loadLearnedReqsWith returns reqGroup's learned requirements, with stat giving
+// the recommendation, rounded to round, of reqGroup's samples of kind: RAM as
+// stat gives it, disk in GB rounded up, and time in seconds. A ReqGroup with no
+// stats gets zero RAM, disk and time.
 func loadLearnedReqsWith(reqGroup string, secRound, mbRound int,
 	stat func(kind histSampleKind, round int) (int, error),
 ) (*scheduler.Requirements, error) {
@@ -322,51 +284,4 @@ func mbToRoundedUpGB(mb int) int {
 	}
 
 	return int(math.Ceil(float64(mb) / float64(mbPerGB)))
-}
-
-// cachedReqGroupRecs returns reqGroup's last loaded learned requirements (nil
-// if never loaded) and whether they are current: loaded, and not invalidated
-// since the load started. It does no database I/O and is safe under the
-// queue lock.
-func (db *db) cachedReqGroupRecs(reqGroup string) (*scheduler.Requirements, bool) {
-	return db.reqStats.cached(reqGroup)
-}
-
-// refreshReqGroupRecs loads reqGroup's learned requirements if they are not
-// current, the last load started at least interval ago, and no load is in
-// flight; otherwise it loads nothing. It returns the cached value afterwards,
-// which after a failed load is the previous value.
-func (db *db) refreshReqGroupRecs(reqGroup string) *scheduler.Requirements {
-	return db.reqStats.refresh(reqGroup, db.loadReqGroupRecs)
-}
-
-// refreshReqGroupRecsLater is refreshReqGroupRecs in a goroutine tracked by
-// the cache's wg, started only when a load is due. It does nothing once the
-// database has started closing.
-//
-// The load is detached from whichever request found the entry stale, so it
-// takes no context; contextcheck reports that at every caller that has one,
-// and nolintlint cannot see the reports this directive suppresses there.
-//
-//nolint:contextcheck,nolintlint // see above
-func (db *db) refreshReqGroupRecsLater(reqGroup string) {
-	db.reqStats.refreshLater(reqGroup, db.loadReqGroupRecs)
-}
-
-// warmReqGroupRecs calls refreshReqGroupRecs once for each distinct ReqGroup
-// of jobs.
-//
-// A load is a short local read whose result is shared by every later caller,
-// so it takes no context, as refreshReqGroupRecsLater's does not; contextcheck
-// reports that at every caller that has one.
-//
-//nolint:contextcheck,nolintlint // see above
-func (db *db) warmReqGroupRecs(jobs []*Job) {
-	db.reqStats.warm(jobs, db.loadReqGroupRecs)
-}
-
-// loadReqGroupRecs reads reqGroup's learned requirements from the database
-// (see loadLearnedReqs).
-func (db *db) loadReqGroupRecs(reqGroup string) (*scheduler.Requirements, error) {
-	return loadLearnedReqs(db.bolt, reqGroup, recommendationRound(db.recSecRound, RecSecRound), db.mbRound())
 }

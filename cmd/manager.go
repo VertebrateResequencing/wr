@@ -688,38 +688,12 @@ than this wr supports, or with a malformed schema stamp.`,
 		}
 
 		info("%s", compactReport(config.ManagerDBFile, stats))
-
-		if stats.JobsUnreadable > 0 {
-			warn("%s", compactUnreadableReport(stats))
-		}
 	},
 }
 
 // compactReport describes a completed compaction of dbFile.
 func compactReport(dbFile string, stats jobqueue.CompactStats) string {
-	report := fmt.Sprintf("compacted %s: %s -> %s", dbFile,
-		humanBytes(stats.BeforeSize), humanBytes(stats.AfterSize))
-
-	if stats.JobsStripped > 0 {
-		report += fmt.Sprintf("; removed output stored by older wr versions from %d completed jobs",
-			stats.JobsStripped)
-	}
-
-	return report
-}
-
-// compactUnreadableReport describes the completed jobs a compaction could not
-// read, and so copied unchanged.
-func compactUnreadableReport(stats jobqueue.CompactStats) string {
-	report := fmt.Sprintf("could not read %d completed jobs while removing their stored output, "+
-		"so copied them unchanged: %s",
-		stats.JobsUnreadable, strings.Join(stats.UnreadableKeys, ", "))
-
-	if more := stats.JobsUnreadable - len(stats.UnreadableKeys); more > 0 {
-		report += fmt.Sprintf(" (and %d more)", more)
-	}
-
-	return report
+	return fmt.Sprintf("compacted %s: %s -> %s", dbFile, humanBytes(stats.BeforeSize), humanBytes(stats.AfterSize))
 }
 
 // humanBytes formats a byte count as a short human-readable string (e.g. 1.5

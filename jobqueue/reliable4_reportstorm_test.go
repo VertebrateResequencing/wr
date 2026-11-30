@@ -50,10 +50,9 @@
 //     other) exactly as the real runner's reportFinalState retry loop would.
 //   - an OPTIONAL big-DB confound (WR_RS_DB): serve() opens a mutable COPY of a
 //     pre-generated big DB with backups on, so archive commits have realistic
-//     latency and the periodic full-file backup can stall them (as in
-//     TestReliable4BackupStall). Use e.g. a copy of the version-0
-//     /nfs/hgi/wr/sb10-bigdb/pristine10 made with
-//     'developers/wrdev.sh compact-fixture', which wr can open.
+//     latency and the periodic backup can stall them. Use e.g.
+//     /nfs/hgi/wr/sb10-bigdb/pristine10, a bbolt file, which the copy's first
+//     open converts to a store.
 //
 // The server is configured like prod as far as in-process allows (real ItemTTR,
 // a 15s-style touch loop) and is given the "mock" scheduler with a non-empty
@@ -64,7 +63,7 @@
 // Run via developers/wrdev.sh report-storm, or directly:
 //
 //	WR_RS_JOBS=5000 WR_RS_RUNNERS=1000 WR_RS_LIMIT=2000 WR_RS_SECONDS=120 \
-//	  [WR_RS_DB=<compact-fixture copy of /nfs/hgi/wr/sb10-bigdb/pristine10>] \
+//	  [WR_RS_DB=/nfs/hgi/wr/sb10-bigdb/pristine10] \
 //	  go test -tags reliability_repro ./jobqueue/ -run TestReliable4ReportStorm -v
 
 package jobqueue
@@ -606,8 +605,8 @@ func reliable4RSTouchInterval(ttr time.Duration) time.Duration {
 
 // reliable4RSConfigureDB optionally points serve() at a mutable COPY of a big
 // pre-generated DB (WR_RS_DB) with backups enabled, so archive commits have
-// realistic latency and periodic backups (as in TestReliable4BackupStall). It
-// returns a cleanup func that removes the working copy.
+// realistic latency and periodic backups. It returns a cleanup func that
+// removes the working copy.
 //
 // Scratch is $WRDEV_ROOT when set (developers/wrdev.sh passes it in, and removes
 // the copy itself if this process is killed before that cleanup runs), else the

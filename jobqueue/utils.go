@@ -1110,11 +1110,6 @@ func mkUniqueDir(dir, leaf string) (string, error) {
 // entries). The paths are trusted by design and cleaned before use, which also
 // satisfies gosec's path-traversal analysis without per-call suppressions.
 
-// removeManaged is os.Remove for a jobqueue-managed path.
-func removeManaged(path string) error {
-	return os.Remove(filepath.Clean(path))
-}
-
 // openManaged is os.Open for a jobqueue-managed path.
 func openManaged(path string) (*os.File, error) {
 	return os.Open(filepath.Clean(path))

@@ -92,13 +92,29 @@ called ready, or explicitly deferred with the owner.
   `crash_mid_add_guard_test.go` and runs on every store. Tests that asserted a
   report updates learned values at once flush the store first, as the log
   store learns once it folds (spec D1).
-- [ ] (from 0b.1) Unlisted tests still open a bbolt `*db` directly
+- [x] (from 0b.1) Unlisted tests still open a bbolt `*db` directly
   (`initDB`, `depGroupSeenGets`, for example in `jobqueue_test.go`,
   `db_unreadable_test.go`, `db_encode_test.go`, `client_payload_test.go`
   and `status_summary_decode_test.go`), so they build only while `db.go`
   exists. A2 test 4 cannot see this, since `db.go` stays until F5. Owner:
   2e.1 (F5), which deletes `db.go` and must port each to the store API or
   `storeInspector`, or delete it where a log-store test covers it.
+  Done in 2e.1: `jobqueue_test.go`, `client_payload_test.go`,
+  `status_summary_decode_test.go`, `behaviours_env_test.go`,
+  `modify_validation_test.go`, `queues_avoid_scheduling_test.go`,
+  `depgranularity_*_test.go`, `reliable2_startup_test.go`,
+  `reliable3_recovery_schedgroup_test.go`, `reliable4_dependency_tx_test.go`,
+  `rac_*_test.go`, `store_flat_test.go` and the rest open a store through
+  `openStore` or use the store API; `db_encode_test.go` is
+  `essence_codec_test.go` (the converter's codec handle) and
+  `db_bench_test.go`'s store-neutral benchmarks are `store_bench_test.go`.
+  Deleted as bbolt-only: `db_unreadable_test.go` (the log store's
+  unreadable cases are `store_open_test.go`'s), the bbolt halves of
+  `TestReliable4StatusLimitFacets`, `TestDBEncodeJob` (no log-store encode
+  path) and `reliable4_backup_coordination_test.go` (bbolt locks). The
+  tests whose oracle was a bbolt store now use committed bbolt fixtures and
+  recordings (`jobqueue/testdata/README.md`), values recorded from bbolt, or a
+  second log store taking another path.
 - [x] (from 0b.1) The tests that open their crash window by holding the
   bbolt write lock are listed, so F5 deletes them: `start_durability_test.go`,
   `release_durability_test.go`, `release_durability_resend_bolt_test.go`,
@@ -141,12 +157,14 @@ called ready, or explicitly deferred with the owner.
   the store closes, so at the latest it is in flight at close, the case
   `TestLogHeldCloseDrains` drains.
 
-- [ ] (from 1e.1) Under C3, a reservation made while bbolt's write lock is
+- [x] (from 1e.1) Under C3, a reservation made while bbolt's write lock is
   held is abandoned, so `TestArchiveStallDoesNotRerunJob`
   (`archive_stall_bolt_test.go`) no longer fails without `ttrCallback`'s
   `archivePendingLocked` guard; its log-store form,
   `TestLogHeldArchiveStall`, does. No action beyond keeping the log-store
   form; F5 deletes the bbolt one. Owner: 2e.1 (F5), to delete it.
+  Done in 2e.1: `archive_stall_bolt_test.go` is deleted with the other
+  `boltOnlyTests`; `TestLogHeldArchiveStall` stays.
 
 - [x] (from 1e.1) C3's tests need a manager on the log store before 1f.11
   makes it the default, so `openStore` opens the log store for
@@ -1017,13 +1035,21 @@ called ready, or explicitly deferred with the owner.
   job, which its state records carry; `wr status` reads a ready job's std
   from the store, so the test asserts those on the manager's job.
 
-- [ ] (from 1e.1 review round 2) Two abandon details are untested: the
+- [x] (from 1e.1 review round 2) Two abandon details are untested: the
   `discardJobChangeAhead` after a failed `ReleaseWith`
   (`serverCLI.go`, only reachable when the queue is destroyed during a
   stalled reservation at shutdown; on bbolt a missing discard makes close
   wait its 1-minute timeout), and that the abandon clears the job's note
   of its limit groups (it uses the shared helper, which does). Owner: 2e.1
   (F5), which deletes the bbolt path: add tests for whichever still apply.
+  Done in 2e.1, with no new test, as neither applies: the log store's
+  `discardJobChangeAhead` does nothing (it prepares no handle), so a missing
+  discard cannot make its close wait; the wait it prevented was bbolt's.
+  The abandon clears the job's note of its limit groups through
+  `decrementLimitGroupsLocked`, which every release path shares, and no path
+  decrements a ready job's groups before a reservation notes them afresh,
+  so an uncleared note would change nothing a test could see;
+  `TestStoreReserveLimitGroupsGivenBack` covers the give-back itself.
 
 - [x] (from 1e.2 review) `TestConfigRemovedKnobsAbsentFromSource`
   (`internal/config_test.go`, `skipNonModuleDir`) walks `.tmp/` and other
@@ -1051,6 +1077,9 @@ called ready, or explicitly deferred with the owner.
   `DBBatchSize` and `ReserveWriteWait`, and `jobqueue.ServerDBBatchDelay`
   and `ServerDBBatchSize`. Owner: 2e.2 (F6): list them in the CHANGELOG
   under Changed (removed Go API).
+  Also (from 2e.1, 2026-11-30): F5 removed `jobqueue.CompactDBFile`, and
+  `jobqueue.CompactStats` lost its `OutputStripped`, `JobsStripped`,
+  `JobsUnreadable` and `UnreadableKeys` fields.
 
 - [x] (from 1e.3 review round 3) `TestStoreModifyRace`
   (`jobqueue/store_modify_race_test.go`) never asserts that each round's
@@ -2062,7 +2091,7 @@ called ready, or explicitly deferred with the owner.
   (`--limit 1`) stayed near bbolt's (1,294ms against 1,062ms)
   ([results/phase1-gate-1g6.md](../results/phase1-gate-1g6.md)).
 
-- [ ] (from 1g.6) prodsim's `db_mb` and `dbbk_mb` samples read 0 for the
+- [x] (from 1g.6) prodsim's `db_mb` and `dbbk_mb` samples read 0 for the
   log store: `developers/prodsim/sampler.go` line 158 takes
   `fileMB(<runDir>/db)` and `fileMB(<runDir>/db_bk)`, which are
   directories now, so `report.txt` no longer shows store or backup growth
@@ -2076,6 +2105,12 @@ called ready, or explicitly deferred with the owner.
   separately would be more useful) in both places, and drop or replace
   the freelist probe. Proposed owner: 2e.1 (retire bbolt), or sooner if
   a soak needs the numbers.
+  Done in 2e.1: `fileMB` (`developers/prodsim/sampler.go`) sums the files
+  of a directory at any depth (`TestFileMB`, red before), and
+  `prodsim_start_manager` and `prodsim_stop` write `db_mb=` from
+  `prodsim_db_mb` (`du -sbL`); `prodsim_freelist_state` and the
+  `freelistAtOpen=` and `freelist=` fields are gone. A per-file split (wal,
+  checkpoints, segments) is not added.
 
 - [ ] (from 1g.6) prodsim's manager RSS stays about 0.9GB above its heap
   in use after the second of its 40,000-job submission bursts, and is
@@ -2094,8 +2129,11 @@ called ready, or explicitly deferred with the owner.
   (`Anonymous` against file-backed `Rss`) and the runtime's
   `HeapIdle`/`HeapReleased` alongside RSS. Proposed owner: 2e.1, with
   the sampler fix above.
+  Not done in 2e.1: settling it needs a 2h prodsim run with the extra
+  samples, so it belongs with the phase-2 gate's prodsim and soak runs,
+  where `history.bolt`'s mmap, one of the two suspects, is already gone.
 
-- [ ] (from 1g.6) Seven `wrdev.sh` scenarios drive bbolt's `db` directly in
+- [x] (from 1g.6) Seven `wrdev.sh` scenarios drive bbolt's `db` directly in
   process (`initDB` on a copied fixture), so they pass without measuring
   the default store: backup-stall-fast, writestorm-freeze, archive-rate,
   archive-ceiling, add-storm, remap-stall-check and freelist-check. In
@@ -2109,8 +2147,17 @@ called ready, or explicitly deferred with the owner.
   60s client floor, every status call answered, all jobs un-suspended;
   [bugfixes/261114-wrdev-scenarios-a9b41fdc.md](../../bugfixes/261114-wrdev-scenarios-a9b41fdc.md)).
   Proposed owner: 2e.1, which must replace or retire them with bbolt.
+  Done in 2e.1: retired with bbolt, as their tests were in
+  `boltOnlyTests`: backup-stall-fast, writestorm-freeze, archive-rate,
+  archive-ceiling, add-storm, remap-stall-check and freelist-check, and with
+  them compact-fixture (spec F5); `developers/soak/sweep.sh` and
+  `developers/speed.sh` no longer run them (`make speed-full` is now `make
+  speed`). unsuspend-burst stays, with its store-neutral verdict, as does
+  backup-stall-check, which runs a real manager and so measured the log
+  store at 1g.6: only its generator, `TestReliable4InflateDB`, wrote bbolt,
+  so it now requires `WRDEV_PRISTINE_DB` (sweep.sh gives it pristine10).
 
-- [ ] (from 1g.6) A `wrdev.sh` cleanup can leave an empty `db/`
+- [x] (from 1g.6) A `wrdev.sh` cleanup can leave an empty `db/`
   directory in the prod run directory. After 1g.6 review round 2's
   unsuspend-burst on a symlinked store, `.wr-prod_production/db/` under
   that run's root was empty, its mtime the cleanup's (07:51), and
@@ -2127,6 +2174,9 @@ called ready, or explicitly deferred with the owner.
   `safe_kill`, so the manager may still be alive, and able to submit a
   runner, while `bjobs` lists the prefix's jobs. Proposed owner: 2e.1,
   with the other `wrdev.sh` store follow-ups.
+  Done in 2e.1: `safe_kill` waits, up to 30s, for the pid it killed to
+  exit. Rerunning the modes it touches is for phase2-gate item 2g.6, which
+  reruns every `wrdev.sh` scenario.
 
 - [x] (from 1g.6) The first start on a bbolt file is silent for most of
   its conversion: on pristine10 (3,000,000 jobs, 4.3GB, NFS) the manager
@@ -2174,7 +2224,7 @@ called ready, or explicitly deferred with the owner.
   count only feeds the printed line, and add-storm-lsf ran its cleanup
   again on that code.
 
-- [ ] (from 1g.6) `prodsim_cleanup` (`developers/wrdev.sh`) counts "jobs
+- [x] (from 1g.6) `prodsim_cleanup` (`developers/wrdev.sh`) counts "jobs
   left in LSF" from every row `bjobs -J <prefix>*` lists, as
   `asl_cleanup` did before 1g.6 fix round 3, so it counts the prefix's
   recently finished DONE, EXIT and ZOMBI jobs. It polls up to 12 times,
@@ -2183,6 +2233,8 @@ called ready, or explicitly deferred with the owner.
   states of a job not yet finished (PEND, PROV, RUN, WAIT, UNKWN and the
   three SUSP states), as `asl_cleanup` now does. Proposed owner: 2e.1,
   with the other `wrdev.sh` store follow-ups.
+  Done in 2e.1: it counts only PEND, PROV, RUN, WAIT, UNKWN and the three
+  SUSP states, as `asl_cleanup` does.
 
 - [x] (from 1g.6) `TestStoreOpenLocked`'s log store case "with no
   backup, a second open still fails with ErrDBLocked, touching no file"
@@ -2993,13 +3045,15 @@ called ready, or explicitly deferred with the owner.
   `logFrameReadHook`, red before with "file already closed"); the stale
   comments now speak of Phase 1's `history.bolt` in the past. The test
   file's name is left to F5, which removes the oracle it is named for.
-- [ ] (from 2d.2, 2026-11-29) `wr manager compact` now converts a bbolt
+- [x] (from 2d.2, 2026-11-29) `wr manager compact` now converts a bbolt
   file to a store directory, so `wrdev.sh compact-fixture`, which made a
   compacted bbolt copy of a fixture, makes a store directory instead and
   its closing `stat -c %s` reports the directory's size. F5 deletes the
   mode as planned; until then do not use it to make bbolt fixtures.
   Owner: 2e (F5).
-- [ ] (from 2d.2, 2026-11-29) `CompactStats` and the exported
+  Done in 2e.1: the mode is deleted, and the scenarios that told how to
+  make a fixture with it now name a copy of the bbolt file.
+- [x] (from 2d.2, 2026-11-29) `CompactStats` and the exported
   `CompactDBFile` (no caller in the tree; its test compares its sizes with
   `CompactDBFileStats`') live in `jobqueue/db.go`, as does
   `compactBoltDBFile`, which only bbolt tests now call. F5, deleting
@@ -3010,6 +3064,12 @@ called ready, or explicitly deferred with the owner.
   clause for `JobsStripped` and `compactUnreadableReport` (with the
   `JobsUnreadable` warning that calls it) are unreachable; drop them, and
   those `CompactStats` fields, with the move. Owner: 2e (F5).
+  Done in 2e.1: `CompactStats`, holding only `BeforeSize` and `AfterSize`,
+  is in `store_compact.go`; `CompactDBFile` (no caller) and
+  `compactBoltDBFile` went with `db.go`; `compactReport` reports the sizes
+  alone and `compactUnreadableReport` is gone, with the two `cmd` tests of
+  them (`TestManagerCompactReportsSizes` keeps the sizes); spec E6 now says
+  compact reports nothing else, as nothing is decoded.
 - [ ] (from 2d.2 review, 2026-11-29) Spec decision: D2's footer dep group
   postings (`depGroups`, completions' DepGroups), its dep groups seen
   section and the in-memory dep group to segments index built from them
@@ -3026,3 +3086,99 @@ called ready, or explicitly deferred with the owner.
   passed. It is not a flake until a load-matched A/B (the same extra load
   before and after the 2d.2 change) shows it fails without the change
   too. Owner: phase-2 gate.
+- [ ] (from 2e.1, 2026-11-30) With one store kind, `storeKind`
+  (`storeKindLog` alone), `ServerConfig.storeKind`, `forEachStore` and
+  `WR_TEST_STORE` are vestigial, as is the change-ahead seam
+  (`prepareJobChange`, `moveJobChangeAhead`, `discardJobChangeAhead`, the
+  now empty `jobChangeAhead`): the log store prepares no handle. 2e.1 kept
+  them, as removing them touches about 335 test lines and the A5 recording
+  format (`store_record.go` maps bbolt's handles when replaying its
+  recordings). Owner: orchestrator (remove, or keep as harmless).
+- [ ] (from 2e.1, 2026-11-30) The speed gate measures less of the store
+  than at 1g.4. `db_bench_test.go`'s store-neutral benchmarks keep their
+  names on the log store in `store_bench_test.go` (`AddJobs`,
+  `UpdateJobState`, `ArchiveJobs`, `ModifyLiveJobsReverseLookup`, and
+  `OwnMemoryAccounting`, `ServerStoreLimitGroups`), so 2g.4 compares them
+  with `d1a4b6d7`'s bbolt ones; `ArchiveSpacedArrivals` (a bbolt commit-cost
+  hook) and their bbolt write metrics are gone, and speed-full's big-DB
+  scenarios (add-storm, archive-rate, archive-ceiling) were retired with
+  bbolt, so `make speed-full` is `make speed`. Whether the log store needs
+  big-DB speed scenarios is the question 1g.4's results left for the spec
+  owner. Owner: phase-2 gate (2g.4).
+- [x] (from 2e.1, 2026-11-30) Two `wrdev.sh` scale gates lost their fixture
+  generators with `boltOnlyTests`: dep-granularity-check's
+  `TestDepGranularityFixture` and control-rpc-history's
+  `TestReliable4SeedArchivedHistory` wrote bbolt buckets directly. On a tree
+  without them each now fails NOT MEASURED, saying so; dep-granularity-check
+  still measures a fixture a pre-F5 tree made (`WRDEV_DEPGRAN_DB`, which
+  `make speed` sets to its baseline's), but control-rpc-history cannot run.
+  Fix: seed both through the log store (a store-API generator, or a store
+  directory written directly), or retire control-rpc-history. Owner:
+  phase-2 gate (2g.6).
+  Done in 2e.1 (review round 1): both generators write a log store
+  directory. `TestReliable4SeedArchivedHistory`
+  (`jobqueue/reliable4_history_seed_test.go`) writes the history into one
+  sealed segment, each completion of RepGroup `hsrg` and looked up under
+  `hsrg<n>`, as the bbolt seed's records were; `TestDepGranularityFixture`
+  (`jobqueue/depgranularity_fixture_test.go`) adds the fixture through the
+  store's add path and asserts every job is live, the waiters are the big
+  group's reverse dependents, and the blocker group was never seen.
+  dep-granularity-check copies a fixture directory or a pre-F5 bbolt file,
+  and `make speed` no longer hands a tree its baseline's fixture. Run on
+  this tree: control-rpc-history PASS (200,000 archived jobs; limit 31ms,
+  suspend 240ms, resume -z 196ms, 18MB; status -z --limit 1 406ms, 0MB),
+  dep-granularity-check PASS (peak RSS 254MB, recovery 215ms, add 351ms).
+- [ ] (from 2e.1 review rounds 1 and 2, 2026-11-30) `make speed` against
+  `d1a4b6d7` fails on `BenchmarkRepGroupStatusDetails`
+  (`jobqueue/status_summary_decode_test.go`), which 2e.1 moved from bbolt
+  (`initDB`) to the default store: 1000 jobs 3.14ms to 14.46ms (+360%),
+  10000 jobs 40.0ms to 147.0ms (+268%), B/op +124% and +94%, allocs/op -82%
+  and -85% (12 rounds, p=0.000). Results:
+  `<scratchpad>/impl2e1b/speed/run-1796007937/benchstat.txt`. Review round
+  2 found this is a real, production-shaped slowdown of the detailed
+  RepGroup status path, not a benchmark artifact. It persists with the
+  history folded and sealed, as production's would be (20KB Cmd: 1,000 jobs
+  16.9ms folded and 16.0ms sealed, 10,000 jobs 147ms and 150ms, against
+  bbolt's 3.14ms and 40ms), with 0 full decodes but about 650 and 6,500
+  segment block reads per summary. zstd decompression takes 55% of the CPU,
+  CRC checks about 9% and pread about 9%. The cause: the summary needs only
+  each record's small run state, but a segment block holds the full spec
+  too, so every block with one of the group's records is read, checked and
+  decompressed, where bbolt skipped the Cmd bytes on its mmap. Candidate
+  fixes: keep run state in its own block stream or section per segment, or
+  cache a per-rep-group usage summary per sealed segment. It MUST be fixed
+  before the PR (owner ruling: real slowdowns must not get through), not
+  accepted. Owner: phase-2 gate (2g.4).
+
+- [ ] (from 2e.1, 2026-11-30) `DEVELOPERS.md` still names what F5
+  removed: the retired `wrdev.sh` modes, `db_bench_test.go`'s
+  `BenchmarkArchiveSpacedArrivals` and bbolt metrics,
+  `bigdb_copy_sync_test.go` (deleted, as no scenario copies a big DB any
+  more) and `make speed-full`'s big-DB scenarios. Owner: 2e.2 (F6).
+- [ ] (from 2e.1, 2026-11-30) The bbolt fixtures and recordings F5
+  committed (`jobqueue/testdata/README.md`, "bolt/" and
+  "store_record/bolt_*.rec") hold `storeDigest`s of bbolt's answers, which
+  encode whole jobs, so a change to `Job` that changes its encoding fails
+  `TestStoreConvert`, the compact and open tests that share its fixture,
+  and the bbolt replays, and they cannot be made again without bbolt.
+  `removed_methods.rec` already carried that cost. If it bites, compare
+  decoded answers instead of digests. Owner: none (recorded risk).
+- [ ] (from 2e.1, 2026-11-30) `TestDepGranularityResolutionMemory` failed
+  once in 2e.1's first `make race` (M=2000 measured 0 bytes retained, so
+  `big.growth > 0` failed) once its fixture moved from bbolt to the log
+  store, whose folder folds the fixture's records in the background while
+  the heap is measured. 2e.1 pauses the folder and flushes the store before
+  measuring; the second `make race` passed. A load-matched A/B was not run:
+  5 solo `-race` runs passed both with and without the change, so it is
+  not shown that the change is what fixed it. Owner: phase-2 gate (watch
+  for a recurrence).
+- [ ] (from 2e.1 review round 2 fixes, 2026-11-30) `TestReliable4ReportStorm`'s
+  optional big DB (`WR_RS_DB`, `reliable4RSConfigureDB` in
+  `jobqueue/reliable4_reportstorm_test.go`) copies a bbolt file to
+  `$WRDEV_ROOT/reliable4_reportstorm_work_db`, which its first open now
+  converts to a store directory, but its cleanup, its pre-run clearing and
+  `wrdev.sh report-storm` remove that path and its backup with `os.Remove`
+  and `rm -f`, which leave a directory behind. A second run then cannot
+  copy over it and fails, and each run leaves a converted big store under
+  `$WRDEV_ROOT`. Unrun: no run with `WR_RS_DB` set was made. Owner: 2e.2
+  (F6), or whoever next runs report-storm with a big DB.

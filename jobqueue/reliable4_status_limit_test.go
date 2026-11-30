@@ -56,18 +56,14 @@ package jobqueue
 import (
 	"context"
 	"fmt"
-	"path/filepath"
-	"reflect"
 	"sort"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/VertebrateResequencing/wr/internal"
 	jqs "github.com/VertebrateResequencing/wr/jobqueue/scheduler"
 	. "github.com/smartystreets/goconvey/convey"
-	"github.com/ugorji/go/codec"
 )
 
 const (
@@ -87,6 +83,25 @@ const (
 	// statusLimitLive is how many live jobs the mixed-state case adds; they land
 	// in their own limitJobs group, so they must not disturb the complete one.
 	statusLimitLive = 3
+)
+
+const (
+	mixedRepGroup = "reliable4-status-limit-mixed"
+
+	// the archived record shapes seeded by seedMixedHistory, by index: ordinary
+	// complete ones, complete ones with a non-zero exit code and a fail reason,
+	// buried ones, and finally one stored under a different RepGroup because it was
+	// re-run. Each shape is its own limitJobs group.
+	mixedOrdinary = 200
+	mixedExited   = 3
+	mixedBuried   = 3
+	mixedRerun    = 1
+	mixedTotal    = mixedOrdinary + mixedExited + mixedBuried + mixedRerun
+	mixedGroups   = 4
+
+	mixedExitCode   = 5
+	mixedFailReason = "mixed history fail reason"
+	mixedRerunGroup = mixedRepGroup + "-elsewhere"
 )
 
 // TestReliable4StatusLimitPushdown pins that a limited `wr status` request decodes
@@ -610,25 +625,6 @@ func TestReliable4StatusLimitMixedHistory(t *testing.T) {
 	})
 }
 
-const (
-	mixedRepGroup = "reliable4-status-limit-mixed"
-
-	// the archived record shapes seeded by seedMixedHistory, by index: ordinary
-	// complete ones, complete ones with a non-zero exit code and a fail reason,
-	// buried ones, and finally one stored under a different RepGroup because it was
-	// re-run. Each shape is its own limitJobs group.
-	mixedOrdinary = 200
-	mixedExited   = 3
-	mixedBuried   = 3
-	mixedRerun    = 1
-	mixedTotal    = mixedOrdinary + mixedExited + mixedBuried + mixedRerun
-	mixedGroups   = 4
-
-	mixedExitCode   = 5
-	mixedFailReason = "mixed history fail reason"
-	mixedRerunGroup = mixedRepGroup + "-elsewhere"
-)
-
 // mixedIdentities renders jobs as one comparable string so that a single
 // assertion covers which jobs came back and what each of them stands in for.
 // collectJobsFromGroups flattens a map, so the order groups come back in is
@@ -719,94 +715,4 @@ func mixedArchivedJob(i int, base time.Time) *Job {
 	}
 
 	return job
-}
-
-// statusLimitFacets is how many fields archivedJobFacets has. It is asserted so
-// that adding a facet without extending statusLimitFacetIdentity - which renders
-// them all by hand, and is what proves the codec matched them by NAME - fails
-// loudly instead of leaving the new one unpinned.
-const statusLimitFacets = 6
-
-// TestReliable4StatusLimitFacets pins archivedJobFacets against Job directly,
-// because nothing else can.
-//
-// The cheap partial decode the pushdown rests on works only because the codec
-// encodes a Job as a map keyed by its exported field NAMES, so a struct naming a
-// subset of them picks exactly those out and structurally skips the rest. The
-// handle has ErrorIfNoField false, so a facet whose name or type drifts from
-// Job's does not fail: it silently decodes as a zero value, and the request
-// quietly starts answering with the wrong jobs - a zero StartTime, for instance,
-// makes every archived record look equally old. A behavioural test only catches
-// the facets it happens to order or filter by, so all of them are asserted here.
-func TestReliable4StatusLimitFacets(t *testing.T) {
-	if runnermode || servermode {
-		return
-	}
-
-	ctx := context.Background()
-
-	Convey("Every archivedJobFacets field names a Job field of the same type", t, func() {
-		facetType := reflect.TypeOf((*archivedJobFacets)(nil)).Elem()
-		jobType := reflect.TypeOf((*Job)(nil)).Elem()
-		mismatched := make([]string, 0, facetType.NumField())
-
-		for i := range facetType.NumField() {
-			facet := facetType.Field(i)
-
-			jobField, exists := jobType.FieldByName(facet.Name)
-			if !exists || jobField.Type != facet.Type {
-				mismatched = append(mismatched, facet.Name)
-			}
-		}
-
-		So(strings.Join(mismatched, ","), ShouldBeEmpty)
-		So(facetType.NumField(), ShouldEqual, statusLimitFacets)
-	})
-
-	Convey("A Job the real codec handle encoded decodes into archivedJobFacets by name", t, func() {
-		// the name check above cannot see a change to how the codec MATCHES those
-		// names (a StructToArray/toarray handle option, or a codec: tag on a Job
-		// field), which would break the facets just as silently, so the real handle
-		// is exercised on a Job carrying a distinct non-zero value in every facet.
-		tmp := t.TempDir()
-		testDB, _, err := initDB(ctx, filepath.Join(tmp, "db"), filepath.Join(tmp, "db.bk"),
-			internal.Development, false)
-		So(err, ShouldBeNil)
-
-		defer func() {
-			So(testDB.close(ctx), ShouldBeNil)
-		}()
-
-		want := archivedJobFacets{
-			StartTime:  time.Date(2026, 8, 19, 12, 0, 0, 0, time.UTC),
-			EndTime:    time.Date(2026, 8, 19, 13, 30, 0, 0, time.UTC),
-			State:      JobStateBuried,
-			Exitcode:   17,
-			FailReason: "facets round trip",
-			Lost:       true,
-		}
-
-		var encoded []byte
-
-		err = codec.NewEncoderBytes(&encoded, testDB.ch).Encode(&Job{
-			Cmd: "echo facets", Cwd: testCwd, ReqGroup: statusLimitReqGroup,
-			RepGroup: statusLimitRepGroup, Requirements: &jqs.Requirements{RAM: 10, Time: time.Second, Cores: 1},
-			Exited: true, StartTime: want.StartTime, EndTime: want.EndTime, State: want.State,
-			Exitcode: want.Exitcode, FailReason: want.FailReason, Lost: want.Lost,
-		})
-		So(err, ShouldBeNil)
-
-		var got archivedJobFacets
-
-		So(codec.NewDecoderBytes(encoded, testDB.ch).Decode(&got), ShouldBeNil)
-		So(statusLimitFacetIdentity(got), ShouldEqual, statusLimitFacetIdentity(want))
-	})
-}
-
-// statusLimitFacetIdentity renders every archivedJobFacets field, so one
-// assertion covers them all and names whichever one did not survive a round trip.
-func statusLimitFacetIdentity(facets archivedJobFacets) string {
-	return fmt.Sprintf("start=%s end=%s state=%s exitcode=%d failreason=%s lost=%t",
-		facets.StartTime.UTC().Format(time.RFC3339Nano), facets.EndTime.UTC().Format(time.RFC3339Nano),
-		facets.State, facets.Exitcode, facets.FailReason, facets.Lost)
 }

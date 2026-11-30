@@ -1640,26 +1640,16 @@ type recoverView struct {
 	RAM        int
 }
 
-// convertedWithReserved stores job, reserved with Attempts 0, through a bbolt
-// store at a new db file, closes it, and returns the log store that converts it
-// on the first open (spec E1), closed when the Convey block ends.
+// convertedWithReserved copies to a new db file boltFixtureReserved, which
+// holds job, "echo reopened release" of rep group c5, reserved through a bbolt
+// store with Attempts 0, and returns the log store that converts it on the
+// first open (spec E1), closed when the Convey block ends.
 func convertedWithReserved(ctx context.Context, t *testing.T, job *Job) *logStore {
 	t.Helper()
 
-	dbFile := filepath.Join(t.TempDir(), "queue.db")
-	b := openStoreOf(ctx, dbFile, storeKindBolt)
+	So(job.Key(), ShouldEqual, testDBJob("echo reopened release", "c5").Key())
 
-	_, err := b.storeNewJobsGuarded(ctx, []*Job{job}, false, nil)
-	So(err, ShouldBeNil)
-
-	job.State, job.ReservedBy = JobStateReserved, uuid.Must(uuid.NewV4())
-	commit, err := b.reserveRunState(job)
-	So(err, ShouldBeNil)
-
-	done, err := commit.WaitWithin(time.Minute)
-	So(done, ShouldBeTrue)
-	So(err, ShouldBeNil)
-	So(b.close(ctx), ShouldBeNil)
+	dbFile := copyBoltFixture(t, boltFixtureReserved)
 
 	s, err := openLogStoreLocked(ctx, convertStoreConfig(dbFile, storeKindLog))
 	So(err, ShouldBeNil)

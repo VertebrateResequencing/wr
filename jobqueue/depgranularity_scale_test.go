@@ -203,7 +203,8 @@ func dgscWaitRecovered(server *Server) bool {
 func dgscSeedLiveJobs(ctx context.Context, t *testing.T, config ServerConfig, count int) {
 	t.Helper()
 
-	testDB, _, err := initDB(ctx, config.DBFile, config.DBFileBackup, internal.Development, false)
+	testDB, _, err := openStore(ctx, storeConfig{dbFile: config.DBFile, dbBkFile: config.DBFileBackup,
+		deployment: internal.Development})
 	So(err, ShouldBeNil)
 
 	jobs := make([]*Job, count)
@@ -221,9 +222,9 @@ func dgscSeedLiveJobs(ctx context.Context, t *testing.T, config ServerConfig, co
 		jobs[i] = job
 	}
 
-	jobsToQueue, _, _, err := testDB.storeNewJobs(ctx, jobs, false)
+	stored, err := testDB.storeNewJobsGuarded(ctx, jobs, false, nil)
 	So(err, ShouldBeNil)
-	So(jobsToQueue, ShouldHaveLength, count)
+	So(stored.jobsToQueue, ShouldHaveLength, count)
 	So(testDB.close(ctx), ShouldBeNil)
 }
 

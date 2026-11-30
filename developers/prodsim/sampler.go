@@ -27,8 +27,10 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -222,13 +224,40 @@ func countDir(path string) int {
 	return len(entries)
 }
 
+// fileMB returns the size in MiB of the file at path, or, for a directory such
+// as a store's, of the files in it at any depth, not counting one the store
+// deletes while they are summed; unknown if path cannot be read. A symbolic
+// link at path, as <runDir>/db is when WRDEV_PRODSIM_DBDIR is set, is followed,
+// which WalkDir does not do for its root.
 func fileMB(path string) int64 {
-	fi, err := os.Stat(path)
+	path, err := filepath.EvalSymlinks(path)
 	if err != nil {
 		return unknown
 	}
 
-	return fi.Size() >> mibShift
+	var size int64
+
+	err = filepath.WalkDir(path, func(p string, d fs.DirEntry, err error) error {
+		if err == nil && !d.IsDir() {
+			var info fs.FileInfo
+
+			info, err = d.Info()
+			if err == nil {
+				size += info.Size()
+			}
+		}
+
+		if p != path && errors.Is(err, fs.ErrNotExist) {
+			return nil
+		}
+
+		return err
+	})
+	if err != nil {
+		return unknown
+	}
+
+	return size >> mibShift
 }
 
 // pprofClient reads the manager's WR_PPROF_ADDR endpoint.

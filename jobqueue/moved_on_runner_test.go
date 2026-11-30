@@ -157,8 +157,7 @@ type movedOnFixture struct {
 // manager whose clients are Go API users), and a runner client. With a runner
 // command the runner reserves as a wr runner does, by scheduler group and
 // saying it is a runner.
-func newMovedOnFixture(ctx context.Context, t *testing.T, runnerCmd string,
-	configure ...func(*ServerConfig)) *movedOnFixture {
+func newMovedOnFixture(ctx context.Context, t *testing.T, runnerCmd string) *movedOnFixture {
 	t.Helper()
 
 	_, serverConfig, addr, standardReqs, connectTime := startDurabilityConfig(t)
@@ -167,10 +166,6 @@ func newMovedOnFixture(ctx context.Context, t *testing.T, runnerCmd string,
 	// nothing touches the jobs left running, so a stop need not wait for that.
 	serverConfig.Timings.TouchInterval = 50 * time.Millisecond
 	serverConfig.RunnerCmd = runnerCmd
-
-	for _, c := range configure {
-		c(&serverConfig)
-	}
 
 	f := &movedOnFixture{
 		t: t, serverConfig: serverConfig, addr: addr, connectTime: connectTime, reqs: standardReqs,

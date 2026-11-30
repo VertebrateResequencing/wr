@@ -32,7 +32,6 @@ import (
 	"testing"
 
 	. "github.com/smartystreets/goconvey/convey"
-	bolt "go.etcd.io/bbolt"
 )
 
 func TestStoreTarWithBoltAtPageOffsetIsNotBolt(t *testing.T) {
@@ -43,13 +42,10 @@ func TestStoreTarWithBoltAtPageOffsetIsNotBolt(t *testing.T) {
 	Convey("Given a self-contained backup tar with a member whose content, a bbolt file's, starts at offset 4096, "+
 		"where a bbolt file's second meta page of 4096-byte pages is", t, func() {
 		dir := t.TempDir()
-		boltPath := filepath.Join(dir, "member")
 
-		db, err := bolt.Open(boltPath, dbFilePermission, &bolt.Options{PageSize: 4096})
-		So(err, ShouldBeNil)
-		So(db.Close(), ShouldBeNil)
-
-		history, err := os.ReadFile(boltPath)
+		// a bbolt file of 4096-byte pages, both of whose meta pages hold the
+		// magic.
+		history, err := os.ReadFile(filepath.Join(boltFixtureDir, boltFixtureOneJob))
 		So(err, ShouldBeNil)
 
 		tarPath := filepath.Join(dir, "backup")

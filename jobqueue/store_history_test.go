@@ -192,18 +192,15 @@ func TestHistoryReplaySealedEachWrite(t *testing.T) {
 
 	Convey("Given the A5 workload recorded against bbolt, replayed against the log store sealing a segment "+
 		"after every write call, nothing mismatches", t, func() {
-		path := filepath.Join(t.TempDir(), "workload.rec")
-		recordWorkloadTo(t, ctx, storeKindBolt, path)
-
-		soReplaysSealed(path)
+		soReplaysSealed(boltWorkloadRecording)
 	})
 
 	for _, workload := range foldWorkloads {
-		Convey("Given a recording against bbolt of "+workload.name+", replayed against the log store sealing "+
-			"a segment after every write call, nothing mismatches", t, func() {
+		Convey("Given a recording against a log store of "+workload.name+", replayed against a log store "+
+			"sealing a segment after every write call, nothing mismatches", t, func() {
 			path := filepath.Join(t.TempDir(), "workload.rec")
 
-			recording := openRecordingStoreIn(t, ctx, storeKindBolt, path)
+			recording := openRecordingStoreIn(t, ctx, storeKindLog, path)
 			workload.run(ctx, recording)
 			So(recording.close(ctx), ShouldBeNil)
 

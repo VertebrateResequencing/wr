@@ -387,7 +387,7 @@ func TestStoreCompact(t *testing.T) {
 
 	ctx := context.Background()
 
-	for _, kind := range []storeKind{storeKindBolt, storeKindLog} {
+	forEachStore(t, func(kind storeKind) {
 		Convey("Given a "+storeKindName(kind)+" store's manager holding the lock (E6 test 3)", t, func() {
 			dbFile := filepath.Join(t.TempDir(), convertDBName)
 			s := openStoreOf(ctx, dbFile, kind)
@@ -408,7 +408,7 @@ func TestStoreCompact(t *testing.T) {
 				So(besideDBFile(dbFile), ShouldResemble, before)
 			})
 		})
-	}
+	})
 
 	Convey("Given no file at dbFile", t, func() {
 		dir := t.TempDir()
@@ -434,8 +434,7 @@ func TestStoreCompact(t *testing.T) {
 	conveyUnlessRoot("Given a bbolt file at dbFile in a directory that cannot be written", t, func() {
 		dir := t.TempDir()
 		dbFile := filepath.Join(dir, convertDBName)
-		writeConvertFixture(ctx, dbFile)
-		So(os.Remove(dbFile+storeLockSuffix), ShouldBeNil)
+		writeConvertFixture(dbFile)
 
 		original := sha256Of(dbFile)
 
@@ -454,9 +453,9 @@ func TestStoreCompact(t *testing.T) {
 
 	Convey("Given a bbolt file at dbFile and no manager (E6 test 4)", t, func() {
 		dbFile := filepath.Join(t.TempDir(), convertDBName)
-		f := writeConvertFixture(ctx, dbFile)
+		f := writeConvertFixture(dbFile)
 		original := sha256Of(dbFile)
-		fromBolt := boltAnswersOfCopy(t, ctx, dbFile, f)
+		fromBolt := boltAnswers()
 
 		info, err := os.Stat(dbFile)
 		So(err, ShouldBeNil)
@@ -546,7 +545,7 @@ func TestStoreCompact(t *testing.T) {
 
 	Convey("Given a bbolt file at dbFile with a .corrupt beside it", t, func() {
 		dbFile := filepath.Join(t.TempDir(), convertDBName)
-		writeConvertFixture(ctx, dbFile)
+		writeConvertFixture(dbFile)
 		original := sha256Of(dbFile)
 		corrupt := dbFile + storeCorruptSuffix
 		So(os.Mkdir(corrupt, logStoreDirPerm), ShouldBeNil)
@@ -564,9 +563,9 @@ func TestStoreCompact(t *testing.T) {
 		dir := t.TempDir()
 		link := filepath.Join(dir, convertDBName)
 		target := filepath.Join(t.TempDir(), convertDBName)
-		f := writeConvertFixture(ctx, target)
+		f := writeConvertFixture(target)
 		original := sha256Of(target)
-		fromBolt := boltAnswersOfCopy(t, ctx, target, f)
+		fromBolt := boltAnswers()
 		info, err := os.Stat(target)
 		So(err, ShouldBeNil)
 
@@ -594,7 +593,7 @@ func TestStoreCompact(t *testing.T) {
 			So(isStoreDir(target), ShouldBeTrue)
 			So(sha256Of(target+convertPreSuffix), ShouldEqual, original)
 			So(besideDBFile(link), ShouldResemble, []string{convertDBName, convertLockName})
-			So(besideDBFile(target), ShouldResemble, []string{convertDBName, convertPreName, convertLockName})
+			So(besideDBFile(target), ShouldResemble, []string{convertDBName, convertPreName})
 			So(errRead, ShouldBeNil)
 			So(status.State, ShouldEqual, internal.DBUpgradeConvertState)
 			So(internal.DBUpgradeStatusPath(link), shouldNotExist)
@@ -653,7 +652,6 @@ func TestStoreCompactDirectory(t *testing.T) {
 			So(err, ShouldBeNil)
 			So(stats.BeforeSize, ShouldEqual, before)
 			So(stats.AfterSize, ShouldEqual, testDirBytes(dbFile))
-			So(stats.JobsUnreadable, ShouldEqual, 0)
 
 			So(histFileCount(dbFile), ShouldEqual, 1)
 			So(slices.ContainsFunc(dirEntryNames(dbFile), isHistTmp), ShouldBeFalse)

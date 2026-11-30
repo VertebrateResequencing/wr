@@ -606,27 +606,6 @@ func (j *Job) endArchive() bool {
 	return true
 }
 
-// archiveOutcome returns what the archive of the job's successful completion,
-// in write transaction txID where addStored tells whether an add's first job is
-// stored, must do with its live record. A job marked to run again is kept live,
-// and its item stays in the queue (archiveKeptLive). So is a job an add guarding
-// it has stored its jobs for, making it a dependent whose run ended before the
-// add could give it its dependencies; but its item is removed like that of any
-// archived job (archiveRemovedLive), since the add, which will find it gone,
-// queues it again, as it would one whose archive came before its write (see
-// rerunGuard.keeps).
-// Any other job leaves the live bucket, and keepLive is false, the adds in
-// flight noting that their writes may have to put the job back (see
-// rerunGuards.archiving).
-func (j *Job) archiveOutcome(txID int, addStored func(member []byte) bool,
-	guards *rerunGuards,
-) (outcome archiveOutcome, keepLive bool) {
-	j.RLock()
-	defer j.RUnlock()
-
-	return j.archiveOutcomeLocked(txID, addStored, guards)
-}
-
 // queuedJob returns the in-memory job of the keyed queue item, or nil if there is
 // no such item.
 func (s *Server) queuedJob(key string) *Job {

@@ -785,7 +785,7 @@ func TestLogStoreSelfContainedBackupSegments(t *testing.T) {
 		"complete in a sealed segment and its open segment", t, func() {
 		pauseLogFolder()
 
-		boltFile, _ := boltRestoreBackup(ctx, t)
+		boltFile, _ := boltRestoreBackup(t)
 		dbFile := filepath.Join(t.TempDir(), "converted")
 		copyTestFile(boltFile, dbFile)
 

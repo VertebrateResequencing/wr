@@ -1697,9 +1697,9 @@ func (s *logStore) moveJobChangeAhead(_, _ *Job, _ *jobChangeAhead) *jobChangeAh
 func (s *logStore) discardJobChangeAhead(*Job, *jobChangeAhead) {}
 
 // resolveDependencies resolves the dependencies of every one of the given
-// jobs, as db.resolveDependencies does, answering from the store's in-memory
-// state, returning each job paired with its dependency keys in the order given,
-// and setting each job's WaitingForDepGroups. ctx is checked before each job.
+// jobs, answering from the store's in-memory state, returning each job paired
+// with its dependency keys in the order given, and setting each job's
+// WaitingForDepGroups. ctx is checked before each job.
 func (s *logStore) resolveDependencies(ctx context.Context, jobs []*Job,
 	groups depGroupState,
 ) ([]resolvedJob, error) {

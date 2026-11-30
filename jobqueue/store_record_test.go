@@ -34,6 +34,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -41,7 +42,6 @@ import (
 	jqs "github.com/VertebrateResequencing/wr/jobqueue/scheduler"
 	"github.com/VertebrateResequencing/wr/jobqueue/wal"
 	"github.com/VertebrateResequencing/wr/limiter"
-	"github.com/gofrs/uuid/v5"
 	. "github.com/smartystreets/goconvey/convey"
 )
 
@@ -57,6 +57,22 @@ const (
 	// methods Phase 1 removes from store, which spec A5 acceptance test 4
 	// replays onto a store without them.
 	removedMethodsRecording = "testdata/store_record/removed_methods.rec"
+
+	// boltWorkloadRecording is the committed recording of recordWorkload, as
+	// it was before Phase 1, against a bbolt store, which returned a
+	// change-ahead handle from each prepare and move.
+	boltWorkloadRecording = "testdata/store_record/bolt_workload.rec"
+
+	// boltDependentRecordings holds the committed recordings, against a bbolt
+	// store, of recordDependentRead's add reading a started live dependent
+	// after each of dependentWrites, by name (see boltDependentRecording).
+	boltDependentRecordings = "testdata/store_record/bolt_dependent"
+
+	// boltLearnedBetweenRecording is the committed recording, against a bbolt
+	// store, which learns a sample as it archives, of an archive, a load of its
+	// ReqGroup's learned requirements, and a second archive of a higher peak
+	// RAM, the last call.
+	boltLearnedBetweenRecording = "testdata/store_record/bolt_learned_between.rec"
 
 	// recordTestRepGroup* are the RepGroups recordWorkload adds jobs in.
 	recordTestRepGroupA     = "record-a"
@@ -121,61 +137,30 @@ const (
 	learnedTestLoadDelay = 100 * time.Millisecond
 )
 
-func exitDependentDurably(_ context.Context, s store, dependent *Job) *Job {
-	dependent.State, dependent.Exited, dependent.Exitcode = JobStateBuried, true, 1
-	So(s.updateJobAfterExitDurable(dependent, []byte("o"), []byte("e"), false), ShouldBeNil)
-
-	return dependent
-}
-
-func exitDependent(ctx context.Context, s store, dependent *Job) *Job {
-	done := s.expectJobExitUpdate()
-	dependent.State, dependent.Exited, dependent.Exitcode = JobStateBuried, true, 1
-	s.updateJobAfterExit(ctx, dependent, []byte("o"), nil, false)
-	done()
-
-	// waits for every expected exit update
-	stdo, _ := s.retrieveJobStd(ctx, dependent.Key())
-	So(string(stdo), ShouldEqual, "o")
-
-	return dependent
-}
-
-func markDependent(_ context.Context, s store, dependent *Job) *Job {
-	dependent.RerunAfterRun = true
-	So(s.storeRunningRerunMarks([]*Job{dependent}), ShouldBeNil)
-
-	return dependent
-}
-
-// unmarkedDependent changes dependent without storing the change, then asks for
-// its mark to be stored, which stores nothing, since it is not marked.
-func unmarkedDependent(_ context.Context, s store, dependent *Job) *Job {
-	dependent.State, dependent.UntilBuried = JobStateDelayed, 2
-	So(s.storeRunningRerunMarks([]*Job{dependent}), ShouldBeNil)
-
-	return dependent
-}
-
-// modifyDependentKeepingKey modifies dependent's priority, which keeps its key,
-// as `wr mod` does when it leaves the command alone: bbolt deletes its live
-// record and then stores the modified one under the same key.
-func modifyDependentKeepingKey(ctx context.Context, s store, dependent *Job) *Job {
-	modified := testDBJob(dependent.Cmd, "record-dependent")
-	modified.Dependencies = dependent.Dependencies
-	modified.Priority = dependent.Priority + 1
-	So(modified.Key(), ShouldEqual, dependent.Key())
-	So(s.modifyLiveJobs(ctx, []string{dependent.Key()}, []*Job{modified}), ShouldBeNil)
-
-	return modified
-}
-
-func modifyDependent(ctx context.Context, s store, dependent *Job) *Job {
-	modified := testDBJob("echo record dependent modified", "record-dependent")
-	modified.Dependencies = dependent.Dependencies
-	So(s.modifyLiveJobs(ctx, []string{dependent.Key()}, []*Job{modified}), ShouldBeNil)
-
-	return modified
+// boltDependentWrites are the writes after which bbolt's live record of a job,
+// which is what bbolt answered it as when an add read it as a live dependent,
+// was not as the job was added (spec A5), each the name of a recording in
+// boltDependentRecordings.
+var boltDependentWrites = []string{ //nolint:gochecknoglobals
+	"modified",
+	"modified keeping its key",
+	"reserved through reserveRunState and added again",
+	"delayed, deleted and added again",
+	"alongside a second started dependent with other Dependencies",
+	"reserved, put back to run again, and added again",
+	"delayed, modified to another key, and added again under its old key",
+	"added again in another RepGroup",
+	"added again in another RepGroup once reserved",
+	"added again in another RepGroup once delayed",
+	"kept live by its archive and added again ignoring complete jobs",
+	"changed durably",
+	"changed ahead with a handle",
+	"exited durably",
+	"exited",
+	"put back to run again",
+	"kept live by its archive",
+	"marked to run again",
+	"not marked to run again, being unmarked",
 }
 
 // flippedChangeAheadStore is a store whose prepareJobChange discards the handle
@@ -191,7 +176,7 @@ func (f flippedChangeAheadStore) prepareJobChange(ctx context.Context, job *Job,
 	change func(*Job)) *jobChangeAhead {
 	ahead := f.store.prepareJobChange(ctx, job, change)
 	if ahead == nil {
-		return &jobChangeAhead{key: job.Key()}
+		return &jobChangeAhead{}
 	}
 
 	f.discardJobChangeAhead(job, ahead)
@@ -200,27 +185,28 @@ func (f flippedChangeAheadStore) prepareJobChange(ctx context.Context, job *Job,
 }
 
 // TestStoreRecordReplayLiveDependents covers the live dependents of an add in
-// spec A5: a bbolt recording of an add reading a started live dependent, after
-// each write that leaves bbolt's live record of it other than as it was
-// added, replays against the log store with no mismatch.
+// spec A5: a committed bbolt recording of an add reading a started live
+// dependent, after each write that leaves bbolt's live record of it other than
+// as it was added, replays against the log store with no mismatch. bbolt
+// answered that dependent as its live record held it, without its run state,
+// and the log store answers it with its latest state.
 func TestStoreRecordReplayLiveDependents(t *testing.T) {
 	if runnermode || servermode {
 		return
 	}
 
 	ctx := context.Background()
-	unwrapped := func(s store) store { return s }
 
-	for name, write := range dependentWrites() {
+	for _, name := range boltDependentWrites {
 		Convey("Given a bbolt recording of an add reading a started live dependent "+name, t, func() {
-			path := filepath.Join(t.TempDir(), "dependent.rec")
-			recordDependentRead(t, ctx, path, unwrapped, write)
+			path := boltDependentRecording(name)
 
 			Convey("replayed against a fresh log store, there is no mismatch", func() {
 				replayTo, _ := openTestStore(t, ctx, storeKindLog)
 
 				stats, err := replayRecordingFolding(ctx, path, replayTo, replayTo)
 				So(err, ShouldBeNil)
+				So(stats.calls, ShouldBeGreaterThan, 0)
 				So(mismatchedMethods(stats), ShouldBeEmpty)
 			})
 		})
@@ -228,15 +214,7 @@ func TestStoreRecordReplayLiveDependents(t *testing.T) {
 
 	Convey("Given a bbolt recording of an add reading a started live dependent changed ahead with no handle, "+
 		"which bbolt does not store", t, func() {
-		path := filepath.Join(t.TempDir(), "dependent.rec")
-		flipped := func(s store) store { return flippedChangeAheadStore{store: s} }
-		recordDependentRead(t, ctx, path, flipped, func(ctx context.Context, s store, dependent *Job) *Job {
-			ahead := s.prepareJobChange(ctx, dependent, recordKickChange)
-			So(ahead, ShouldBeNil)
-			s.queueJobChangeAhead(ctx, dependent, ahead, recordKickChange)
-
-			return dependent
-		})
+		path := boltDependentRecording("flipped")
 
 		Convey("replayed against a fresh log store, there is no mismatch", func() {
 			replayTo, _ := openTestStore(t, ctx, storeKindLog)
@@ -250,10 +228,7 @@ func TestStoreRecordReplayLiveDependents(t *testing.T) {
 	Convey("Given a bbolt recording of an add reading a started live dependent reserved through "+
 		"reserveRunState and added again, with the reservation rewritten as Phase 0's "+
 		"updateJobRunStateDurableWithin", t, func() {
-		recorded := filepath.Join(t.TempDir(), "dependent.rec")
-		recordDependentRead(t, ctx, recorded, unwrapped, addRunStateReservedDependentAgain)
-
-		path, rewritten := asPhase0Within(t, recorded)
+		path, rewritten := asPhase0Within(t, boltDependentRecording("reserved through reserveRunState and added again"))
 		So(rewritten, ShouldEqual, 1)
 
 		Convey("replayed against a fresh log store, there is no mismatch", func() {
@@ -267,11 +242,7 @@ func TestStoreRecordReplayLiveDependents(t *testing.T) {
 
 	Convey("Given a bbolt recording through a store whose add reading a live dependent also fails, "+
 		"of that add reading a started live dependent", t, func() {
-		path := filepath.Join(t.TempDir(), "dependent.rec")
-		failing := func(s store) store { return failingDependentsAddStore{store: s} }
-		recordDependentRead(t, ctx, path, failing, func(_ context.Context, _ store, dependent *Job) *Job {
-			return dependent
-		})
+		path := boltDependentRecording("failing")
 
 		Convey("replayed against such a log store, there is no mismatch", func() {
 			replayTo, _ := openTestStore(t, ctx, storeKindLog)
@@ -283,10 +254,7 @@ func TestStoreRecordReplayLiveDependents(t *testing.T) {
 	})
 
 	Convey("Given a bbolt recording of an add reading a started live dependent, with no error", t, func() {
-		path := filepath.Join(t.TempDir(), "dependent.rec")
-		recordDependentRead(t, ctx, path, unwrapped, func(_ context.Context, _ store, dependent *Job) *Job {
-			return dependent
-		})
+		path := boltDependentRecording("started")
 
 		Convey("replayed against a log store whose add reading it also fails, that add mismatches", func() {
 			replayTo, _ := openTestStore(t, ctx, storeKindLog)
@@ -298,79 +266,15 @@ func TestStoreRecordReplayLiveDependents(t *testing.T) {
 	})
 }
 
-// dependentWrites are, by name, the writes after which bbolt's live record of
-// a job, which is what bbolt answers it as when an add reads it as a live
-// dependent, is not as the job was added (spec A5).
-func dependentWrites() map[string]dependentWrite {
-	return map[string]dependentWrite{
-		"modified":                 modifyDependent,
-		"modified keeping its key": modifyDependentKeepingKey,
-		"reserved through reserveRunState and added again":                    addRunStateReservedDependentAgain,
-		"delayed, deleted and added again":                                    readdDeletedDependent,
-		"alongside a second started dependent with other Dependencies":        startSecondDependent,
-		"reserved, put back to run again, and added again":                    readdReservedPutBackDependent,
-		"delayed, modified to another key, and added again under its old key": readdModifiedDependent,
-		"added again in another RepGroup":                                     addDependentAgain,
-		"added again in another RepGroup once reserved":                       addReservedDependentAgain,
-		"added again in another RepGroup once delayed":                        addDelayedDependentAgain,
-		"kept live by its archive and added again ignoring complete jobs":     addArchivedDependentAgain,
-		"changed durably":                         changeDependentDurably,
-		"changed ahead with a handle":             changeDependentAhead,
-		"exited durably":                          exitDependentDurably,
-		"exited":                                  exitDependent,
-		"put back to run again":                   putBackDependent,
-		"kept live by its archive":                archiveDependentKeptLive,
-		"marked to run again":                     markDependent,
-		"not marked to run again, being unmarked": unmarkedDependent,
-	}
-}
-
-// recordDependentRead records to path, against bbolt wrapped by wrap: an add
-// of a job depending on a dep group, write to it, its start, and then an add
-// of a member of that dep group, which reads the started job as a live
-// dependent. bbolt answers that dependent as its live record holds it, without
-// its run state, and the log store with its latest state.
-func recordDependentRead(t *testing.T, ctx context.Context, path string, wrap func(store) store,
-	write dependentWrite) {
-	t.Helper()
-
-	s, err := newRecordingStore(ctx, wrap(openStoreIn(ctx, storeKindBolt, t.TempDir())), path)
-	So(err, ShouldBeNil)
-
-	dependent := testDBJob("echo record dependent", "record-dependent")
-	dependent.Dependencies = Dependencies{NewDepGroupDependency(recordTestDepGroup)}
-	_, err = s.storeNewJobsGuarded(ctx, []*Job{dependent}, false, nil)
-	So(err, ShouldBeNil)
-
-	dependent = write(ctx, s, dependent)
-	startDependent(s, dependent)
-
-	member := testDBJob("echo record member", "record-member")
-	member.DepGroups = []string{recordTestDepGroup}
-
-	stored, err := s.storeNewJobsGuarded(ctx, []*Job{member}, false, nil)
-	So(slices.ContainsFunc(stored.dependents.jobs, func(job *Job) bool { return job.Key() == dependent.Key() }),
-		ShouldBeTrue)
-
-	for _, read := range stored.dependents.jobs {
-		So(read.State, ShouldNotEqual, JobStateRunning)
-	}
-
-	if errors.Is(err, errBoom) {
-		err = nil
-	}
-
-	So(err, ShouldBeNil)
-	So(s.close(ctx), ShouldBeNil)
-}
-
-// startDependent starts dependent, which bbolt writes to its run state, apart
-// from its live record.
-func startDependent(s store, dependent *Job) {
-	dependent.State = JobStateRunning
-	dependent.StartTime = recordTestBase.Add(time.Minute)
-	dependent.Host = recordTestHost
-	So(s.updateJobRunStateDurable(dependent), ShouldBeNil)
+// boltDependentRecording returns the path of the committed bbolt recording in
+// boltDependentRecordings named name: an add of a job depending on a dep
+// group, the write name describes (or, for "flipped", a kick changed ahead
+// with no handle, which bbolt did not store; for "failing", none, through a
+// store whose add reading a live dependent also fails; for "started", none),
+// its start, and then an add of a member of that dep group, which reads the
+// started job as a live dependent.
+func boltDependentRecording(name string) string {
+	return filepath.Join(boltDependentRecordings, strings.NewReplacer(" ", "-", ",", "").Replace(name)+".rec")
 }
 
 // asPhase0Within writes a copy of the recording at path with each
@@ -427,18 +331,6 @@ func recordedCalls(t *testing.T, path string) []recordedCall {
 	return calls
 }
 
-// shouldBeChangeAheadHandle returns the assertion a change-ahead handle that a
-// store of the given kind returns meets: bbolt returns one for each prepared
-// or moved change, and the log store returns none (spec, The store
-// interface).
-func shouldBeChangeAheadHandle(kind storeKind) func(any, ...any) string {
-	if kind == storeKindLog {
-		return ShouldBeNil
-	}
-
-	return ShouldNotBeNil
-}
-
 // replayRecordingFolding is replayRecording against s, with replayed, the store
 // s is or wraps, folded by learnedFold before each probe of learned
 // requirements, as spec A5 says a replay must for the log store.
@@ -462,16 +354,6 @@ func learnedFold(s store) func() error {
 	return nil
 }
 
-func changeDependentAhead(ctx context.Context, s store, dependent *Job) *Job {
-	delay := func(job *Job) { job.State, job.UntilBuried = JobStateDelayed, 2 }
-
-	ahead := s.prepareJobChange(ctx, dependent, delay)
-	So(ahead, ShouldNotBeNil)
-	s.queueJobChangeAhead(ctx, dependent, ahead, delay)
-
-	return dependent
-}
-
 // undependentStore is a store whose storeNewJobsGuarded answers each live
 // dependent with no dependencies: a store that gets wrong the one field of a
 // dependent a server reads besides its key.
@@ -487,50 +369,6 @@ func (u undependentStore) storeNewJobsGuarded(ctx context.Context, jobs []*Job, 
 	}
 
 	return stored, err
-}
-
-// startSecondDependent adds and starts a second job depending on dependent's
-// dep group, and on another, so that the add reading dependent also reads a
-// job with other Dependencies.
-func startSecondDependent(ctx context.Context, s store, dependent *Job) *Job {
-	second := testDBJob("echo record second dependent", "record-dependent")
-	second.Dependencies = Dependencies{
-		NewDepGroupDependency(recordTestDepGroup),
-		NewDepGroupDependency(recordTestDepGroup2),
-	}
-	So(second.Dependencies, ShouldNotResemble, dependent.Dependencies)
-
-	_, err := s.storeNewJobsGuarded(ctx, []*Job{second}, false, nil)
-	So(err, ShouldBeNil)
-	startDependent(s, second)
-
-	return dependent
-}
-
-// addAgain adds a job with dependent's key and Dependencies in another
-// RepGroup, ignoring complete jobs if ignoreComplete.
-func addAgain(ctx context.Context, s store, dependent *Job, ignoreComplete bool) storedNewJobs {
-	again := testDBJob(dependent.Cmd, "record-dependent-again")
-	again.Dependencies = dependent.Dependencies
-	So(again.Key(), ShouldEqual, dependent.Key())
-
-	stored, err := s.storeNewJobsGuarded(ctx, []*Job{again}, ignoreComplete, nil)
-	So(err, ShouldBeNil)
-
-	return stored
-}
-
-// addAfresh adds a job with dependent's key and Dependencies in another
-// RepGroup, which bbolt stores, and returns it.
-func addAfresh(ctx context.Context, s store, dependent *Job) *Job {
-	again := testDBJob(dependent.Cmd, "record-dependent-again")
-	again.Dependencies = dependent.Dependencies
-
-	stored, err := s.storeNewJobsGuarded(ctx, []*Job{again}, false, nil)
-	So(err, ShouldBeNil)
-	So(stored.jobsToQueue, ShouldHaveLength, 1)
-
-	return again
 }
 
 // nilMoveStore is a store whose moveJobChangeAhead discards the handle its
@@ -560,24 +398,6 @@ func (f failingDependentsAddStore) storeNewJobsGuarded(ctx context.Context, jobs
 	}
 
 	return stored, err
-}
-
-// dependentWrite is a write recordDependentRead makes to its live dependent
-// between the dependent's add and the add that reads it, returning the job
-// under the key that add reads.
-type dependentWrite func(ctx context.Context, s store, dependent *Job) *Job
-
-func archiveDependentKeptLive(_ context.Context, s store, dependent *Job) *Job {
-	dependent.RerunAfterRun = true
-	dependent.ReservedBy = uuid.Must(uuid.NewV4())
-	dependent.State, dependent.Exited = JobStateComplete, true
-	dependent.EndTime = recordTestBase.Add(time.Hour)
-
-	outcome, err := s.archiveCompletion(dependent.Key(), dependent)
-	So(err, ShouldBeNil)
-	So(outcome, ShouldEqual, archiveKeptLive)
-
-	return dependent
 }
 
 // replayedFoldErrors replays the recording at path against a fresh store of
@@ -617,24 +437,6 @@ func replayedFoldErrors(t *testing.T, ctx context.Context, kind storeKind, path 
 func foldedRunToCompletion(s, inner store, job *Job, i int) {
 	recordRunToCompletion(s, job, i)
 	So(inspectorOf(inner).flush(), ShouldBeNil)
-}
-
-// recordLearnedReadBetweenArchives records to path, against bbolt, which learns
-// a sample as it archives: an archive, a load of its ReqGroup's learned
-// requirements, and a second archive of a higher peak RAM, the last call.
-func recordLearnedReadBetweenArchives(t *testing.T, ctx context.Context, path string) {
-	t.Helper()
-
-	s := openRecordingStoreIn(t, ctx, storeKindBolt, path)
-
-	jobs := learnedTestJobs(100, 300)
-	_, err := s.storeNewJobsGuarded(ctx, jobs, false, nil)
-	So(err, ShouldBeNil)
-
-	recordRunToCompletion(s, jobs[0], 0)
-	So(s.refreshReqGroupRecs(learnedTestReqGroup).RAM, ShouldEqual, 100)
-	recordRunToCompletion(s, jobs[1], 1)
-	So(s.close(ctx), ShouldBeNil)
 }
 
 // TestStoreReplay replays the recording named by WR_STORE_REPLAY against a
@@ -774,34 +576,22 @@ func TestStoreRecordReplay(t *testing.T) {
 			})
 
 			Convey("replayed against a store whose prepareJobChange answers a handle where the recording "+
-				"has none, the first mismatch is that call; or none where it has one, there is no mismatch, "+
-				"since any store may prepare none", func() {
+				"has none, the first mismatch is that call", func() {
 				replayTo, _ := openTestStore(t, ctx, kind)
 
 				stats, err := replayRecordingFolding(ctx, path, flippedChangeAheadStore{store: replayTo}, replayTo)
 				So(err, ShouldBeNil)
-
-				if kind == storeKindLog {
-					So(stats.mismatches, ShouldNotBeEmpty)
-					So(stats.mismatches[0].Method, ShouldEqual, "prepareJobChange")
-				} else {
-					So(stats.mismatches, ShouldBeEmpty)
-				}
+				So(stats.mismatches, ShouldNotBeEmpty)
+				So(stats.mismatches[0].Method, ShouldEqual, "prepareJobChange")
 			})
 
-			Convey("replayed against a store whose moveJobChangeAhead answers none where it was given a handle, "+
-				"the first mismatch is that call; given none, there is no mismatch", func() {
+			Convey("replayed against a store whose moveJobChangeAhead answers none, given none, there is no "+
+				"mismatch", func() {
 				replayTo, _ := openTestStore(t, ctx, kind)
 
 				stats, err := replayRecordingFolding(ctx, path, nilMoveStore{store: replayTo}, replayTo)
 				So(err, ShouldBeNil)
-
-				if kind == storeKindBolt {
-					So(stats.mismatches, ShouldNotBeEmpty)
-					So(stats.mismatches[0].Method, ShouldEqual, "moveJobChangeAhead")
-				} else {
-					So(stats.mismatches, ShouldBeEmpty)
-				}
+				So(stats.mismatches, ShouldBeEmpty)
 			})
 
 			Convey("replayed against a store whose add answers its live dependent without its dependencies, "+
@@ -912,7 +702,7 @@ func recordWorkloadTo(t *testing.T, ctx context.Context, kind storeKind, path st
 	t.Helper()
 
 	s := openRecordingStoreIn(t, ctx, kind, path)
-	recordWorkload(ctx, s, kind)
+	recordWorkload(ctx, s)
 	So(s.close(ctx), ShouldBeNil)
 }
 
@@ -937,9 +727,8 @@ func openRecordingStoreIn(t *testing.T, ctx context.Context, kind storeKind, pat
 // completions with a fixed cutoff, by key), kicks a buried job through
 // prepareJobChange and queueJobChangeAhead, discards and moves changes ahead,
 // makes a guarded add, spends an archived-bytes budget and resolves the
-// dependencies of two jobs. s is a recordingStore wrapping a store of the given
-// kind.
-func recordWorkload(ctx context.Context, s store, kind storeKind) {
+// dependencies of two jobs. s is a recordingStore wrapping a store.
+func recordWorkload(ctx context.Context, s store) {
 	_, _, err := s.recoverIncompleteJobs()
 	So(err, ShouldBeNil)
 	So(s.upgradedOnOpen(), ShouldBeFalse)
@@ -995,7 +784,7 @@ func recordWorkload(ctx context.Context, s store, kind storeKind) {
 
 	So(s.modifyLiveJobs(ctx, oldKeys, modified), ShouldBeNil)
 
-	recordChangesAhead(ctx, s, kind, b)
+	recordChangesAhead(ctx, s, b)
 	recordHistoryReads(ctx, s, a)
 	recordGuardedAdd(ctx, s, b[30], b[31])
 
@@ -1072,10 +861,11 @@ func recordJobExits(ctx context.Context, s store, b []*Job) {
 // recordChangesAhead kicks buried b[20] through prepareJobChange and
 // queueJobChangeAhead, prepares and discards a kick of b[21], and moves a change
 // prepared for b[42] onto a job replacing it. bbolt returns a handle from each
-// prepare and move, so its recording maps handles; the log store returns none
-// (spec, The store interface), so its recording holds nil ones.
-func recordChangesAhead(ctx context.Context, s store, kind storeKind, b []*Job) {
-	handle := shouldBeChangeAheadHandle(kind)
+// prepare and move, so its recording maps handles (see bolt_workload.rec);
+// the log store returns none (spec, The store interface), so its recording
+// holds nil ones.
+func recordChangesAhead(ctx context.Context, s store, b []*Job) {
+	handle := ShouldBeNil
 
 	ahead := s.prepareJobChange(ctx, b[20], recordKickChange)
 	So(ahead, handle)
@@ -1422,10 +1212,8 @@ func TestStoreReplayChangeHandles(t *testing.T) {
 					So(noting.prepared, ShouldHaveLength, 2)
 					So(noting.queued, ShouldResemble, map[string]bool{first.Key(): true, second.Key(): true})
 
-					handle := shouldBeChangeAheadHandle(kind)
-
-					So(noting.prepared[first.Key()], handle)
-					So(noting.prepared[second.Key()], handle)
+					So(noting.prepared[first.Key()], ShouldBeNil)
+					So(noting.prepared[second.Key()], ShouldBeNil)
 
 					inspector := inspectorOf(replayTo)
 					So(inspector.flush(), ShouldBeNil)
@@ -1454,9 +1242,8 @@ func TestStoreRecordReplayAcrossStores(t *testing.T) {
 
 	ctx := context.Background()
 
-	Convey("Given the scripted workload recorded against a bbolt store", t, func() {
-		path := filepath.Join(t.TempDir(), "workload.rec")
-		recordWorkloadTo(t, ctx, storeKindBolt, path)
+	Convey("Given the committed scripted workload recorded against a bbolt store", t, func() {
+		path := boltWorkloadRecording
 
 		Convey("replayed against a fresh log store, every call replays with no skip or mismatch", func() {
 			replayTo, _ := openTestStore(t, ctx, storeKindLog)
@@ -1483,7 +1270,7 @@ func TestStoreRecordRemovedMethodsInput(t *testing.T) {
 
 	ctx := context.Background()
 
-	for _, kind := range []storeKind{storeKindBolt, storeKindLog} {
+	forEachStore(t, func(kind storeKind) {
 		Convey(fmt.Sprintf("The committed removed-methods recording holds its calls and replays onto a %s store",
 			storeKindName(kind)), t, func() {
 			So(recordedMethods(t, removedMethodsRecording), ShouldResemble, removedMethodsCalls)
@@ -1504,7 +1291,7 @@ func TestStoreRecordRemovedMethodsInput(t *testing.T) {
 				So(storedLiveJobState(t, inspector, job.Key()), ShouldEqual, JobStateReserved)
 			}
 		})
-	}
+	})
 }
 
 func TestStoreRecordServe(t *testing.T) {
@@ -1886,8 +1673,7 @@ func TestStoreReplayLearned(t *testing.T) {
 
 		Convey(fmt.Sprintf("Given a bolt recording that read learned requirements between two archives, replayed "+
 			"against a %s store whose folder is paused", storeKindName(kind)), t, func() {
-			path := filepath.Join(t.TempDir(), "last-write.rec")
-			recordLearnedReadBetweenArchives(t, ctx, path)
+			path := boltLearnedBetweenRecording
 
 			pauseLogFolder()
 
@@ -2216,110 +2002,4 @@ type fixedStampStore struct {
 
 func (fixedStampStore) reqStatChanges() uint32 {
 	return 1
-}
-
-// readdModifiedDependent delays dependent, modifies it to another key with no
-// dependencies, which removes bbolt's live record of it, and then adds it
-// again, which bbolt stores afresh, since it holds no record under its key to
-// keep.
-func readdModifiedDependent(ctx context.Context, s store, dependent *Job) *Job {
-	changeDependentDurably(ctx, s, dependent)
-
-	modified := testDBJob("echo record dependent modified", "record-dependent")
-	So(s.modifyLiveJobs(ctx, []string{dependent.Key()}, []*Job{modified}), ShouldBeNil)
-
-	return addAfresh(ctx, s, dependent)
-}
-
-// readdDeletedDependent delays dependent, deletes it, which removes bbolt's
-// live record of it, and then adds it again, which bbolt stores afresh, since
-// it holds no record under its key to keep.
-func readdDeletedDependent(ctx context.Context, s store, dependent *Job) *Job {
-	changeDependentDurably(ctx, s, dependent)
-	So(s.deleteLiveJobs(ctx, []string{dependent.Key()}), ShouldBeNil)
-
-	return addAfresh(ctx, s, dependent)
-}
-
-// addReservedDependentAgain reserves dependent and then adds it again, which
-// leaves bbolt's live record of it as it was, since the reservation's run state
-// is over it.
-func addReservedDependentAgain(ctx context.Context, s store, dependent *Job) *Job {
-	dependent.State = JobStateReserved
-	So(s.updateJobRunStateDurable(dependent), ShouldBeNil)
-
-	return addDependentAgain(ctx, s, dependent)
-}
-
-// addRunStateReservedDependentAgain reserves dependent through
-// reserveRunState, waiting for the reservation to be durable, and then adds it
-// again, which leaves bbolt's live record of it as it was, since the
-// reservation's run state is over it.
-func addRunStateReservedDependentAgain(ctx context.Context, s store, dependent *Job) *Job {
-	dependent.State = JobStateReserved
-	commit, err := s.reserveRunState(dependent)
-	So(err, ShouldBeNil)
-
-	done, err := commit.WaitWithin(reserveDurableWait())
-	So(err, ShouldBeNil)
-	So(done, ShouldBeTrue)
-
-	return addDependentAgain(ctx, s, dependent)
-}
-
-// addDelayedDependentAgain delays dependent and then adds it again, which
-// leaves bbolt's live record of it as it was, since it is handed out.
-func addDelayedDependentAgain(ctx context.Context, s store, dependent *Job) *Job {
-	return addDependentAgain(ctx, s, changeDependentDurably(ctx, s, dependent))
-}
-
-// readdReservedPutBackDependent reserves dependent, ends its run and puts it
-// back to run again, which rewrites bbolt's live record of it so that the
-// reservation's run state is no longer over it, and then adds it again, which
-// bbolt stores over that record, since it is of a complete job, not one handed
-// out.
-func readdReservedPutBackDependent(ctx context.Context, s store, dependent *Job) *Job {
-	dependent.State = JobStateReserved
-	So(s.updateJobRunStateDurable(dependent), ShouldBeNil)
-
-	return addDependentAgain(ctx, s, putBackDependent(ctx, s, dependent))
-}
-
-// addDependentAgain adds dependent again in another RepGroup, which bbolt
-// stores over its live record.
-func addDependentAgain(ctx context.Context, s store, dependent *Job) *Job {
-	stored := addAgain(ctx, s, dependent, false)
-	So(stored.jobsToQueue, ShouldHaveLength, 1)
-
-	return dependent
-}
-
-// putBackDependent ends dependent's run and puts it back to run again.
-func putBackDependent(_ context.Context, s store, dependent *Job) *Job {
-	dependent.RerunAfterRun = true
-	dependent.ReservedBy = uuid.Must(uuid.NewV4())
-	dependent.State, dependent.Exited = JobStateComplete, true
-	dependent.EndTime = recordTestBase.Add(time.Hour)
-	So(s.storeLiveForRerun([]*Job{dependent}), ShouldBeNil)
-
-	return dependent
-}
-
-func changeDependentDurably(_ context.Context, s store, dependent *Job) *Job {
-	dependent.State, dependent.UntilBuried = JobStateDelayed, 2
-	So(s.updateJobAfterChangeDurable(dependent), ShouldBeNil)
-
-	return dependent
-}
-
-// addArchivedDependentAgain archives dependent, which keeps it live, and then
-// adds it again ignoring complete jobs, which does not store it.
-func addArchivedDependentAgain(ctx context.Context, s store, dependent *Job) *Job {
-	archiveDependentKeptLive(ctx, s, dependent)
-
-	stored := addAgain(ctx, s, dependent, true)
-	So(stored.jobsToQueue, ShouldBeEmpty)
-	So(stored.alreadyAdded.Complete, ShouldEqual, 1)
-
-	return dependent
 }

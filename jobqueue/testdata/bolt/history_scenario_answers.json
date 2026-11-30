@@ -1,0 +1,297 @@
+{
+  "duplicates": {
+    "Queued": 0,
+    "Complete": 2,
+    "CompleteSameRepGroup": 1,
+    "OtherRepGroups": [
+      {
+        "RepGroup": "rg2",
+        "Count": 1,
+        "LastCompleted": "2026-11-01T00:00:20Z"
+      }
+    ]
+  },
+  "stage1": {
+    "Complete": {
+      "0123456789abcdef0123456789abcdef": false,
+      "31488e78c25fce606aa42129bca2c5d8": false,
+      "354900b01e56072ecc8339d609167467": true,
+      "5c208974476783c089e7ee9fcb17a298": true,
+      "79ebc5eeffd01ae6a02083833785561b": true,
+      "ae5d40d8081e1820ef83b897bbb3fb72": true
+    },
+    "ByKeys": [
+      "354900b01e56072ecc8339d609167467 echo history a rg complete 1793491200000000000 1793491210000000000 42 0",
+      "79ebc5eeffd01ae6a02083833785561b echo history b rg complete 1793491203000000000 1793491240000000000 42 0",
+      "5c208974476783c089e7ee9fcb17a298 echo history c rg complete 1793491202000000000 1793491230000000000 42 3",
+      "ae5d40d8081e1820ef83b897bbb3fb72 echo history d rg2 complete 1793491201000000000 1793491220000000000 42 0"
+    ],
+    "ByRG": {
+      "never": [],
+      "rg": [
+        "354900b01e56072ecc8339d609167467 echo history a rg complete 1793491200000000000 1793491210000000000 42 0",
+        "5c208974476783c089e7ee9fcb17a298 echo history c rg complete 1793491202000000000 1793491230000000000 42 3"
+      ],
+      "rg2": [
+        "ae5d40d8081e1820ef83b897bbb3fb72 echo history d rg2 complete 1793491201000000000 1793491220000000000 42 0"
+      ],
+      "rgx": [
+        "5c208974476783c089e7ee9fcb17a298 echo history c rg complete 1793491202000000000 1793491230000000000 42 3"
+      ],
+      "rgy": [],
+      "rgz": []
+    },
+    "Oldest": {
+      "never": [],
+      "rg": [
+        "354900b01e56072ecc8339d609167467 echo history a rg complete 1793491200000000000 1793491210000000000 42 0",
+        "5c208974476783c089e7ee9fcb17a298 echo history c rg complete 1793491202000000000 1793491230000000000 42 3"
+      ],
+      "rg2": [
+        "ae5d40d8081e1820ef83b897bbb3fb72 echo history d rg2 complete 1793491201000000000 1793491220000000000 42 0"
+      ],
+      "rgx": [
+        "5c208974476783c089e7ee9fcb17a298 echo history c rg complete 1793491202000000000 1793491230000000000 42 3"
+      ],
+      "rgy": [],
+      "rgz": []
+    },
+    "Counted": {
+      "never": {},
+      "rg": {
+        "complete0 false1793491200 1793491210": 1,
+        "complete3 truecommand exited non-zero1793491202 1793491230": 1
+      },
+      "rg2": {
+        "complete0 false1793491201 1793491220": 1
+      },
+      "rgx": {
+        "complete3 truecommand exited non-zero1793491202 1793491230": 1
+      },
+      "rgy": {},
+      "rgz": {}
+    },
+    "Fetched": {
+      "never": {},
+      "rg": {
+        "complete0 false1793491200 1793491210": 1,
+        "complete3 truecommand exited non-zero1793491202 1793491230": 1
+      },
+      "rg2": {
+        "complete0 false1793491201 1793491220": 1
+      },
+      "rgx": {
+        "complete3 truecommand exited non-zero1793491202 1793491230": 1
+      },
+      "rgy": {},
+      "rgz": {}
+    },
+    "Recent": {
+      "after a's first": [
+        "ae5d40d8081e1820ef83b897bbb3fb72 echo history d rg2 complete 1793491201000000000 1793491220000000000 42 0",
+        "5c208974476783c089e7ee9fcb17a298 echo history c rg complete 1793491202000000000 1793491230000000000 42 3"
+      ],
+      "all": [
+        "354900b01e56072ecc8339d609167467 echo history a rg complete 1793491200000000000 1793491210000000000 42 0",
+        "ae5d40d8081e1820ef83b897bbb3fb72 echo history d rg2 complete 1793491201000000000 1793491220000000000 42 0",
+        "5c208974476783c089e7ee9fcb17a298 echo history c rg complete 1793491202000000000 1793491230000000000 42 3"
+      ]
+    },
+    "Last": {
+      "rg": "2026-11-01T00:00:40Z",
+      "rg2": "2026-11-01T00:00:20Z"
+    },
+    "Status": {
+      "never": "map[] {N:0 MeanValue:0 M2:0} {N:0 MeanValue:0 M2:0} {N:0 MeanValue:0 M2:0} {N:0 MeanValue:0 M2:0} -6795364578871345152 -6795364578871345152",
+      "rg": "map[complete:2] {N:0 MeanValue:0 M2:0} {N:0 MeanValue:0 M2:0} {N:0 MeanValue:0 M2:0} {N:0 MeanValue:0 M2:0} -6795364578871345152 -6795364578871345152",
+      "rg2": "map[complete:1] {N:0 MeanValue:0 M2:0} {N:0 MeanValue:0 M2:0} {N:0 MeanValue:0 M2:0} {N:0 MeanValue:0 M2:0} -6795364578871345152 -6795364578871345152",
+      "rgx": "map[complete:1] {N:0 MeanValue:0 M2:0} {N:0 MeanValue:0 M2:0} {N:0 MeanValue:0 M2:0} {N:0 MeanValue:0 M2:0} -6795364578871345152 -6795364578871345152",
+      "rgy": "map[] {N:0 MeanValue:0 M2:0} {N:0 MeanValue:0 M2:0} {N:0 MeanValue:0 M2:0} {N:0 MeanValue:0 M2:0} -6795364578871345152 -6795364578871345152",
+      "rgz": "map[] {N:0 MeanValue:0 M2:0} {N:0 MeanValue:0 M2:0} {N:0 MeanValue:0 M2:0} {N:0 MeanValue:0 M2:0} -6795364578871345152 -6795364578871345152"
+    },
+    "Details": {
+      "never": "map[] {N:0 MeanValue:0 M2:0} {N:0 MeanValue:0 M2:0} {N:0 MeanValue:0 M2:0} {N:0 MeanValue:0 M2:0} -6795364578871345152 -6795364578871345152",
+      "rg": "map[complete:2] {N:2 MeanValue:42 M2:0} {N:2 MeanValue:9 M2:32} {N:2 MeanValue:1.9e+10 M2:1.62e+20} {N:2 MeanValue:1.2e+10 M2:5e+19} 1793491200000000000 1793491230000000000",
+      "rg2": "map[complete:1] {N:1 MeanValue:42 M2:0} {N:1 MeanValue:9 M2:0} {N:1 MeanValue:1.9e+10 M2:0} {N:1 MeanValue:1.1e+10 M2:0} 1793491201000000000 1793491220000000000",
+      "rgx": "map[complete:1] {N:1 MeanValue:42 M2:0} {N:1 MeanValue:13 M2:0} {N:1 MeanValue:2.8e+10 M2:0} {N:1 MeanValue:1.7e+10 M2:0} 1793491202000000000 1793491230000000000",
+      "rgy": "map[] {N:0 MeanValue:0 M2:0} {N:0 MeanValue:0 M2:0} {N:0 MeanValue:0 M2:0} {N:0 MeanValue:0 M2:0} -6795364578871345152 -6795364578871345152",
+      "rgz": "map[] {N:0 MeanValue:0 M2:0} {N:0 MeanValue:0 M2:0} {N:0 MeanValue:0 M2:0} {N:0 MeanValue:0 M2:0} -6795364578871345152 -6795364578871345152"
+    },
+    "Has": {
+      "never": false,
+      "rg": true,
+      "rg2": true,
+      "rgx": false,
+      "rgy": false,
+      "rgz": false
+    },
+    "RepGroups": [
+      "rg",
+      "rg2",
+      "rgx"
+    ],
+    "Priced": {
+      "never": 0,
+      "rg": 4,
+      "rg2": 1,
+      "rgx": 1,
+      "rgy": 0,
+      "rgz": 0
+    },
+    "TooBig": {
+      "never": false,
+      "rg": true,
+      "rg2": true,
+      "rgx": true,
+      "rgy": false,
+      "rgz": false
+    }
+  },
+  "stage2": {
+    "Complete": {
+      "0123456789abcdef0123456789abcdef": false,
+      "31488e78c25fce606aa42129bca2c5d8": false,
+      "354900b01e56072ecc8339d609167467": true,
+      "5c208974476783c089e7ee9fcb17a298": true,
+      "79ebc5eeffd01ae6a02083833785561b": true,
+      "ae5d40d8081e1820ef83b897bbb3fb72": true
+    },
+    "ByKeys": [
+      "354900b01e56072ecc8339d609167467 echo history a rg complete 1793491245000000000 1793491250000000000 42 0",
+      "79ebc5eeffd01ae6a02083833785561b echo history b rg complete 1793491203000000000 1793491240000000000 42 0",
+      "5c208974476783c089e7ee9fcb17a298 echo history c rg complete 1793491202000000000 1793491230000000000 42 3",
+      "ae5d40d8081e1820ef83b897bbb3fb72 echo history d rgz complete 1793491255000000000 1793491260000000000 42 0"
+    ],
+    "ByRG": {
+      "never": [],
+      "rg": [
+        "354900b01e56072ecc8339d609167467 echo history a rg complete 1793491245000000000 1793491250000000000 42 0",
+        "5c208974476783c089e7ee9fcb17a298 echo history c rg complete 1793491202000000000 1793491230000000000 42 3"
+      ],
+      "rg2": [
+        "ae5d40d8081e1820ef83b897bbb3fb72 echo history d rgz complete 1793491255000000000 1793491260000000000 42 0"
+      ],
+      "rgx": [
+        "5c208974476783c089e7ee9fcb17a298 echo history c rg complete 1793491202000000000 1793491230000000000 42 3"
+      ],
+      "rgy": [],
+      "rgz": [
+        "ae5d40d8081e1820ef83b897bbb3fb72 echo history d rgz complete 1793491255000000000 1793491260000000000 42 0"
+      ]
+    },
+    "Oldest": {
+      "never": [],
+      "rg": [
+        "5c208974476783c089e7ee9fcb17a298 echo history c rg complete 1793491202000000000 1793491230000000000 42 3",
+        "354900b01e56072ecc8339d609167467 echo history a rg complete 1793491245000000000 1793491250000000000 42 0"
+      ],
+      "rg2": [
+        "ae5d40d8081e1820ef83b897bbb3fb72 echo history d rgz complete 1793491255000000000 1793491260000000000 42 0"
+      ],
+      "rgx": [
+        "5c208974476783c089e7ee9fcb17a298 echo history c rg complete 1793491202000000000 1793491230000000000 42 3"
+      ],
+      "rgy": [],
+      "rgz": [
+        "ae5d40d8081e1820ef83b897bbb3fb72 echo history d rgz complete 1793491255000000000 1793491260000000000 42 0"
+      ]
+    },
+    "Counted": {
+      "never": {},
+      "rg": {
+        "complete0 false1793491245 1793491250": 1,
+        "complete3 truecommand exited non-zero1793491202 1793491230": 1
+      },
+      "rg2": {
+        "complete0 false1793491255 1793491260": 1
+      },
+      "rgx": {
+        "complete3 truecommand exited non-zero1793491202 1793491230": 1
+      },
+      "rgy": {},
+      "rgz": {
+        "complete0 false1793491255 1793491260": 1
+      }
+    },
+    "Fetched": {
+      "never": {},
+      "rg": {
+        "complete0 false1793491245 1793491250": 1,
+        "complete3 truecommand exited non-zero1793491202 1793491230": 1
+      },
+      "rg2": {
+        "complete0 false1793491255 1793491260": 1
+      },
+      "rgx": {
+        "complete3 truecommand exited non-zero1793491202 1793491230": 1
+      },
+      "rgy": {},
+      "rgz": {
+        "complete0 false1793491255 1793491260": 1
+      }
+    },
+    "Recent": {
+      "after a's first": [
+        "5c208974476783c089e7ee9fcb17a298 echo history c rg complete 1793491202000000000 1793491230000000000 42 3",
+        "354900b01e56072ecc8339d609167467 echo history a rg complete 1793491245000000000 1793491250000000000 42 0",
+        "ae5d40d8081e1820ef83b897bbb3fb72 echo history d rgz complete 1793491255000000000 1793491260000000000 42 0"
+      ],
+      "all": [
+        "5c208974476783c089e7ee9fcb17a298 echo history c rg complete 1793491202000000000 1793491230000000000 42 3",
+        "354900b01e56072ecc8339d609167467 echo history a rg complete 1793491245000000000 1793491250000000000 42 0",
+        "ae5d40d8081e1820ef83b897bbb3fb72 echo history d rgz complete 1793491255000000000 1793491260000000000 42 0"
+      ]
+    },
+    "Last": {
+      "rg": "2026-11-01T00:00:50Z",
+      "rg2": "2026-11-01T00:00:20Z",
+      "rgz": "2026-11-01T00:01:00Z"
+    },
+    "Status": {
+      "never": "map[] {N:0 MeanValue:0 M2:0} {N:0 MeanValue:0 M2:0} {N:0 MeanValue:0 M2:0} {N:0 MeanValue:0 M2:0} -6795364578871345152 -6795364578871345152",
+      "rg": "map[complete:2] {N:0 MeanValue:0 M2:0} {N:0 MeanValue:0 M2:0} {N:0 MeanValue:0 M2:0} {N:0 MeanValue:0 M2:0} -6795364578871345152 -6795364578871345152",
+      "rg2": "map[complete:1] {N:0 MeanValue:0 M2:0} {N:0 MeanValue:0 M2:0} {N:0 MeanValue:0 M2:0} {N:0 MeanValue:0 M2:0} -6795364578871345152 -6795364578871345152",
+      "rgx": "map[complete:1] {N:0 MeanValue:0 M2:0} {N:0 MeanValue:0 M2:0} {N:0 MeanValue:0 M2:0} {N:0 MeanValue:0 M2:0} -6795364578871345152 -6795364578871345152",
+      "rgy": "map[] {N:0 MeanValue:0 M2:0} {N:0 MeanValue:0 M2:0} {N:0 MeanValue:0 M2:0} {N:0 MeanValue:0 M2:0} -6795364578871345152 -6795364578871345152",
+      "rgz": "map[complete:1] {N:0 MeanValue:0 M2:0} {N:0 MeanValue:0 M2:0} {N:0 MeanValue:0 M2:0} {N:0 MeanValue:0 M2:0} -6795364578871345152 -6795364578871345152"
+    },
+    "Details": {
+      "never": "map[] {N:0 MeanValue:0 M2:0} {N:0 MeanValue:0 M2:0} {N:0 MeanValue:0 M2:0} {N:0 MeanValue:0 M2:0} -6795364578871345152 -6795364578871345152",
+      "rg": "map[complete:2] {N:2 MeanValue:42 M2:0} {N:2 MeanValue:6.5 M2:84.5} {N:2 MeanValue:1.65e+10 M2:2.645e+20} {N:2 MeanValue:8.5e+09 M2:1.445e+20} 1793491202000000000 1793491250000000000",
+      "rg2": "map[complete:1] {N:1 MeanValue:42 M2:0} {N:1 MeanValue:0 M2:0} {N:1 MeanValue:5e+09 M2:0} {N:1 MeanValue:0 M2:0} 1793491255000000000 1793491260000000000",
+      "rgx": "map[complete:1] {N:1 MeanValue:42 M2:0} {N:1 MeanValue:13 M2:0} {N:1 MeanValue:2.8e+10 M2:0} {N:1 MeanValue:1.7e+10 M2:0} 1793491202000000000 1793491230000000000",
+      "rgy": "map[] {N:0 MeanValue:0 M2:0} {N:0 MeanValue:0 M2:0} {N:0 MeanValue:0 M2:0} {N:0 MeanValue:0 M2:0} -6795364578871345152 -6795364578871345152",
+      "rgz": "map[complete:1] {N:1 MeanValue:42 M2:0} {N:1 MeanValue:0 M2:0} {N:1 MeanValue:5e+09 M2:0} {N:1 MeanValue:0 M2:0} 1793491255000000000 1793491260000000000"
+    },
+    "Has": {
+      "never": false,
+      "rg": true,
+      "rg2": true,
+      "rgx": false,
+      "rgy": false,
+      "rgz": true
+    },
+    "RepGroups": [
+      "rg",
+      "rg2",
+      "rgx",
+      "rgz"
+    ],
+    "Priced": {
+      "never": 0,
+      "rg": 4,
+      "rg2": 1,
+      "rgx": 1,
+      "rgy": 0,
+      "rgz": 1
+    },
+    "TooBig": {
+      "never": false,
+      "rg": true,
+      "rg2": true,
+      "rgx": true,
+      "rgy": false,
+      "rgz": true
+    }
+  }
+}

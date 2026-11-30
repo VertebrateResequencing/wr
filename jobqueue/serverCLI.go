@@ -1407,7 +1407,7 @@ func (s *Server) handleStart(ctx context.Context, cr *clientRequest) (*serverRes
 	// recoveredItemDef put it on the ready queue and a fresh runner re-ran a
 	// command that was still alive - the simultaneous double run DEVELOPERS.md
 	// rule 4 exists to prevent (.docs/bugfixes/260917-start-durability.md). This is
-	// the symmetry db.archiveJob has always had for "job completed".
+	// the symmetry archiving has always had for "job completed".
 	//
 	// It costs one coalesced drain, NOT one transaction per start: every write
 	// pending when the best-effort writer next wakes lands in the same commit, so

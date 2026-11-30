@@ -349,57 +349,33 @@ func TestServerTimingsWithDefaults(t *testing.T) {
 func TestDBRecommendationRoundsWithDefaults(t *testing.T) {
 	Convey("Non-positive database recommendation rounds use package defaults", t, func() {
 		ctx := context.Background()
-		tmpdir := t.TempDir()
 
-		testDB, _, err := initDB(
-			ctx,
-			filepath.Join(tmpdir, "queue.db"),
-			filepath.Join(tmpdir, "queue.db.bak"),
-			internal.Development,
-			false,
-		)
+		s, _ := openTestStore(t, ctx, storeKindLog)
+		s.setRecRounding(-1, -1)
+
+		job := testDBJob("echo negative rounds", "negative_rounds")
+		job.ReqGroup = "negative_rounds"
+
+		stored, err := s.storeNewJobsGuarded(ctx, []*Job{job}, false, nil)
 		So(err, ShouldBeNil)
+		So(stored.jobsToQueue, ShouldHaveLength, 1)
 
-		if err != nil {
-			return
-		}
+		start := time.Date(2026, 9, 1, 0, 0, 0, 0, time.UTC)
+		archiveTestJobWith(s, job, start, start.Add(7*time.Second), func(job *Job) {
+			job.PeakRAM = 42
+			job.PeakDisk = 101
+		})
+		So(inspectorOf(s).flush(), ShouldBeNil)
 
-		defer func() {
-			So(testDB.close(ctx), ShouldBeNil)
-		}()
+		rec := s.refreshReqGroupRecs(job.ReqGroup)
+		So(rec, ShouldNotBeNil)
+		So(rec.RAM, ShouldEqual, RecMBRound)
 
-		testDB.recMBRound = -1
-		testDB.recSecRound = -1
+		expectedDiskMB := int(math.Ceil(float64(101)/float64(RecMBRound))) * RecMBRound
+		So(rec.Disk, ShouldEqual, mbToRoundedUpGB(expectedDiskMB))
 
-		reqGroup := "negative_rounds"
-		storeStat := func(bucket []byte, value int) {
-			err = testDB.store(
-				bucket,
-				fmt.Sprintf("%s%s%20d", reqGroup, dbDelimiter, value),
-				[]byte(strconv.Itoa(value)),
-			)
-			So(err, ShouldBeNil)
-		}
-
-		storeStat(bucketJobRAM, 42)
-		storeStat(bucketJobDisk, 101)
-		storeStat(bucketJobSecs, 7)
-
-		rmem, err := testDB.recommendedReqGroupMemory(reqGroup)
-		So(err, ShouldBeNil)
-		So(rmem, ShouldEqual, RecMBRound)
-
-		rdisk, err := testDB.recommendedReqGroupDisk(reqGroup)
-		So(err, ShouldBeNil)
-
-		expectedDisk := int(math.Ceil(float64(101)/float64(RecMBRound))) * RecMBRound
-		So(rdisk, ShouldEqual, expectedDisk)
-
-		rtime, err := testDB.recommendedReqGroupTime(reqGroup)
-		So(err, ShouldBeNil)
-
-		expectedTime := int(math.Ceil(float64(7)/float64(RecSecRound))) * RecSecRound
-		So(rtime, ShouldEqual, expectedTime)
+		expectedSecs := int(math.Ceil(float64(7)/float64(RecSecRound))) * RecSecRound
+		So(rec.Time, ShouldEqual, time.Duration(expectedSecs)*time.Second)
 	})
 }
 

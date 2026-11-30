@@ -27,17 +27,11 @@ package jobqueue
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"go/build/constraint"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
-	"slices"
-	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -52,87 +46,6 @@ const testStoreEnv = "WR_TEST_STORE"
 // testStoreBackupFile is the name of the backup file openTestStore configures.
 const testStoreBackupFile = "queue.db.bak"
 
-// boltOnlyTests are the test files Phase 2 deletes with bbolt (spec A2): every
-// test file that reaches bbolt directly (acceptance test 3), and the few that
-// test only bbolt's own machinery without matching boltReachPattern. Every other
-// test file inspects stored state through storeInspector or the store API. A
-// behavioural test that needs bbolt for one step lives in its own
-// *_bolt_test.go file, so that deleting it leaves the rest of its file's tests
-// running on every store. TestBoltOnlyTests proves the package still builds
-// without these files.
-var boltOnlyTests = []string{ //nolint:gochecknoglobals
-	// the bbolt storeInspector.
-	"store_bolt_inspect_test.go",
-
-	// writer turns, coalescing, the archive fold and its log line, held
-	// writers and the transactions they make.
-	"archive_before_start_bolt_test.go",
-	"archive_stall_bolt_test.go",
-	"crash_mid_add_guard_bolt_test.go",
-	"db_bench_test.go",
-	"depgranularity_txcost_bolt_test.go",
-	"kick_order_bolt_test.go",
-	"nohold_write_turns_bench_test.go",
-	"nohold_write_turns_test.go",
-	"readd_queued_bolt_test.go",
-	"release_durability_resend_bolt_test.go",
-	"release_durability_test.go",
-	"release_std_bolt_test.go",
-	"reliable4_add_coalesce_test.go",
-	"reliable4_add_foldcap_test.go",
-	"reliable4_add_tx_test.go",
-	"reliable4_addstorm_test.go",
-	"reliable4_archive_coalesce_test.go",
-	"reliable4_archive_fold_log_test.go",
-	"reliable4_besteffort_writer_test.go",
-	"reliable4_dependency_tx_bolt_test.go",
-	"reliable4_writestorm_freeze_test.go",
-	"reliable4_writestorm_test.go",
-	"reqstat_cache_bolt_test.go",
-	"reserve_durability_bolt_test.go",
-	"reserve_ttr_test.go",
-	"resume_order_bolt_test.go",
-	"start_durability_test.go",
-	"store_stats_bolt_test.go",
-	"warn_storm_bolt_test.go",
-
-	// backup pacing, remap, freelist, prefetch, cold start and compaction.
-	"db_backup_remap_test.go",
-	"db_coldstart_test.go",
-	"db_compact_std_test.go",
-	"dbstart_probe_test.go",
-	"prodsim_freelist_test.go",
-	"prodsim_remap_stall_test.go",
-	"reliable4_archive_ceiling_test.go",
-	"reliable4_archive_rate_test.go",
-	"reliable4_backup_repro_test.go",
-	"reliable4_backup_stall_test.go",
-
-	// the bbolt file lock, bucket layout, run-state records, record encoding,
-	// schema and its upgrades.
-	"db_bolt_test.go",
-	"db_runstate_bolt_test.go",
-	"db_schema_test.go",
-	"depgranularity_dblock_test.go",
-	"depgranularity_fixture_bolt_test.go",
-	"depgroups_bolt_test.go",
-	"dup_breakdown_bolt_test.go",
-	"reliable2_dbcompat_test.go",
-	"reliable4_upgrade_log_test.go",
-	"server_startup_upgrade_bolt_test.go",
-
-	// the log store's history queries, checked against the bbolt store's.
-	"store_history_bolt_test.go",
-
-	// a self-contained backup tar is not taken for a bbolt file.
-	"store_magic_test.go",
-
-	// fixtures written as raw bbolt records, at a scale the store API would
-	// take minutes to reach, or copied between bbolt files.
-	"reliable2_startup_scale_bolt_test.go",
-	"reliable4_history_seed_test.go",
-}
-
 // errNoLiveRecord is rewriteStoredLiveJob's error for a key with no live record.
 var errNoLiveRecord = errors.New("no live record")
 
@@ -140,38 +53,12 @@ var errNoLiveRecord = errors.New("no live record")
 // has registered an opener.
 var errNoStoreFileOpener = errors.New("no store file opener is registered")
 
-// storeInspectTestFile is this file, which spec A2 says is not in
-// boltOnlyTests.
+// storeInspectTestFile is this file, which spec A2 says reaches no bbolt.
 const storeInspectTestFile = "store_inspect_test.go"
 
-// storeConvertTestFile holds the converter's tests, which may reach bbolt and
-// which Phase 2 keeps, with the converter's bbolt reader (spec F5), so it is
-// not in boltOnlyTests.
+// storeConvertTestFile holds the converter's tests, which may reach bbolt as
+// the converter keeps a bbolt reader (spec F5).
 const storeConvertTestFile = "store_convert_test.go"
-
-// boltWritesFile is the listed file that defines boltWrites, which the build
-// check's own test calls from an unlisted file.
-const boltWritesFile = "db_bench_test.go"
-
-// boltOnlyVetTimeout bounds vetWithoutBoltOnlyTests' go vet. It is a hang
-// detector: with a warm build cache the vet takes a few seconds.
-const boltOnlyVetTimeout = 5 * time.Minute
-
-// boltOnlyVetTags are the build tag sets this package's tests are built with
-// (make test, make race, and the reliability and reliability_repro tests), each
-// of which must still build without boltOnlyTests. Every tag a test file's
-// //go:build line uses, other than platformBuildTags, must be in one of them.
-var boltOnlyVetTags = []string{ //nolint:gochecknoglobals
-	"netgo",
-	"netgo,race",
-	"netgo,reliability",
-	"netgo,reliability_repro",
-	"netgo,reliability_repro,reliability",
-}
-
-// platformBuildTags are the //go:build tags of test files that the platform,
-// not a -tags flag, decides.
-var platformBuildTags = []string{osLinux, "windows"} //nolint:gochecknoglobals
 
 // boltReachPattern is how spec A2 acceptance test 3 finds a test file that
 // reaches bbolt directly.
@@ -352,8 +239,8 @@ func TestStoreInspector(t *testing.T) {
 }
 
 // forEachStore runs fn once for the store kind named by the WR_TEST_STORE env
-// var ("log", the default, or "bolt"), or for every kind when it is "all". An
-// unknown kind fails the test.
+// var ("log", the default and, since bbolt was retired (spec F5), the only
+// kind), or for every kind when it is "all". An unknown kind fails the test.
 func forEachStore(t *testing.T, fn func(kind storeKind)) {
 	t.Helper()
 
@@ -367,26 +254,18 @@ func testStoreKinds(t *testing.T) []storeKind {
 	t.Helper()
 
 	switch name := os.Getenv(testStoreEnv); name {
-	case "", "log":
+	case "", "log", "all":
 		return []storeKind{storeKindLog}
-	case "bolt":
-		return []storeKind{storeKindBolt}
-	case "all":
-		return []storeKind{storeKindLog, storeKindBolt}
 	default:
-		t.Fatalf("%s=%q: want bolt, log or all", testStoreEnv, name)
+		t.Fatalf("%s=%q: want log or all", testStoreEnv, name)
 	}
 
 	return nil
 }
 
 // storeKindName returns the WR_TEST_STORE name of kind.
-func storeKindName(kind storeKind) string {
-	if kind == storeKindLog {
-		return "log"
-	}
-
-	return "bolt"
+func storeKindName(storeKind) string {
+	return "log"
 }
 
 // openTestStore opens a fresh store of the given kind in a temporary directory,
@@ -459,177 +338,34 @@ func storedLiveJob(t *testing.T, inspector storeInspector, key string) *Job {
 	return job
 }
 
-// TestBoltOnlyTests covers spec A2 acceptance test 3 and what it is for: once
-// Phase 2 deletes the files in boltOnlyTests, the rest of the package still
-// builds, so no test that should carry over to the log store goes with them.
+// TestBoltOnlyTests covers spec A2 acceptance test 3 in its final form: the
+// test files that reached bbolt (boltOnlyTests) went with it in Phase 2 (spec
+// F5), so only the converter's tests do.
 func TestBoltOnlyTests(t *testing.T) {
 	if runnermode || servermode {
 		return
 	}
 
-	Convey("Only the files listed in boltOnlyTests, and the converter's tests, reach bbolt directly, "+
-		"and this file is not one", t, func() {
+	Convey("Only the converter's tests reach bbolt directly, now that the tests that did were deleted with it "+
+		"(spec F5), and this file is not one", t, func() {
 		paths, err := filepath.Glob("*_test.go")
 		So(err, ShouldBeNil)
 		So(paths, ShouldNotBeEmpty)
 
-		var unlisted []string
+		var reaching []string
 
 		for _, path := range paths {
 			content, errr := os.ReadFile(path)
 			So(errr, ShouldBeNil)
 
-			allowed := slices.Contains(boltOnlyTests, path) || path == storeConvertTestFile
-			if boltReachPattern.Match(content) && !allowed {
-				unlisted = append(unlisted, path)
+			if boltReachPattern.Match(content) {
+				reaching = append(reaching, path)
 			}
 		}
 
-		So(unlisted, ShouldBeEmpty)
-		So(boltOnlyTests, ShouldNotContain, storeInspectTestFile)
-		So(boltOnlyTests, ShouldNotContain, storeConvertTestFile)
-
-		content, err := os.ReadFile(storeInspectTestFile)
-		So(err, ShouldBeNil)
-		So(boltReachPattern.Match(content), ShouldBeFalse)
-
-		var missing []string
-
-		for _, listed := range boltOnlyTests {
-			if !slices.Contains(paths, listed) {
-				missing = append(missing, listed)
-			}
-		}
-
-		So(missing, ShouldBeEmpty)
+		So(reaching, ShouldResemble, []string{storeConvertTestFile})
+		So(reaching, ShouldNotContain, storeInspectTestFile)
 	})
-
-	Convey("Without the files in boltOnlyTests, the package and its other tests still build with every tag set",
-		t, func() {
-			So(testBuildTags(t), ShouldBeEmpty)
-
-			outs := make([]string, len(boltOnlyVetTags))
-			errs := make([]error, len(boltOnlyVetTags))
-
-			var wg sync.WaitGroup
-
-			for i, tags := range boltOnlyVetTags {
-				wg.Go(func() { outs[i], errs[i] = vetWithoutBoltOnlyTests(t, tags, nil) })
-			}
-
-			wg.Wait()
-
-			for i, tags := range boltOnlyVetTags {
-				So(tags+": "+outs[i], ShouldEqual, tags+": ")
-				So(errs[i], ShouldBeNil)
-			}
-		})
-
-	Convey("The build check fails for an unlisted test calling boltWrites, which only a listed file defines", t,
-		func() {
-			So(boltOnlyTests, ShouldContain, boltWritesFile)
-
-			content, err := os.ReadFile(boltWritesFile)
-			So(err, ShouldBeNil)
-			So(string(content), ShouldContainSubstring, "\nfunc boltWrites(")
-
-			userFile := filepath.Join(t.TempDir(), "user_test.go")
-			So(os.WriteFile(userFile, []byte("package jobqueue\n\n"+
-				"func usesBoltWrites(s *Server) int64 { return boltWrites(s.boltDB()) }\n"), 0o600), ShouldBeNil)
-
-			out, err := vetWithoutBoltOnlyTests(t, boltOnlyVetTags[0],
-				map[string]string{"zz_uses_bolt_writes_test.go": userFile})
-			So(err, ShouldNotBeNil)
-			So(out, ShouldContainSubstring, "undefined: boltWrites")
-		})
-}
-
-// testBuildTags returns the tags in this package's test files' //go:build lines
-// that neither boltOnlyVetTags nor platformBuildTags cover.
-func testBuildTags(t *testing.T) []string {
-	t.Helper()
-
-	paths, err := filepath.Glob("*_test.go")
-	So(err, ShouldBeNil)
-
-	covered := slices.Clone(platformBuildTags)
-	for _, tags := range boltOnlyVetTags {
-		covered = append(covered, strings.Split(tags, ",")...)
-	}
-
-	var uncovered []string
-
-	for _, path := range paths {
-		content, errr := os.ReadFile(path)
-		So(errr, ShouldBeNil)
-
-		for line := range strings.Lines(string(content)) {
-			if !constraint.IsGoBuild(line) {
-				continue
-			}
-
-			expr, errp := constraint.Parse(line)
-			So(errp, ShouldBeNil)
-
-			expr.Eval(func(tag string) bool {
-				if !slices.Contains(covered, tag) {
-					uncovered = append(uncovered, path+": "+tag)
-				}
-
-				return true
-			})
-		}
-	}
-
-	return uncovered
-}
-
-// vetWithoutBoltOnlyTests runs go vet with the given build tags on this
-// package, tests included, as it would be with every file in boltOnlyTests
-// deleted, using go's -overlay so no real file is touched. added maps the name
-// of a file to add to the package to the file holding its content. It returns
-// go vet's combined output and error. It makes no assertions, so it can run in
-// its own goroutine.
-func vetWithoutBoltOnlyTests(t *testing.T, tags string, added map[string]string) (string, error) {
-	t.Helper()
-
-	goBin, err := exec.LookPath("go")
-	if err != nil {
-		return "", err
-	}
-
-	pkgDir, err := os.Getwd()
-	if err != nil {
-		return "", err
-	}
-
-	replace := make(map[string]string, len(boltOnlyTests)+len(added))
-
-	for _, listed := range boltOnlyTests {
-		replace[filepath.Join(pkgDir, listed)] = ""
-	}
-
-	for name, from := range added {
-		replace[filepath.Join(pkgDir, name)] = from
-	}
-
-	overlay, err := json.Marshal(map[string]map[string]string{"Replace": replace})
-	if err != nil {
-		return "", err
-	}
-
-	overlayFile := filepath.Join(t.TempDir(), "overlay.json")
-	if err = os.WriteFile(overlayFile, overlay, 0o600); err != nil {
-		return "", err
-	}
-
-	ctx, cancel := context.WithTimeout(context.Background(), boltOnlyVetTimeout)
-	defer cancel()
-
-	out, err := exec.CommandContext(ctx, goBin, "vet", "-tags", tags, "-overlay", overlayFile, ".").
-		CombinedOutput()
-
-	return string(out), err
 }
 
 // rewriteStoredLiveJob reads the live job stored under key as recovery would,
