@@ -99,20 +99,16 @@ The soak cannot touch a real deployment:
 Do not edit `wrdev.sh` while a mode is running from it.
 
 What the soak found is recorded in
-`../.docs/bugfixes/260927-prodsim-findings.md`. Two of its findings have gates:
+`../.docs/bugfixes/260927-prodsim-findings.md`. Two of its findings still have
+gates:
 
 - `wrdev.sh retention-check` fails while archived jobs stay in the heap. It
   fails on develop until #633 merges.
-- `wrdev.sh remap-stall-check` fails while a write that grows the DB past
-  bbolt's mapping stalls reads behind a backup copy. It fails on develop
-  until #632 merges.
-
-Two later prodsim findings have gates too:
-
-- `wrdev.sh freelist-check` fails while a one-key commit costs more as the
-  freelist grows (fixed by #642).
 - `wrdev.sh selfconnect-check` runs the tests for #641's port reservation,
   including the slow real-TIME_WAIT one.
+
+The gates for two others, `remap-stall-check` (#632) and `freelist-check`
+(#642), measured bbolt and were retired with it.
 
 ## Long soaks with injected crashes
 

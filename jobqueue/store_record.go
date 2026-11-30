@@ -273,7 +273,7 @@ var storeReplays = map[string]replayFunc{
 		job, change := rp.change(a.Job)
 		rp.s.queueJobChangeAhead(rp.ctx, job, rp.takeAhead(a.Ahead), change)
 
-		// bbolt writes the change only with the handle it prepared
+		// bbolt wrote the change only with the handle it prepared
 		if a.Ahead != 0 {
 			rp.noteLive(job, a.Job)
 		}
@@ -607,10 +607,10 @@ type replayer struct {
 	guards map[uint64]*rerunGuard
 
 	// stored is, by key, the recorded encoding of the job bbolt's live record
-	// holds, as the replay notes it at each write that rewrites that record
-	// (see noteLive): what bbolt answers the job as when an add reads it as a
+	// held, as the replay notes it at each write that rewrites that record
+	// (see noteLive): what bbolt answered the job as when an add reads it as a
 	// live dependent (see acceptDependentsAsStored). runStateOver holds the
-	// keys of those whose run state bbolt has written since. The notes follow
+	// keys of those whose run state bbolt had written since. The notes follow
 	// the recording's call order, not bbolt's commits, and are not complete
 	// (spec A5): a missing or wrong note can only add a mismatch.
 	stored       map[string][]byte
@@ -777,7 +777,7 @@ func (rp *replayer) forget(keys ...string) {
 }
 
 // forgetLive drops what the replay noted of bbolt's live records of keys,
-// which bbolt no longer holds.
+// which bbolt no longer held.
 func (rp *replayer) forgetLive(keys ...string) {
 	for _, key := range keys {
 		delete(rp.stored, key)
@@ -824,11 +824,11 @@ func setPersistedFields(dst, src *Job) {
 }
 
 // noteLive notes encoded, the recorded encoding of job, as what bbolt's live
-// record of job's key holds after a write the replay is replaying: an add or a
+// record of job's key held after a write the replay is replaying: an add or a
 // modify that stores job, a full change (updateJobAfterChangeDurable, or
 // queueJobChangeAhead with the handle bbolt prepared), an exit
 // (updateJobAfterExit, updateJobAfterExitDurable) or a running job's mark to
-// run again (storeRunningRerunMarks). bbolt writes the last of a job's full
+// run again (storeRunningRerunMarks). bbolt wrote the last of a job's full
 // changes and exits to arrive, and the replay notes them in the recording's
 // order.
 func (rp *replayer) noteLive(job *Job, encoded []byte) {
@@ -837,10 +837,9 @@ func (rp *replayer) noteLive(job *Job, encoded []byte) {
 	delete(rp.runStateOver, key)
 }
 
-// noteRerunLive is noteLive of the live record bbolt puts back for job,
-// recorded as encoded, to run again (db.rerunRecords), at storeLiveForRerun or
-// an archive that keeps job live: job without its RerunAfterRun mark or its
-// ReservedBy.
+// noteRerunLive is noteLive of the live record bbolt put back for job,
+// recorded as encoded, to run again, at storeLiveForRerun or an archive that
+// keeps job live: job without its RerunAfterRun mark or its ReservedBy.
 func (rp *replayer) noteRerunLive(job *Job, encoded []byte) {
 	rerun := rp.decodedJob(encoded)
 	rerun.RerunAfterRun = false
@@ -849,7 +848,7 @@ func (rp *replayer) noteRerunLive(job *Job, encoded []byte) {
 	rp.noteLive(job, encodeRecorded(rerun))
 }
 
-// noteRunState notes that bbolt writes job's run state, apart from its live
+// noteRunState notes that bbolt wrote job's run state, apart from its live
 // record, if the replay has noted that record.
 func (rp *replayer) noteRunState(job *Job) {
 	if key := job.Key(); rp.stored[key] != nil {
@@ -875,10 +874,9 @@ func (rp *replayer) noteAdded(encoded [][]byte, jobs, queued []*Job) {
 	}
 }
 
-// liveRecordKept reports whether bbolt keeps its live record of key when an
-// add stores the job again (db.liveRecordKept): the replay noted that record,
-// and bbolt has since written the job's run state, or the record is of a job
-// handed out.
+// liveRecordKept reports whether bbolt kept its live record of key when an
+// add stored the job again: the replay noted that record, and bbolt had since
+// written the job's run state, or the record is of a job handed out.
 func (rp *replayer) liveRecordKept(key string) bool {
 	existing, ok := rp.stored[key]
 	if !ok {
@@ -893,8 +891,8 @@ func (rp *replayer) liveRecordKept(key string) bool {
 // the replay noted bbolt's live record of it (see noteLive) but with the
 // replayed dependent's Dependencies, as well as the replayed answer. A server
 // reads only a dependent's key and Dependencies (updateLiveDependents), and
-// bbolt answers a dependent as its live record holds it, without the run state
-// it keeps apart, where the log store answers it with its latest state (spec
+// bbolt answered a dependent as its live record held it, without the run state
+// it kept apart, where the log store answers it with its latest state (spec
 // A5). If the replay noted no live record for a dependent, it accepts only the
 // replayed answer.
 func (rp *replayer) acceptDependentsAsStored(stored storedNewJobs, err error, digest [32]byte) {
@@ -929,8 +927,8 @@ func (rp *replayer) acceptDependentsAsStored(stored storedNewJobs, err error, di
 // change-ahead handle if ahead is nil: any store may prepare none (spec, The
 // store interface), and the log store, which always does, makes the change
 // afresh when its queueJobChangeAhead is given none. bbolt, whose
-// queueJobChangeAhead records nothing given none, prepares none only once
-// closed or when it cannot encode the job. A move given a handle must answer
+// queueJobChangeAhead recorded nothing given none, prepared none only once
+// closed or when it could not encode the job. A move given a handle must answer
 // one.
 func (rp *replayer) acceptNoAhead(ahead *jobChangeAhead) {
 	if ahead != nil {

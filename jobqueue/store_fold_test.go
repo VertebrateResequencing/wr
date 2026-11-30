@@ -403,7 +403,7 @@ type learnedStepsStore interface {
 }
 
 // foldLearned is learned requirements of ram MB and secs seconds, with no disk,
-// as the bbolt store learned them in these tests' "as bbolt does" values,
+// as the bbolt store learned them in these tests' "as bbolt did" values,
 // recorded when wr still had it.
 func foldLearned(ram, secs int) jqs.Requirements {
 	return jqs.Requirements{RAM: ram, Time: time.Duration(secs) * time.Second, DiskSet: true}
@@ -587,7 +587,7 @@ func TestStoreFoldSpecPrecedence(t *testing.T) {
 
 		s, _ := openTestLogStore(t, ctx)
 
-		Convey("a fold gives each archive's sample to the req group it ran under, as bbolt does", func() {
+		Convey("a fold gives each archive's sample to the req group it ran under, as bbolt did", func() {
 			logged := readdSteps(ctx, s, func() { foldOverlay(s) })
 
 			So(fromBolt[foldSpecReqGroups[0]].RAM, ShouldBeGreaterThan, 0)
@@ -619,7 +619,7 @@ func TestStoreFoldSpecPrecedence(t *testing.T) {
 		s, _ := openTestLogStore(t, ctx)
 
 		Convey("a fold gives the first archive's sample to mq, from the modify's spec record, the latest of "+
-			"its key read before it, as bbolt does", func() {
+			"its key read before it, as bbolt did", func() {
 			logged := modifySpecSteps(ctx, s, func() { foldOverlay(s) })
 
 			So(fromBolt[foldModifyReqGroup].RAM, ShouldEqual, foldTestMBRound)
@@ -648,7 +648,7 @@ func TestStoreFoldSpecPrecedence(t *testing.T) {
 		s, _ := openTestLogStore(t, ctx)
 
 		Convey("a fold gives both kept-live archives' samples to q1, the second from the spec record read "+
-			"before the first, as bbolt does", func() {
+			"before the first, as bbolt did", func() {
 			logged := keptLiveSpecSteps(ctx, s, func() { foldOverlay(s) })
 
 			So(fromBolt[foldSpecReqGroups[0]].RAM, ShouldEqual, 2*foldTestMBRound)
@@ -839,7 +839,7 @@ func TestStoreFoldReplacedAfterFold(t *testing.T) {
 		s, _ := openTestLogStore(t, ctx)
 
 		Convey("a fold of both archives, the first replaced in the overlay and its spec record folded past, "+
-			"keeps both archives' samples, as bbolt does", func() {
+			"keeps both archives' samples, as bbolt did", func() {
 			samples, logged := replacedAfterFoldSteps(ctx, s, func() { foldOverlay(s) })
 
 			So(boltSamples, ShouldEqual, foldReplacedSamples)
@@ -903,7 +903,7 @@ func TestStoreFoldManyCompletesEachKeyTwice(t *testing.T) {
 
 		s, _ := openTestLogStore(t, ctx)
 
-		Convey("one fold of their 40 completions keeps both samples of each job, as bbolt does",
+		Convey("one fold of their 40 completions keeps both samples of each job, as bbolt did",
 			func() {
 				So(fromBolt, ShouldEqual, foldManyCompletesSamples)
 				So(manyCompletesSteps(ctx, s), ShouldEqual, fromBolt)
@@ -983,7 +983,7 @@ func TestStoreFoldReplacedElsewhere(t *testing.T) {
 
 			Convey("one fold of the archives, the first replaced in the overlay and its spec record folded "+
 				"past, gives each archive's end time and sample to the rep and req group it ran under, as "+
-				"bbolt does, also after reopen", func() {
+				"bbolt did, also after reopen", func() {
 				replacedElsewhereSteps(ctx, s, modify, fold, noFold, fold)
 
 				eachReopen(ctx, &s, answersAsBolt)
@@ -1167,7 +1167,7 @@ func TestStoreFoldModifiedCompletionKeepsSamples(t *testing.T) {
 	ctx := context.Background()
 
 	Convey("Given a job of req group q completed, put back live and modified to a new key, all in one fold "+
-		"interval, the fold learns from the completion as bbolt does, though the modify drops its key's "+
+		"interval, the fold learns from the completion as bbolt did, though the modify drops its key's "+
 		"postings", t, func() {
 		// steps makes those steps in s, flushes it and returns what it learned.
 		steps := func(s learnedStepsStore) learnedAnswers {

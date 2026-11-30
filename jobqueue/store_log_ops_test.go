@@ -2167,7 +2167,7 @@ func TestLogStoreFoldModifyAfterCompletion(t *testing.T) {
 		})
 
 		Convey("a fold of its completion and, at the very next seq, a modify of its key drops the completion's "+
-			"postings, as the bbolt store's modify does: an add of a new member of grow does not put it back",
+			"postings, as the bbolt store's modify did: an add of a new member of grow does not put it back",
 			func() {
 				fold(seq, seq+1)
 
@@ -2175,7 +2175,7 @@ func TestLogStoreFoldModifyAfterCompletion(t *testing.T) {
 			})
 
 		Convey("a fold of a modify of its key, its completion, then another modify of its key drops the "+
-			"completion's postings, as the bbolt store's later modify does: an add of a new member of grow does "+
+			"completion's postings, as the bbolt store's later modify did: an add of a new member of grow does "+
 			"not put it back", func() {
 			fold(seq+1, seq, seq+2)
 
@@ -2447,7 +2447,7 @@ func TestLogStoreReverseDepsAfterSpecChange(t *testing.T) {
 		})
 
 		Convey("deleted while not complete and re-added depending on g2 instead, g1 and g2 both find it, also "+
-			"after reopen, as bbolt keeps the postings of a job it removes, so that an add of a member of g1 "+
+			"after reopen, as bbolt kept the postings of a job it removed, so that an add of a member of g1 "+
 			"updates it as on bbolt", func() {
 			// removeReadd removes job from st and adds it again depending on
 			// g2.
@@ -2502,8 +2502,8 @@ func TestLogStoreReverseDepsAfterSpecChange(t *testing.T) {
 }
 
 // TestStoreRemovedDependentPostings checks that the log store keeps a removed
-// live job's reverse dep group postings as the bbolt store does, which keeps
-// every posting an add writes until a modify of its key, through folds, seals,
+// live job's reverse dep group postings as the bbolt store did, which kept
+// every posting an add wrote until a modify of its key, through folds, seals,
 // checkpoints and restarts: a new member of a dep group the removed spec
 // depended on puts the job back once it is complete.
 func TestStoreRemovedDependentPostings(t *testing.T) {

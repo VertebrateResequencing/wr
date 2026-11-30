@@ -2739,10 +2739,12 @@ func (c *Client) ShutdownServer() bool {
 // staged bytes are not fsynced before the rename, so that covers a concurrent
 // reader, not a machine that loses power mid-backup.
 //
-// The backup is fetched in chunks, and the manager's store keeps its backup
-// open for the whole fetch: on the log store that holds its checkpoint lock,
-// so its checkpoints and periodic backups wait, and concurrent backups run one
-// after another; on the bolt store it holds a read transaction.
+// The backup is a single file, a tar of the database's files, which an older
+// wr that kept its database in a single BoltDB file cannot open.
+//
+// The backup is fetched in chunks, and the manager's store holds its
+// checkpoint lock for the whole fetch, so its checkpoints and periodic backups
+// wait, and concurrent backups run one after another.
 func (c *Client) BackupDB(path string) error {
 	tmpPath, err := stageBackup(path, c.fetchBackup)
 	if err != nil {

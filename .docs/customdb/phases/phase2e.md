@@ -70,5 +70,5 @@ the limit-group leak after a release ([incidentals.md](incidentals.md)).
 Also resolve the 1e.2 incidental on listing the removed Go API
 ([incidentals.md](incidentals.md)).
 
-- [ ] implemented
-- [ ] reviewed
+- [x] implemented
+- [x] reviewed

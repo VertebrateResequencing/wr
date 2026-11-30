@@ -40,7 +40,8 @@ pre-removal commit.
    sentinel write. The `reliable2` base commit `07355ba` ("Add reliable2 spec")
    is such a commit (Phase 2 removed the backfill launcher and Phase 3 removed
    the counter write-side and the buckets, so any commit at or before Phase 1,
-   `3cc9903`, works). Verify with, e.g.:
+   `3cc9903`, works). Verify with, e.g. (`jobqueue/db.go` was the bbolt store,
+   which such a commit still has):
 
    ```
    git grep -n 'repGroupCompleteCount\|adjustRepGroupComplete\|backfillSentinelKey' <commit> -- jobqueue/db.go
@@ -78,11 +79,11 @@ pre-removal commit.
 record/replay harness (`jobqueue/store_record.go`, spec A5 in
 `.docs/customdb/spec.md`), of calls to a bbolt store: 3 adds, 3
 `updateJobRunStateDurableWithin` calls reserving the added jobs, 1
-`logReserveNotDurable` and 1 `setBatchTuning`. Phase 1 removes those three
-methods from the store, so the recording cannot be made afterwards; A5
-acceptance test 4 replays it onto a store without them.
+`logReserveNotDurable` and 1 `setBatchTuning`. Phase 1 removed those three
+methods from the store, and the test that made the recording, so it cannot be
+regenerated; A5 acceptance test 4 replays it onto a store without them.
 
-Regenerate it, while the methods still exist, with:
+It was made, at a commit before `eed76e62`, with:
 
 ```bash
 WR_STORE_RECORD_REGEN=1 CGO_ENABLED=1 go test -tags netgo --count 1 ./jobqueue -run TestStoreRecordRegen

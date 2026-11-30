@@ -112,47 +112,60 @@ managerpidfile: "pid"
 # /var/log/wr/pid
 managerlogfile: "log"
 
-# managerdbfile: Where should wr manager store its database file?
-# This defaults to a file named "db" in managerdir.
+# managerdbfile: Where should wr manager store its database?
+# This defaults to a directory named "db" in managerdir.
+#
+# The database is a directory of files: a log of recent changes, checkpoints of
+# the jobs not yet complete, and segments holding completed jobs. A database
+# made by an older wr is a single file; the first manager start of this wr
+# converts it to a directory, keeping the old file beside it as
+# "<managerdbfile>.bolt-pre-<version>" so you can go back to the older wr (see
+# CHANGELOG.md). The conversion needs about as much free disk as the old file
+# takes.
+#
+# The manager also writes the lock file "<managerdbfile>.lock" next to the
+# directory, so the directory that contains it must be writable.
 #
 # You can set this to an absolute path to ignore managerdir. If doing this, be
 # certain to set a different value in your production and development config
-# files.
+# files. Name the database by the same path in every config that uses it: two
+# managers that reach it by different paths, such as through a symbolic link,
+# do not see each other's lock.
 #
 # Note that you may need quite a lot of disk space for this, especially after
 # you've run millions of jobs, since a permanent record of everything you've
-# done is held in this file.
+# done is held in this directory.
 #
-# WARNING: the database file will eventually contain your environment variables,
-# so you should secure this file and not make it public if you have passwords
-# set as the values of environment variables.
+# WARNING: the database will eventually contain your environment variables,
+# so you should secure this directory and not make it public if you have
+# passwords set as the values of environment variables.
 managerdbfile: "db"
 
-# managerdbbkfile: Where should wr manager back up its database file?
-# This defaults to a file named "db_bk" in managerdir.
+# managerdbbkfile: Where should wr manager back up its database?
+# This defaults to a directory named "db_bk" in managerdir.
+#
+# The backup is a directory, or an S3 prefix, holding copies of the database's
+# files. The manager adds the files that changed, at most every 30 seconds,
+# instead of copying the whole database, so the backup takes about as much
+# space as the database. A backup made by an older wr is a single file; the
+# manager keeps it as "<managerdbbkfile>.bolt-pre-<version>" before it first
+# backs up.
 #
 # You can set this to an absolute path to ignore managerdir (and ideally you
 # should set this to a path on a different disk or better yet a different
-# machine).
+# machine). Give each manager its own backup location.
 #
 # Database backups are not carried out in development, so this is ignored in
 # development config files.
 #
 # For cloud deployments it is recommended to back up to S3. Specify an S3
-# location like: s3://mybucket/subpath/my_wr_db.backup
+# prefix like: s3://mybucket/subpath/my_wr_db.backup
 # If your credentials are specified in a non-default profile you can instead say
 # something like: s3://profile_name@mybucket/subpath/my_wr_db.backup
 # Credential specification is as per 'wr mount -h' (basically, have an ~/.s3cfg
 # file). Ensure that only you have read permission for the S3 location you
-# specify.
-# NB: for S3 backups to work, you must be able to carry out fuse mounts, which
-# means fuse-utils must be installed, and /etc/fuse.conf should have
-# user_allow_other set.
-#
-# Note that you may need quite a lot of disk space for this, as when a
-# new backup starts it is written to a temp file in the directory you specify
-# before replacing the file at the path you specified, so peaking to 2x disk
-# usage.
+# specify. Each file is written to the database directory before it is
+# uploaded, one at a time.
 managerdbbkfile: "db_bk"
 
 # managertokenfile: Where should the manager store the authentication token?

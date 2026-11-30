@@ -119,9 +119,7 @@ type pendingCommit interface {
 
 // jobChangeAhead is a job's change, prepared by prepareJobChange ahead of the
 // change it records, for queueJobChangeAhead to record once the change is made.
-// The log store prepares none (it records each change afresh); the bbolt store
-// encoded the job's live record ahead in one, and a recording of it maps them
-// (see store_record.go).
+// The log store prepares none: it records each change afresh.
 type jobChangeAhead struct{}
 
 // outdate makes queueJobChangeAhead record the job afresh, for a change that

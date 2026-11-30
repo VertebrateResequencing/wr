@@ -257,8 +257,8 @@ func TestDepGranularityAddRerunKeepsDepGroup(t *testing.T) {
 // waiters are released only once both members complete.
 //
 // It cannot discriminate the two-pass ordering, and not by timing accident:
-// joining the group puts it in prepareNewJobs' declared-depGroups set
-// (db.go:2318-2322), so retrieveDependentJobs returns the live waiter and
+// joining the group puts it in the add's dep groups (logAdd.keep), so
+// logStore.dependentJobs returns the live waiter and
 // q.Update repairs a single replace pass' early release unconditionally. The
 // harm one pass really does - the waiter going ready in between, where a runner
 // can reserve it ahead of the new member - is only visible at the membership

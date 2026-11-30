@@ -1198,12 +1198,13 @@ func foldConcurrently(s *logStore, to historyPos) {
 	_ = s.foldHistory(&f) //nolint:errcheck // a failed fold leaves the overlay as it was
 }
 
-// TestLogStoreFastStartupNoHistoryScan is the #547 guard (bbolt's
-// TestReliable2FastStartupNoHistoryScan until F5) for the log store, whose
-// 250,000-job history is seeded straight into a sealed segment. The log store
-// loads its history key index from the segments' footers at open (spec
-// "In-memory state of logStore", D2), so its startup grows with the number of
-// completed keys, unlike bbolt's. What the bbolt test guarded still holds:
+// TestLogStoreFastStartupNoHistoryScan is the #547 guard for the log store,
+// whose 250,000-job history is seeded straight into a sealed segment; bbolt's
+// guard was TestReliable2FastStartupNoHistoryScan, removed with bbolt (spec
+// F5). The log store loads its history key index from the segments' footers at
+// open (spec "In-memory state of logStore", D2), so its startup grows with the
+// number of completed keys, where bbolt's did not. What the bbolt test guarded
+// still holds:
 // startup decodes no history record and seeds no complete count from one, and
 // it stays well within the absolute bound.
 func TestLogStoreFastStartupNoHistoryScan(t *testing.T) {

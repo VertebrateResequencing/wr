@@ -574,7 +574,7 @@ func waitForServing(server *Server) bool {
 // closed. The pause hook works even for a brand-new DB: it fires in
 // recoverPriorJobsWithHeartbeat, before recoverPriorJobs reaches its
 // len(priorJobs) == 0 early return. The token round-trip the FIFO also covered
-// stays covered by TestServeReportsPostUpgradeStartupUntilTokenReady.
+// stays covered by TestServeReportsPostConversionStartupUntilTokenReady.
 func TestServeDoesNotReportPostUpgradeStartupForBrandNewDB(t *testing.T) {
 	Convey("Serve does not report post-upgrade startup for a brand-new DB", t, func() {
 		ctx := context.Background()

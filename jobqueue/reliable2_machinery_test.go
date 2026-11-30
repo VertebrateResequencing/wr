@@ -44,9 +44,8 @@ import (
 //
 // This is a live grep of the tree rather than a behavioural assertion because
 // what it guards against is a future reader deleting all three as dead code; the
-// behaviour itself is covered by TestReliable2RecoveryWindowReturnsRecovering
-// and TestReliable2RecoveryRestoresIncompleteJobs in reliable2_dbcompat_test.go.
-// It is not in that file because it does not need bbolt, so it outlives it.
+// behaviour itself is covered by TestStoreConvertedDBCompatRecoveryWindow in
+// store_convert_test.go.
 func TestReliable2RecoveryMachineryRetained(t *testing.T) {
 	if runnermode || servermode {
 		return

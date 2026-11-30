@@ -398,8 +398,7 @@ func TestStoreCompleteJobsRecentDurability(t *testing.T) {
 
 // TestStoreArchivedJobNotResurrected proves that a change or exit written for a
 // job after it was archived does not bring it back live, so recovery does not
-// run it again. TestReliable4ArchiveBeatsResurrectingChange covers the same
-// race with bbolt's archive transaction held open.
+// run it again.
 func TestStoreArchivedJobNotResurrected(t *testing.T) {
 	ctx := context.Background()
 
@@ -635,10 +634,9 @@ func recoveredJobsByCmd(ctx context.Context, kind storeKind, dir string) map[str
 // flight returns, every one of them returns, each that reported success is
 // durable once the store is reopened, every best-effort change queued before
 // close() was called is there after a reopen with its latest state, and an add
-// or archive offered after close is refused. TestReliable4AddCloseDrains,
-// TestReliable4ArchiveCloseDrains and TestReliable4BestEffortCloseDrains cover
-// the same with bbolt's writer held so that every write is queued when close()
-// is called.
+// or archive offered after close is refused. TestLogHeldCloseDrains covers
+// the same with the log store's writer held so that every write is queued when
+// close() is called.
 func TestStoreCloseDrainsWrites(t *testing.T) {
 	ctx := context.Background()
 
@@ -809,8 +807,7 @@ func closeWhileWriting(ctx context.Context, s store, toArchive, toAdd []*Job,
 
 // TestStoreJobStatsCorruptDurationGuard proves that archiving a job whose end
 // time is missing or before its start stores its peak RAM and disk but no
-// duration. TestDBPutJobStatsCorruptDurationGuard pins the value bbolt stores
-// for a valid duration.
+// duration.
 func TestStoreJobStatsCorruptDurationGuard(t *testing.T) {
 	ctx := context.Background()
 

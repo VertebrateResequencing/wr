@@ -30,8 +30,7 @@ import "testing"
 // settleStore waits until s's store has done the background work it has
 // pending for what has been stored so far: the log store has appended every
 // job change it queued and its writes have finished, and its folder has folded
-// all of it into its history database (see flush). bbolt does no such work, so
-// for it this does nothing.
+// all of it into its history database (see flush).
 func settleStore(tb testing.TB, s *Server) {
 	tb.Helper()
 

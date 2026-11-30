@@ -189,7 +189,7 @@ func (seg *histSegment) entry(k logKey) (histKeyEntry, bool) {
 }
 
 // histSamples are a req group's learned-requirement samples of each kind,
-// each sorted and distinct, as the bbolt store's buckets hold them.
+// each sorted and distinct, as the bbolt store's buckets held them.
 type histSamples [histSampleKinds][]int
 
 // histRef is where a key's history entry is: its segment and its key index
@@ -452,7 +452,7 @@ type histIndex struct {
 	revDeps   map[string][]uint32
 
 	// groupEnds is each rep group's latest completion end time, as a unix
-	// time in seconds, as the bbolt store's repgroupEndTime.
+	// time in seconds, as was the bbolt store's repgroupEndTime.
 	groupEnds map[string]int64
 
 	// dropped is each key a modify dropped the rglookups and reverse dep
@@ -874,10 +874,10 @@ func (x *histIndex) posting(n uint32, section histSection, name string) ([]logKe
 }
 
 // lookedUp calls fn with the key of each rglookup under repGroup in x's
-// segments, sealed or open, that no modify has dropped since, as
-// the bbolt store's repgroupToKey would hold it: whichever segment holds its
-// key's record, if any. A key looked up in more than one segment is given more
-// than once.
+// segments, sealed or open, that no modify has dropped since, as the bbolt
+// store's repgroupToKey would have held it: whichever segment holds its key's
+// record, if any. A key looked up in more than one segment is given more than
+// once.
 func (x *histIndex) lookedUp(repGroup string, fn func(k logKey)) error {
 	if err := x.validPostings(x.repGroups[repGroup], histSectionRepGroups, repGroup, fn); err != nil {
 		return err

@@ -115,8 +115,8 @@ var lastFlatZone atomic.Pointer[flatZone] //nolint:gochecknoglobals // a lock-fr
 // logRunState is a flat run state: every jobRunState field, plus the persisted
 // Job fields that a transition (release, bury, kick, dependency resolution)
 // changes after the add without writing a new spec, so that they survive a
-// restart as bbolt's whole-job writes keep them today. jobRunState itself is
-// left as it is: bbolt's run-state records are its Binc encoding, and an older
+// restart as bbolt's whole-job writes kept them. jobRunState itself is left as
+// it is: bbolt's run-state records were its Binc encoding, and an older
 // record without these fields would zero them on recovery.
 type logRunState struct {
 	jobRunState

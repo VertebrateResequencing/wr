@@ -28,7 +28,7 @@ package jobqueue
 // This file is the log store's history queries (spec "Folder and history"):
 // each answers from the history segments, sealed and open, and the in-memory
 // overlay of completions not yet folded into them, filtering live keys exactly
-// where the bbolt store's does.
+// where the bbolt store's did.
 //
 // A query copies the overlay before it takes the segment index. The folder
 // commits a fold to the open segment, which the index holds, before it drops
@@ -153,7 +153,7 @@ type historyRecent struct {
 
 // retrieveCompleteJobsRecent returns the archived jobs that are not live and
 // ended at or after cutoff, in ascending end time order (then key order), as
-// the bbolt store's endTimeToKey walk gives them.
+// the bbolt store's endTimeToKey walk gave them.
 func (s *logStore) retrieveCompleteJobsRecent(cutoff time.Time) ([]*Job, error) {
 	var recent []historyRecent
 
@@ -203,7 +203,7 @@ type historyRead struct {
 	unread  map[wal.Ref]map[uint32]bool
 }
 
-// repGroupKeys returns, in key order as bbolt's repgroupToKey walk gives
+// repGroupKeys returns, in key order as bbolt's repgroupToKey walk gave
 // them, the keys looked up under r's rep group, skipping those r's segments
 // hold of a key a modify not yet folded dropped.
 func (r *historyRead) repGroupKeys() ([]logKey, error) {
@@ -268,8 +268,8 @@ func (r *historyRead) archivedJobs(keys []logKey) ([]*Job, error) {
 	return jobs, nil
 }
 
-// archivedJob is job, but nil for a key that is live (being re-run), as the
-// bbolt store's decodeArchivedJob.
+// archivedJob is job, but nil for a key that is live (being re-run), as was
+// the bbolt store's decodeArchivedJob.
 func (r *historyRead) archivedJob(k logKey) (*Job, error) {
 	if r.s.liveKey(k) {
 		return nil, nil //nolint:nilnil // a live key is skipped, not an error
@@ -559,11 +559,11 @@ func (r *historyRead) indexOverlay() {
 	})
 }
 
-// completedElsewhere is the bbolt store's checkIfCompleteUnderRepGroupTx for
-// k, whose history entry no overlay rglookup links to repGroup: nil if an
-// rglookup in r's segments links it (and no modify not yet folded dropped
-// that), or its entry's rep group is repGroup; else that rep group and the
-// entry's EndTime.
+// completedElsewhere does for k what the bbolt store's
+// checkIfCompleteUnderRepGroupTx did, for a k whose history entry no overlay
+// rglookup links to repGroup: it returns nil if an rglookup in r's segments
+// links it (and no modify not yet folded dropped that), or its entry's rep
+// group is repGroup; else that rep group and the entry's EndTime.
 func (r *historyRead) completedElsewhere(k logKey, repGroup string) (*completedElsewhere, error) {
 	if under, err := r.completedUnder(k, repGroup); under || err != nil {
 		return nil, err
@@ -652,7 +652,7 @@ func (s *logStore) historyJobs(keys []logKey) (map[logKey]*Job, error) {
 
 // retrieveCompleteJobsByKeys returns the history entry's job of each of keys
 // that has one, live or not, in keys' order. A key that is not a job's key, or
-// whose entry cannot be decoded, is skipped, as the bbolt store skips it.
+// whose entry cannot be decoded, is skipped, as the bbolt store skipped it.
 func (s *logStore) retrieveCompleteJobsByKeys(keys []string) ([]*Job, error) {
 	parsed := make([]logKey, 0, len(keys))
 
@@ -731,9 +731,9 @@ func (s *logStore) retrieveCompleteJobsByRepGroup(repgroup string) ([]*Job, erro
 }
 
 // retrieveOldestCompleteJobsByRepGroup is retrieveCompleteJobsByRepGroup with
-// query's limits pushed down, as the bbolt store's: it counts every archived
-// job query keeps and decodes only the oldest-started it can use. Folded
-// records are counted by their facets alone (see store_facets.go).
+// query's limits pushed down, as the bbolt store's was: it counts every
+// archived job query keeps and decodes only the oldest-started it can use.
+// Folded records are counted by their facets alone (see store_facets.go).
 func (s *logStore) retrieveOldestCompleteJobsByRepGroup(repgroup string,
 	query completeJobsQuery,
 ) (*completeJobsPage, error) {
@@ -767,12 +767,12 @@ func (s *logStore) retrieveCompleteJobStatusByRepGroup(repgroup string,
 }
 
 // spendArchivedBytesByRepGroup charges budget for every key looked up under
-// repgroup, live or not, as the bbolt store's does: an overlay or segment
+// repgroup, live or not, as the bbolt store's did: an overlay or segment
 // entry's archivedFlatPrice, and nothing, though it is still counted, for a
 // key with no history entry. It decodes nothing. It charges the others in key
-// order, as the bbolt store does, then the segment entries in the order they
+// order, as the bbolt store did, then the segment entries in the order they
 // are in the segments, reading each block once, so when the budget trips, how
-// many it has priced can differ from the bbolt store's, as the prices do.
+// many it has priced could differ from the bbolt store's, as the prices do.
 func (s *logStore) spendArchivedBytesByRepGroup(repgroup string, budget *archivedBytesBudget) error {
 	return s.viewHistory(repgroup, func(r *historyRead) error {
 		keys, err := r.repGroupKeys()

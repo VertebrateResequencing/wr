@@ -447,7 +447,7 @@ func (b *histFooterBuilder) noteGroupEnd(repGroup string, end int64) {
 
 // addRemovedDeps notes a removed live job's reverse dep group postings, of a
 // removed deps record of seq: k under each of depDeps, as the bbolt store
-// keeps the postings of a job it removes (see histFooterBuilder.drop for a
+// kept the postings of a job it removed (see histFooterBuilder.drop for a
 // later modify's dropping of them).
 func (w *histSegmentWriter) addRemovedDeps(k logKey, seq uint64, depDeps []string) {
 	w.pend.removed = append(w.pend.removed, historyRemovedDeps{key: k, seq: seq, depDeps: depDeps})
@@ -564,8 +564,8 @@ func (w *histSegmentWriter) noteFooter(fn func(b *histFooterBuilder)) {
 
 // addConvertedCompletion is addCompletion of a conversion's completed job,
 // noting no reverse dep group postings of its Dependencies: the bbolt store
-// keeps a job's postings in reverseDepgroupToKey alone, deleting them on a
-// modify while jobscomplete keeps the old Dependencies, so a conversion adds
+// kept a job's postings in reverseDepgroupToKey alone, deleting them on a
+// modify while jobscomplete kept the old Dependencies, so a conversion adds
 // that bucket's postings instead (see storeBuild.convertReverseDeps).
 func (w *histSegmentWriter) addConvertedCompletion(c *historyFolded) error {
 	if err := w.addCompletion(c); err != nil {
@@ -1241,10 +1241,10 @@ func (b *histFooterBuilder) lookup(repGroup string, k logKey) {
 // completions of k of a lower seq, and its key is in the footer's drops, so
 // that queries skip those of earlier segments. A rep group keeps its posting
 // though it is left empty, as the bbolt store's repgroups bucket kept every rep
-// group ever added. It visits every rep group with rglookups
-// noted since the last freeze, a cost per modify a reverse map of each
-// rglookup's key would remove at the price of memory per rglookup; modifies
-// are far fewer than rglookups.
+// group ever added. It visits every rep group with rglookups noted since the
+// last freeze, a cost per modify a reverse map of each rglookup's key would
+// remove at the price of memory per rglookup; modifies are far fewer than
+// rglookups.
 func (b *histFooterBuilder) drop(k logKey, seq uint64) {
 	for _, keys := range b.lookups {
 		if _, held := keys[k]; held {

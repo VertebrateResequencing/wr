@@ -9,11 +9,16 @@ project adheres to [Semantic Versioning](http://semver.org/).
 ### Added
 - Go API: `queue.Queue.SetReadyHook` (with `queue.ReadyHook`),
   `ReleaseWith`, `RequeueWith`, `BuryWith`, `HasReady`,
-  `ReadyAddedCallbackRunning`, `RegroupReady` and
+  `ReadyAddedCallbackRunning`, `RegroupReady`, `GetMany` and
   `GetRunningDataAndLeftReady`, and
   `jobqueue.Job.FailBumpsCleared` with its `jobqueue.FailBump*` bits,
-  `jobqueue.Job.ModifiedReqs`, `jobqueue.Job.FailedRunReqs` and
-  `jobqueue.ServerTimings.ReqStatRefreshInterval`.
+  `jobqueue.Job.ModifiedReqs`, `jobqueue.Job.FailedRunReqs`,
+  `jobqueue.Job.ReleasedBy` and
+  `jobqueue.ServerTimings.ReqStatRefreshInterval`, and
+  `jobqueue.ExportStore`, `jobqueue.ReadStore`, `jobqueue.PutBackSetAsideDB`
+  and `jobqueue.SyncedDBSuffix`.
+- Go API: the package `jobqueue/wal`, which reads and writes the log format
+  of the manager's database.
 - Job details in JSON output (`wr status -o json` and the REST API; Go
   `jobqueue.JStatus`): `RunRAM`, `RunTime` and `RunDisk`, the memory, time
   and disk of the command's current or last run, or of its first run if it
@@ -22,12 +27,51 @@ project adheres to [Semantic Versioning](http://semver.org/).
   next run, when those already hold the next run's size.
 
 ### Changed
+- The manager keeps its database in a new format: `managerdbfile` (default
+  `db`) is now a directory, and `managerdbbkfile` (default `db_bk`) a
+  directory or an S3 prefix. The first `wr manager start` (or
+  `wr manager compact`) converts an existing database file, and `wr manager
+  start` and `wr manager status` show the conversion's progress. The
+  conversion is one-way. It needs free disk about the size of the old file,
+  which it keeps as `db.bolt-pre-<version>`, `<version>` being what
+  `wr version` prints. Before the first backup, the manager likewise keeps
+  an old backup file as `db_bk.bolt-pre-<version>` (on S3, it copies the old
+  object to that name). Backups now copy only the files that changed, at
+  most every 30 seconds. Completed commands' output, which wr 0.37.0 to
+  0.37.2 kept in the database, is not converted, so a database from those
+  versions no longer needs `wr manager compact` before the manager starts.
+- To go back to an older wr after the conversion: stop the manager, remove
+  the `db` and `db_bk` directories, rename `db.bolt-pre-<version>` to `db`
+  and, if present, `db_bk.bolt-pre-<version>` to `db_bk` (for an S3 backup,
+  delete the objects under the `db_bk` prefix and copy the
+  `.bolt-pre-<version>` object, if present, back to the prefix's name), then
+  start the older wr. You lose everything done since the conversion:
+  commands added, run or completed since then are not in those files.
+- `wr manager backup -p` now writes a tar of the database's files, which this
+  wr restores when started with that file as its `managerdbfile`. An older wr
+  cannot open it, so go back to an older wr with the `.bolt-pre-<version>`
+  files, not with such a backup.
 - The resources of a command waiting to run again after a failure are now
   worked out afresh from the failed run each time, rather than only ever
   raised. With `--override 1`, a later, lower learned value can now lower
   an earlier increase. `wr mod --override 2` on such a command now always
   returns it to the failed run's size, even if the manager had already
   raised it.
+- The manager creates the lock file `db.lock` beside its database directory,
+  so the directory holding `managerdbfile` must be writable.
+- `wr manager compact` now merges the files holding completed commands and
+  deletes log files whose changes it has folded in, instead of copying the
+  whole database, so it no longer needs twice the database's size in free
+  disk.
+- The `managerdbbatchdelay` and `managerdbbatchsize` config options are
+  removed, as the new database format has no batched writes to tune. Config
+  files that set them still load.
+- Backwards incompatible changes to the Go API: removed
+  `jobqueue.ServerTimings.DBBatchDelay`, `DBBatchSize` and
+  `ReserveWriteWait`, `jobqueue.ServerDBBatchDelay`,
+  `jobqueue.ServerDBBatchSize` and `jobqueue.CompactDBFile`, and
+  `jobqueue.CompactStats`'s `OutputStripped`, `JobsStripped`,
+  `JobsUnreadable` and `UnreadableKeys` fields.
 
 ### Fixed
 Grouped by when each bug could affect you, most likely first.
@@ -48,6 +92,9 @@ Grouped by when each bug could affect you, most likely first.
   gave when adding the command, or when nothing has been learned for it. As
   before, a learned value still replaces your size under `--override` 0,
   and for a resource you did not give when adding the command.
+- A command that failed and was taken by a runner again straight away no
+  longer leaves each of its limit groups (`--limit_grps`) one command short
+  until the manager restarts.
 - The memory, disk and time learned for a requirements group (`--req_grp`)
   no longer include the usage of other groups whose names start with its
   name, such as `rg` and `rgz`. Learned reservations for such groups may
@@ -66,6 +113,13 @@ Grouped by when each bug could affect you, most likely first.
 
 #### With large queues or many runners
 Performance only.
+- Adding commands, and runners taking, starting and finishing them, are
+  faster, most of all on network filesystems such as NFS and with a long
+  history of completed commands. The manager now appends each change to a
+  log instead of rewriting parts of one large database file, and moves
+  completed commands to compressed files in the background.
+- Backing up the database no longer stalls the manager: each backup copies
+  only the files that changed, without holding up the manager's own writes.
 - Runners no longer wait for the manager's scheduling pass before they can
   take newly added, kicked or resumed commands.
 - Runners asking for a command no longer wait while the manager lists every
@@ -73,6 +127,11 @@ Performance only.
   commands (about 2ms per 20,000).
 
 #### If the manager crashed
+- A runner is no longer given a command before the manager has saved that it
+  gave it out. If saving took over 10 seconds, the manager gave it out
+  anyway, so after a crash another runner could run the same command again
+  while the first still ran it. Now it puts the command back as ready
+  instead.
 - A runner whose report of a failed command was saved just before a crash, but
   which never had the reply, no longer fails with "bad job" when it sends the
   report again after the restart, if another runner has taken the command on

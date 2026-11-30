@@ -68,7 +68,7 @@ func TestFlatCodec(t *testing.T) {
 			So(flatRoundTrip(ch, job), ShouldResemble, persistedCopy(bboltRoundTrip(ch, job)))
 		})
 
-		Convey("cleanup behaviours are dropped with CwdMatters and kept without, as bbolt's decode does", func() {
+		Convey("cleanup behaviours are dropped with CwdMatters and kept without, as bbolt's decode did", func() {
 			job := fullFlatJob()
 
 			got := flatRoundTrip(ch, job)
@@ -83,7 +83,7 @@ func TestFlatCodec(t *testing.T) {
 			So(got.Behaviours, ShouldHaveLength, 2)
 		})
 
-		Convey("a Job with times in UTC, Local and an odd offset round-trips as bbolt's does", func() {
+		Convey("a Job with times in UTC, Local and an odd offset round-trips as bbolt's did", func() {
 			job := fullFlatJob()
 			job.StartTime = time.Date(2026, 7, 1, 12, 0, 0, 5, time.Local) //nolint:gosmopolitan // the manager's zone
 			job.EndTime = time.Date(2026, 7, 1, 13, 0, 0, 0, time.UTC)
@@ -92,7 +92,7 @@ func TestFlatCodec(t *testing.T) {
 			So(flatRoundTrip(ch, job), ShouldResemble, persistedCopy(bboltRoundTrip(ch, job)))
 		})
 
-		Convey("a zero Job round-trips as bbolt's does", func() {
+		Convey("a zero Job round-trips as bbolt's did", func() {
 			job := &Job{}
 
 			So(flatRoundTrip(ch, job), ShouldResemble, persistedCopy(bboltRoundTrip(ch, job)))
@@ -144,7 +144,7 @@ func TestFlatCodec(t *testing.T) {
 			So(persistedCopy(dst), ShouldResemble, want)
 		})
 
-		Convey("a Job with only one of Dependencies, Behaviours and MountConfigs set round-trips as bbolt's does", func() {
+		Convey("a Job with only one of Dependencies, Behaviours and MountConfigs set round-trips as bbolt's did", func() {
 			for _, set := range []func(j *Job){
 				func(j *Job) { j.Dependencies = fullFlatJob().Dependencies },
 				func(j *Job) { j.Behaviours = fullFlatJob().Behaviours },

@@ -102,8 +102,8 @@ Each of these was a real, diagnosed failure. Do not reintroduce them.
    only act on live jobs must say so with a state filter (`JobStateIncomplete` /
    `JobStateDeletable`) rather than asking for every state. When only a *fact*
    about the history is needed, ask an index for it: "has this RepGroup ever
-   completed anything?" is one `bucketRGEndTime` Get (`db.repGroupHasHistory`),
-   not a scan.
+   completed anything?" is one lookup in the store's in-memory history index
+   (`logStore.repGroupHasHistory`), not a scan.
 
 7. **Cap what you hand external tools.** An uncapped `bsub -J name[1-N]` for a
    huge same-requirements batch hangs LSF for minutes with no error. Cap+chunk
@@ -193,7 +193,6 @@ for:
 | **Crash-recovery** (a genuine success survives a restart) | `wrdev.sh crash-recovery` (prod-mode preserves the DB) | after restart within `retryTime`, the re-sent archive is accepted, `complete`, and the command ran **once** (marker file) |
 | **Anything that only shows when every client runs at once, for hours** | `wrdev.sh prodsim` — the production-shaped soak (see `developers/README.md`) | `report.txt`: call latencies that grow from the first quarter to the last, errors, and manager RSS/heap/goroutines/fds that keep climbing |
 | **Archived jobs kept in the heap** | `wrdev.sh retention-check` | forced-GC `HeapInuse` stays flat over rounds with nothing live |
-| **A backup copy stalling the DB once it grows past its mapping** | `wrdev.sh remap-stall-check` | a trivial read never waits for the copy |
 | **Slow startup** | measure `Serve()` time with N completed-only jobs (see `jobqueue/reliable2_startup_test.go`) | startup does not scale with history size |
 
 For churn/responsiveness the authoritative evidence is a **real-LSF** run; the
@@ -214,7 +213,7 @@ the hot-path code changed since, when the change touches any of:
 - add (`createJobs`), reserve, touch, start, release/bury or archive
 - recovery or the scheduler/rac
 - `queue/`
-- the write paths in `jobqueue/db.go`
+- the store's write paths (`jobqueue/store_*.go`, `jobqueue/wal/`)
 - status queries
 
 Summarise its verdict in the PR body: PASS or FAIL, the baseline it compared
@@ -227,9 +226,8 @@ any regression the change accepts.
   layouts, below), interleaved so that drift in host load hits both trees
   alike:
   - `jobqueue`: `BenchmarkAddJobs`, `BenchmarkUpdateJobState`,
-    `BenchmarkArchiveJobs`, `BenchmarkArchiveSpacedArrivals`,
-    `BenchmarkReadyBacklogSnapshot`, `BenchmarkBuildSchedulerGroupsBacklog`,
-    `BenchmarkRACCycleCounted`,
+    `BenchmarkArchiveJobs`, `BenchmarkReadyBacklogSnapshot`,
+    `BenchmarkBuildSchedulerGroupsBacklog`, `BenchmarkRACCycleCounted`,
     `BenchmarkRepGroupStatusDetails`, `BenchmarkJobKey`,
     `BenchmarkModifyLiveJobsReverseLookup`, `BenchmarkJobCleanup*` and
     `BenchmarkAddDepGroupMember` (a tree without a benchmark, such as an
@@ -239,11 +237,11 @@ any regression the change accepts.
 - the local, farm-safe `wrdev.sh` scenarios `report-storm` and
   `dep-granularity-check`, recorded as benchmark lines.
 
-benchstat compares the two trees. The gate fails when any time, allocation,
-bolt write/transaction count or scenario figure gets more than 10% worse at
-p < 0.05. It also fails when a scenario misses its own thresholds on the tree
-under test. With about 30 comparisons per run, a lone benchmark can cross the
-line by chance: confirm a failure with a re-run of just that one
+benchstat compares the two trees. The gate fails when any time, allocation or
+scenario figure gets more than 10% worse at p < 0.05. It also fails when a
+scenario misses its own thresholds on the tree under test. With about 30
+comparisons per run, a lone benchmark can cross the line by chance: confirm a
+failure with a re-run of just that one
 (`SPEED_BENCH='^BenchmarkName$' SPEED_COUNT=18 make speed`) before acting on it.
 The baseline defaults to the merge-base with `origin/develop`,
 built in a temporary worktree.
@@ -425,15 +423,8 @@ cp jobqueue/kick_resume_bench_test.go <dir>/jobqueue/
 cp jobqueue/dep_group_add_bench_test.go <dir>/jobqueue/
 printf 'package jobqueue\n\nimport "testing"\n\nfunc settleStore(testing.TB, *Server) {}\n' \
   >"<dir>/jobqueue/settle_stub_test.go"
-cp jobqueue/bigdb_copy_sync_test.go <dir>/jobqueue/
-sed -i 's/wsfCopyFile(dbFile, work)/copyBigDBSynced(dbFile, work)/' \
-  <dir>/jobqueue/reliable4_*_test.go
-SPEED_BASE=<dir> make speed-full
+SPEED_BASE=<dir> make speed
 ```
-
-The last two commands give the base the big-DB scenarios' synced copy
-(below). `speed.sh` applies them itself to a tree it builds from a ref, but
-not to a prepared directory.
 
 Two outcomes are stricter than the awk rule `speed.sh` used before
 `speedjudge`. A figure that rises from 0 on base fails (at p < `SPEED_ALPHA`)
@@ -442,35 +433,29 @@ benchstat writes `?` for its change. And a `SPEED_ALPHA` above 0.05 now flags
 a row benchstat marks `~`, as `speedjudge` reads the p-value rather than
 benchstat's verdict at its own alpha of 0.05.
 
-`make speed-full` adds the in-process big-DB scenarios: `add-storm`,
-`archive-rate` and `archive-ceiling`. They need copies of production-shaped
-databases (`SPEED_BIG_DB`, or `WR_AS_DB`/`WR_ARCHRATE_DB`/`WR_AC_DB` for each
-one) and take over an hour with a baseline. Run it as well for a change to
-the bolt write path or to commit coalescing.
-
-Each of these scenarios copies its database to scratch and, through
-`copyBigDBSynced` (`jobqueue/bigdb_copy_sync_test.go`), writes the copy and
-the rest of that filesystem's dirty data to disk before its window opens.
-Before it did, writeback of the unsynced 4GB copy, and of the test binary
-`go test` had just linked into the same `/tmp`, stalled one bolt commit for
-tens to hundreds of ms some seconds into the window. `archive-rate`'s max-ms
-then read higher on the tree with the larger test binary, with the archive
-path unchanged; with both synced, it read 9 to 35ms on both trees in windows
-without writeback from other processes on the host, and up to 161ms in
-windows with it (bugfix 261119 item M). A base without that file measures
-the writeback again, so it needs the file and the call (the recipe above).
+`make speed-full` is now the same as `make speed`. Its in-process big-DB
+scenarios, `add-storm`, `archive-rate` and `archive-ceiling`, drove bbolt and
+were retired with it (customdb spec F5), as was `copyBigDBSynced`
+(`jobqueue/bigdb_copy_sync_test.go`), which wrote their copied databases to
+disk before each window. Whether the log store needs big-DB speed scenarios
+is an open question for the customdb phase-2 gate
+(`.docs/customdb/phases/incidentals.md`).
 
 **What `make test` already guards.** Structural cost tests fail `make test`
 outright, whatever the host's speed, for example:
 
-- `TestDepGranularityAddTransactionCost`: an add's bolt transactions do not
-  grow with dep-group size.
-- `TestReliable4DependencyFreeTxCost`
-- `TestManagerDBCommitFreelistCost`
-- `TestDBStartProbeCommitCost`
+- `TestLogStoreDependentsReadCost`: an add finds a dep group's waiters
+  without reading more of the log for a larger group.
+- `TestReliable4ControlPathCostDoesNotScaleWithHistory`: a suspend or resume
+  decodes no history and costs the same on a 10x bigger history.
+- `TestLogStoreRecoverMemory` and `TestHistKeyIndexMemory`: the heap that
+  recovery and the history key index take stays under a fixed bound.
+- `TestDepGranularityResolutionMemory`: the dependency keys recovery keeps
+  grow with the dependencies declared, not with the size of the dep groups
+  they name.
 
-A change that alters a hot path's transaction or decode count should come with
-a test like these. `make speed` is for the costs that can only be timed.
+A change that alters a hot path's read, decode or allocation count should come
+with a test like these. `make speed` is for the costs that can only be timed.
 
 **Bigger changes.** A change to scheduling, the RPC server's concurrency or the
 LSF scheduler also needs the real-LSF scenarios (§3, §4): `add-storm-lsf`,
@@ -481,7 +466,81 @@ result for double runs.
 
 ---
 
-## 6. When you need the full history
+## 6. The manager's database
+
+The manager's database (the "store") is the design in
+`.docs/customdb/spec.md`: an append-only, group-committed log of small typed
+records for live jobs, the live state in memory, periodic checkpoints, and
+completed jobs folded in the background into immutable, zstd-compressed
+history segments. It replaced bbolt; only the one-way converter
+(`jobqueue/store_convert.go`) still reads a bbolt file.
+
+**Code.** `jobqueue/wal/` frames, scans and group-commits the log and knows
+nothing of jobs. In `jobqueue/`, `store.go` is the `store` interface the
+server calls, `store_log.go` the log store and its in-memory indexes,
+`store_records.go` and `store_flat.go` the records and their codec,
+`store_recover.go`, `store_checkpoint.go`, `store_fold.go`, `store_seal.go`
+and `store_segment.go` recovery, checkpoints and history, `store_history*.go`
+the history queries, `store_open.go` the lock, restore and development wipe,
+`store_backup*.go` the backups, `store_compact.go` `wr manager compact` and
+`store_export.go` the read-only API for tools such as
+`developers/soak/dbstart`.
+
+**On disk.** `managerdbfile` (default `db`) is a directory. `NNNNNNNN` is an
+8-hex-digit file number from one counter:
+
+| Name | What |
+| --- | --- |
+| `VERSION` | the format, `wr-store 1` |
+| `IDENTITY` | 32 random hex digits naming this store, by which a backup tick tells a backup made from another store's files |
+| `NNNNNNNN.wal` | a log file; the writer rotates to a new one at each checkpoint |
+| `NNNNNNNN.ckpt` | a checkpoint of every live job, numbered by the first log file it does not hold; one is made every 5 minutes or 256MiB of log, and log files no checkpoint or backup needs are then deleted |
+| `NNNNNNNN.hist` | a sealed history segment of completed jobs, sealed at 256MiB of records or after an hour |
+| `NNNNNNNN.hist.tmp` | the open history segment, which recovery keeps |
+| other `*.tmp` | output a crash cut short; an open deletes it |
+| `backup-cuts` | wal files recovery cut, which the next backup tick must match |
+
+Beside the directory are `db.lock` (the `flock` every manager and
+`wr manager compact` take first), `db.upgrade` (the startup progress
+`wr manager start` and `wr manager status` read), `db.converting` while a
+conversion builds a store, and `db.bolt-pre-<version>`, the bbolt file a
+conversion kept for rollback. `managerdbbkfile` (default `db_bk`) is a
+directory or S3 prefix holding `VERSION`, `IDENTITY`, the sealed segments,
+one checkpoint and the log as parts named `NNNNNNNN.wal.<16-hex offset>`; a
+tick every 30 seconds at most ships what changed. `wr manager backup -p`
+writes a tar of `VERSION`, a checkpoint, the segments and the log, which a
+manager started with that file as its `managerdbfile` restores.
+
+**Key index in memory.** The history keeps every completed job's key in a
+heap index, about 50-100MB at production's 2.15M completed jobs
+(`TestHistKeyIndexMemory` bounds 1M keys under 47MB). If that memory becomes
+a concern, the fallback is an on-disk sorted key index per segment with a
+per-segment bloom filter, so a lookup reads only the segments whose filter
+may hold the key.
+
+**Test knobs.**
+
+- `WR_TEST_STORE` picks the store kind that store-neutral tests
+  (`forEachStore`) run against: `log` (the default) or `all`. Since bbolt
+  was retired both mean the log store.
+- `WR_STORE_RECORD=<file>` makes any manager (or test) that opens a store
+  record every store call to that file, which must not exist yet. Unset, the
+  store is not wrapped and recording costs nothing.
+- `WR_STORE_REPLAY=<file>` makes `TestStoreReplay` replay such a recording
+  against a fresh store and fail on any answer that differs. The customdb
+  gates replay the Phase 0 prodsim recording
+  (`.docs/customdb/results/phase0-prodsim-recording.md` says where it is and
+  how to run it).
+- `TestStoreCrash` kills a child process writing to a store with `kill -9`
+  and checks every acknowledged write survives. `WR_CRASHTEST_ROUNDS` sets
+  its number of kill rounds (default 2) and `WR_CRASHTEST_DIR` the directory
+  the rounds' stores go in (default a test temp directory), so a gate can
+  run many rounds on NFS. The `WR_CRASHTEST_CHILD_*` variables are how the
+  test tells its child what to do; do not set them.
+
+---
+
+## 7. When you need the full history
 
 This doc is the distilled version. The primary sources, if you need the deep
 context of a specific past problem:

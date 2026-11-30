@@ -810,7 +810,7 @@ func TestLogStoreCheckpointOpenSegment(t *testing.T) {
 		So(overlayEmpty(s), ShouldBeTrue)
 
 		Convey("a checkpoint deleting the wal files below its cut, then a reopen and a seal, give each archive's "+
-			"end time and sample to the rep and req group it ran under, as bbolt does", func() {
+			"end time and sample to the rep and req group it ran under, as bbolt did", func() {
 			cut := checkpointed(s)
 			So(walFilesBelow(dir, cut), ShouldBeEmpty)
 

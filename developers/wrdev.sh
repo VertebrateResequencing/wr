@@ -1403,8 +1403,8 @@ cmd_report_storm() {  # report-storm [jobs] [runners] [limit] [seconds] - reliab
   # max/p50/p99, reserves, reconnects, and the live queue breakdown; final VERDICT = drained or churned.
   # Optional big-DB confound (adds realistic archive-commit latency + periodic backups):
   #   WR_RS_DB=<a copy of /nfs/hgi/wr/sb10-bigdb/pristine10>
-  #   (serve() opens a mutable COPY of it under WRDEV_ROOT, removed again below; needs ~2x its
-  #   size there)
+  #   (serve() opens a mutable COPY of it under WRDEV_ROOT, removed again below; needs ~3x its
+  #   size there: the copy, kept at a pre name, the store converted from it, and its backup)
   # Other env knobs: WR_RS_TTR_MS (server ItemTTR, default 60000 = real), WR_RS_CMD_MS (simulated
   # command runtime, default 0 = pure storm), WR_RS_STATUS=N (N concurrent `wr status`-style pollers
   # that drive the O(backlog) s.q.AllItems() scan + complete-jobs DB read - the prime-suspect
@@ -1433,8 +1433,10 @@ cmd_report_storm() {  # report-storm [jobs] [runners] [limit] [seconds] - reliab
   rc=${PIPESTATUS[0]}
   # the Go test removes its own copy (and its backups), but only if it lives to run
   # its cleanup: a timeout-killed or interrupted run would otherwise leave the whole
-  # DB behind.
-  rm -f "$work" "${work}_bk" "${work}_bk.tmp" 2>/dev/null
+  # DB behind. The copy is converted to a store directory, with the bbolt file kept
+  # beside it at a pre name, a lock and an upgrade sidecar, and its backup is a
+  # directory too.
+  rm -rf -- "$work" "$work".* "${work}_bk" "${work}_bk".* 2>/dev/null
   return "$rc"
 }
 

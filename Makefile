@@ -96,8 +96,8 @@ bench:
 # Hot-path performance gate (developers/speed.sh). NOT part of test, race or CI.
 # Run it, and summarise its verdict in the PR body, before opening or merging
 # any change to a hot path: add/createJobs, reserve, touch, start,
-# release/bury, archive, recovery, scheduler/rac, queue/, db.go write paths or
-# status queries. It benchmarks the add/reserve/touch/archive/status
+# release/bury, archive, recovery, scheduler/rac, queue/, the store's write
+# paths or status queries. It benchmarks the add/reserve/touch/archive/status
 # benchmarks (benchstat, 12 rounds over 6 code layouts) and the local wrdev.sh
 # speed scenarios for this tree and for SPEED_BASE (default: the merge-base with
 # origin/develop, built in a temporary worktree; SPEED_BASE=none skips it), and

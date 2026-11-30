@@ -92,8 +92,8 @@ func TestStatusSummaryWithoutDecodingHistory(t *testing.T) {
 			got, errr := testDB.retrieveCompleteJobStatusByRepGroup(statusSummaryDecodeRepGroup, true)
 			So(errr, ShouldBeNil)
 
-			// a full decode allocates each record's whole Cmd, so this also
-			// catches one that bypasses the decode counter
+			// a full decode that keeps its jobs allocates each record's whole
+			// Cmd, so this also catches one that bypasses the decode counter
 			perRecord := (allocatedBytes() - allocated) / statusSummaryDecodeArchived
 			So(perRecord, ShouldBeLessThan, statusSummaryDecodeCmdBytes/2)
 

@@ -1306,7 +1306,7 @@ func TestHistorySegmentOldestFiltersAndTies(t *testing.T) {
 		})
 
 		Convey("the oldest query with a limit of 1 returns the lower key of the two with identical times, as "+
-			"the bbolt store's stable sort of its key-order walk does", func() {
+			"the bbolt store's stable sort of its key-order walk did", func() {
 			page, errl := s.retrieveOldestCompleteJobsByRepGroup(histMatchTiedGroup, allCompleteJobsQuery(1))
 			So(errl, ShouldBeNil)
 			So(jobKeys(page.jobs), ShouldResemble, []string{lo.key.String()})

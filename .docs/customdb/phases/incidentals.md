@@ -109,9 +109,13 @@ called ready, or explicitly deferred with the owner.
   `essence_codec_test.go` (the converter's codec handle) and
   `db_bench_test.go`'s store-neutral benchmarks are `store_bench_test.go`.
   Deleted as bbolt-only: `db_unreadable_test.go` (the log store's
-  unreadable cases are `store_open_test.go`'s), the bbolt halves of
-  `TestReliable4StatusLimitFacets`, `TestDBEncodeJob` (no log-store encode
-  path) and `reliable4_backup_coordination_test.go` (bbolt locks). The
+  unreadable cases are `store_open_test.go`'s), the whole of
+  `TestReliable4StatusLimitFacets` (it pinned `archivedJobFacets`' field
+  names against `Job`'s, as bbolt's partial decode matched them by name;
+  the log store builds `archivedJobFacets` by explicit field copy, which the
+  compiler checks, so it had nothing left to guard), `TestDBEncodeJob` (no
+  log-store encode path) and `reliable4_backup_coordination_test.go`
+  (bbolt locks). The
   tests whose oracle was a bbolt store now use committed bbolt fixtures and
   recordings (`jobqueue/testdata/README.md`), values recorded from bbolt, or a
   second log store taking another path.
@@ -433,10 +437,12 @@ called ready, or explicitly deferred with the owner.
   (spec Records amended), and without the reviving rule it finds the
   transitions that would be dropped.
 
-- [ ] (from 1c.2) The store lock now creates `dbFile + ".lock"` in the
+- [x] (from 1c.2) The store lock now creates `dbFile + ".lock"` in the
   store's parent directory, so that directory must be writable. This is
   new for deployments whose parent directory is read-only. Owner: 2e.2
   (F6): add a CHANGELOG line saying so.
+  Done in 2e.2: a `CHANGELOG.md` Unreleased Changed line says so, as does
+  `cmd/conf.go`'s `managerdbfile` comment.
 
 - [x] (from 1c.3) The reducer drops a complete record for a key that is
   not live and whose only history entry is already folded: it would need
@@ -986,12 +992,15 @@ called ready, or explicitly deferred with the owner.
   Done in 1f.4: `dropBefore` zeroes the state Ref with its seq;
   `TestLogLiveDropBefore` (`store_log_test.go`) fails without it.
 
-- [ ] (from 1e.1 review round 1 fix) Fixing 1e.1's limit-group leak on an
+- [x] (from 1e.1 review round 1 fix) Fixing 1e.1's limit-group leak on an
   abandoned reservation also fixed one that predates 1e.1: a released job
   reserved again before `finalizeReleasedJob` gave back its limit groups
   lost a slot of each group until restart. `runEndCallback` now gives them
   back inside the `ReleaseWith` callback. Owner: 2e.2 (F6): add a
   CHANGELOG line under Fixed.
+  Done in 2e.2: Unreleased Fixed, "Everyone", says a command that failed
+  and was taken again straight away no longer leaves its limit groups one
+  command short until the manager restarts.
 
 - [x] (from 1e.1 review round 1 fix) `jobqueue/wal`
   `TestWriterReopensAfterAbandon` failed once in `make race` under heavy
@@ -1071,7 +1080,7 @@ called ready, or explicitly deferred with the owner.
   README's table row and analysis block say the same, and the analysis
   block now runs `soakgate.py --source wait`.
 
-- [ ] (from 1e.2 review) F6 lists only the two removed config keys for
+- [x] (from 1e.2 review) F6 lists only the two removed config keys for
   the CHANGELOG, but 1e.1 and 1e.2 also removed exported Go API that
   library users may set: `jobqueue.ServerTimings.DBBatchDelay`,
   `DBBatchSize` and `ReserveWriteWait`, and `jobqueue.ServerDBBatchDelay`
@@ -1080,6 +1089,10 @@ called ready, or explicitly deferred with the owner.
   Also (from 2e.1, 2026-11-30): F5 removed `jobqueue.CompactDBFile`, and
   `jobqueue.CompactStats` lost its `OutputStripped`, `JobsStripped`,
   `JobsUnreadable` and `UnreadableKeys` fields.
+  Done in 2e.2: Unreleased Changed lists all of them as backwards
+  incompatible changes to the Go API, and Added lists the API the store
+  added (`ExportStore`, `ReadStore`, `PutBackSetAsideDB`,
+  `SyncedDBSuffix`, and `Job.ReleasedBy`, which the branch also added).
 
 - [x] (from 1e.3 review round 3) `TestStoreModifyRace`
   (`jobqueue/store_modify_race_test.go`) never asserts that each round's
@@ -2127,8 +2140,8 @@ called ready, or explicitly deferred with the owner.
   has not returned to the OS, or file-backed pages (the mmap of
   `history.bolt`). What would settle it: sample `/proc/<pid>/smaps_rollup`
   (`Anonymous` against file-backed `Rss`) and the runtime's
-  `HeapIdle`/`HeapReleased` alongside RSS. Proposed owner: 2e.1, with
-  the sampler fix above.
+  `HeapIdle`/`HeapReleased` alongside RSS. Owner: phase-2 gate (moved
+  from 2e.1 in 2e.2).
   Not done in 2e.1: settling it needs a 2h prodsim run with the extra
   samples, so it belongs with the phase-2 gate's prodsim and soak runs,
   where `history.bolt`'s mmap, one of the two suspects, is already gone.
@@ -3150,11 +3163,17 @@ called ready, or explicitly deferred with the owner.
   before the PR (owner ruling: real slowdowns must not get through), not
   accepted. Owner: phase-2 gate (2g.4).
 
-- [ ] (from 2e.1, 2026-11-30) `DEVELOPERS.md` still names what F5
+- [x] (from 2e.1, 2026-11-30) `DEVELOPERS.md` still names what F5
   removed: the retired `wrdev.sh` modes, `db_bench_test.go`'s
   `BenchmarkArchiveSpacedArrivals` and bbolt metrics,
   `bigdb_copy_sync_test.go` (deleted, as no scenario copies a big DB any
   more) and `make speed-full`'s big-DB scenarios. Owner: 2e.2 (F6).
+  Done in 2e.2: section 4 drops `remap-stall-check`; section 5 names the
+  store's files instead of `db.go`, drops `BenchmarkArchiveSpacedArrivals`
+  and the bolt write counts, drops the base recipe's `copyBigDBSynced`
+  lines, says `make speed-full` is `make speed` and why, and lists
+  structural tests that exist (the four it named were deleted with
+  bbolt); hard rule 6 names the store's index, not `bucketRGEndTime`.
 - [ ] (from 2e.1, 2026-11-30) The bbolt fixtures and recordings F5
   committed (`jobqueue/testdata/README.md`, "bolt/" and
   "store_record/bolt_*.rec") hold `storeDigest`s of bbolt's answers, which
@@ -3172,7 +3191,7 @@ called ready, or explicitly deferred with the owner.
   5 solo `-race` runs passed both with and without the change, so it is
   not shown that the change is what fixed it. Owner: phase-2 gate (watch
   for a recurrence).
-- [ ] (from 2e.1 review round 2 fixes, 2026-11-30) `TestReliable4ReportStorm`'s
+- [x] (from 2e.1 review round 2 fixes, 2026-11-30) `TestReliable4ReportStorm`'s
   optional big DB (`WR_RS_DB`, `reliable4RSConfigureDB` in
   `jobqueue/reliable4_reportstorm_test.go`) copies a bbolt file to
   `$WRDEV_ROOT/reliable4_reportstorm_work_db`, which its first open now
@@ -3182,3 +3201,76 @@ called ready, or explicitly deferred with the owner.
   copy over it and fails, and each run leaves a converted big store under
   `$WRDEV_ROOT`. Unrun: no run with `WR_RS_DB` set was made. Owner: 2e.2
   (F6), or whoever next runs report-storm with a big DB.
+  Done in 2e.2: `reliable4RSRemoveWork` removes, before the run and in its
+  cleanup, every path named `reliable4_reportstorm_work_db` followed by
+  anything (the store directory, the `.bolt-pre-dev` file its conversion
+  keeps, which would refuse the next conversion, the `.lock` and
+  `.upgrade` files and the `_bk` backup directory) with `os.RemoveAll`;
+  `wrdev.sh report-storm`'s fallback is `rm -rf` of the same names. Run
+  with `WR_RS_DB` set to a copy of `testdata/bolt/convert.bolt` (200 jobs,
+  20 runners, 60s): two runs in a row both PASS and leave nothing under
+  `WRDEV_ROOT`; a third, with a store directory, `_bk` directory,
+  `.bolt-pre-dev` and `.lock` planted first as an old run left them,
+  passes and leaves nothing.
+
+- [x] (from 2e.1 review, 2026-11-30) `developers/README.md` (lines 106-113)
+  still documents the retired `wrdev.sh remap-stall-check` and
+  `freelist-check` as gates. Owner: 2e.2.
+  Done in 2e.2: the list keeps the two gates that remain and says the
+  other two measured bbolt and were retired with it.
+
+- [x] (from 2e.1 review, 2026-11-30) `developers/speedjudge/judge.go:353`'s
+  `higherIsBetter` comment names archive-ceiling, a retired scenario.
+  Owner: 2e.2.
+  Done in 2e.2: it says throughput factors are what the retired scenario
+  reported and recorded runs still hold (the judge's tests replay them).
+
+- [x] (from 2e.1 review, 2026-11-30) `status_summary_decode_test.go:95-98`
+  says the allocation check catches any full decode, but only a full
+  decode that keeps its jobs allocates each record's Cmd. Owner: 2e.2.
+  Done in 2e.2: the comment says "a full decode that keeps its jobs".
+
+- [x] (from 2e.2) More text 2e.1 left naming bbolt or its tests:
+  `developers/soak/README.md` listed the deleted `bboltexp/` helper and a
+  freelist column in `restarts.tsv` that 2e.1 removed, and asked for a fixture
+  with "a production-sized freelist"; `wr manager backup`'s help said what it
+  does "on the bolt store"; and the comment on
+  `TestDepGranularityDependencyKeys`
+  (`jobqueue/reliable4_dependency_tx_test.go`) named two deleted tests. Done in
+  2e.2: each now describes what exists. The backup help also says what `-p`
+  writes, how to restore it, and that an older wr cannot open it.
+  `cmd/conf.go`'s `managerdbbkfile` comment no longer says S3 backups need fuse
+  mounts: they use the S3 API (`muxfys.S3Accessor`), as bbolt's did, whose
+  `backupMount` was never set.
+
+- [x] (from 2e.2) About 44 comments in non-test `jobqueue`, `cmd` and
+  `internal` code still speak of "the bbolt store" or "bolt" (`grep -rni
+  'bbolt store\|bolt store\|bolt ForEach'`, outside `store_convert*.go`).
+  Many compare with what bbolt did, which stays true, but some describe
+  it as present, such as `cmd/manager.go`'s `managerStartupStatusMessage`
+  ("the rebuild is a bolt ForEach"). Owner: orchestrator (a comment sweep
+  before the PR, or leave the comparisons).
+  Done in 2e.2's review fix: a sweep of that grep, tests included, and of
+  present-tense "bbolt does/keeps/holds" wording. Comments that described
+  bbolt as present or were false are rewritten
+  (`managerStartupStatusMessage` now describes the conversion's counting
+  then `setPhaseTotal`; `jobChangeAhead`, `yieldQueueTurn`,
+  `backupCopySyncInterval`, `s3Target.put`, `logStore.close`,
+  `applyStoredLimitGroups`); comparisons that stay true are in the past
+  tense. Test comments naming tests or files deleted with bbolt, and
+  `db.go` line numbers, now name what exists, and `testdata/README.md`'s
+  `removed_methods.rec` section says the recording can no longer be
+  regenerated.
+
+- [ ] (from 2e.2 review round 2) The bbolt comment sweep missed some
+  comments that still describe bbolt or deleted code as present:
+  `cmd/manager.go:987`, `jobqueue/server.go:1840` and `:5557`,
+  `jobqueue/client.go:1446`, `jobqueue/store_log.go:1019` and
+  `:2127-2128`, `jobqueue/running_dependent.go:68`, `:80`, `:428` and
+  `:462`, `jobqueue/behaviours.go:498`, `jobqueue/utils.go:190`,
+  `jobqueue/depgroups.go:278`, `jobqueue/store_history.go:370` and
+  `jobqueue/job.go:463`. Also "db file" wording for what is now a
+  directory (`ErrDBUnreadable`'s message, `store_open.go` startup
+  messages, the `Serve` godoc), DEVELOPERS.md §6's wal row (the writer
+  also rotates at `walSegmentSize`), and the CHANGELOG's S3 move-aside
+  ("copies" should be "moves"). Owner: the PR review stage.

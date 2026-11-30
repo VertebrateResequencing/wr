@@ -441,7 +441,7 @@ func frameIdxs(refs iter.Seq[wal.Ref]) (map[wal.Ref]map[uint32]bool, int) {
 }
 
 // mergeReqStatValues returns the distinct values of each of values, in the
-// order the bbolt store's keys of samples sort in (see reqStatKey).
+// order the bbolt store's keys of samples sorted in (see reqStatKey).
 func mergeReqStatValues(values ...[]int) []int {
 	merged := slices.SortedFunc(slices.Values(slices.Concat(values...)), compareReqStatValues)
 
@@ -721,7 +721,7 @@ func (s *logStore) refreshReqGroupRecs(reqGroup string) *scheduler.Requirements 
 
 // refreshReqGroupRecsLater is refreshReqGroupRecs in the background, started
 // only when a load is due, and not once the store has started closing. As the
-// bbolt store's, it takes no context.
+// bbolt store's did, it takes no context.
 //
 //nolint:contextcheck,nolintlint // see above
 func (s *logStore) refreshReqGroupRecsLater(reqGroup string) {
@@ -757,7 +757,7 @@ func (s *logStore) setRecRounding(secRound, mbRound int) {
 // loadReqGroupRecs reads reqGroup's learned requirements from the samples
 // history holds: those of the sealed segments and those the folder has
 // published of the open one, each distinct value once, in the order the
-// bbolt store's keys sort them in (see reqStatKey).
+// bbolt store's keys sorted them in (see reqStatKey).
 func (s *logStore) loadReqGroupRecs(reqGroup string) (*scheduler.Requirements, error) {
 	secRound := recommendationRound(s.recSecRound, RecSecRound)
 	mbRound := recommendationRound(s.recMBRound, RecMBRound)

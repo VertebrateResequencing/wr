@@ -80,7 +80,7 @@ const (
 // on, as its conversion to the log store refuses them (spec E1): one whose
 // schema stamp is malformed, and one stamped newer than this wr supports. want
 // is what the refusal says. An unversioned database holding a jobslive bucket,
-// which the bbolt store refuses until compacted, is not among them: the
+// which the bbolt store refused until compacted, is not among them: the
 // conversion accepts schema 0, dropping the std of complete jobs itself.
 var managerStartTestDBs = []struct {
 	name    string
@@ -1265,10 +1265,10 @@ func TestManagerStatusDuringStartup(t *testing.T) {
 		So(managerStartupStatusMessage(status), ShouldContainSubstring, "9000/150472")
 	})
 
-	// what a real database upgrade writes: dbUpgradeReporter.writeStatus fills in
-	// Processed but not Total, because the rebuild is a bolt ForEach and knowing
-	// the total would cost a second full pass over a multi-GB bucket. The count
-	// must survive that, or the one phase with a genuine count reports none.
+	// what a real database conversion writes while it counts the jobs to
+	// convert: dbUpgradeReporter.writeStatus fills in Processed but not Total,
+	// which is not known until the count ends. The count must survive that, or
+	// the counting reports no progress.
 	Convey("wr manager status keeps the upgrade count when there is no total", t, func() {
 		restoreManagerStatusConfig(t)
 

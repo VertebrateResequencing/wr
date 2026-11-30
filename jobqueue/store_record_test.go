@@ -213,7 +213,7 @@ func TestStoreRecordReplayLiveDependents(t *testing.T) {
 	}
 
 	Convey("Given a bbolt recording of an add reading a started live dependent changed ahead with no handle, "+
-		"which bbolt does not store", t, func() {
+		"which bbolt did not store", t, func() {
 		path := boltDependentRecording("flipped")
 
 		Convey("replayed against a fresh log store, there is no mismatch", func() {
@@ -860,7 +860,7 @@ func recordJobExits(ctx context.Context, s store, b []*Job) {
 
 // recordChangesAhead kicks buried b[20] through prepareJobChange and
 // queueJobChangeAhead, prepares and discards a kick of b[21], and moves a change
-// prepared for b[42] onto a job replacing it. bbolt returns a handle from each
+// prepared for b[42] onto a job replacing it. bbolt returned a handle from each
 // prepare and move, so its recording maps handles (see bolt_workload.rec);
 // the log store returns none (spec, The store interface), so its recording
 // holds nil ones.
@@ -886,8 +886,8 @@ func recordChangesAhead(ctx context.Context, s store, b []*Job) {
 // depending on parent's two dep groups whose own dep group the running
 // dependent depends on, archives dependent while the guard is held, which keeps
 // it live to run again, then resolves the dependencies of the added job and
-// dependent. The add's live dependent is running, so bbolt, which answers it as
-// it was added, and the log store, which answers it with its latest state,
+// dependent. The add's live dependent is running, so bbolt, which answered it
+// as it was added, and the log store, which answers it with its latest state,
 // answer it differently.
 func recordGuardedAdd(ctx context.Context, s store, parent, dependent *Job) {
 	dependent.State = JobStateRunning
@@ -1232,8 +1232,8 @@ func TestStoreReplayChangeHandles(t *testing.T) {
 
 // TestStoreRecordReplayAcrossStores replays a bbolt recording against the log
 // store, as the A5 gate replays the Phase 0 recording: the log store prepares
-// no change-ahead handle where bbolt prepares one, and answers an add's running
-// live dependent with its latest state where bbolt answers it as it was added,
+// no change-ahead handle where bbolt prepared one, and answers an add's running
+// live dependent with its latest state where bbolt answered it as it was added,
 // neither of which is a different answer to a server.
 func TestStoreRecordReplayAcrossStores(t *testing.T) {
 	if runnermode || servermode {

@@ -89,11 +89,11 @@ const backupPreDownloadName = "backup-pre" + storeTmpExt
 const backupDownloadName = "backup" + storeTmpExt
 
 // backupCopySyncInterval is how many bytes a backupCopyWriter writes before
-// forcing writeback of that region (see backupCopyWriter.pace). It caps
-// the delay a concurrent foreground fdatasync (a bbolt commit, or the log
-// store's wal sync that a reservation waits for) can suffer to roughly one
-// interval's worth of backup writeback, independent of the DB's size. 8 MiB,
-// the freeze-floor minimum the bbolt store was tuned to, cost each such sync up
+// forcing writeback of that region (see backupCopyWriter.pace). It caps the
+// delay a concurrent foreground fdatasync (the log store's wal sync that a
+// reservation waits for) can suffer to roughly one interval's worth of backup
+// writeback, independent of the DB's size. 8 MiB, the freeze-floor minimum the
+// bbolt store was tuned to, cost each such sync up
 // to about 150ms on NFS (about 50MB/s), past phase 1's 50ms reservation target
 // (.docs/bugfixes/261111-reserve-tail-nfs-4766eb70.md); 1 MiB costs about
 // 20ms there and copies at about the same speed.
@@ -291,8 +291,8 @@ func (t s3Target) list() ([]backupEntry, error) {
 
 // put writes what write writes to a .tmp file in t.stage, paced as dirTarget
 // paces, then uploads it as the object t.key + "/" + name and removes it. It
-// stages the file, as the bbolt store's S3 backup went through a local cache,
-// because an upload of unknown length buffers a 537MiB part in memory.
+// stages the file because an upload of unknown length buffers a 537MiB part
+// in memory.
 func (t s3Target) put(name string, write func(w io.Writer) error) error {
 	if t.stage == "" {
 		return errBackupNoStage

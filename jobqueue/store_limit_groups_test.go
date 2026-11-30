@@ -44,7 +44,6 @@ const (
 
 // TestStoreLimitGroups proves what storeLimitGroups reports as changed and
 // removed, and what it leaves stored, on every store kind.
-// TestReliable4LimitGroupsNoWrite pins what each call costs bbolt.
 func TestStoreLimitGroups(t *testing.T) {
 	if runnermode || servermode {
 		return

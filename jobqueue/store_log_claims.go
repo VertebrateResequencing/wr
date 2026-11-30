@@ -188,7 +188,7 @@ type logPutBacks struct {
 // that was making one live has finished, it decides on them again, as
 // appendGuardedAdd does, appending any put-backs in a further block, until none
 // is deferred, and returns once those are durable. So a key whose reviving
-// write fails is still put back, as in the bbolt store, whose transactions are
+// write fails is still put back, as in the bbolt store, whose transactions were
 // serial. It adds the keys of each further block, once durable, to pb.put, the
 // map the add reports as its put-backs (storeNewJobsGuarded), so a block that
 // fails adds none. The caller's own write has finished, so its keys are no

@@ -350,7 +350,8 @@ func worsening(f figure) float64 {
 }
 
 // higherIsBetter says if a bigger figure in unit is better: rates and
-// archive-ceiling's throughput factor.
+// throughput factors, which the retired archive-ceiling scenario reported and
+// recorded runs still hold.
 func higherIsBetter(unit string) bool {
 	return strings.HasSuffix(unit, "/s") || unit == "throughput-factor"
 }

@@ -594,19 +594,23 @@ var managerBackupCmd = &cobra.Command{
 	Short: "Backup wr's database",
 	Long: `Manually backup wr's job database.
 
-The manager automatically backs up its database to the configured location every
-time there is a change.
+The manager automatically backs up its database to the configured location,
+adding what changed at most every 30 seconds.
 
 You can use this command to create an additional backup to a different location.
 Note that the manager must be running.
 
+The backup is a single file (a tar of the database's files). To restore it,
+put it where the manager's database directory would be, with no database
+there, and start the manager: it rebuilds the directory from the file. An
+older wr, which kept its database in a single BoltDB file, cannot open it.
+
 The backup streams from the manager, which holds its store's checkpoint lock
 while it runs, so concurrent backups run one after another (a second may time
-out if the first takes longer than its request timeout). On the bolt store it
-instead holds a read transaction open for the whole fetch.
+out if the first takes longer than its request timeout).
 
-(When the manager is stopped, you can backup the database by simply copying it
-somewhere.)`,
+(When the manager is stopped, you can backup the database by simply copying its
+directory somewhere.)`,
 	Run: func(_ *cobra.Command, _ []string) {
 		if backupPath == "" {
 			die("--path is required")
@@ -1027,13 +1031,11 @@ func reportManagerStartupStatus() bool {
 // carries the phase's elapsed time, which is what distinguishes a slow start
 // from a hang.
 //
-// Each phase has one of the counts, not both. The database-upgrade phases count
-// the entries they have rebuilt but do not know how many there are, because the
-// rebuild is a bolt ForEach and a total would cost a second full pass over a
-// multi-GB bucket during the one phase that is already the slowest; they take
-// the "N so far" form. The recovery phase knows its total but has no per-job
-// progress, since it enqueues in a single batch, so it takes the "N in total"
-// form. The combined form is what a phase carrying both would take.
+// A phase has whichever counts it knows. The database conversion first counts
+// the jobs to convert, taking the "N so far" form, then calls setPhaseTotal and
+// takes the "N/M" form as it converts them. The recovery phase knows its total
+// but has no per-job progress, since it enqueues in a single batch, so it takes
+// the "N in total" form.
 //
 // It is a separate helper so the wording is testable without running the
 // command, which die()s.

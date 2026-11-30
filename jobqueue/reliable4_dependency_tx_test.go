@@ -275,7 +275,6 @@ func TestReliable4DependencyResolutionUnchanged(t *testing.T) {
 // dependency pass of prior-state recovery, resolves every job exactly as
 // per-job resolution does, and that a cancelled context ends the pass with
 // context.Canceled before it marks any job as waiting on a dep group.
-// TestReliable4RecoveryDependencyPass pins what the pass costs bbolt.
 func TestStoreRecoveryDependencyPass(t *testing.T) {
 	if runnermode || servermode {
 		return
@@ -405,12 +404,10 @@ func depTxSoResolvesAsPerJob(ctx context.Context, fixture *depTxFixture, jobs []
 // TestDepGranularityDependencyKeys pins what keeping a dep-group dependency at
 // the granularity the user declared it buys: a group with live members resolves
 // to the group's one key, and the resolved key count does not grow with the
-// group's membership. TestDepGranularityLiveGroupTxCost pins that such a group is
-// answered from memory for no bbolt read at all.
+// group's membership.
 //
 // What each kind of dependency resolves to is pinned once, by
-// TestReliable4DependencyResolutionUnchanged, and a job with no dependencies
-// costing no read transaction by TestReliable4DependencyFreeTxCost.
+// TestReliable4DependencyResolutionUnchanged.
 func TestDepGranularityDependencyKeys(t *testing.T) {
 	if runnermode || servermode {
 		return

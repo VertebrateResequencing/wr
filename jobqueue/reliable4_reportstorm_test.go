@@ -163,6 +163,22 @@ func envIntDefault(name string, def int) int {
 	return n
 }
 
+// reliable4RSRemoveWork removes the working copy at work and everything a run
+// leaves beside it, all named work followed by something: the store directory
+// its first open converts the copy into, the bbolt file that conversion keeps
+// at a pre name (which would refuse the next run's conversion), the lock and
+// upgrade sidecar files, and the backup directory at work + "_bk".
+func reliable4RSRemoveWork(work string) {
+	paths, err := filepath.Glob(work + "*")
+	if err != nil {
+		return
+	}
+
+	for _, path := range paths {
+		_ = os.RemoveAll(path)
+	}
+}
+
 // reliable4RSOutcome classifies the results of one kind of RPC (started, touch,
 // archive or release) across the whole runner pool.
 type reliable4RSOutcome struct {
@@ -624,9 +640,7 @@ func reliable4RSConfigureDB(t *testing.T, serverConfig *ServerConfig, p reliable
 	work := filepath.Join(scratch, "reliable4_reportstorm_work_db")
 	workBk := work + "_bk"
 
-	_ = os.Remove(work)
-	_ = os.Remove(workBk)
-	_ = os.Remove(workBk + ".tmp")
+	reliable4RSRemoveWork(work)
 
 	t.Logf("REPORTSTORM: copying big DB %s -> %s (mutated by the run)", p.dbFile, work)
 
@@ -645,11 +659,7 @@ func reliable4RSConfigureDB(t *testing.T, serverConfig *ServerConfig, p reliable
 	serverConfig.forceBackups = true  // backups on even for a development deployment
 	serverConfig.dontWipeDevDB = true // keep our copy - a development server would otherwise wipe it
 
-	return func() {
-		_ = os.Remove(work)
-		_ = os.Remove(workBk)
-		_ = os.Remove(workBk + ".tmp")
-	}
+	return func() { reliable4RSRemoveWork(work) }
 }
 
 func reliable4RSCopyFile(src, dst string) error {

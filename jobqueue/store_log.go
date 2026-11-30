@@ -410,7 +410,7 @@ func (s *logStore) liveDepDeps(keys []logKey) [][]string {
 // addRemovedDeps adds to f a removed deps record of k, whose live spec,
 // removed, depended on depDeps, after its delete record, so that the reverse
 // dep group index, and history once it is folded, keep k under them as the
-// bbolt store keeps a removed job's postings (see applyRemovedDeps).
+// bbolt store kept a removed job's postings (see applyRemovedDeps).
 func (s *logStore) addRemovedDeps(f *logFrames, k logKey, depDeps []string) {
 	seq := s.nextSeq()
 	f.add(appendRemovedDepsRecord(f.rec, seq, k, depDeps),
@@ -1013,7 +1013,7 @@ func (s *logStore) addSpecLocked(f *logFrames, job *Job, k logKey) error {
 // rerun mark set before the decision keeps the job live, and one set after it
 // is followed by a put-back (storeLiveForRerun) whose records are later than
 // the archive's, so it is live after both, as in the bbolt store, whose
-// archive decides and writes in one transaction. If k is not live (a delete
+// archive decided and wrote in one transaction. If k is not live (a delete
 // came first, as for a lost job removed before its run ended), the records
 // start with job's spec record, which the complete record's history entry
 // takes; the bbolt store records such a completion too.
@@ -1048,7 +1048,7 @@ func (s *logStore) addDelete(f *logFrames, k logKey) {
 
 // deleteLiveJobs removes each of the keyed jobs from the live plane, with its
 // state and std, in one block, and returns once it is durable. As the bbolt
-// store's, it leaves history as it is: a complete key stays complete, and
+// store's did, it leaves history as it is: a complete key stays complete, and
 // every key keeps its place in the reverse dep group index under the dep
 // groups its live spec depended on (see addRemovedDeps).
 func (s *logStore) deleteLiveJobs(_ context.Context, keys []string) error {
@@ -1139,7 +1139,7 @@ func (s *logStore) appendRemoval(build func(f *logFrames) error) (*logWrite, err
 
 // modifyLiveJobs replaces the live record of each job with the old key at the
 // same index of oldKeys by jobs[i], whose key may differ, as the bbolt store's
-// does: in one block per call (split between jobs, as an add's is, if over
+// did: in one block per call (split between jobs, as an add's is, if over
 // the block size limit), each job's modify record, which removes the old key
 // from the live plane, its rep groups' lookups and the reverse dep group index,
 // then its new spec, state, std copied from the old key and rglookup, then a
@@ -1150,7 +1150,7 @@ func (s *logStore) appendRemoval(build func(f *logFrames) error) (*logWrite, err
 // Each modify applies on its own, in order, so one whose new key is an old key
 // modified later in the same call (A to B, then B to C) leaves only the last
 // new key live, where the bbolt store's, removing every old key before storing
-// any new one, leaves both B and C. The server never asks for that: it skips a
+// any new one, left both B and C. The server never asks for that: it skips a
 // modify whose new key is already queued (JobModifier.skipForDuplicateKey).
 func (s *logStore) modifyLiveJobs(ctx context.Context, oldKeys []string, jobs []*Job) error {
 	olds, news, err := modifyKeys(oldKeys, jobs)
@@ -1317,7 +1317,7 @@ func (s *logStore) addModifiedJob(f *logFrames, job *Job, k logKey, depGroups ma
 }
 
 // storeLiveForRerun puts each of jobs live, whether or not it is live now, as
-// the bbolt store's does: as rerunRecords' live record, no longer marked to run
+// the bbolt store's did: as rerunRecords' live record, no longer marked to run
 // again and reserved by no runner, in one block, and returns once it is
 // durable. They are jobs whose run has ended, or is ending, in an archive, but
 // which must run again; history is left as it is. It claims their keys (see
@@ -1383,7 +1383,7 @@ func (s *logStore) addRerunLive(f *logFrames, job *Job, k logKey) error {
 
 // storeRunningRerunMarks records, as a state record, the mark of each of jobs
 // marked to run again while running, in one write, and returns once it is
-// durable. As the bbolt store's, it skips a job no longer live, no longer
+// durable. As the bbolt store's did, it skips a job no longer live, no longer
 // marked, or with a successful completion being archived: that archive decides
 // under the job's read lock, so it sees the mark and keeps the job live.
 func (s *logStore) storeRunningRerunMarks(jobs []*Job) error {
@@ -1985,9 +1985,8 @@ type logStore struct {
 	recSecRound, recMBRound int
 
 	// archivedDecodes counts the complete jobs decoded in full from history
-	// (see historyRead.job). Like the bbolt store's, it is inert observability
-	// that only tests read, to prove a control or status path decodes no
-	// history.
+	// (see historyRead.job). It is inert observability that only tests read,
+	// to prove a control or status path decodes no history.
 	archivedDecodes atomic.Uint64
 
 	// ckptMu makes checkpoints one at a time, and guards ckptFrom, the newest
@@ -2174,8 +2173,8 @@ func (s *logStore) writeOpen(f *logFrames, after func()) (*logWrite, error) {
 // with errDBClosed. It waits for a backup in progress, which then fails with
 // errDBClosed unless it had already sealed its last wal file. With periodic
 // incremental backups, it waits for a tick in progress, then, after the
-// writer's last commit, runs one final tick (spec E4), as the bbolt store
-// writes a final backup on close.
+// writer's last commit, runs one final tick (spec E4), so close leaves a
+// final backup.
 func (s *logStore) close(ctx context.Context) error {
 	s.changes.wait()
 
@@ -2357,7 +2356,7 @@ func (s *logStore) retrieveEnv(_ context.Context, envkey string) []byte {
 }
 
 // storeLimitGroups stores each count group's limit and removes each group
-// given an invalid limit, as the bbolt store does: it returns the groups whose
+// given an invalid limit, as the bbolt store did: it returns the groups whose
 // limit is new or different, and those removed.
 func (s *logStore) storeLimitGroups(groups map[string]*limiter.GroupData) (changed, removed []string, err error) {
 	s.limitMu.Lock()
@@ -2392,7 +2391,7 @@ func (s *logStore) storeLimitGroups(groups map[string]*limiter.GroupData) (chang
 }
 
 // retrieveLimitGroup returns the stored limit of group, or, as the bbolt store
-// does, a time group's own limit, or an invalid GroupData if it has none.
+// did, a time group's own limit, or an invalid GroupData if it has none.
 func (s *logStore) retrieveLimitGroup(_ context.Context, group string) *limiter.GroupData {
 	if _, gd := limiter.NameToGroupData(group); gd.IsValid() && !gd.IsCount() {
 		return gd
@@ -2831,7 +2830,7 @@ func (s *logStore) recoverIncompleteJobs() ([]*Job, runStateRecovery, error) {
 }
 
 // storeNewJobsGuarded stores jobs live in one s2 block, as the bbolt store's
-// storeNewJobsGuarded does: with ignoreAdded, ones already complete are counted
+// storeNewJobsGuarded did: with ignoreAdded, ones already complete are counted
 // and not stored; a key already live and handed out keeps its record; every
 // job's RepGroup lookup and each dep group not seen before are recorded; and
 // archived jobs depending on a dep group the add joins are put back live, as
@@ -2960,9 +2959,10 @@ func (s *logStore) liveHandedOut(k logKey) bool {
 	return e != nil && e.handedOut
 }
 
-// completeUnderRepGroup is the bbolt store's checkIfCompleteUnderRepGroup:
-// whether the keyed job is complete and, if its RepGroup was not looked up
-// under job's RepGroup, the RepGroup it completed under.
+// completeUnderRepGroup does what the bbolt store's
+// checkIfCompleteUnderRepGroup did: it returns whether the keyed job is
+// complete and, if its RepGroup was not looked up under job's RepGroup, the
+// RepGroup it completed under.
 func (s *logStore) completeUnderRepGroup(job *Job, key string) (bool, *completedElsewhere, error) {
 	k, err := parseLogKey(key)
 	if err != nil {
@@ -3119,10 +3119,10 @@ func (s *logStore) liveKey(k logKey) bool {
 	return live
 }
 
-// dependentJobs is the bbolt store's retrieveDependentJobs over the reverse dep
-// group index: the jobs depending on depGroups, or on the dep groups of those
-// jobs, recursively; live ones in jobsToUpdate, and archived ones whose keys
-// are not in newKeys in jobsToQueue.
+// dependentJobs does what the bbolt store's retrieveDependentJobs did, over
+// the reverse dep group index: it returns the jobs depending on depGroups, or
+// on the dep groups of those jobs, recursively; live ones in jobsToUpdate,
+// and archived ones whose keys are not in newKeys in jobsToQueue.
 func (s *logStore) dependentJobs(depGroups, newKeys map[string]bool) (jobsToQueue, jobsToUpdate []*Job, err error) {
 	scan := logDependentsScan{
 		s:          s,

@@ -175,8 +175,8 @@ type logState struct {
 	// each with the seq of its latest such record, with keyRepGroups its
 	// inverse, key to rep groups. overlayEnds is the latest EndTime, as a unix
 	// time, of the completions that made overlay entries under each rep group,
-	// kept, as bbolt's repgroupEndTime keeps it, when an entry is
-	// replaced, until a fold commits one as late.
+	// kept, as bbolt's repgroupEndTime kept it, when an entry is replaced,
+	// until a fold commits one as late.
 	overlay      map[logKey]*logHistory
 	repGroupKeys map[string]map[logKey]uint64
 	keyRepGroups map[logKey][]string
@@ -768,8 +768,8 @@ func (st *logState) applyDelete(op *logOp) {
 	}
 }
 
-// applyModify, as the bbolt store's modify drops every lookup of the old key
-// (deleteLookupEntriesForJobKey) whether or not it is live, removes a modify's
+// applyModify, as the bbolt store's modify dropped every lookup of the old key
+// (deleteLookupEntriesForJobKey) whether or not it was live, removes a modify's
 // old key from every rep group's lookups and from the reverse dep group index
 // even if it is complete, so neither its rep groups nor a dep group it
 // depended on find it, and removes its live entry, with its state and std. It
@@ -858,8 +858,8 @@ func (st *logState) applyComplete(op *logOp) {
 
 // applyRemovedDeps puts a removed live job's key in the reverse dep group
 // index under each dep group its spec depended on, which its delete record
-// may have taken it out of, as the bbolt store keeps the postings of a job it
-// removes: were the same command added again with other dependencies and
+// may have taken it out of, as the bbolt store kept the postings of a job it
+// removed: were the same command added again with other dependencies and
 // completed, an add of a member of one of these dep groups puts it back too.
 // A record before the folded position changes nothing, as a segment
 // holds its postings.
@@ -1004,7 +1004,7 @@ func (st *logState) unfoldEnd(repGroup string, end time.Time) {
 	}
 }
 
-// limitBytes returns group's limit as the bbolt store keeps it, for
+// limitBytes returns group's limit as the bbolt store kept it, for
 // planLimitGroup, or nil if it has none.
 func (st *logState) limitBytes(group string) []byte {
 	limit, stored := st.limits[group]

@@ -255,8 +255,8 @@ func TestReqStatCache(t *testing.T) {
 
 			rec := db.refreshReqGroupRecs(reqStatTestGroup)
 
-			// 2500MB of disk is 3GB rounded up; reqstat_cache_bolt_test.go
-			// checks these against the bbolt store's uncached recommendations.
+			// 2500MB of disk is 3GB rounded up; these are what the bbolt
+			// store's uncached recommendations were.
 			So(rec.RAM, ShouldEqual, 1500)
 			So(rec.Disk, ShouldEqual, 3)
 			So(rec.DiskSet, ShouldBeTrue)

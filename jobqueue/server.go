@@ -3327,8 +3327,8 @@ func (s *Server) suspendJobs(ctx context.Context, keys []string) (suspended int)
 // sooner than that, every time, until the waiter has waited for 1ms and Go's
 // mutex hands the lock over. So without the yield a reserve made while a kick,
 // resume or suspend of many jobs ran could wait 1ms: the bbolt store's per-item
-// encode, done outside the lock, had been long enough for a waiter to get in,
-// but the log store does no such work. Yielding runs the woken waiter on this
+// encode, done outside the lock, was long enough for a waiter to get in, but
+// the log store does no such work. Yielding runs the woken waiter on this
 // processor at once.
 func yieldQueueTurn() {
 	runtime.Gosched()
@@ -4550,7 +4550,7 @@ func (s *Server) writeReleasedJob(ctx context.Context, job *Job, rep releaseRepo
 // apply of that group whose read comes after it, so the last apply of a group
 // leaves the limiter with what the database last stored. Holding lgmutex only
 // across this read and the limiter update, not across the database write,
-// keeps concurrent stores coalescing into shared bolt commits.
+// lets concurrent stores share the store's log commits.
 func (s *Server) applyStoredLimitGroups(groups []string) error {
 	s.lgmutex.Lock()
 	defer s.lgmutex.Unlock()
@@ -5171,12 +5171,20 @@ type ServerConfig struct {
 	// your runner client yourself manually.
 	RunnerCmd string
 
-	// Absolute path to where the database file should be saved. The database is
-	// used to ensure no loss of added commands, to keep a permanent history of
-	// all jobs completed, and to keep various stats, amongst other things.
+	// Absolute path to the directory where the database should be saved. The
+	// database is used to ensure no loss of added commands, to keep a permanent
+	// history of all jobs completed, and to keep various stats, amongst other
+	// things. The server also writes the lock file "<DBFile>.lock" next to the
+	// directory, so the directory that contains it must be writable. A
+	// database made by an older wr is a single file, which the server converts
+	// to a directory on start, keeping the old file as
+	// "<DBFile>.bolt-pre-<version>".
 	DBFile string
 
-	// Absolute path to where the database file should be backed up to.
+	// Absolute path to the directory, or S3 prefix, where the database's files
+	// should be backed up to. A backup made by an older wr is a single file,
+	// which the server keeps as "<DBFileBackup>.bolt-pre-<version>" before it
+	// first backs up.
 	DBFileBackup string
 
 	// Absolute path to where the server will store the authorization token

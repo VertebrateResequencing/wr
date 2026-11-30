@@ -86,7 +86,6 @@ Build these with `go build -o <dir> ./developers/soak/<name>`. `run.sh` builds
 | --- | --- |
 | `psinspect/` | Prints state, exit code, attempts and fail reason of the jobs in the given rep groups (`inc:` for incomplete only, `key:` for one job) of the manager `WR_CONFIG_DIR` names. |
 | `dbstart/` | Reads a stopped manager's store directory, taking its lock (so it fails while a manager runs on it) and recovering the store in place as a manager start would, and prints each soak job's state, attempts, host, pid and start and end times. It reads no bbolt file. |
-| `bboltexp/` | Checks (`tx.Check()`) or churns a copy of a manager DB, opened as the manager opens it. |
 
 ### Isolated repros
 
@@ -151,10 +150,9 @@ past the cap. A `crashon.sh ... burst` waits through a pause. Any
    node, because jobs write their run markers there. Keep the Go build cache
    off quota-limited home directories too, for example
    `export GOCACHE=/local/scratch/$USER/gocache`.
-2. Optionally make a fixture. A soak at production scale wants a big DB with a
-   production-sized freelist, such as one made with
-   `wrdev.sh add-storm-fixture` (see `wrdev.sh help`). Without `FIXTURE` the
-   soak starts from an empty DB.
+2. Optionally make a fixture. A soak at production scale wants a big DB, such
+   as one made with `wrdev.sh add-storm-fixture` (see `wrdev.sh help`).
+   Without `FIXTURE` the soak starts from an empty DB.
 3. Write a launcher that sets the settings and starts any injectors, then runs
    `run.sh`. The example below crashes the manager on a mixed schedule, holds
    commits for 3 minutes behind FUSE, ramps the portal from 600 to 3000
@@ -199,8 +197,8 @@ past the cap. A `crashon.sh ... burst` waits through a pause. Any
 `run.sh` writes `$SOAK_ROOT/prodsim-<epoch>/`. On top of what
 [`../README.md`](../README.md) lists for `prodsim`, it holds:
 
-- `restarts.tsv`: every stop and start, with kind, duration, DB size, freelist
-  state, load and the `manual=` tag of an injected crash
+- `restarts.tsv`: every stop and start, with kind, duration, DB size, load
+  and the `manual=` tag of an injected crash
 - `markers/<host>.tsv`: one `S` and one `E` line per run of every job, with
   its real exit code, written by `psimjob.sh`
 - `lsf.tsv` and `orphans.tsv` (LSF only): our job states every minute, and

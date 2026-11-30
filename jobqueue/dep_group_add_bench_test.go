@@ -88,7 +88,7 @@ func BenchmarkAddDepGroupMember(b *testing.B) {
 	}
 
 	// the log store folds the setup's jobs in the background, a second or
-	// so later, which would land in the timed loop; bbolt has no such work
+	// so later, which would land in the timed loop
 	settleStore(b, server)
 
 	b.ResetTimer()
