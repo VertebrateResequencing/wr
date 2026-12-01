@@ -92,8 +92,9 @@ func TestFlatCodec(t *testing.T) {
 			So(flatRoundTrip(ch, job), ShouldResemble, persistedCopy(bboltRoundTrip(ch, job)))
 		})
 
-		Convey("times in more zones than the zone cache holds, some under an hour apart or the same "+
-			"distance either side of UTC or the same minutes past the hour, each decode at their own offset, whether the zone was cached or not", func() {
+		Convey("times in more zones than the zone cache holds, some under an hour apart, the same "+
+			"distance either side of UTC or the same minutes past the hour, each decode at their own "+
+			"offset, whether the zone was cached or not", func() {
 			offsets := []int{
 				9*3600 + 1800, 10*3600 + 1800, 5*3600 + 1800, -(5*3600 + 1800), 5*3600 + 2700, 3600 + 1800, -(4*3600 + 1800),
 				3600, -3600, 5 * 3600,
