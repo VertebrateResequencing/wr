@@ -127,6 +127,10 @@ var (
 	// holds a reader once it has copied its Refs and taken its hold.
 	logSegmentFileHook atomic.Pointer[func()] //nolint:gochecknoglobals // a test seam
 
+	// logDirReadHook is called each time the store lists a directory (see
+	// readStoreDir).
+	logDirReadHook atomic.Pointer[func()] //nolint:gochecknoglobals // a test seam
+
 	// logTransitionSeqsHook is called by a transition or exit once it has
 	// taken its records' seqs and released its locks, before it makes and
 	// appends its records.
@@ -335,6 +339,7 @@ func recoverLogStore(ctx context.Context, dir string, inc *incBackup) (*logStore
 
 	s.openNext = next
 	s.foldTo = s.state.folded
+	s.noteWALFilesTo(next)
 
 	return s, nil
 }
@@ -449,6 +454,17 @@ func (s *logStore) addRemovedDeps(f *logFrames, k logKey, depDeps []string) {
 	seq := s.nextSeq()
 	f.add(appendRemovedDepsRecord(f.rec, seq, k, depDeps),
 		logOp{typ: logRecRemovedDeps, seq: seq, key: k, index: logSpecIndex{depDeps: depDeps}})
+}
+
+// deleteRedundantAtOpen lists the store's wal and checkpoint files (see
+// listRecordFiles), then deletes those its checkpoint, if any, made
+// redundant.
+func (s *logStore) deleteRedundantAtOpen() error {
+	if err := s.listRecordFiles(); err != nil || s.ckptFrom == 0 {
+		return err
+	}
+
+	return s.deleteRedundant(s.ckptFrom)
 }
 
 // jobOfFlat returns the job of a flat spec, decoded with ch, and a flat run
@@ -1579,11 +1595,7 @@ func (s *logStore) recover(ctx context.Context) (uint32, error) {
 	s.state.dropped = s.state.folded
 	s.delFrom = s.ckptFrom
 
-	if s.ckptFrom != 0 {
-		err = s.deleteRedundant(s.ckptFrom)
-	}
-
-	return next, err
+	return next, s.deleteRedundantAtOpen()
 }
 
 // loadCheckpointAfter is loadCheckpoint, refusing as errStoreCorrupt a
@@ -1918,6 +1930,13 @@ type logStore struct {
 	filesMu sync.Mutex
 	files   map[uint32]*os.File
 
+	// walNums are the numbers of the store's wal files, ascending, which
+	// recovery lists from its directory and the store then keeps (see
+	// walFiles), so that a fold, a checkpoint or a backup tick never lists the
+	// directory, which every sealed history segment grows.
+	walMu   sync.Mutex
+	walNums []uint32
+
 	failures    atomic.Uint64
 	failLogMu   sync.Mutex
 	failLogged  time.Time
@@ -1981,12 +2000,15 @@ type logStore struct {
 	// of the newest checkpoint that swapped every Ref below its cut and
 	// waited for their readers (or that recovery loaded), before which files
 	// may be deleted: a checkpoint failing with errCheckpointRefsUnswapped is
-	// newest but keeps the files its Refs still read. backup holds it so that
-	// no checkpoint deletes a file it copies. The checkpointer goroutine stops
+	// newest but keeps the files its Refs still read. It also guards ckptNums,
+	// the numbers of the checkpoint files, ascending, which recovery lists and
+	// the store then keeps, as walNums. backup holds it so that no checkpoint
+	// deletes a file it copies. The checkpointer goroutine stops
 	// once ckptStop is closed, closing ckptExited as it ends.
 	ckptMu     sync.Mutex
 	ckptFrom   uint32
 	delFrom    uint32
+	ckptNums   []uint32
 	ckptStop   chan struct{}
 	ckptExited chan struct{}
 

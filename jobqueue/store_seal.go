@@ -592,7 +592,7 @@ func loadHistOpen(dir string, n uint32, ch codec.Handle) (*histSegmentWriter, er
 // removeOtherHistTmps removes every NNNNNNNN.hist.tmp in dir but open segment
 // n's.
 func removeOtherHistTmps(dir string, n uint32) error {
-	entries, err := os.ReadDir(dir)
+	entries, err := readStoreDir(dir)
 	if err != nil {
 		return err
 	}

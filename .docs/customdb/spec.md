@@ -1756,10 +1756,11 @@ probe notes; if 1g.2 shows a lone learned-value mismatch beside concurrent
 archives, check this first. The log store's learned values change only
 when its folder folds a sample, so the 1g.2 replay folds (the D1 flush
 hook) before each probe, or a probe can miss a value the recording saw.
-On the Phase 2 store that fold does not seal the open history segment,
-which seals when due as the folder's does: sealing at every probe left
-the Phase 0 recording's replay with thousands of segments, which every
-later fold listed and every history query read (bugfix 261130 item 10).
+On the Phase 2 store the replay folds with `foldFlushed` (the flush hook
+without its seal), so the open history segment seals only when due, as
+in a server; sealing at every probe left the Phase 0 recording's replay
+with thousands of segments, which every later fold listed and every
+history query read (bugfix 261130 item 10).
 
 Arguments that are closures or live objects are recorded as data. A handle
 (`*jobChangeAhead`, `*rerunGuard`, the func from `expectJobExitUpdate`) is

@@ -412,12 +412,9 @@ func (r *foldRead) readLog(from, to historyPos, ckpt uint32) (historyPos, error)
 		return r.readBacklog(ckpt, from)
 	}
 
-	files, err := walFileNumbers(r.s.dir)
-	if err != nil {
-		return historyPos{}, err
-	}
+	r.s.noteWALFilesTo(to.file)
 
-	return r.readFiles(files, from, to)
+	return r.readFiles(r.s.walFiles(), from, to)
 }
 
 // frameIdxs returns the index of each of refs' records by the Ref of its frame

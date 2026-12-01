@@ -632,8 +632,8 @@
     76,252 calls): 96.3s; `logStore.flush` 73% of CPU, of which
     `walFileNumbers` 43% (`getdents` 20%, the sort 15%).
   - Fix: `learnedFold` gives the replay `foldFlushed` (wait for writes,
-    then `foldNow`), so the open segment seals when due as the folder's
-    does; `flush` is `foldFlushed` then `sealNow` for tests that want
+    then `foldNow`), so the open segment seals only when due, as in a
+    server; `flush` is `foldFlushed` then `sealNow` for tests that want
     sealed history. Sealed-segment replay stays covered by
     `TestHistoryReplaySealedEachWrite` (spec D3 test 1). Spec A5 notes
     it. No store code changed.
@@ -724,7 +724,7 @@
     ```
 
   - Files: `jobqueue/store_checkpoint_test.go` (test only).
-- [ ] Every fold (once a second) lists and sorts the whole store directory
+- [x] Every fold (once a second) lists and sorts the whole store directory
   through `walFileNumbers` in `foldRead.readLog`, so its cost grows with
   the number of sealed `.hist` segments (about one an hour at low volume,
   around 8,760 a year: a few milliseconds per fold). In the A5 replay with
@@ -732,3 +732,121 @@
   otherwise stop the fold's cost growing with the segment count) and add a
   test or benchmark showing the fold's directory cost does not grow with
   segments (incidental from item 10).
+  - Also listing the whole directory, so growing with the segments: each
+    backup tick (every 30s; `holdCheckpoints` and `versionCheckpointSealed`
+    through `checkpointNumbers`, `shipWAL`, and `deleteShipped`'s
+    `deleteRedundant`, which listed it twice) and each checkpoint (every
+    5 minutes; `findFiles` and `deleteRedundant`). Seals list nothing;
+    `removeOtherHistTmps` and `loadHistIndex` run only at open, and the
+    first tick's backup preparation (`forgetBackupContents`,
+    `startAgainIfNotContinued`, `matchRecoveryCuts`) and the on-demand full
+    backup (`tarWALFiles`) still list it, once each.
+  - Red command:
+    `CGO_ENABLED=1 go test -tags netgo --count 1 ./jobqueue -run 'TestLogStoreDirectoryReadCost'`
+    (new; counts the store's directory listings through a new seam,
+    `logDirReadHook` in `readStoreDir`, which every store listing helper
+    now uses). Failing output at cfb5bcf1 plus the seam and test:
+
+    ```text
+    store_files_test.go Line 78:
+    Expected: 0
+    Actual:   27
+    (Should equal)!
+    --- FAIL: TestLogStoreDirectoryReadCost (0.08s)
+    ```
+
+    New `BenchmarkLogStoreFold` (`jobqueue/store_fold_bench_test.go`: add
+    one job and fold it, with 10 or 5,000 sealed-segment files in the
+    directory), at cfb5bcf1, local disk: 1.24-1.41ms and 140 allocs/op at
+    10 segments, 4.60-5.78ms and 10,130 allocs/op at 5,000 (one
+    `os.ReadDir` entry and name per file).
+  - Approach: the store keeps its wal and checkpoint file numbers in
+    memory (`jobqueue/store_files.go`). Recovery lists the directory once,
+    after removing a torn wal file and before deleting what its checkpoint
+    made redundant (`deleteRedundantAtOpen`). The writer makes wal files in
+    turn without skipping a number (spec B2), so `noteWALFilesTo(last)`
+    adds every number after the last noted up to a file the writer has
+    made durable: open notes the writer's first file, the fold notes its
+    target's file, `shipWAL` the durable file and `findFiles` the cut.
+    `deleteRedundant` forgets each wal or checkpoint file it deleted or
+    found gone (a file already gone is no longer an error, as a listing
+    never named it), keeping one whose delete failed, so the next
+    checkpoint or tick retries it as before. `publishCheckpoint` notes a
+    checkpoint once its rename succeeds, whatever the directory sync then
+    returns. `walNums` has its own lock, `walMu`, as the folder, the
+    checkpointer and the tick use it; `ckptNums` is under `ckptMu`, which
+    every reader and writer of it already holds. `findFiles` stats each
+    listed wal file from the previous checkpoint's walFrom on, so a file
+    lost from the directory still fails the checkpoint with
+    `errStoreCorrupt` (`TestLogStoreCheckpointMergeDamage`). The fold and
+    tick no longer skip a wal file lost from the directory in their range:
+    opening it now fails them, where a listing silently skipped its
+    records. No file is created, renamed or deleted differently, and
+    recovery still lists and checks the directory as before.
+  - Tests: `TestLogStoreDirectoryReadCost` (folds, checkpoints, seals and
+    backup ticks of a backed store with a sealed segment list no
+    directory, and the store and its restored backup hold every job);
+    `TestLogStoreRecordFileLists` (a new backed store whose 64KiB wal files
+    rotate twice before its first fold ships every record of them; after
+    folds, checkpoints and ticks the in-memory lists equal the directory's
+    and a reopen holds every job; a wal file a checkpoint fails to delete,
+    blocked by a non-empty directory put in its place through
+    `logCheckpointRenameHook`, is deleted by the next).
+  - Test strength, in a scratchpad copy, against the store tests
+    (`-run 'Store|Checkpoint|Backup|Fold|Recover|History|WAL|Wal'`) and the
+    two new tests: all 14 mutants KILLED. Rotated wal files never noted;
+    deleted wal files never forgotten; a new checkpoint never noted;
+    deleted checkpoints never forgotten; recovery never listing; open not
+    noting the writer's first file; the fold, `shipWAL` or `findFiles` not
+    noting; a failed delete counted as gone (survived the existing suite;
+    killed by the new failed-delete Convey); `holdCheckpoints`,
+    `versionCheckpointSealed` or `deleteRedundant` given no checkpoints;
+    `findFiles` without its presence check. The two new tests alone kill
+    the first ten. Results in `<scratchpad>/impl-waldir/mutants.out` and
+    `mutants-owntests.out`.
+  - Review fix F1: no test checked that `publishCheckpoint` notes a
+    checkpoint only once its file is in place. Mutant 15 notes it before
+    the rename hook and `os.Rename` and survived the whole store suite. On
+    a backed store, one failed rename then leaves a phantom number, so
+    every later checkpoint fails in `deleteRedundant` (`keptForBackup` ->
+    `checkpointHistFromOf`) with `open .../00000003.ckpt: no such file or
+    directory` and no wal file is ever deleted. New Convey in
+    `TestLogStoreRecordFileLists`: a backed store whose checkpoint rename
+    fails once; two later rounds of add, fold, checkpoint and tick
+    succeed, leave one wal file, and the restored backup holds every job.
+    In a scratchpad copy, it fails on mutant 15 with that error (line
+    226, the next checkpoint) and passes on the fix: 15 of 15 mutants now
+    KILLED. The reviewer also re-ran item 12's mutant M5 against the
+    refactored `store_log.go`: KILLED. Nits: `removeRecordFiles`'s return
+    list on one line; `removeRecordFile`'s `errr` renamed `errRm`. Gates
+    after the fix: `go vet` (all five tag sets) clean; `make lint` 0
+    issues; `make test` 1340 passed, 26 skipped; `make race` 1340 passed,
+    25 skipped (37 packages). Logs in `<scratchpad>/impl13b/`.
+  - `make speed`, `SPEED_BENCH='^(BenchmarkLogStoreFold|BenchmarkArchiveJobs|BenchmarkAddJobs|BenchmarkUpdateJobState)$'`,
+    `SPEED_SCENARIOS=none`, 12 rounds, against a `git archive` of cfb5bcf1
+    given the DEVELOPERS.md harness copy plus `store_fold_bench_test.go`:
+    PASS. `LogStoreFold/segments=5000` 5.180ms -> 1.681ms (-67.55%), B/op
+    -37.77%, allocs/op 10,130 -> 102 (-98.99%), all p=0.000;
+    `segments=10` sec/op unchanged (~, p=1.000), allocs 140 -> 102
+    (-27.14%); `AddJobs`, `UpdateJobState`, `ArchiveJobs` unchanged (~).
+    So the fold's cost no longer grows with the segments (1.64ms at 10,
+    1.68ms at 5,000). Results in
+    `<scratchpad>/impl-waldir/speed/run-1796115763/`.
+  - Also (item 10 review nits, test and docs only):
+    `TestStoreReplayLearned`'s new Convey opens with `openTestLogStore`
+    and reads the store directory's segments, with no store-type guard;
+    `learnedFold`'s comment keeps the constraint without the history; spec
+    A5 and item 10 say the replay's fold seals only when due, as in a
+    server.
+  - Files: `jobqueue/store_files.go` (new), `jobqueue/store_log.go`,
+    `jobqueue/store_fold.go`, `jobqueue/store_checkpoint.go`,
+    `jobqueue/store_backup_tick.go`, `jobqueue/store_recover.go`,
+    `jobqueue/store_seal.go`, `jobqueue/store_segment.go` (listings through
+    `readStoreDir`), `jobqueue/store_files_test.go`,
+    `jobqueue/store_fold_bench_test.go` (new),
+    `jobqueue/store_record_test.go`, `.docs/customdb/spec.md`.
+  - Gates: `go vet` (netgo; netgo,race; netgo,reliability;
+    netgo,reliability_repro; netgo,reliability_repro,reliability) clean;
+    `make lint` 0 issues; `make test` 1340 passed, 26 skipped; `make race`
+    1340 passed, 25 skipped (37 packages). Logs in
+    `<scratchpad>/impl-waldir/gates/`.

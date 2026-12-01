@@ -351,7 +351,7 @@ func walFilesFrom(dir string, from uint32) ([]uint32, error) {
 
 // walFileNumbers returns the numbers of the wal files in dir, ascending.
 func walFileNumbers(dir string) ([]uint32, error) {
-	entries, err := os.ReadDir(dir)
+	entries, err := readStoreDir(dir)
 	if err != nil {
 		return nil, err
 	}
@@ -373,6 +373,13 @@ func walFileNumbers(dir string) ([]uint32, error) {
 	slices.Sort(numbers)
 
 	return numbers, nil
+}
+
+// readStoreDir is os.ReadDir, after calling logDirReadHook.
+func readStoreDir(dir string) ([]os.DirEntry, error) {
+	callHook(&logDirReadHook)
+
+	return os.ReadDir(dir)
 }
 
 // checkWALSequence returns errStoreCorrupt if files, ascending wal file

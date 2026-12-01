@@ -335,9 +335,8 @@ func replayRecordingFolding(ctx context.Context, path string, s, replayed store)
 // its learned requirements: for the log store, which learns a sample only once
 // its folder folds it (spec D1), its foldFlushed; for any other store, such as
 // a test's wrapper, nil. It does not seal: sealing at every probe left a big
-// recording's replay with thousands of segments, which every later fold lists
-// and every history query reads, making the Phase 0 prodsim replay about 5x
-// slower.
+// recording's replay with thousands of segments, which every history query
+// reads.
 func learnedFold(s store) func() error {
 	if ls, ok := s.(*logStore); ok {
 		return ls.foldFlushed
@@ -1637,16 +1636,13 @@ func TestStoreReplayLearned(t *testing.T) {
 
 		Convey("replayed against a fresh log store, it folds before each probe without sealing a history "+
 			"segment, so the store keeps the segments its own seal policy gives", func() {
-			replayTo, dir := openTestStore(t, ctx)
-			if _, ok := replayTo.(*logStore); !ok {
-				return
-			}
+			replayTo, dir := openTestLogStore(t, ctx)
 
 			stats, err := replayRecordingFolding(ctx, path, replayTo, replayTo)
 			So(err, ShouldBeNil)
 			So(stats.mismatches, ShouldBeEmpty)
 
-			sealed, err := histSegmentNumbers(filepath.Join(dir, "queue.db"))
+			sealed, err := histSegmentNumbers(dir)
 			So(err, ShouldBeNil)
 			So(sealed, ShouldBeEmpty)
 		})

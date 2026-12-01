@@ -1162,12 +1162,7 @@ func (s *logStore) versionCheckpointSealed(ckpt uint32) (bool, error) {
 	s.ckptMu.Lock()
 	defer s.ckptMu.Unlock()
 
-	ckpts, err := checkpointNumbers(s.dir)
-	if err != nil {
-		return false, err
-	}
-
-	n, err := s.checkpointForBackup(ckpts, ckpt+1)
+	n, err := s.checkpointForBackup(s.ckptNums, ckpt+1)
 
 	return n != 0 && n >= s.inc.versionFrom, err
 }
@@ -1180,12 +1175,7 @@ func (s *logStore) holdCheckpoints() (uint32, uint32, error) {
 	s.ckptMu.Lock()
 	defer s.ckptMu.Unlock()
 
-	ckpts, err := checkpointNumbers(s.dir)
-	if err != nil {
-		return 0, 0, err
-	}
-
-	next, err := s.checkpointForBackup(ckpts, s.ckptFrom)
+	next, err := s.checkpointForBackup(s.ckptNums, s.ckptFrom)
 	if err != nil {
 		return 0, 0, err
 	}
@@ -1667,13 +1657,11 @@ func (s *logStore) shipSegments() error {
 func (s *logStore) shipWAL() error {
 	b := s.inc
 	durFile, durEnd := s.w.Durable()
-
-	files, err := walFileNumbers(s.dir)
-	if err != nil {
-		return err
-	}
-
+	s.noteWALFilesTo(durFile)
+	files := s.walFiles()
 	need := b.neededFrom()
+
+	var err error
 
 	for i, n := range files {
 		switch {

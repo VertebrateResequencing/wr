@@ -607,7 +607,7 @@ func (j *histJobRecord) append(dst []byte) []byte {
 // histSegmentNumbers returns the numbers of the sealed segments in dir,
 // ascending.
 func histSegmentNumbers(dir string) ([]uint32, error) {
-	entries, err := os.ReadDir(dir)
+	entries, err := readStoreDir(dir)
 	if err != nil {
 		return nil, err
 	}

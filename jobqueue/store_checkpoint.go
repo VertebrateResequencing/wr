@@ -42,6 +42,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"maps"
 	"os"
 	"path/filepath"
@@ -272,7 +273,7 @@ func (h *checkpointHeader) append(dst []byte) []byte {
 // checkpointNumbers returns the numbers of the checkpoint files in dir,
 // ascending.
 func checkpointNumbers(dir string) ([]uint32, error) {
-	entries, err := os.ReadDir(dir)
+	entries, err := readStoreDir(dir)
 	if err != nil {
 		return nil, err
 	}
@@ -744,7 +745,11 @@ func (m *checkpointMerge) stdClears() [][]byte {
 // walFrom (else the first) to the cut, and their limits to the end recovery
 // gives each.
 func (m *checkpointMerge) findFiles() error {
-	files, err := walFileNumbers(m.s.dir)
+	m.s.noteWALFilesTo(m.walFrom)
+
+	files, err := presentWALFiles(m.s.dir, slices.DeleteFunc(m.s.walFiles(), func(n uint32) bool {
+		return n < m.prev
+	}))
 	if err != nil {
 		return err
 	}
@@ -763,6 +768,27 @@ func (m *checkpointMerge) findFiles() error {
 	}
 
 	return nil
+}
+
+// presentWALFiles returns those of files, wal file numbers, whose files are in
+// dir. The store's list of its wal files holds those it made and has not
+// deleted, so one missing from dir was lost, which the checks of the files a
+// checkpoint merges then find as they would in a listing of dir.
+func presentWALFiles(dir string, files []uint32) ([]uint32, error) {
+	var errs []error
+
+	present := slices.DeleteFunc(files, func(n uint32) bool {
+		_, err := os.Stat(walFilePath(dir, n))
+		if errors.Is(err, fs.ErrNotExist) {
+			return true
+		}
+
+		errs = append(errs, err)
+
+		return false
+	})
+
+	return present, errors.Join(errs...)
 }
 
 // limit returns the end recovery gives wal file files[i], which is before the
@@ -1016,20 +1042,26 @@ func feedCheckpointBlocks(n int, blocks chan<- int, ahead chan<- struct{}, stop 
 	}
 }
 
-// publishCheckpoint renames the durable checkpoint file tmp to path, in dir,
-// and makes the rename durable. A failed rename removes tmp.
-func publishCheckpoint(dir, tmp, path string) error {
+// publishCheckpoint renames the durable checkpoint file tmp to that of
+// checkpoint n, noting n in the store's checkpoint numbers once it is there,
+// and makes the rename durable. A failed rename removes tmp. The caller holds
+// ckptMu.
+func (s *logStore) publishCheckpoint(tmp string, n uint32) error {
 	if hook := logCheckpointRenameHook.Load(); hook != nil {
 		if err := (*hook)(); err != nil {
 			return err
 		}
 	}
 
-	if err := os.Rename(tmp, path); err != nil {
+	if err := os.Rename(tmp, checkpointPath(s.dir, n)); err != nil {
 		return errors.Join(err, os.Remove(tmp))
 	}
 
-	return syncDir(dir)
+	if i, found := slices.BinarySearch(s.ckptNums, n); !found {
+		s.ckptNums = slices.Insert(s.ckptNums, i, n)
+	}
+
+	return syncDir(s.dir)
 }
 
 // cut makes a checkpoint's cut (spec "Checkpoints", step 1): it rotates the
@@ -1298,7 +1330,7 @@ func (s *logStore) writeCheckpoint(walFrom uint32, histFrom historyPos) (map[wal
 		return nil, errors.Join(err, os.Remove(tmp))
 	}
 
-	return swap, publishCheckpoint(s.dir, tmp, path)
+	return swap, s.publishCheckpoint(tmp, walFrom)
 }
 
 // swapRefs swaps every Ref of the in-memory state below walFrom for its copy in
@@ -1380,26 +1412,24 @@ func (st *logState) swapRefs(k logKey, swap map[wal.Ref]wal.Ref, walFrom uint32)
 // checkpointForBackup), and each wal file the backup may still need bytes of,
 // which a later tick deletes once it has shipped them.
 func (s *logStore) deleteRedundant(walFrom uint32) error {
-	files, err := walFileNumbers(s.dir)
-	if err != nil {
-		return err
-	}
-
-	ckpts, err := checkpointNumbers(s.dir)
-	if err != nil {
-		return err
-	}
+	ckpts := slices.Clone(s.ckptNums)
 
 	next, err := s.keptForBackup(ckpts, walFrom)
 	if err != nil {
 		return err
 	}
 
-	errs := s.removeRecordFiles(files, func(n uint32) bool { return n < walFrom && s.inc.mayDelete(n) }, 0)
+	gone, errs := s.removeRecordFiles(s.walFiles(), func(n uint32) bool {
+		return n < walFrom && s.inc.mayDelete(n)
+	}, 0)
+	s.forgetWALFiles(gone)
 
-	return errors.Join(errs, s.removeRecordFiles(ckpts, func(n uint32) bool {
+	gone, errc := s.removeRecordFiles(ckpts, func(n uint32) bool {
 		return n < walFrom && n != next && !s.inc.holds(n)
-	}, checkpointRefFlag))
+	}, checkpointRefFlag)
+	s.ckptNums = slices.DeleteFunc(s.ckptNums, func(n uint32) bool { return slices.Contains(gone, n) })
+
+	return errors.Join(errs, errc)
 }
 
 // checkpointForBackup returns the newest of ckpts, local checkpoints, below
@@ -1458,22 +1488,34 @@ func (s *logStore) sealedFolded() historyPos {
 }
 
 // removeRecordFiles removes the record file of each of numbers that remove
-// accepts, with flag set in its file number, joining their errors.
-func (s *logStore) removeRecordFiles(numbers []uint32, remove func(n uint32) bool, flag uint32) error {
-	var errs []error
+// accepts, with flag set in its file number, returning the numbers of those
+// now gone and their joined errors.
+func (s *logStore) removeRecordFiles(numbers []uint32, remove func(n uint32) bool, flag uint32) ([]uint32, error) {
+	var (
+		gone []uint32
+		errs []error
+	)
 
 	for _, n := range numbers {
-		if remove(n) {
-			errs = append(errs, s.removeRecordFile(n|flag))
+		if !remove(n) {
+			continue
 		}
+
+		removed, err := s.removeRecordFile(n | flag)
+		if removed {
+			gone = append(gone, n)
+		}
+
+		errs = append(errs, err)
 	}
 
-	return errors.Join(errs...)
+	return gone, errors.Join(errs...)
 }
 
 // removeRecordFile closes the file of Refs with file number file, if it is open
-// for reading, and deletes it.
-func (s *logStore) removeRecordFile(file uint32) error {
+// for reading, and deletes it, reporting whether it is gone: deleted, or never
+// there, which is not an error.
+func (s *logStore) removeRecordFile(file uint32) (bool, error) {
 	s.filesMu.Lock()
 	defer s.filesMu.Unlock()
 
@@ -1485,7 +1527,12 @@ func (s *logStore) removeRecordFile(file uint32) error {
 		delete(s.files, file)
 	}
 
-	return errors.Join(err, os.Remove(recordFilePath(s.dir, file)))
+	errRm := os.Remove(recordFilePath(s.dir, file))
+	if errors.Is(errRm, fs.ErrNotExist) {
+		errRm = nil
+	}
+
+	return errRm == nil, errors.Join(err, errRm)
 }
 
 // startCheckpointer starts the checkpointer goroutine, which close stops.
