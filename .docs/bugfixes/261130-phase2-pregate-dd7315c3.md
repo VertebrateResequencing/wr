@@ -491,7 +491,7 @@
   cause if it is a real store slowdown, not just a replay-harness cost
   (incidental from item 5 review; A/B logs in
   `<scratchpad>/rev-seam/replay-*.log`).
-- [ ] `logStore.storeEnv` stores `append([]byte(nil), env...)`, which is nil
+- [x] `logStore.storeEnv` stores `append([]byte(nil), env...)`, which is nil
   for an empty env, so until a restart `retrieveEnv` returns nil for a
   stored empty env (after reopening it returns non-nil, length 0). bbolt
   on develop returned the stored non-nil value, and `fillEnvFromDB`
@@ -500,3 +500,55 @@
   behaviour gets `errEnvNotInDB` and the behaviour is refused. User-facing
   regression against develop; fix and add a test (incidental from item 7,
   confirmed by a throwaway probe).
+  - Cause: only the live write in `storeEnv` (`jobqueue/store_log.go`)
+    dropped the empty slice to nil. Every other copy keeps it: recovery
+    and the checkpoint merge read the record back with `slices.Clone` of
+    a non-nil body, the checkpoint rewrites `state.envs` blobs as records,
+    and the bbolt converter writes its envs as records that recovery
+    then reads, so a reopened store already returned non-nil and empty.
+  - Red command:
+    `CGO_ENABLED=1 go test -tags netgo --count 1 ./jobqueue/ -run 'TestStoreEnv$|TestLostRESTJobRunsItsRunBehaviour' -v`
+    Failing output at a6253ac8 (with the new tests):
+
+    ```text
+    msg="failed to run behaviours for a killed lost job" err="1 error occurred:
+    * run behaviour refused: the job's environment could not be read: no
+    environment is stored in the database under the job's env key: 3df09dfc..."
+      Actual:   'open /tmp/TestLostRESTJobRunsItsRunBehaviour2495677199/001/ran_in.txt: no such file or directory'
+    --- FAIL: TestLostRESTJobRunsItsRunBehaviour (1.18s)
+      Expected '[]' to NOT be nil (but it was)!
+      Expected '[]' to NOT be nil (but it was)!
+    --- FAIL: TestStoreEnv (0.02s)
+    ```
+
+  - Approach: `storeEnv` stores `append([]byte{}, env...)`, so the live
+    blob is never nil, for a `[]byte{}` or a nil env alike, which is what
+    a reopened store reads back. `retrieveEnv` returns nil only for a key
+    never stored.
+  - Tests: `TestLostRESTJobRunsItsRunBehaviour` (user path: a job POSTed
+    to the REST API with an `on_failure` `run` behaviour is lost, killed
+    by the manager, and the behaviour runs in the lost workspace before
+    any restart; the `lostRun` fixture gained a `viaREST` option);
+    `TestStoreEnv` gained cases for `[]byte{}` and nil envs reading back
+    non-nil and empty both live and after a reopen, with an unstored key
+    reading nil.
+  - Files: `jobqueue/store_log.go` (fix),
+    `jobqueue/lost_job_behaviours_test.go`, `jobqueue/store_jobs_test.go`.
+  - Test strength, in a scratchpad copy: reverting the fix fails both
+    tests as above; `slices.Clone(env)` (nil stays nil) fails
+    `TestStoreEnv`'s nil case; recovery keeping an empty blob nil fails
+    `TestStoreEnv` after the reopen.
+  - No `make speed`: `storeEnv` writes once per distinct env, no
+    benchmark or `make speed` scenario reaches a new env write, and for a
+    non-empty env the change allocates exactly as before (`[]byte{}` does
+    not allocate).
+  - Gates: `go vet` (netgo; netgo,race; netgo,reliability;
+    netgo,reliability_repro; netgo,reliability_repro,reliability) clean;
+    `make lint` 0 issues; `make test` 1337 passed, 26 skipped; `make race`
+    1337 passed, 25 skipped (37 packages). Logs in `<scratchpad>/impl-env/`.
+- [ ] No test covers an empty env across a checkpoint: changing
+  `store_checkpoint.go`'s env rewrite to skip empty blobs survives the
+  suite, and would refuse a REST-added job's `run` behaviour after a
+  checkpoint and reopen. Add a test: store `[]byte{}`, checkpoint, reopen,
+  and require `retrieveEnv` non-nil and empty (incidental from the storeEnv
+  review, mutant M5).

@@ -466,6 +466,31 @@ func TestStoreEnv(t *testing.T) {
 
 			So(s.retrieveEnv(ctx, envkey), ShouldResemble, env)
 		})
+
+		// fillEnvFromDB tells an env stored as empty (what a REST add stores)
+		// from a key with nothing stored under it by nil alone, and so must a
+		// store live as well as after a reopen.
+		for _, empty := range [][]byte{{}, nil} {
+			Convey(fmt.Sprintf("an empty env stored as %#v reads back non-nil and empty, also after a reopen", empty),
+				func() {
+					envkey, err := s.storeEnv(empty)
+					So(err, ShouldBeNil)
+
+					soStoredEmpty := func() {
+						got := s.retrieveEnv(ctx, envkey)
+						So(got, ShouldNotBeNil)
+						So(got, ShouldBeEmpty)
+						So(s.retrieveEnv(ctx, byteKey(env)), ShouldBeNil)
+					}
+
+					soStoredEmpty()
+
+					So(s.close(ctx), ShouldBeNil)
+					s = openStoreIn(ctx, dir)
+
+					soStoredEmpty()
+				})
+		}
 	})
 }
 

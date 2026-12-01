@@ -43,9 +43,13 @@ package jobqueue
 // directory of a job that was still RUNNING.
 
 import (
+	"bytes"
 	"cmp"
 	"context"
+	"encoding/json"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -105,6 +109,42 @@ type lostRunOpts struct {
 	// never enables the live touch snapshots (liveJTouchEnabled), so it learns
 	// nothing about a run after its Started.
 	webless bool
+
+	// viaREST adds the job through the REST API rather than a client. That
+	// stores the job an empty environment, where a client stores its own.
+	viaREST bool
+}
+
+// TestLostRESTJobRunsItsRunBehaviour proves a lost job added through the REST
+// API, which stores it an empty environment, still has its `run` behaviour run
+// by the manager: an empty environment is one the database holds, not one
+// missing from it (.docs/bugfixes/261130-phase2-pregate-dd7315c3.md, storeEnv).
+func TestLostRESTJobRunsItsRunBehaviour(t *testing.T) {
+	if runnermode || servermode {
+		return
+	}
+
+	ctx := context.Background()
+
+	Convey("Given a lost job added through the REST API, before any restart", t, func() {
+		l := newLostRun(ctx, t, "lost_job_rest_env", lostRunOpts{viaREST: true})
+
+		defer l.stop(ctx)
+
+		l.waitForDeadCheckWindow()
+		l.proceedManager()
+
+		Convey("its run behaviour runs in its workspace, which is then cleaned up", func() {
+			So(l.waitForKillDecision(), ShouldBeTrue)
+
+			l.resumeManager()
+			soGoneWithin(l.lostCwd)
+
+			ran, err := os.ReadFile(l.ranIn)
+			So(err, ShouldBeNil)
+			So(strings.TrimSpace(string(ran)), ShouldEqual, l.lostCwd)
+		})
+	})
 }
 
 // lostRun is a real manager with one real job in it, reserved, started with a
@@ -200,7 +240,7 @@ func newLostRun(ctx context.Context, t *testing.T, rg string, opts ...lostRunOpt
 	So(err, ShouldBeNil)
 
 	l.server, l.client = server, jq
-	l.startLostRun(jq, rg, standardReqs)
+	l.startLostRun(ctx, jq, token, rg, standardReqs)
 
 	return l
 }
@@ -234,18 +274,25 @@ func (l *lostRun) installHooks() {
 // resolves the working directory (resolveWorkingDir) before it calls Started, so
 // the run's own Started is the FIRST thing that can tell the manager where the
 // run is working, and on a manager with no web port it is the only thing.
-func (l *lostRun) startLostRun(jq *Client, rg string, reqs *scheduler.Requirements) {
-	job := &Job{
-		Cmd: restFormTrue, Cwd: l.cwd, CwdMatters: l.opts.cwdMatters, RepGroup: rg, ReqGroup: rg,
-		Requirements: reqs, Retries: 3,
-		Behaviours: Behaviours{
-			{When: OnFailure, Do: Run, Arg: "pwd > " + l.ranIn + "; rm -f *" + filepath.Ext(retryOutputName)},
-			{When: OnExit, Do: CleanupAll},
-		},
-	}
+func (l *lostRun) startLostRun(ctx context.Context, jq *Client, token []byte, rg string,
+	reqs *scheduler.Requirements) {
+	onFailure := "pwd > " + l.ranIn + "; rm -f *" + filepath.Ext(retryOutputName)
 
-	_, _, err := jq.Add([]*Job{job}, os.Environ(), true)
-	So(err, ShouldBeNil)
+	if l.opts.viaREST {
+		l.addViaREST(ctx, token, rg, onFailure)
+	} else {
+		job := &Job{
+			Cmd: restFormTrue, Cwd: l.cwd, CwdMatters: l.opts.cwdMatters, RepGroup: rg, ReqGroup: rg,
+			Requirements: reqs, Retries: 3,
+			Behaviours: Behaviours{
+				{When: OnFailure, Do: Run, Arg: onFailure},
+				{When: OnExit, Do: CleanupAll},
+			},
+		}
+
+		_, _, err := jq.Add([]*Job{job}, os.Environ(), true)
+		So(err, ShouldBeNil)
+	}
 
 	// the pids the run is started with are made before the reservation starts
 	// its TTR, so no process start is inside it
@@ -269,6 +316,26 @@ func (l *lostRun) startLostRun(jq *Client, rg string, reqs *scheduler.Requiremen
 	if !l.opts.cwdMatters && !l.opts.webless {
 		applyLiveSnapshot(l.live, &JobEndState{Cwd: l.lostCwd})
 	}
+}
+
+// addViaREST is startLostRun's add as a POST to the REST API, of the same job
+// with the same behaviours.
+func (l *lostRun) addViaREST(ctx context.Context, token []byte, rg, onFailure string) {
+	body, err := json.Marshal([]map[string]any{{
+		"cmd": restFormTrue, "cwd": l.cwd, "cwd_matters": l.opts.cwdMatters, "rep_grp": rg, "req_grp": rg,
+		"retries":    3,
+		"on_failure": []map[string]any{{"run": onFailure}},
+		"on_exit":    []map[string]any{{"cleanup_all": true}},
+	}})
+	So(err, ShouldBeNil)
+
+	w := httptest.NewRecorder()
+	r := httptest.NewRequestWithContext(ctx, http.MethodPost, restJobsEndpoint, bytes.NewReader(body))
+	r.Header.Set("Authorization", "Bearer "+string(token))
+	r.Header.Set("Content-Type", "application/json")
+
+	restJobs(ctx, l.server)(w, r)
+	So(w.Code, ShouldEqual, http.StatusCreated)
 }
 
 // makeLostWorkSpace makes the lost run's workspace with the real mkHashedDir,

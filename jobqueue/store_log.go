@@ -2326,9 +2326,12 @@ func (s *logStore) storeEnv(env []byte) (string, error) {
 
 	var f logFrames
 
+	// the blob is never nil, even for an empty env, as it is not when recovery
+	// reads it back: retrieveEnv returns nil only for an env never stored, and
+	// fillEnvFromDB relies on that to refuse a `run` behaviour.
 	seq := s.nextSeq()
 	f.add(appendEnvRecord(f.rec, seq, envkey, env),
-		logOp{typ: logRecEnv, seq: seq, name: envkey, blob: append([]byte(nil), env...)})
+		logOp{typ: logRecEnv, seq: seq, name: envkey, blob: append([]byte{}, env...)})
 
 	return envkey, s.writeAndWait(&f)
 }
