@@ -275,8 +275,9 @@ func (m *depGroupMembers) liveCommandVariants(commandKey string) []string {
 }
 
 // memberships returns the total number of (group, member) pairs held. It is
-// inert observability in the style of db.archivedDecodes: nothing but the memory
-// gate's tests and a debug log line read it, and it affects no behaviour.
+// inert observability in the style of logStore.archivedDecodes: nothing but
+// the memory gate's tests and a debug log line read it, and it affects no
+// behaviour.
 func (m *depGroupMembers) memberships() int {
 	total := 0
 

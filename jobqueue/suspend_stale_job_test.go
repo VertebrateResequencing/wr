@@ -71,9 +71,9 @@ func TestSuspendOfReplacedJobSuspendsItemsJob(t *testing.T) {
 		dgaExecuteReserved(ctx, d, jq, first.Key())
 		dgaExecuteReserved(ctx, d, jq, key)
 
-		// a new member of the waiter's group brings it back from the complete
-		// bucket, still complete, to wait for that member; once the member
-		// completes it is ready, its job still complete.
+		// a new member of the waiter's group brings it back from history, still
+		// complete, to wait for that member; once the member completes it is
+		// ready, its job still complete.
 		second := dgaMemberJob(d, group, "suspend stale second")
 		_, _, err := jq.Add([]*Job{second}, envVars, true)
 		So(err, ShouldBeNil)

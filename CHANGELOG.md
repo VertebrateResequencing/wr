@@ -35,7 +35,7 @@ project adheres to [Semantic Versioning](http://semver.org/).
   conversion is one-way. It needs free disk about the size of the old file,
   which it keeps as `db.bolt-pre-<version>`, `<version>` being what
   `wr version` prints. Before the first backup, the manager likewise keeps
-  an old backup file as `db_bk.bolt-pre-<version>` (on S3, it copies the old
+  an old backup file as `db_bk.bolt-pre-<version>` (on S3, it moves the old
   object to that name). Backups now copy only the files that changed, at
   most every 30 seconds. Completed commands' output, which wr 0.37.0 to
   0.37.2 kept in the database, is not converted, so a database from those

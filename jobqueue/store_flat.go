@@ -738,8 +738,8 @@ func (r *flatReader) specFields(j *Job) {
 }
 
 // decodeFlatSpec sets j's spec fields, the ones appendFlatSpec writes, from
-// src, then drops cleanup behaviours j cannot honour, as decodeJob does. It
-// leaves j's run-state fields alone.
+// src, then drops cleanup behaviours j cannot honour, as decodeStoredJob does.
+// It leaves j's run-state fields alone.
 //
 // Strings and byte slices in j alias src, so src must not change while j is in
 // use; j's own string slices are reused, so the caller must not share them.

@@ -216,9 +216,9 @@ func TestStoreOpenLock(t *testing.T) {
 		cfg, dir := logStoreOpenConfig(t)
 		closedLogStoreWithBackup(ctx, cfg)
 
-		// the holder's folder would fold what its open recovered into
-		// history.bolt while a second open is tried, so changing a file that
-		// the second open did not touch.
+		// the holder's folder would fold what its open recovered into its
+		// history segments while a second open is tried, so changing a file
+		// that the second open did not touch.
 		pauseLogFolder()
 
 		holder, err := openLogStoreLocked(ctx, cfg)
@@ -298,8 +298,8 @@ func TestStoreOpenLock(t *testing.T) {
 
 		dir, cfg := storeLockSeeded(ctx, t)
 
-		// a log holder's folder would fold what its open recovered into
-		// history.bolt while the second open is tried, so changing a file
+		// a log holder's folder would fold what its open recovered into its
+		// history segments while the second open is tried, so changing a file
 		// that the second open did not touch.
 		pauseLogFolder()
 

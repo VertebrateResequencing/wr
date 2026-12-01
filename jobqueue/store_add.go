@@ -37,20 +37,20 @@ import (
 // read its live and archived dependents and before it writes anything. It is
 // nil in production and exists so tests can have a dependent finish in between.
 //
-//nolint:gochecknoglobals // prod-inert test seam, like archiveTxObserver above.
+//nolint:gochecknoglobals // prod-inert test seam
 var dependentsReadHook func()
 
 // dependentsGuardHook, when non-nil, is called by storeNewJobs once the add has
 // read its live and archived dependents and before it guards them. It is nil in
 // production and exists so tests can have a dependent finish in between.
 //
-//nolint:gochecknoglobals // prod-inert test seam, like archiveTxObserver above.
+//nolint:gochecknoglobals // prod-inert test seam
 var dependentsGuardHook func()
 
 // liveDependents are the jobs an add read as live dependents (storeNewJobs'
 // jobsToUpdate), and the keys of those among them whose run the add's write
-// found had been archived since, and so put back in the live bucket to run again
-// (see putBackArchivedDependentsTx).
+// found had been archived since, and so put back live to run again (see
+// logStore.appendGuardedAdd).
 type liveDependents struct {
 	jobs    []*Job
 	putBack map[string]bool
@@ -59,8 +59,8 @@ type liveDependents struct {
 	guard *rerunGuard
 }
 
-// wasPutBack reports whether the keyed dependent was put back in the live
-// bucket to run again, by the add's write or, because of the add's guard, by its
+// wasPutBack reports whether the keyed dependent was put back live to run
+// again, by the add's write or, because of the add's guard, by its
 // archive.
 func (d liveDependents) wasPutBack(key string) bool {
 	return d.putBack[key] || d.guard.keptLive(key)
@@ -74,8 +74,8 @@ type storedNewJobs struct {
 }
 
 // guardDependentsRead gives guard the keys of the dependents an add read, and
-// returns what reports, in the add's write transaction, the keys of those that
-// may have left the live bucket: nil if it read none, or all of them if there is
+// returns what reports, as the add's write appends, the keys of those that
+// may no longer be live: nil if it read none, or all of them if there is
 // no guard. The test hooks around it let a dependent finish either side of it.
 func guardDependentsRead(guard *rerunGuard, dependents []*Job, member []byte) func() []string {
 	if dependentsGuardHook != nil {

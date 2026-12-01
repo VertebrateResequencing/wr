@@ -1759,8 +1759,7 @@ func historyStatusSummaryOf(status *RepGroupStatus) string {
 }
 
 // storeDependentJobs is s's dependents query, which is no read of the store
-// interface: the bbolt store's retrieveDependentJobs or the log store's
-// dependentJobs, of depGroups and no new keys.
+// interface: the log store's dependentJobs, of depGroups and no new keys.
 func storeDependentJobs(s store, depGroups map[string]bool) ([]*Job, []*Job, error) {
 	switch st := s.(type) {
 	case *logStore:

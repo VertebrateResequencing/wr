@@ -460,8 +460,9 @@ func (j *Job) decrementLimitGroupsLocked(lim *limiter.Limiter) {
 // will never happen.
 //
 // The server calls this on every Job that enters its store, whether the Job came
-// from a client (prepareInputJobs) or from the database (db.decodeJob), so that a
-// hand-built Job and a persisted one are both covered.
+// from a client (prepareInputJobs) or from the database (decodeFlatSpec, or
+// decodeStoredJob converting a bbolt file), so that a hand-built Job and a
+// persisted one are both covered.
 func (j *Job) dropImpossibleCleanups() {
 	if !j.CwdMatters {
 		return
@@ -1367,7 +1368,7 @@ type Job struct {
 	// archive last wrote, set by the archive writer once that write committed. Any
 	// other archive of that completion still in flight then writes nothing: the
 	// job may by then have been made to run again from that record, and a second
-	// write would take it out of the live bucket again. It is server side only.
+	// write would stop it being live again. It is server side only.
 	archivedEndTime time.Time
 
 	// incrementedLimitGroups notes that we have incremented limit groups for

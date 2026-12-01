@@ -27,7 +27,7 @@ package jobqueue
 
 // This file covers item 6 of .docs/bugfixes/260930-dep-group-rerun-gaps.md: a
 // manager that crashes after an add has written its new dep group member, but
-// before the add has put back in the live bucket a dependent whose run was
+// before the add has put back live a dependent whose run was
 // archived after the add read it, must still re-run that dependent after the
 // new member, whether or not the client, which got no reply, retries the add.
 

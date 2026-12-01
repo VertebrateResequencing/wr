@@ -371,8 +371,8 @@ func TestLogStoreCheckpointSwapsBeforeNewHolds(t *testing.T) {
 		first, err := walFileNumbers(dir)
 		So(err, ShouldBeNil)
 
-		// The history readers read the archived job from history.bolt once
-		// the checkpoint has folded, so through no Ref.
+		// The history readers read the archived job from a history segment
+		// once the checkpoint has folded, so through no Ref.
 		readers = slices.DeleteFunc(readers, func(r checkpointTestReader) bool { return r.history })
 
 		for _, reader := range readers {
@@ -2338,9 +2338,10 @@ func TestLogStoreCheckpointWaitsForReaders(t *testing.T) {
 }
 
 // growHistory adds ckptTestGrownJobs jobs to s, archives and folds them, then
-// checkpoints, so that history.bolt has grown as a long-running store's has: a
-// fold's commit that must remap a small history.bolt waits for every open read
-// of it, which would hold a checkpoint whatever readers' holds do.
+// checkpoints, so that its history has grown as a long-running store's has.
+// Phase 1 needed that because a fold's commit that had to remap a small
+// history.bolt waited for every open read of it, which would have held a
+// checkpoint whatever readers' holds did.
 func growHistory(ctx context.Context, s *logStore) {
 	jobs := testLogJobs("c6 grown", "c6grown", ckptTestGrownJobs)
 	_, err := s.storeNewJobsGuarded(ctx, jobs, false, nil)

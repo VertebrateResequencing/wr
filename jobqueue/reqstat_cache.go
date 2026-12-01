@@ -69,8 +69,8 @@ func (e *reqStatEntry) current() bool {
 type reqStatLoad func(reqGroup string) (*scheduler.Requirements, error)
 
 // reqStatCache holds each ReqGroup's learned requirements, as
-// recommendedReqForGroup computed them from the jobRAM, jobDisk and jobSecs
-// buckets. Entries are never evicted (production has about 130 ReqGroups).
+// recommendedReqForGroup computed them from the store's learned samples.
+// Entries are never evicted (production has about 130 ReqGroups).
 type reqStatCache struct {
 	mu       sync.Mutex
 	entries  map[string]*reqStatEntry
@@ -166,8 +166,9 @@ func (c *reqStatCache) invalidate(reqGroup string) {
 }
 
 // reqStatKey returns the key a learned-requirement sample of val for reqGroup
-// has in its bucket, so that a req group's samples sort together, by value
-// for values that are not negative.
+// had in the bbolt store's buckets, so that a req group's samples sort
+// together, by value for values that are not negative. The store sorts samples
+// in that key order (compareReqStatValues).
 func reqStatKey(reqGroup string, val int) []byte {
 	return fmt.Appendf(nil, "%s%s%*d", reqGroup, dbDelimiter, reqStatValueDigits, val)
 }

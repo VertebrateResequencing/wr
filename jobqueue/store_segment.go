@@ -32,15 +32,15 @@ package jobqueue
 // of the facets of each histFacetBlocks blocks' records (see store_facets.go),
 // then a footer frame of the segment's block offsets, the folded position it
 // covers, its highest complete seq, those frames' offsets and sorted sections
-// equivalent to today's history buckets for the jobs in it, then a fixed-size
-// trailer: the footer's offset, a CRC of it and the magic WRHIST01. A segment
-// is written as NNNNNNNN.hist.tmp, each commit of the folder's ending its
-// block and adding a fold frame, a plain frame of the footer changes the
-// commit makes, before it syncs, so that recovery keeps the .tmp to its last
-// fold frame (see store_seal.go); it is sealed (footer, trailer, fsync,
-// rename), so a whole .hist file is never torn: damage anywhere in one is
-// corruption. Readers of a sealed segment go by its footer's block offsets,
-// passing over its fold frames.
+// equivalent to the bbolt store's history buckets for the jobs in it, then a
+// fixed-size trailer: the footer's offset, a CRC of it and the magic
+// WRHIST01. A segment is written as NNNNNNNN.hist.tmp, each commit of the
+// folder's ending its block and adding a fold frame, a plain frame of the
+// footer changes the commit makes, before it syncs, so that recovery keeps the
+// .tmp to its last fold frame (see store_seal.go); it is sealed (footer,
+// trailer, fsync, rename), so a whole .hist file is never torn: damage
+// anywhere in one is corruption. Readers of a sealed segment go by its
+// footer's block offsets, passing over its fold frames.
 
 import (
 	"bufio"

@@ -260,7 +260,7 @@ func (b *archivedBytesBudget) spendLen(n int) error {
 	return nil
 }
 
-// endTimeSeekKey returns the bucketEndTimeToKey seek key for a cutoff time: its
+// endTimeSeekKey returns the end-time index seek key for a cutoff time: its
 // end-time UnixNano as 8 big-endian bytes. Stored index keys use real
 // (post-1970, positive) end-time UnixNano values, but a very large recent
 // window can put cutoff before 1970, giving a negative UnixNano; uint64(negative)
@@ -284,7 +284,7 @@ func endTimeToBytes(nanos int64) []byte {
 	return b
 }
 
-// endTimeIndexKey returns the bucketEndTimeToKey key for an archived job:
+// endTimeIndexKey returns the end-time index key for an archived job:
 // 8-byte big-endian end-time UnixNano, then dbDelimiter, then its job key.
 // Sorts chronologically as raw bytes.
 func endTimeIndexKey(endNanos, jobKey []byte) []byte {

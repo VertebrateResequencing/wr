@@ -459,8 +459,8 @@ func newReqStatTest(ctx context.Context, t *testing.T, configure ...func(*Server
 	return &reqStatTest{server: server, serverConfig: serverConfig, jq: jq, standardReqs: standardReqs}
 }
 
-// reqStatStoreOf returns s's store as a reqStatTestStore. Every store kind is
-// one in tests.
+// reqStatStoreOf returns s's store as a reqStatTestStore, which the log store
+// is in tests.
 func reqStatStoreOf(s *Server) reqStatTestStore {
 	st, ok := s.db.(reqStatTestStore)
 	if !ok {

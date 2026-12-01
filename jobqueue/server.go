@@ -529,7 +529,7 @@ var scheduleRetryEndingHook func()
 // is made. It is nil in production and exists so tests can change the job in
 // between.
 //
-//nolint:gochecknoglobals // prod-inert test seam, like archiveTxObserver.
+//nolint:gochecknoglobals // prod-inert test seam
 var beforeJobChangeHook func(key string)
 
 const (
@@ -1838,7 +1838,7 @@ type Server struct {
 	csmutex             sync.RWMutex // to protect clientSubscriptions and subsClosed
 	// lgmutex is held across reading stored limit groups back from the
 	// database and giving them to the limiter (see applyStoredLimitGroups).
-	// Under it only a bolt read transaction and the limiter's own lock are
+	// Under it only the store's read lock and the limiter's own lock are
 	// taken, and nothing holding either takes it.
 	lgmutex sync.Mutex
 	// modifyMutex is held by each modification from collecting its jobs to
@@ -2057,7 +2057,7 @@ func (s *Server) setRecovering(total int) {
 }
 
 // setRecoveryTotal records the real total number of prior jobs to restore once
-// the cheap live-bucket scan has completed, without touching the recovering
+// the cheap live-job scan has completed, without touching the recovering
 // flag or the restored count. This lets Serve mark recovering=true before it
 // starts accepting client RPCs (so the recovery window is closed with no false
 // losses, spec B2) while the true total is filled in later, before the
@@ -2160,7 +2160,7 @@ func repGroupDiffersFromQueued(job *Job, item *queue.Item) bool {
 
 // queuedCompleteRerunnable says whether item holds a complete job that an add
 // with ignoreComplete false should re-run: one a dependency re-run put back in
-// the queue from the complete bucket, which is waiting there and has not been
+// the queue from history, which is waiting there and has not been
 // handed out again. A complete job still in the run sub-queue is one whose
 // archive is under way or failed; it has a runner, so it is not re-run.
 func queuedCompleteRerunnable(item *queue.Item) bool {
@@ -2282,7 +2282,7 @@ func (s *Server) satisfyEmptiedDepGroups(ctx context.Context, emptied []string) 
 }
 
 // startPriorStateRecovery marks the server recovering, reads the prior
-// incomplete jobs (a cheap live-bucket scan), fills in that total, and launches
+// incomplete jobs (a cheap live-job scan), fills in that total, and launches
 // a background goroutine that re-enqueues them and then publishes the server's
 // externally observable surface, so Serve returns while recovery is still
 // running (spec E1). The goroutine calls recoveryPauseHook (if set) just before
@@ -2335,7 +2335,7 @@ func startupRecoveryDetail(elapsed time.Duration) string {
 	return startupRecoveryDetailPrefix + elapsed.Round(time.Millisecond).String() + startupRecoveryDetailSuffix
 }
 
-// decodePriorJobs reads the prior incomplete jobs out of the live bucket, timing
+// decodePriorJobs reads the prior incomplete jobs from the store, timing
 // the phase. The elapsed field is at warn, not info, so it appears at the
 // default log level and an operator sizing this startup window can see where the
 // time went (spec E9).
@@ -5450,7 +5450,7 @@ func currentServerIP(config ServerConfig, serverLogger log15.Logger) (string, er
 // point the queues will be safely closed (you'd probably just exit at that
 // point).
 //
-// If it creates a db file or recreates one from backup, and if it creates TLS
+// If it creates a database or recreates one from backup, and if it creates TLS
 // certificates, it will say what it did in the returned msg string.
 //
 // The returned token must be provided by any client to authenticate. The server
@@ -5527,7 +5527,7 @@ func Serve(ctx context.Context, config ServerConfig) (s *Server, msg string, tok
 		})
 	}()
 
-	// we need to persist stuff to disk, and we do so using boltdb
+	// we need to persist stuff to disk, in the store in config.DBFile
 	db, msg, err := openStore(ctx, storeConfig{
 		dbFile: config.DBFile, dbBkFile: config.DBFileBackup, deployment: config.Deployment,
 		wipeDevDB: !config.dontWipeDevDB, forceBackups: config.forceBackups,
@@ -5704,7 +5704,7 @@ func Serve(ctx context.Context, config ServerConfig) (s *Server, msg string, tok
 	// the per-group live-member state exists, because a dep group the state has
 	// not yet learned looks empty, and an empty seen group means satisfied - the
 	// newly added job would be released ahead of its dependencies. We read the
-	// prior jobs synchronously (a cheap live-bucket scan) so recoveryProgress's
+	// prior jobs synchronously (a cheap live-job scan) so recoveryProgress's
 	// total is known before the background goroutine runs, then re-enqueue them
 	// in the goroutine. Recovery keeps the single-batch enqueue so AddMany
 	// resolves dependencies within the one batch.
@@ -6071,12 +6071,12 @@ func (s *Server) recoverPriorJobs(ctx context.Context, config ServerConfig, prio
 		ttd = cloudConfig.GetServerKeepTime()
 	}
 
-	// every job's dependencies are resolved up front, a chunk of jobs per read
-	// transaction, rather than one or more transactions per job below: resolving
-	// 150,472 of them one at a time cost production hundreds of thousands of read
-	// transactions on a cold database (.docs/bugfixes/260825-2.md). It is a
-	// separate pass because the loop below calls the scheduler, which must not run
-	// inside a read transaction.
+	// every job's dependencies are resolved up front, from the store's
+	// in-memory state, rather than per job below: on bbolt, resolving 150,472
+	// of them one at a time cost production hundreds of thousands of read
+	// transactions on a cold database (.docs/bugfixes/260825-2.md). The pass
+	// was made separate then because the loop below calls the scheduler, which
+	// could not run inside a bbolt read transaction.
 	resolveStarted := time.Now()
 
 	resolved, errd := s.db.resolveDependencies(ctx, priorJobs, s.depGroups)
@@ -7736,7 +7736,7 @@ func (s *Server) killRunningJob(ctx context.Context, jobkey string,
 }
 
 // deleteJobs deletes the given jobs from the bury/delay/dependent/ready queue
-// and the live bucket. Does not delete jobs that have jobs dependant upon them,
+// and the live jobs. Does not delete jobs that have jobs dependant upon them,
 // unless all those dependants were also supplied to this method at the same
 // time (in any order). Returns the keys of jobs actually deleted, which is none
 // once shutdown has let go of the queue.
@@ -7808,12 +7808,12 @@ func (s *Server) removeDeletableJobs(ctx context.Context, q *queue.Queue, jobs [
 // finalizeDeletedJobs removes a pass's jobs from the database, decrements their
 // scheduler group counts, and cleans up the rep-group lookups.
 func (s *Server) finalizeDeletedJobs(ctx context.Context, pass deletePass) {
-	// delete from db live bucket all in one go
+	// delete from the db's live jobs all in one go
 	if errd := s.db.deleteLiveJobs(ctx, pass.toDelete); errd != nil {
 		clog.Error(ctx, "job deletion from database failed", "err", errd)
 	}
 
-	// these jobs have left the live bucket, so they are no longer live members of
+	// these jobs are no longer live, so they are no longer live members of
 	// their dep groups; any group whose last live member was among them now has
 	// nothing left to wait for.
 	for _, key := range pass.toDelete {

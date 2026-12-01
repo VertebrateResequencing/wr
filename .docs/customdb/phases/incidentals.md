@@ -3027,7 +3027,7 @@ called ready, or explicitly deferred with the owner.
   a link to a bbolt file in another directory (converted and compacted at
   the target, link kept, lock beside the link, progress read beside the
   link) and a link to an unrecognised file (refused naming the link).
-- [ ] (from 2d.1 review round 3, 2026-11-29) `setLocalDBAside` and
+- [x] (from 2d.1 review round 3, 2026-11-29) `setLocalDBAside` and
   `syncLocalDB` (`cmd/cloud.go`) rename a `ManagerDBFile` that is a
   symbolic link itself to `dbFile + ".old"` and put the synced database at
   the link's path, so the link is replaced, not its target. This predates
@@ -3035,6 +3035,10 @@ called ready, or explicitly deferred with the owner.
   unchanged, but it differs from E2's rule that the store works at the
   link's target. Recommend keeping it as it is, and saying so in the
   spec if kept. Owner: phase2-gate (decide or keep).
+  Done in pre-gate item 6 (`.docs/bugfixes/261130-phase2-pregate-dd7315c3.md`):
+  kept, after checking that develop's teardown renamed the link itself
+  (`os.Rename(ManagerDBFile, ...".old")`) and that its `BackupDB` renamed
+  the backup over it; spec E2 says so in an amendment dated 2026-12-01.
 - [x] (from 2d.1 review round 4, 2026-11-29) Tidy-ups left by 2d.1, none
   blocking:
   - `linkedPath` (`jobqueue/store_open.go`): the `base == "." || ".."`
@@ -3128,7 +3132,7 @@ called ready, or explicitly deferred with the owner.
   renamed `queueJobChange`. Replay skips a recorded prepare, move or
   discard and replays `queueJobChangeAhead` as `queueJobChange`, so every
   committed bbolt recording and the Phase 0 prodsim recording still replay
-  with no mismatch; spec A1, A2 and A5 amended 2026-11-30.
+  with no mismatch; spec A1, A2, A3, A5, C3 and F6 amended 2026-11-30.
 - [ ] (from 2e.1, 2026-11-30) The speed gate measures less of the store
   than at 1g.4. `db_bench_test.go`'s store-neutral benchmarks keep their
   names on the log store in `store_bench_test.go` (`AddJobs`,
@@ -3289,7 +3293,7 @@ called ready, or explicitly deferred with the owner.
   `removed_methods.rec` section says the recording can no longer be
   regenerated.
 
-- [ ] (from 2e.2 review round 2) The bbolt comment sweep missed some
+- [x] (from 2e.2 review round 2) The bbolt comment sweep missed some
   comments that still describe bbolt or deleted code as present:
   `cmd/manager.go:987`, `jobqueue/server.go:1840` and `:5557`,
   `jobqueue/client.go:1446`, `jobqueue/store_log.go:1019` and
@@ -3301,3 +3305,18 @@ called ready, or explicitly deferred with the owner.
   messages, the `Serve` godoc), DEVELOPERS.md §6's wal row (the writer
   also rotates at `walSegmentSize`), and the CHANGELOG's S3 move-aside
   ("copies" should be "moves"). Owner: the PR review stage.
+  Done in pre-gate item 7 (`.docs/bugfixes/261130-phase2-pregate-dd7315c3.md`):
+  each listed comment now describes the log store, or is in the past tense
+  where it compares with bbolt, and the sweep also took in the other
+  comments, tests included, that called the live jobs or history "the live
+  bucket", "the complete bucket" or `history.bolt`, described bbolt
+  transactions as current, or named deleted code (`db.decodeJob`,
+  `db.archivedDecodes`, `db.archiveJob`, `archiveTxObserver`,
+  `crash_mid_add_guard_bolt_test.go`, `bucketEndTimeToKey`,
+  `bucketRGEndTime`, `bucketLGs`). `ErrDBUnreadable` now says "could not
+  open the database", and the `Serve` godoc "creates a database". The startup
+  messages ("created new empty db file", "recreated missing db file",
+  "recreated corrupt (?) db file") are left: spec E2 keeps them word for
+  word, and tests assert them. DEVELOPERS.md's wal row says the writer
+  also rotates at 256MiB (`walSegmentSize`); the CHANGELOG says the S3
+  backup object is moved, not copied.

@@ -26,7 +26,7 @@ package jobqueue
 
 // This file covers item 9 of .docs/bugfixes/260930-dep-group-rerun-gaps.md: an
 // add of a new dep group member that fails after its write committed, having
-// put back in the live bucket (or kept there) a dependent whose run was
+// put back live (or kept live) a dependent whose run was
 // archived after the add read it, must not stop the client's retry of the add
 // from making that dependent wait on the new member and run again.
 

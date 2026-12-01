@@ -46,8 +46,8 @@ const testStoreBackupFile = "queue.db.bak"
 // errNoLiveRecord is rewriteStoredLiveJob's error for a key with no live record.
 var errNoLiveRecord = errors.New("no live record")
 
-// errNoStoreFileOpener is openStoreFileInspector's error when no store kind
-// has registered an opener.
+// errNoStoreFileOpener is openStoreFileInspector's error when no opener is
+// registered.
 var errNoStoreFileOpener = errors.New("no store file opener is registered")
 
 // storeInspectTestFile is this file, which spec A2 says reaches no bbolt.
@@ -75,11 +75,11 @@ type storeInspector interface {
 	flush() error       // waits until every queued write is durable
 }
 
-// storeFileOpeners each open the files of one store kind at a path, read-only,
-// returning an inspector over them and a func that closes them, or an error if
-// the files are not of that kind. Each kind's inspector file adds its opener in
-// an init func, so that openStoreFileInspector, and the tests that use it,
-// build without any one kind's file.
+// storeFileOpeners each open a store's files at a path, read-only, returning
+// an inspector over them and a func that closes them, or an error if the files
+// are not ones it opens. An inspector file adds its opener in an init func;
+// since bbolt was retired (spec F5) the only one is the log store's
+// (store_log_inspect_test.go).
 var storeFileOpeners []func(path string) (storeInspector, func() error, error) //nolint:gochecknoglobals
 
 // recordKind is a kind of stored record that storeInspector.count counts.
@@ -103,7 +103,7 @@ func inspectedCount(inspector storeInspector, kind recordKind) int {
 	return n
 }
 
-// inspectorOf returns s as a storeInspector. Every store kind is one in tests.
+// inspectorOf returns s as a storeInspector. Every store is one in tests.
 func inspectorOf(s store) storeInspector {
 	inspector, ok := s.(storeInspector)
 	if !ok {
@@ -116,8 +116,7 @@ func inspectorOf(s store) storeInspector {
 // openStoreFileInspector opens the store files at path, such as a stopped
 // manager's database or a backup of one, read-only, and returns an inspector
 // over them along with a func that closes them. Close it before anything else
-// needs to open path. It tries each store kind's opener in turn, so the files
-// pick the kind.
+// needs to open path. It tries each of storeFileOpeners in turn.
 func openStoreFileInspector(path string) (storeInspector, func() error, error) {
 	if len(storeFileOpeners) == 0 {
 		return nil, nil, errNoStoreFileOpener
@@ -426,8 +425,8 @@ func archiveJobsInStore(s store, jobs []*Job) error {
 }
 
 // testDBArchivedJob builds a job ready to be archived: it has its end state
-// (StartTime, EndTime, exit status and peak usage) populated so archiveJob can
-// record stats and the end-time index.
+// (StartTime, EndTime, exit status and peak usage) populated so
+// archiveCompletion can record them in history, with its RepGroup's end time.
 func testDBArchivedJob(cmd, repGroup string, endTime time.Time) *Job {
 	job := testDBJob(cmd, repGroup)
 	job.State = JobStateComplete

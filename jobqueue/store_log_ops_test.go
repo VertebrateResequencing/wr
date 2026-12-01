@@ -1775,7 +1775,7 @@ func raceHeldWrite(hold *appendedHold, first, second func() error) {
 }
 
 // modifyLookupStore is what TestStoreModifyDropsRepGroupLookups uses of a
-// store, which the bbolt and log stores both have.
+// store.
 type modifyLookupStore interface {
 	storeNewJobsGuarded(ctx context.Context, jobs []*Job, ignoreAdded bool, guard *rerunGuard) (storedNewJobs, error)
 	archiveCompletion(key string, job *Job) (archiveOutcome, error)

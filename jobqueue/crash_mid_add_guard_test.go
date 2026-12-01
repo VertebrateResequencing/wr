@@ -32,8 +32,8 @@ package jobqueue
 // whether or not the archive has yet removed its queue item, while an archive
 // that commits after the add's write still takes a job that is not one of the
 // add's dependents out of the live jobs. Its bbolt-only case, an archive whose
-// transaction was open when the add started, is in
-// crash_mid_add_guard_bolt_test.go.
+// transaction was open when the add started, was deleted with bbolt (spec
+// F5).
 
 import (
 	"bytes"
@@ -47,7 +47,7 @@ import (
 
 // TestRerunGuardKeepsOnlyDependentsLive proves an archive that commits after an
 // add's write, while the add guards the live dependents it read, still takes a
-// job that is not one of them out of the live bucket.
+// job that is not one of them out of the live jobs.
 func TestRerunGuardKeepsOnlyDependentsLive(t *testing.T) {
 	if runnermode || servermode {
 		return

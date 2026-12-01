@@ -60,8 +60,8 @@ const (
 	depTxLiveCmd = "echo deptx essence target"
 	depTxGoneCmd = "echo deptx gone"
 
-	// depTxResolutions is how many jobs each transaction count is measured over,
-	// chosen so a per-job transaction is unmistakable in the count.
+	// depTxResolutions is how many jobs TestStoreRecoveryDependencyPass
+	// resolves in one pass.
 	depTxResolutions = 100
 
 	// the end-to-end restart fixture: depTxE2EParents jobs carrying
@@ -149,7 +149,7 @@ func seedDepTxFixture(ctx context.Context, s store) *depTxFixture {
 	liveGroupKeys := []string{first.Key(), second.Key()}
 	slices.Sort(liveGroupKeys)
 
-	// gone was deleted from the live bucket, so depTxGoneGroup has no live
+	// gone was deleted from the live jobs, so depTxGoneGroup has no live
 	// member and only first and second are members of anything.
 	groups := newDepGroupMembers()
 
@@ -453,8 +453,6 @@ func depTxGrowGroup(fixture *depTxFixture, from, to int) {
 // were in before it. The dependency keys recovery resolved are then exercised
 // for real: completing the parents must release the children, while the child
 // waiting on a never seen dep group stays dependent.
-// TestReliable4RecoveryDependencyTxCost pins that bbolt's recovery costs fewer
-// read transactions than there are jobs.
 //
 // Its state strings are what WaitingForDepGroups means, which the dep-group
 // granularity change does not touch: never-seen groups only.

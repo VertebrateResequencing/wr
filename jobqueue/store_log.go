@@ -1050,7 +1050,7 @@ func (s *logStore) addSpecLocked(f *logFrames, job *Job, k logKey) error {
 // archive decided and wrote in one transaction. If k is not live (a delete
 // came first, as for a lost job removed before its run ended), the records
 // start with job's spec record, which the complete record's history entry
-// takes; the bbolt store records such a completion too.
+// takes; the bbolt store recorded such a completion too.
 func (s *logStore) decideArchive(a *logArchive, k logKey, job *Job) (logFrames, error) {
 	var (
 		f        logFrames
@@ -2111,7 +2111,7 @@ func (s *logStore) reportStats() {
 // none is applied. A crash before the batch is durable can still leave a
 // prefix of its blocks on disk, so the records of earlier blocks recovered
 // without those of later ones, as bbolt's chunked adds (storeNewJobDataChunked,
-// storeBatched) can leave earlier chunks stored; never a later block without
+// storeBatched) could leave earlier chunks stored; never a later block without
 // an earlier one. An add puts its jobs' records before its depgroup and
 // put-back records, so such a prefix never holds a put-back without the jobs
 // it was put back for, and a retry of the add writes what the prefix lacks. A

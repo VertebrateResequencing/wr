@@ -127,7 +127,7 @@ func executePreStartJob(ctx context.Context, t *testing.T, jq *Client, server *S
 // (applyJobStart, which needs a real pid+host) and resetJobForReservation
 // re-zeroes it at every reservation, so a command that fails in cmd.Start()
 // never had a StartTime and never spent a retry: it burned one scheduled
-// runner, one reservation, one copy of the command over RPC and one bolt write
+// runner, one reservation, one copy of the command over RPC and one store write
 // per iteration, for ever.
 //
 // The counterpart Conveys pin the property that makes this safe to fix: a job

@@ -172,5 +172,5 @@ type runStateRecovery struct {
 	applied     int      // matching records overlaid
 	dropped     int      // stale, orphaned or undecodable records deleted
 	undecodable []string // keys of matching records whose body failed to decode
-	dropErr     error    // why the drop transaction failed, leaving every record
+	dropErr     error    // why dropping the records failed, leaving every record
 }

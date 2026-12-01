@@ -333,9 +333,8 @@ func replayRecordingFolding(ctx context.Context, path string, s, replayed store)
 
 // learnedFold returns the fold a replay against s runs before each probe of
 // its learned requirements: for the log store, which learns a sample only once
-// its folder folds it (spec D1), its flush; for bbolt, which learns as it
-// archives, nil, since its flush also waits for every expected job exit update
-// and so never returns while the replay has one it has yet to finish.
+// its folder folds it (spec D1), its flush; for any other store, such as a
+// test's wrapper, nil.
 func learnedFold(s store) func() error {
 	if ls, ok := s.(*logStore); ok {
 		return ls.flush
@@ -484,10 +483,10 @@ func asChangesAhead(t *testing.T, path string) string {
 	return writeRecording(t, calls...)
 }
 
-// replayedFoldErrors replays the recording at path against a fresh store of
-// the given kind with a fold that fails with errBoom on its failAt'th call
-// (never, for 0). It returns the number of folds the replay ran if it then
-// failed with that error, or ran them all with no error; -1 otherwise.
+// replayedFoldErrors replays the recording at path against a fresh store with
+// a fold that fails with errBoom on its failAt'th call (never, for 0). It
+// returns the number of folds the replay ran if it then failed with that
+// error, or ran them all with no error; -1 otherwise.
 func replayedFoldErrors(t *testing.T, ctx context.Context, path string, failAt int) int {
 	t.Helper()
 
@@ -516,7 +515,7 @@ func replayedFoldErrors(t *testing.T, ctx context.Context, path string, failAt i
 // foldedRunToCompletion is recordRunToCompletion followed by a flush of inner,
 // the store s records, so that its learned requirements include job's sample:
 // the log store learns a sample only once its folder folds it, which lags the
-// archive (spec D1), where bbolt learns it as it archives. A flush is not a
+// archive (spec D1), where bbolt learned it as it archived. A flush is not a
 // store call, so it is not recorded.
 func foldedRunToCompletion(s, inner store, job *Job, i int) {
 	recordRunToCompletion(s, job, i)
@@ -782,8 +781,9 @@ func openRecordingStoreIn(t *testing.T, ctx context.Context, path string) store 
 // in 2 calls, reserves, starts and archives 50 of them, deletes 10 and modifies
 // 5, reads history every way a server does (status by RepGroup, recent
 // completions with a fixed cutoff, by key), kicks a buried job and a job
-// replacing another through queueJobChange, makes a guarded add, spends an archived-bytes budget and resolves the
-// dependencies of two jobs. s is a recordingStore wrapping a store.
+// replacing another through queueJobChange, makes a guarded add, spends an
+// archived-bytes budget and resolves the dependencies of two jobs. s is a
+// recordingStore wrapping a store.
 func recordWorkload(ctx context.Context, s store) {
 	_, _, err := s.recoverIncompleteJobs()
 	So(err, ShouldBeNil)
@@ -1669,9 +1669,9 @@ func TestStoreReplayLearned(t *testing.T) {
 	})
 }
 
-// replayedWithSlowLoads replays the recording at path against a fresh store of
-// the given kind, each of whose loads of learned requirements takes
-// learnedTestLoadDelay, and returns the mismatches.
+// replayedWithSlowLoads replays the recording at path against a fresh store,
+// each of whose loads of learned requirements takes learnedTestLoadDelay, and
+// returns the mismatches.
 func replayedWithSlowLoads(t *testing.T, ctx context.Context, path string) []replayMismatch {
 	t.Helper()
 

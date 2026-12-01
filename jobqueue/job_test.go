@@ -442,7 +442,7 @@ func TestKeyCwdDistinctness(t *testing.T) {
 		return
 	}
 
-	// A Job's key is its identity: it is a BoltDB key, a lookup-index key and a
+	// A Job's key is its identity: it is a store key, a lookup-index key and a
 	// Go map key, so 2 Jobs that wr must tell apart cannot share one.
 	Convey("A Job whose Cwd matters but is empty keys differently to Jobs whose Cwd does not matter", t, func() {
 		emptyCwdMatters := (&Job{Cmd: testTrueCmd, CwdMatters: true}).Key()
@@ -1318,7 +1318,7 @@ func oldByteKey(b []byte) string {
 
 // oldHexFormat is the previous fmt-based formulation of byteKey's hex encoding
 // step. It is kept here purely as the oracle the optimised byteKey must match
-// byte-for-byte; these strings are used as BoltDB keys, lookup-index keys and
+// byte-for-byte; these strings are used as store keys, lookup-index keys and
 // Go map keys, so any divergence would corrupt job identity and DB lookups.
 func oldHexFormat(l, h uint64) string {
 	return fmt.Sprintf("%016x%016x", l, h)

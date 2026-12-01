@@ -25,8 +25,8 @@
 
 package jobqueue
 
-// Spec D1's tests: history queries on the log store answer from history.bolt
-// plus the overlay of completions not yet folded into it.
+// Spec D1's tests: history queries on the log store answer from its history
+// segments plus the overlay of completions not yet folded into them.
 
 import (
 	"bytes"
@@ -64,7 +64,7 @@ const (
 const allCompleteGroup = "all"
 
 // foldLoadHangTimeout bounds the wait for a learned-requirements load made
-// while a fold's transaction is open, which must not wait for it.
+// while a fold is part way through, which must not wait for it.
 const foldLoadHangTimeout = 10 * time.Second
 
 // foldTestWait is how long a test waits for the folder goroutine to fold
@@ -170,7 +170,7 @@ const (
 var foldElsewhereRepGroups = []string{"foldrg1", "foldrg2", "foldrg3"} //nolint:gochecknoglobals
 
 // foldBatchedJobs is how many jobs TestStoreFoldBatches folds the modifies,
-// completions and rglookups of in one transaction: more than foldApplyBatch,
+// completions and rglookups of in one fold: more than foldApplyBatch,
 // so that a fold drops each from the in-memory state in more than one batch.
 const foldBatchedJobs = foldApplyBatch + foldApplyBatch/8
 
@@ -1214,10 +1214,10 @@ func TestStoreFoldModifiedCompletionKeepsSamples(t *testing.T) {
 }
 
 // TestStoreFoldLearnedKeyOrderMax pins the learned RAM of a req group with a
-// negative sample, which history.bolt's keys (see reqStatKey) sort after a
-// positive one: both stores take the last sample in key order as the max, as
+// negative sample, which history.bolt's keys (see reqStatKey) sorted after a
+// positive one: both stores took the last sample in key order as the max, as
 // scanReqGroupStat does, not the highest, so the log store's samples, folded
-// or sealed, learn what bbolt learns.
+// or sealed, learn what bbolt learned.
 func TestStoreFoldLearnedKeyOrderMax(t *testing.T) {
 	if runnermode || servermode {
 		return
@@ -2137,8 +2137,9 @@ func TestStoreFoldUncommittedSample(t *testing.T) {
 	})
 }
 
-// onFoldTx makes fn run inside each fold's history.bolt transaction, until
-// the Convey block ends.
+// onFoldTx makes fn run inside each fold, once it has written its records into
+// the open history segment (see logFoldWrittenHook), until the Convey block
+// ends.
 func onFoldTx(fn func()) {
 	hook := func() error { //nolint:unparam // the hook's type; this one never fails a fold
 		fn()

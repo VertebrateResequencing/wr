@@ -37,20 +37,22 @@ package jobqueue
 //     as normal. Instead it is marked Job.RerunAfterRun, while the queue is
 //     locked and the item is seen to be running, so the run cannot end between
 //     the check and the mark, and the mark is stored before the add replies. The
-//     job is encoded for that inside the write's transaction, which writes
-//     nothing once a successful completion of the run is being archived: the
-//     archive's transaction then owns the live record, and one encoded earlier
-//     could otherwise land after it;
+//     job's state record for that is made, its seqs taken under the job's read
+//     lock, unless a successful completion of the run is being archived: that
+//     archive then owns the live record, and a state record made after it
+//     decided would take later seqs and override it. The completion is counted
+//     as being archived under the job's write lock, so the record is either
+//     made before that or not at all;
 //   - one that has been archived and has left the queue since the add read it
 //     is queued again, as an archived dependent the add read would be, having
-//     been put back in the live bucket as described below. Either way, the
-//     archive's dropping of its dep group memberships and rep group lookup is
-//     ordered against the add registering them again (see bringback.go).
+//     been put back live as described below. Either way, the archive's
+//     dropping of its dep group memberships and rep group lookup is ordered
+//     against the add registering them again (see bringback.go).
 //
-// A dependent the add reads complete, and puts back in the live bucket to run
-// again, may still have its item in the run queue, its archive having written
-// but not yet removed the item. Queueing it again would find that item and count
-// it a duplicate, and the archive would then remove the item, so it is marked
+// A dependent the add reads complete, and puts back live to run again, may
+// still have its item in the run queue, its archive having written but not yet
+// removed the item. Queueing it again would find that item and count it a
+// duplicate, and the archive would then remove the item, so it is marked
 // instead, the same way as a running one (rerunArchivingItems).
 //
 // What reaches disk must not depend on the add getting that far, since a
@@ -58,16 +60,15 @@ package jobqueue
 // otherwise recover such a dependent complete, never to run again, and the
 // client's retry of the add finds the new jobs already there. So from before it
 // reads its dependents until it has done the above, the add holds a rerunGuard,
-// and between them the add's write and a dependent's archive, whichever of their
-// transactions comes second, keep it live:
+// and between them the add's write and a dependent's archive, whichever of them
+// appends second, keep it live:
 //
 //   - every archive while the guard is held notes its job's key on the guard,
-//     and the add's write, in the transaction that stores its jobs in the live
-//     bucket, puts back there, as a job to run again, any of those that is a
-//     live dependent it read and is no longer live
-//     (db.putBackArchivedDependentsTx);
-//   - an archive, in its own transaction, keeps a live dependent the add read
-//     live to run again if the add's first job is already in the live bucket
+//     and the add's write, the one that stores its jobs live, puts back live,
+//     as a job to run again, any of those that is a live dependent it read and
+//     is no longer live (logStore.appendGuardedAdd);
+//   - an archive, in its own write, keeps a live dependent the add read live
+//     to run again if the add's first job is already live
 //     (rerunGuards.archiving), the job's item leaving the queue as normal for the
 //     add to queue it again.
 //
@@ -76,9 +77,11 @@ package jobqueue
 // was queued rather than running when the add read it, but ran and completed
 // before the add got to it, is covered too. Neither does any database lookup
 // per dependent: the add's write looks up only the dependents archived while
-// it was in flight. The add's first job is the smallest key it stores, so an
-// add big enough to be stored in several transactions (storeBatched) stores it,
-// and puts back its archived dependents, in its first live bucket transaction.
+// it was in flight. The add's first job is the smallest key it stores, and an
+// archive of a dependent the add read waits, before it decides, for the add's
+// write to finish (logStore.awaitArchivePeers), so that job being live tells
+// such an archive that the add's write, with the put-backs it holds, has been
+// applied.
 // An add that fails after its write, before it queues such a job again, leaves
 // it live but out of the queue. A retry of the add then reads it as a live
 // dependent that has left the queue, and queues it without storing it again
@@ -87,14 +90,14 @@ package jobqueue
 //
 // How a marked run ends decides what the mark does:
 //
-//   - A successful archive whose transaction finds the mark records the
-//     completion in the complete bucket and, in the same transaction, keeps the
-//     job in the live bucket; the item then goes back to dependent (or ready)
-//     with the job's dependencies as they are now. If the mark arrives after the
-//     archive's transaction deleted the live record, while the item is still in
-//     the run queue, the mark is stored with a live record of its own, and the
-//     archive, deciding under the queue's lock, leaves the item where it is and
-//     sends it back the same way, so jobs that depend on it keep waiting.
+//   - A successful archive whose decision finds the mark records the completion
+//     in history and, in the same write, keeps the job live; the item then
+//     goes back to dependent (or ready) with the job's dependencies as they
+//     are now. If the mark arrives after the archive's write deleted the live
+//     record, while the item is still in the run queue, the mark is stored
+//     with a live record of its own, and the archive, deciding under the
+//     queue's lock, leaves the item where it is and sends it back the same
+//     way, so jobs that depend on it keep waiting.
 //   - A release or a lost job confirmed dead is released as normal, except that
 //     it waits on the new member first (dependent rather than delayed).
 //   - A bury buries it as normal, with the new dependencies recorded, as an add
@@ -199,8 +202,8 @@ func (s *Server) applyRerunDependencies(ctx context.Context, job *Job, deps []st
 // rerunArchivingItems marks to run again, as updateLiveDependents marks a
 // running dependent, the in-memory job of each item an add would queue whose key
 // is still queued by a successful completion being archived: the add read the
-// job complete after the archive's write, and its own write put the job back in
-// the live bucket, so the mark has the archive keep the item and send it back to
+// job complete after the archive's write, and its own write put the job back
+// live, so the mark has the archive keep the item and send it back to
 // wait on its dependencies. It returns the item definitions of the others, and
 // how many it marked. A mark made while the job is still being archived is not
 // stored again, since the add's write already stored the job live.
@@ -313,14 +316,14 @@ func (s *Server) updateDependentUnlessRunning(ctx context.Context, job *Job, dep
 	return err
 }
 
-// storeRerunMarks durably writes the marks, so they survive a restart. A running
-// job's record is rewritten only while it is still running: once a successful
-// completion of it is being archived, the archive's transaction finds the mark
-// and keeps it live (see storeRunningRerunMarks). A job being archived gets a
-// live record whether or not its archive has deleted the one it had. A failure
-// is only logged: the mark is still acted on by this manager, and a restart while
-// the job is still running marks it again as long as the member it waits on is
-// still live.
+// storeRerunMarks durably writes the marks, so they survive a restart. A
+// running job's record is rewritten only while it is still running: once a
+// successful completion of it is being archived, the archive, deciding under
+// the job's read lock, finds the mark and keeps it live (see
+// storeRunningRerunMarks). A job being archived gets a live record whether or
+// not its archive has deleted the one it had. A failure is only logged: the
+// mark is still acted on by this manager, and a restart while the job is still
+// running marks it again as long as the member it waits on is still live.
 func (s *Server) storeRerunMarks(ctx context.Context, marks rerunMarks) {
 	if err := s.db.storeRunningRerunMarks(marks.running); err != nil {
 		clog.Warn(ctx, "failed to store that running jobs must run again", "err", err)
@@ -338,8 +341,8 @@ func (s *Server) storeRerunMarks(ctx context.Context, marks rerunMarks) {
 // rerunGuard is an add's hold on the live dependents it reads, from before it
 // reads them until it has given them its dependencies (see
 // running_dependent.go). An archive of one of them in that time keeps it live to
-// run again if the add's write has committed, which the archive's transaction
-// tells by member, the first job the add stores in the live bucket, being there.
+// run again if the add's write has applied, which the archive tells, as it
+// decides, by member, the first job the add stores live, being live.
 // Otherwise the archive notes it, for the add's write to put back.
 type rerunGuard struct {
 	mu sync.Mutex
@@ -358,7 +361,7 @@ type rerunGuard struct {
 }
 
 // setDependents records the keys of the live dependents g's add read, and the
-// key of the first job it will store in the live bucket.
+// key of the first job it will store live.
 func (g *rerunGuard) setDependents(keys []string, member []byte) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -410,8 +413,8 @@ func (g *rerunGuard) keeps(addStored func(member []byte) bool, key string) bool 
 	return true
 }
 
-// noteArchived notes that the keyed job's archive took it out of the live
-// bucket while g was held, if it may be one of g's dependents.
+// noteArchived notes that the keyed job's archive stopped it being live while
+// g was held, if it may be one of g's dependents.
 func (g *rerunGuard) noteArchived(key string) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -424,9 +427,9 @@ func (g *rerunGuard) noteArchived(key string) {
 }
 
 // atRiskKeys returns the keys of g's dependents archived while g was held, the
-// only ones the add's write may find gone from the live bucket. Called in that
-// write's transaction, it misses none: any archive whose transaction bolt
-// commits first has noted its key by then.
+// only ones the add's write may find no longer live. Called under the store's
+// guardMu as that write appends, it misses none: any archive that appended
+// first, also under guardMu, has noted its key by then.
 func (g *rerunGuard) atRiskKeys() []string {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -454,18 +457,22 @@ func (g *rerunGuard) keptLive(key string) bool {
 	return g.kept[key]
 }
 
-// rerunGuards are the rerunGuards of the adds in flight. An archive's
-// transaction looks at them (archiving) with mu held, so a guard registered
-// before an add reads its dependents misses no archive the read did not see:
-// an archive that looked before the registration is either the one whose
-// transaction was still open then, whose keys are scanKeys, or one that had
-// committed, which bolt orders before the read.
+// rerunGuards are the rerunGuards of the adds in flight. An archive looks at
+// them (archiving) with mu held as it decides, and the log store has it decide
+// and append under its guardMu, under which a guard is also registered
+// (logStore.registerRerunGuard). So a guard registered before an add reads its
+// dependents misses no archive the read did not see: an archive that decided
+// before the registration has either settled, its write applied or failed, so
+// the read sees what it did, or is still in flight, in logStore.inFlight, whose
+// keys the registration notes on the guard as archived. scanKeys, which
+// register also notes, add nothing to that: the log store counts each archive
+// as a write of its own (archiveTxs), so they hold only the last archive's key.
 type rerunGuards struct {
 	mu     sync.Mutex
 	guards map[*rerunGuard]struct{}
 
-	// scanTx is the write transaction of the last archive that looked, and
-	// scanKeys the keys archived in it.
+	// scanTx is the write of the last archive that looked, and scanKeys the
+	// keys archived in it.
 	scanTx   int
 	scanKeys []string
 }
@@ -499,7 +506,7 @@ func (r *rerunGuards) release(g *rerunGuard) {
 	delete(r.guards, g)
 }
 
-// archiving is called by the archive of the keyed job, in write transaction
+// archiving is called by the archive of the keyed job as it decides, in write
 // txID, where addStored tells whether an add's first job is stored. It reports
 // whether a guard keeps the job live for its add to run again (see
 // rerunGuard.keeps); if none does, each notes the key for its add's write.
@@ -588,8 +595,8 @@ func (j *Job) completionArchived() (time.Time, bool) {
 // reports whether the job must now run again: this was the last archive of the
 // completion to finish, and the job is marked. The mark and the job's
 // reservation are then forgotten, so no report of the ended run can be applied
-// to it again. Leaving that to the last archive keeps the mark for the
-// transactions of any archive of the same completion still in flight.
+// to it again. Leaving that to the last archive keeps the mark for any archive
+// of the same completion still in flight.
 func (j *Job) endArchive() bool {
 	j.Lock()
 	defer j.Unlock()
@@ -622,12 +629,12 @@ func (s *Server) queuedJob(key string) *Job {
 	return job
 }
 
-// resurrectArchivedDependents puts back in the live bucket, and returns item
+// resurrectArchivedDependents puts back live, and returns item
 // definitions to queue, the jobs with the given keys that an add read as live
 // dependents but that have since been archived and left the queue. Their runs
 // ended before the add could give them its new dependencies, so they run again,
 // like the archived dependents the add read. Those wasPutBack reports on have
-// already been put back in the live bucket because of this add, as have those
+// already been put back live because of this add, as have those
 // live but not queued, left so by an add that failed or has yet to queue them
 // (see archivedToRerun). Any other live again, or no longer complete, has been
 // dealt with by something else.
@@ -674,7 +681,7 @@ func (s *Server) storeLiveForRerunIfAny(jobs []*Job) error {
 }
 
 // archivedNotQueued returns the archived jobs with the given keys that are not
-// queued (see archivedToRerun), decoded from the complete bucket and no longer
+// queued (see archivedToRerun), decoded from history and no longer
 // reserved by anyone, and separately those of them not already live.
 func (s *Server) archivedNotQueued(keys []string, wasPutBack func(key string) bool) (jobs, notLive []*Job,
 	err error) {
@@ -707,7 +714,7 @@ func (s *Server) archivedNotQueued(keys []string, wasPutBack func(key string) bo
 }
 
 // archivedToRerun reports whether archivedNotQueued returns the archived job,
-// and whether it is already in the live bucket, so needs no storing: wasPutBack
+// and whether it is already live, so needs no storing: wasPutBack
 // reports on it, or it is live but not queued. The latter was put back live, or
 // kept live, by an add (maybe this one's earlier try) that failed before
 // queueing it, or that has yet to queue it, in which case queueing it here

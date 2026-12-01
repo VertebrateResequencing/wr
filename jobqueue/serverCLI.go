@@ -1402,15 +1402,16 @@ func (s *Server) handleStart(ctx context.Context, cr *clientRequest) (*serverRes
 	// rule 4 exists to prevent (.docs/bugfixes/260917-start-durability.md). This is
 	// the symmetry archiving has always had for "job completed".
 	//
-	// It costs one coalesced drain, NOT one transaction per start: every write
-	// pending when the best-effort writer next wakes lands in the same commit, so
-	// the write-storm amplification PR #555 removed (.docs/reliable4/) stays
-	// removed. Suspend, resume and kick write the whole job without waiting:
-	// they acknowledge nothing a crash could act on, so they stay async.
+	// It costs a place in a wal batch, NOT a sync of its own: every record
+	// queued between two of the wal writer's syncs shares the next one, so the
+	// write-storm amplification PR #555 removed (.docs/reliable4/) stays
+	// removed. Suspend, resume and kick queue their state records without
+	// waiting (logStore.queueJobChange): they acknowledge nothing a crash could
+	// act on, so they stay async.
 	//
-	// The write here is not the whole job but its small run-state record, which
-	// recovery overlays on its live record: an accepted duplicate start writes
-	// it too, so a first-seen runner pid it adopted is recorded.
+	// The write here is not the whole job but its small state record, which
+	// recovery applies over its spec: an accepted duplicate start writes it
+	// too, so a first-seen runner pid it adopted is recorded.
 	if err := s.db.updateJobRunStateDurable(job); err != nil {
 		// ErrInternalError is not a definitive rejection, so the runner keeps its
 		// healthy command running, lets its touch loop hold the job's TTR, and
@@ -1693,10 +1694,10 @@ func (s *Server) recoverLostTouchedJob(job *Job) countContribution {
 }
 
 // handleArchive removes a successfully completed job from the queue, rpl and
-// live bucket, and adds it to the complete bucket.
+// the store's live jobs, and adds it to the store's history.
 func (s *Server) handleArchive(ctx context.Context, cr *clientRequest) (*serverResponse, string, string) {
-	// remove the job from the queue, rpl and live bucket and add to complete
-	// bucket. getijForReport accepts the owner's successful archive while the item
+	// remove the job from the queue, rpl and live jobs and add to history.
+	// getijForReport accepts the owner's successful archive while the item
 	// is in ANY in-flight sub-queue (Run, or Delay/Ready after a busy manager
 	// speculatively released it) - not just Run - so a completed job's result is
 	// not discarded and re-run. A job that is already gone-and-complete is handled
@@ -1790,7 +1791,7 @@ func (j *Job) applySuccessfulEndStateLocked(endState *JobEndState, lim *limiter.
 	j.StdErrC = nil
 }
 
-// archiveCompletedJob persists a completed job to the complete bucket and
+// archiveCompletedJob persists a completed job to history and
 // removes it from the live queue and lookups. It releases the hold on the run
 // queue that markJobComplete took only once it has finished, so the job cannot
 // time out and be handed to another runner while its archive waits on a slow
@@ -1822,7 +1823,7 @@ func (s *Server) archiveCompletedJob(ctx context.Context, job *Job, key, rgroup,
 // finishArchive is archiveCompletedJob once its write has returned: the job's
 // queue item, dep group memberships and rep group lookup are dealt with, as the
 // write's outcome requires. Only a write that removed the job from the live
-// bucket removes its item, and then only if the item is still this job's and the
+// jobs removes its item, and then only if the item is still this job's and the
 // job has not been marked to run again since the write (the mark keeps the item
 // in the run queue, so the mark and this decision cannot interleave): its
 // dependants then keep waiting on it, as they do when the write keeps it live.
@@ -1854,7 +1855,7 @@ func (s *Server) finishArchive(ctx context.Context, job *Job, key, rgroup, sgrou
 		archiveRemovedHook(key)
 	}
 
-	// this job has left the live bucket, so it is no longer a live member of its
+	// this job is no longer live, so it is no longer a live member of its
 	// dep groups; any group it was the last live member of now has nothing left
 	// to wait for. It is after the archive and the q.Remove, not before, because a
 	// group's waiters must not be promoted until the job they waited for has
@@ -1886,9 +1887,8 @@ func (s *Server) giveBackArchivedItem(ctx context.Context, sgroup string, from q
 
 // removeArchivedItem is finishArchive's removal of the job's queue item, if the
 // outcome of its archive's write calls for it, which reports whether it removed
-// it, and the state it removed it from. An item already gone is not an error:
-// another archive of the same completion, written in the same transaction,
-// removed it.
+// it, and the state it removed it from. An item already gone is not an error,
+// as there is then nothing left to remove.
 func (s *Server) removeArchivedItem(ctx context.Context, job *Job, key string,
 	outcome archiveOutcome) (removed bool, from queue.ItemState, err error) {
 	if outcome != archiveRemovedLive {
@@ -1920,7 +1920,7 @@ func (s *Server) removeArchivedItem(ctx context.Context, job *Job, key string,
 // queued write drained came back with the job's start record: recovery parked
 // it in Run as running, and since the runner's pid was still alive it was never
 // confirmed dead and never re-run (.docs/bugfixes/260930-release-durability.md).
-// As for handleStart, this costs one coalesced drain, not a transaction per
+// As for handleStart, this costs a place in a wal batch, not a sync per
 // release, and a failed write is answered with ErrInternalError, which the
 // runner re-sends; after a restart that is accepted, since the reservation and
 // start it follows are durable.
@@ -2054,11 +2054,11 @@ func (s *Server) handleKick(ctx context.Context, cr *clientRequest) (*serverResp
 	return &serverResponse{Existed: s.kickJobs(ctx, jobs)}, "", ""
 }
 
-// handleDelete removes the keyed non-running jobs from the queue and live
-// bucket.
+// handleDelete removes the keyed non-running jobs from the queue and the
+// store's live jobs.
 func (s *Server) handleDelete(ctx context.Context, cr *clientRequest) (*serverResponse, string, string) {
 	// remove the jobs from the bury/delay/dependent/ready queue and the live
-	// bucket
+	// jobs
 	if cr.Keys == nil {
 		return nil, ErrBadRequest, ""
 	}
@@ -2120,7 +2120,7 @@ func (s *Server) handleKill(ctx context.Context, cr *clientRequest) (*serverResp
 // modifying to avoid racing jobs that become running mid-modification, and
 // resumed afterwards.
 func (s *Server) handleModify(ctx context.Context, cr *clientRequest) (*serverResponse, string, string) {
-	// modify jobs in the bury/delay/dependent/ready queue and the live bucket
+	// modify jobs in the bury/delay/dependent/ready queue and the live jobs
 	if cr.Keys == nil {
 		return nil, ErrBadRequest, ""
 	}
@@ -2294,7 +2294,7 @@ func (s *Server) changeModifiedJobKeys(ctx context.Context, modified map[string]
 	}
 }
 
-// persistModifiedJobsToDB writes the modified jobs to the database live bucket
+// persistModifiedJobsToDB writes the modified jobs to the database's live jobs
 // and, if dependencies or priority changed, reflects that in the queue too.
 func (s *Server) persistModifiedJobsToDB(ctx context.Context, cr *clientRequest,
 	modified map[string]string, toModify []*Job) {
@@ -2649,8 +2649,8 @@ func (s *Server) getijForReport(cr *clientRequest, accepts func(queue.ItemState)
 	return item, job, srerr
 }
 
-// jobAlreadyComplete reports whether the keyed job is already in the completed
-// bucket. It makes a runner's archive/release retry idempotent when a busy
+// jobAlreadyComplete reports whether the keyed job is already in the store's
+// history. It makes a runner's archive/release retry idempotent when a busy
 // manager processed the first attempt but the response was lost to a client
 // timeout: the job is already done, so the caller returns success rather than
 // ErrBadJob (which the runner treats as a reason to re-run an already-complete

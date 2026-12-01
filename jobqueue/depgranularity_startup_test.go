@@ -135,7 +135,7 @@ const (
 
 // dgsPhaseLines are the messages of the per-phase log lines, in the order
 // startup emits them. They are the five phases E9 asks to be measured
-// separately: initDB (open plus mmap), the live-bucket decode, the
+// separately: opening the store, the decode of its live jobs, the
 // dependency-group state build, the dependency resolution pass, and
 // enqueueItems.
 //
@@ -391,7 +391,7 @@ func dgsEndState() *JobEndState {
 // still parked at the hook never returns. GoConvey's FailureHalts abandons the
 // rest of the block on the first failed assertion, so a release written into the
 // body rather than a defer would be skipped exactly when it is needed, wedging
-// Stop and leaking the held bolt file lock and both ports into the rest of the
+// Stop and leaking the held store lock and both ports into the rest of the
 // package run. Both funcs are idempotent, so a test that also releases and stops
 // in its own body can defer this as well.
 func dgsCleanup(ctx context.Context, server *Server, release func()) func() {
@@ -973,10 +973,10 @@ func TestDepGranularityStartupPhasesAreLogged(t *testing.T) {
 	})
 }
 
-// dgsSeedIncompleteJobs pre-populates config's DB with count incomplete
-// (live-bucket) jobs, so a server started on that DB has that many prior jobs to
-// recover. The caller must set config.dontWipeDevDB so Serve opens rather than
-// wipes it.
+// dgsSeedIncompleteJobs pre-populates config's DB with count incomplete (live)
+// jobs, so a server started on that DB has that many prior jobs to recover.
+// The caller must set config.dontWipeDevDB so Serve opens rather than wipes
+// it.
 func dgsSeedIncompleteJobs(ctx context.Context, t *testing.T, config ServerConfig, count int) {
 	t.Helper()
 
@@ -1088,7 +1088,7 @@ func dgsSidecarElapsed(status internal.DBUpgradeStatus) time.Duration {
 // bgWG.Wait(ServerShutdownWaitTime) and that wait does not time out (the
 // duration only schedules the log of unfinished tasks), so a Stop with recovery
 // parked at the hook never returns at all. A test that skipped the release would
-// pass while leaking a wedged Stop, the held bolt file lock and both held ports
+// pass while leaking a wedged Stop, the held store lock and both held ports
 // into the rest of the package run.
 func dgsStopReleasingHook(ctx context.Context, server *Server, release func()) (time.Duration, bool) {
 	released := make(chan time.Time, 1)

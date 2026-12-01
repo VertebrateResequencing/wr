@@ -48,7 +48,7 @@ import (
 // handing the job to a fresh runner: the double run the production-shaped soak
 // prodsim-1790539118 recorded after its 00:07:53 crash-restart.
 //
-// The crash image is bolt's consistent snapshot of committed state taken the
+// The crash image is the store's consistent snapshot of durable state taken the
 // instant Reserve() returns, so nothing here depends on a timer: a manager that
 // answers a reservation before it is on disk is snapshotted without it.
 

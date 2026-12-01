@@ -43,7 +43,7 @@ const (
 	limitGroupBytes = 8
 )
 
-// limitGroupWrite is the bucket write that achieving a limit group's outcome
+// limitGroupWrite is the store write that achieving a limit group's outcome
 // needs.
 type limitGroupWrite int
 
@@ -54,7 +54,7 @@ const (
 )
 
 // planLimitGroup decides what should happen to a single limit group: the
-// outcome to report, and the bucket write (if any) that achieving it needs. The
+// outcome to report, and the store write (if any) that achieving it needs. The
 // outcome does not imply a write, and vice versa: a group whose limit is being
 // forgotten is reported removed whether or not it had a record to delete, while
 // a group whose limit is stored again unaltered is reported unchanged without a
@@ -77,7 +77,7 @@ func planLimitGroup(existing []byte, limitG *limiter.GroupData) (limitGroupOutco
 	// what is left is the invalid GroupData that limiter.NewCountGroupData()
 	// makes of the negative limit a user gives (name:-1) to forget a group's
 	// limit entirely. That has to take any record with it: the limiter vivifies
-	// groups from this bucket on demand, so a surviving record brings the
+	// groups from the stored limits on demand, so a surviving record brings the
 	// removed limit straight back. With no record it is still reported removed,
 	// so the limiter forgets any limit it has for the group.
 	if existing == nil {

@@ -1543,11 +1543,10 @@ type waitSummary struct {
 `TestAddLatency1000` (`jobqueue/store_addbench_test.go`) is the add gate's
 fixed-size measurement, since `"add wait"` mixes add sizes. It skips unless
 `WR_ADDBENCH_DIR` is set; it starts a server whose `DBFile` is under that
-directory, with the store kind from `WR_TEST_STORE` (the log store since
-the 2026-11-30 amendment to A2), adds 100,000 jobs, then
-makes 100 sequential `client.Add` calls of 1,000 new jobs each with
-`ignoreAdded` true (as `wr add`), and logs `n`, `p50` and `p99` of their
-round trips. It fails when p50 exceeds `WR_ADDBENCH_P50` (default 200ms).
+directory, adds 100,000 jobs, then makes 100 sequential `client.Add` calls
+of 1,000 new jobs each with `ignoreAdded` true (as `wr add`), and logs `n`,
+`p50` and `p99` of their round trips. It fails when p50 exceeds
+`WR_ADDBENCH_P50` (default 200ms).
 
 **Package:** `jobqueue/`
 **File:** `jobqueue/store_stats.go`
@@ -1816,11 +1815,10 @@ type replayMismatch struct {
 ```
 
 `TestStoreReplay` runs `replayRecording` on `WR_STORE_REPLAY=<path>` against
-the kind in `WR_TEST_STORE` (a fresh log store since the 2026-11-30
-amendment to A2), folding the store before each
-learned-requirements probe as above (`replayRecordingFolding`,
-`jobqueue/store_record_test.go`), and skips when the variable is unset; it
-is the gate's runner, not an acceptance test of the harness.
+a fresh log store, folding the store before each learned-requirements
+probe as above (`replayRecordingFolding`, `jobqueue/store_record_test.go`),
+and skips when the variable is unset; it is the gate's runner, not an
+acceptance test of the harness.
 
 **Package:** `jobqueue/`
 **File:** `jobqueue/store_record.go`
@@ -2091,10 +2089,10 @@ undoes today:
    EndTime, PeakRAM, PeakDisk, CPUtime and the std tails), so `wr status`
    still shows why a retrying job last failed;
 5. records the reserved-to-ready change with
-   `prepareJobChange`/`queueJobChangeAhead` (`queueJobChange` since the
-   2026-11-30 amendment to The store interface) (step 1's queue move is what
-   moves status-feed counts back, from running to ready, as the reservation
-   moved them from ready to running);
+   `prepareJobChange`/`queueJobChangeAhead`, or with `queueJobChange` since
+   the 2026-11-30 amendment to The store interface. Step 1's queue move is
+   what moves status-feed counts back, from running to ready, as the
+   reservation moved them from ready to running;
 6. logs `reserveAbandonedLogMsg` through `s.warns` and answers with no job,
    as when nothing is ready.
 
@@ -2847,6 +2845,20 @@ configured, not the link's target. As the lock is beside `dbFile` as
 configured alone, two managers configured through different links to one
 target do not exclude each other, where bbolt's flock on its file did;
 configure every manager of a store with the same `managerdbfile`.
+Amended 2026-12-01 (phase 2 pre-gate item 6): a cloud teardown (E7) is
+not an open, and renames a `ManagerDBFile` that is a symbolic link, not
+its target. With an S3 `ManagerDBBkFile`, `wr cloud teardown`
+(`moveLocalDBAsideForS3`) only sets the database aside, renaming the
+link, unless it dangles, to `ManagerDBFile + ".old"`
+(`setLocalDBAside`); nothing is synced. Otherwise `syncLocalDB` writes
+the remote database to `ManagerDBFile + ".sync"` and renames that to
+`ManagerDBFile`. Before the rename, `freeLocalDBForBackup` stats through
+the link and sets the link aside at `.old` only when its target is a
+store directory; a link to a bbolt file is overwritten by the rename,
+making no `.old`. Either way the link itself is moved aside or
+replaced, and its target is left untouched. This is kept: it predates
+this work, being what develop's teardown did with `os.Rename` and
+`BackupDB`, so user-facing behaviour is unchanged.
 
 Wiping before the S3 missing-file download loses no dev-mode restore:
 today `initDB` downloads first and then wipes both copies, so the wipe

@@ -187,7 +187,7 @@ func byteKey(b []byte) string {
 // uint64 halves, written big-endian with l first then h. This is byte-for-byte
 // identical to fmt.Sprintf("%016x%016x", l, h) for all uint64 values, but
 // avoids the reflection-based formatting on this hot path. The output is used
-// as BoltDB keys, lookup-index keys and Go map keys, so it must never diverge.
+// as store keys, lookup-index keys and Go map keys, so it must never diverge.
 func newHexKey(l, h uint64) string {
 	var hash [16]byte
 

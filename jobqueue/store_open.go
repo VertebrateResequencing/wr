@@ -608,8 +608,8 @@ func readFileAt(path string, off int64, n int) ([]byte, error) {
 }
 
 // openErrorThatIsNotCorruption returns the error an open should fail with when
-// an attempt to open an existing database file failed for a reason that says
-// nothing about what the file contains, or nil when the file really might be
+// an attempt to open an existing database failed for a reason that says
+// nothing about what it contains, or nil when it really might be
 // damaged and the restore-from-backup path should run.
 //
 // That path unlinks the database and copies an older backup over it, losing
@@ -631,8 +631,8 @@ func readFileAt(path string, off int64, n int) ([]byte, error) {
 // that is what the restore path exists for: bbolt's ErrInvalid,
 // ErrVersionMismatch and ErrChecksum reading a file being converted, a file too
 // short to hold two meta pages, and any error not named below. (A bbolt lock
-// timeout is claimed by boltOpenErrorThatIsNotCorruption.) A new case that is not evidence of damage
-// belongs in this switch.
+// timeout is claimed by boltOpenErrorThatIsNotCorruption.) A new case that is
+// not evidence of damage belongs in this switch.
 func openErrorThatIsNotCorruption(err error, dbFile string) error {
 	switch {
 	case errors.Is(err, fs.ErrPermission), // includes EACCES and EPERM
@@ -830,8 +830,9 @@ type storeLock struct {
 // A lock another holds is tried again until managerDBOpenTimeout, then
 // ErrDBLocked. The path is dbFile as given, not resolved.
 //
-// The lock is flock(2), as bbolt's is: Linux NFS clients carry it to the
-// server as a whole-file POSIX lock, so it excludes managers on other hosts.
+// The lock is flock(2), as the bbolt store's was: Linux NFS clients carry it
+// to the server as a whole-file POSIX lock, so it excludes managers on other
+// hosts.
 func lockStore(ctx context.Context, dbFile string) (*storeLock, error) {
 	lock, err := takeStoreLock(ctx, dbFile)
 	if err != nil && !errors.Is(err, ErrDBLocked) {

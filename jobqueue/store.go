@@ -69,7 +69,7 @@ const (
 var managerDBOpenTimeout = 30 * time.Second
 
 // ErrDBLocked is returned by lockStore when another wr manager holds
-// the database file lock. It is deliberately NOT treated as a corrupt database: the
+// the database lock. It is deliberately NOT treated as a corrupt database: the
 // restore-from-backup path would unlink the live file out from under the running
 // manager and come up on a stale backup, on a fresh inode so the flock protects
 // nothing (spec E7).
@@ -77,7 +77,7 @@ var ErrDBLocked = errors.New("another wr manager holds this database")
 
 // ErrDBUnreadable is returned by an open when the database exists but could not
 // be opened for a reason that says nothing about its contents.
-var ErrDBUnreadable = errors.New("could not open the database file")
+var ErrDBUnreadable = errors.New("could not open the database")
 
 // errDBClosed is returned when an operation is attempted on a closed database.
 var errDBClosed = errors.New("database closed")

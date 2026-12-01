@@ -70,8 +70,8 @@ func TestKickOfReplacedJobKicksItemsJob(t *testing.T) {
 		dgaExecuteReserved(ctx, d, jq, first.Key())
 		dgaExecuteReserved(ctx, d, jq, key)
 
-		// a new member of the waiter's group brings it back from the complete
-		// bucket, still complete, to wait for that member.
+		// a new member of the waiter's group brings it back from history, still
+		// complete, to wait for that member.
 		second := dgaMemberJob(d, group, "kick stale second")
 		_, _, err := jq.Add([]*Job{second}, envVars, true)
 		So(err, ShouldBeNil)

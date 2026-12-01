@@ -41,9 +41,9 @@ import (
 
 // This file covers .docs/bugfixes/260928-archive-stall-rerun.md: a job whose
 // command exited 0 ran again, with no manager crash, because its archive was
-// waiting on a stalled database commit. The manager marks a job Exited when it
-// accepts the runner's success report, before the archive's write transaction
-// commits, and its TTR callback sent every Exited job in the run queue to the
+// waiting on a stalled database commit. The manager marked a job Exited when it
+// accepted the runner's success report, before the archive's write was
+// durable, and its TTR callback sent every Exited job in the run queue to the
 // delay queue as if it had been released. The runner stops touching once its
 // command ends, so a commit that stalled for longer than the TTR (the 1m52s one
 // in prodsim-1790591410, when the database's filesystem filled up) let the job
@@ -55,9 +55,10 @@ const (
 	// stall below outlasts it several times over.
 	archiveStallTTR = time.Second
 
-	// archiveStallHold is how long the archive's write transaction is kept from
-	// committing: several TTRs plus the delay, so a job the TTR callback lets go
-	// has time to come back through ready and be reserved again.
+	// archiveStallHold is how long the archive's write is kept from being
+	// durable, its wal syncs held: several TTRs plus the delay, so a job the TTR
+	// callback lets go has time to come back through ready and be reserved
+	// again.
 	archiveStallHold = 5 * time.Second
 
 	// archiveStallReserveWait is how long each attempt by the second runner to

@@ -50,7 +50,7 @@ type variantJobShard struct {
 //
 // It is kept alongside, and maintained at exactly the same points as, the dep
 // group membership in depGroupMembers. Like that state it can briefly hold a
-// key that has just left the live bucket, so a caller must still check each key
+// key that has just stopped being live, so a caller must still check each key
 // it returns is live.
 //
 // Both maps are sharded, as depGroupMembers' are, so the add, archive, delete

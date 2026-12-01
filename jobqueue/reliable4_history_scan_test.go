@@ -275,7 +275,8 @@ func TestReliable4ControlPathsSkipArchivedHistory(t *testing.T) {
 			// states is 409, and reserves 404 for a target resolving to no queued or
 			// complete job and no RepGroup - so this must stay 409 even though the
 			// modification path no longer fetches the history to find that out (it asks
-			// bucketRGEndTime, which archiveJob always writes, instead).
+			// repGroupHasHistory, as every archive records its RepGroup's end time,
+			// instead).
 			handler := restJobs(ctx, server)
 
 			before := decodes()

@@ -762,7 +762,8 @@ func (s *logStore) retrieveCompleteJobStatusByRepGroup(repgroup string,
 // key with no history entry. It decodes nothing. It charges the others in key
 // order, as the bbolt store did, then the segment entries in the order they
 // are in the segments, reading each block once, so when the budget trips, how
-// many it has priced could differ from the bbolt store's, as the prices do.
+// many it has priced can differ from how many the bbolt store had, as the
+// prices can.
 func (s *logStore) spendArchivedBytesByRepGroup(repgroup string, budget *archivedBytesBudget) error {
 	return s.viewHistory(repgroup, func(r *historyRead) error {
 		keys, err := r.repGroupKeys()

@@ -273,8 +273,8 @@ func TestRunningDependentRerun(t *testing.T) {
 // add to its dep group is under way is still re-run, even if the manager then
 // crashes before its in-memory handling of that has finished.
 //
-// The cases that call db.archiveJob directly, after markJobComplete, are only
-// for the crash image they leave: the archive's transaction is written but the
+// The cases that call db.archiveCompletion directly, after markJobComplete, are
+// only for the crash image they leave: the archive's write is durable but the
 // in-memory half of the archive (the queue removal and what follows) never runs,
 // as when the manager dies between the two, and each such case crashes the
 // manager straight after.
@@ -561,7 +561,7 @@ func rdrSetStoredMark(d *dgrServer, key string, mark bool) {
 }
 
 // rdrSoCompleteRecorded asserts the job's successful completion is in the
-// complete bucket.
+// store's history.
 func rdrSoCompleteRecorded(d *dgrServer, key string) {
 	complete, err := d.server.db.retrieveCompleteJobsByKeys([]string{key})
 	So(err, ShouldBeNil)

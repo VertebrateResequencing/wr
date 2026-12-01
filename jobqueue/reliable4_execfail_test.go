@@ -202,7 +202,7 @@ func execFailRun(ctx context.Context, t *testing.T, jq *Client, server *Server, 
 // TestReliable4ExecImpossibleBuriedFirstAttempt is the behavioural reproducer for
 // reliable4 FINDING 5: a command that can NEVER exec was treated as a transient
 // failure and released for a retry, so it consumed a scheduled runner, a
-// reservation, the full command over RPC and a bolt write over and over (600+
+// reservation, the full command over RPC and a store write over and over (600+
 // such events across 150 runner logs in 25 production minutes, 109 from one
 // runner alone). Worse than the doc's observed ~31 attempts, the retries are
 // UNBOUNDED: the server only decremented UntilBuried for a job whose StartTime

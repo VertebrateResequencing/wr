@@ -45,9 +45,9 @@ const (
 
 // TestReliable4LimitGroupRemoval covers what `wr limit -g 'name:-1'` has to do
 // on disk (.docs/bugfixes/260827-2.md item 10). Dropping the limit from memory
-// is not enough: limiter.New(db.retrieveLimitGroup) vivifies a group from
-// bucketLGs on demand, so a surviving record brings the limit back the next time
-// anything asks about the group, and certainly after a restart.
+// is not enough: limiter.New(db.retrieveLimitGroup) vivifies a group from the
+// store's limit records on demand, so a surviving record brings the limit back
+// the next time anything asks about the group, and certainly after a restart.
 func TestReliable4LimitGroupRemoval(t *testing.T) {
 	if runnermode || servermode {
 		return
@@ -121,8 +121,8 @@ func limitGroupRecorded(d *dgrServer, group string) bool {
 
 // rl4rmReportedLimit returns the limit `wr limit -g <group>` prints for the
 // group. Used as the first read after a restart, it is also the call that makes
-// the fresh limiter vivify the group from bucketLGs, so it says what a user is
-// told about a group that only the database still knows about.
+// the fresh limiter vivify the group from the store's limit records, so it says
+// what a user is told about a group that only the database still knows about.
 func rl4rmReportedLimit(d *dgrServer, group string) int {
 	jq := d.connect()
 

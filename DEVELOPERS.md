@@ -493,7 +493,7 @@ the history queries, `store_open.go` the lock, restore and development wipe,
 | --- | --- |
 | `VERSION` | the format, `wr-store 1` |
 | `IDENTITY` | 32 random hex digits naming this store, by which a backup tick tells a backup made from another store's files |
-| `NNNNNNNN.wal` | a log file; the writer rotates to a new one at each checkpoint |
+| `NNNNNNNN.wal` | a log file; the writer rotates to a new one at each checkpoint, and when one reaches 256MiB (`walSegmentSize`) |
 | `NNNNNNNN.ckpt` | a checkpoint of every live job, numbered by the first log file it does not hold; one is made every 5 minutes or 256MiB of log, and log files no checkpoint or backup needs are then deleted |
 | `NNNNNNNN.hist` | a sealed history segment of completed jobs, sealed at 256MiB of records or after an hour |
 | `NNNNNNNN.hist.tmp` | the open history segment, which recovery keeps |

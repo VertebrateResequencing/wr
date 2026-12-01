@@ -360,9 +360,9 @@
     with 2 skipped, no mismatch and the changes stored. Test list (go test
     -list, every tag set): -1 (`TestJobChangeAheadOverlapping`), and the
     rename.
-  - Docs: spec A1 (store interface), A2 and A5 amended 2026-11-30;
-    `DEVELOPERS.md` drops `WR_TEST_STORE` and says how old recordings
-    replay; incidentals entry ticked.
+  - Docs: spec A1 (store interface), A2, A3, A5, C3 and F6 amended
+    2026-11-30; `DEVELOPERS.md` drops `WR_TEST_STORE` and says how old
+    recordings replay; incidentals entry ticked.
   - Files: `jobqueue/store.go`, `store_log.go`, `store_record.go`,
     `server.go`, `serverCLI.go`, `job.go`, `store_compact.go`,
     `store_open.go`, and the test files above plus `depgranularity_*`,
@@ -390,11 +390,22 @@
     `<scratchpad>/impl-seam/`. The first `make test` failed
     `TestHistoryReplaySealedEachWrite` (its bolt workload replay asserted
     0 skipped, now 5), fixed before the passing run.
-- [ ] `cmd/cloud.go` `setLocalDBAside`/`syncLocalDB` replace a symlinked
+- [x] `cmd/cloud.go` `setLocalDBAside`/`syncLocalDB` replace a symlinked
   `ManagerDBFile` rather than its target. Decision: keep the behaviour (it
   predates this work and matches bbolt's teardown) and say so in spec E2
   (incidentals.md, 2d.1 review round 3).
-- [ ] Leftover bbolt comment sweep and wording items from the 2e.2 review
+  - Confirmed against the code: the S3 teardown (`moveLocalDBAsideForS3`)
+    only renames the link itself to `.old`, syncing nothing; otherwise
+    `syncLocalDB` renames `.sync` onto the link, which
+    `freeLocalDBForBackup` (statting through it) first sets aside at `.old`
+    only if its target is a store directory. Either way the link is moved or
+    replaced and its target left alone. `git show develop:cmd/cloud.go` does
+    the same: the S3 branch `os.Rename(config.ManagerDBFile, ...".old")`s
+    the link, and `Client.BackupDB` renames its staged file over the path.
+  - Docs only, no code change: spec E2 amendment dated 2026-12-01 (phase 2
+    pre-gate item 6) after the 2d.2 one; incidentals entry ticked.
+  - Files: `.docs/customdb/spec.md`, `.docs/customdb/phases/incidentals.md`.
+- [x] Leftover bbolt comment sweep and wording items from the 2e.2 review
   round 2 (incidentals.md, last entry).
   - Also fold in item 5's review nits: spec A3 (`TestAddLatency1000`) and
     A5 (`TestStoreReplay`) still mention `WR_TEST_STORE` and the store
@@ -405,6 +416,65 @@
     `replayedFoldErrors` and `replayedWithSlowLoads` ("of the given
     kind") and the unwrapped 115-column line in `recordWorkload`'s;
     `store_inspect_test.go` "each store kind's opener" comments.
+  - Approach: every comment the entry lists, then a sweep of `bolt`,
+    `bucket`, `db.go`, `archiveJob`, `archiveTx`, `transaction`,
+    `history.bolt` and `jobslive` in Go comments outside the converter,
+    tests included, line-split forms too. Comments that described bbolt or
+    deleted code as present now describe the log store (`atRiskKeys` and
+    `rerunGuards` order archives and adds by `guardMu`, applied writes and
+    the in-flight archives `registerRerunGuard` notes, not bolt commits).
+    The `running_dependent.go` overview names `logStore.appendGuardedAdd`;
+    it says a rerun mark's state record takes its seqs under the job's read
+    lock and is not made once a successful completion is being archived,
+    since a later record would take later seqs and override the archive's
+    live record; and it says an archive of a dependent waits for the
+    guarded add's write to finish (`awaitArchivePeers`), not that the
+    store applies an add's records together. Comparisons that stay true
+    are in the past tense; "live bucket"/"complete bucket" became the live
+    jobs/history; references to deleted code (`db.decodeJob`,
+    `db.archivedDecodes`, `db.retrieve`, `db.archiveJob`, `archiveJob`,
+    `archiveTxObserver`, `bucketEndTimeToKey`, `bucketRGEndTime`,
+    `bucketLGs`, `crash_mid_add_guard_bolt_test.go`,
+    `TestReliable4RecoveryDependencyTxCost`) name what exists or are
+    dropped. Transactions became wal batches or writes (`handleStart`,
+    `handleRelease`, `removeArchivedItem`, the dependency pass in
+    `server.go`, `dependency.go`, `archive_stall_test.go`); fold tests and
+    test comments that put history in `history.bolt` now say history
+    segments. Comments about the converter, bbolt recordings, `.bolt-pre-`
+    files, S3 buckets, histogram and radix buckets and the queue's lost
+    bucket are unchanged, and so is `store_stats.go`'s `writerStats`,
+    whose "transaction" is the folder's unit and matches its logged `txs`
+    field.
+  - Wording: `ErrDBUnreadable` is "could not open the database" (was
+    "... database file"; no test or doc matched the text, and E-section
+    errors "keep their meaning"); `Serve`'s godoc says "creates a
+    database". The startup messages saying "db file" are left: spec E2
+    keeps them word for word and 19 test assertions match them.
+    `DEVELOPERS.md` §6's wal row says the writer also rotates at 256MiB
+    (`walSegmentSize`); the CHANGELOG says S3 "moves" the old object.
+  - Item 5 nits: spec A3 and A5 describe the log store only; C3's step 5
+    has one parenthetical; the item 5 checklist and incidentals entries
+    list A1, A2, A3, A5, C3 and F6; `store_record_test.go` and
+    `store_inspect_test.go` comments drop the store kind, and
+    `recordWorkload`'s doc is wrapped.
+  - Files: `cmd/manager.go`, `jobqueue/behaviours.go`, `client.go`,
+    `cmdvariants.go`, `dependency.go`, `depgroups.go`, `job.go`,
+    `reqstat_cache.go`, `running_dependent.go`, `server.go`,
+    `serverCLI.go`, `store.go`, `store_add.go`, `store_flat.go`,
+    `store_history.go`, `store_history_page.go`, `store_history_read.go`,
+    `store_limits.go`, `store_log.go`, `store_open.go`,
+    `store_runstate.go`, `store_segment.go`, `utils.go`; tests
+    `add_fails_after_write`, `archive_stall`, `crash_mid_add_guard`,
+    `crash_mid_add_rerun`, `depgranularity_recovery`,
+    `depgranularity_startup`, `job`, `kick_stale_job`, `reliable2_startup`,
+    `reliable3_recovery_schedgroup`, `reliable4_dependency_tx`,
+    `reliable4_execfail`, `reliable4_history_scan`,
+    `reliable4_limit_removal`, `reliable4_prestart_retries`,
+    `reserve_backup_tail_repro`, `reserve_durability`,
+    `running_dependent_rerun`, `store_checkpoint`, `store_convert`,
+    `store_fold`, `store_inspect`, `store_log_ops`, `store_open`,
+    `store_record`, `suspend_stale_job`; `CHANGELOG.md`, `DEVELOPERS.md`,
+    `.docs/customdb/spec.md`, `.docs/customdb/phases/incidentals.md`.
 - [ ] `flatZoneOf` in `jobqueue/store_flat.go` caches only the last zone it
   decoded, so records whose start and end zones alternate (jobs running
   across a GMT/BST change) build a new `time.FixedZone` per decode:
@@ -421,3 +491,12 @@
   cause if it is a real store slowdown, not just a replay-harness cost
   (incidental from item 5 review; A/B logs in
   `<scratchpad>/rev-seam/replay-*.log`).
+- [ ] `logStore.storeEnv` stores `append([]byte(nil), env...)`, which is nil
+  for an empty env, so until a restart `retrieveEnv` returns nil for a
+  stored empty env (after reopening it returns non-nil, length 0). bbolt
+  on develop returned the stored non-nil value, and `fillEnvFromDB`
+  relies on the distinction: REST adds call `s.db.storeEnv([]byte{})`
+  (`serverREST.go`), so before any restart a REST-added job with a `run`
+  behaviour gets `errEnvNotInDB` and the behaviour is refused. User-facing
+  regression against develop; fix and add a test (incidental from item 7,
+  confirmed by a throwaway probe).

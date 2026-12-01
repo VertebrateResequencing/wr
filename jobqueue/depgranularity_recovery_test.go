@@ -28,17 +28,18 @@ package jobqueue
 // Recovery-side tests for dep-group dependency granularity (spec C1).
 // Prior-state recovery rebuilds the per-group live-member state from the jobs it
 // has already decoded, and then resolves every job's dependencies against it: one
-// opaque depgroup:G key per declared group however many members it has, one bolt
-// read transaction per chunk of jobs, and one bucketDepGroups get per distinct
-// group with no live member however many jobs name it.
+// opaque depgroup:G key per declared group however many members it has. Only
+// a group with no live member is checked against the dep groups ever added,
+// which the store answers from memory.
 //
-// The fixture databases are built by a first server, which is stopped so the live
-// bucket it leaves behind is what the second server recovers. Nothing runs any of
-// those jobs behind the tests' backs: jobqueueTestInit sets no ServerConfig
-// RunnerCmd, and the readyAddedCallback dispatches runners only when one is set,
-// so every job that runs here is one the test's own client reserved and executed.
-// That is what makes the recovered queue state, and the release of a group's
-// waiters by its last member's archive, assertable without polling.
+// The fixture databases are built by a first server, which is stopped so the
+// live jobs it leaves behind are what the second server recovers. Nothing runs
+// any of those jobs behind the tests' backs: jobqueueTestInit sets no
+// ServerConfig RunnerCmd, and the readyAddedCallback dispatches runners only
+// when one is set, so every job that runs here is one the test's own client
+// reserved and executed. That is what makes the recovered queue state, and the
+// release of a group's waiters by its last member's archive, assertable without
+// polling.
 
 import (
 	"context"
@@ -519,8 +520,8 @@ func TestDepGranularityRecoverySharedSeenCache(t *testing.T) {
 // dgrResolutionFixture stores the given jobs as live in a fresh store,
 // reads them back the way prior-state recovery does, and registers their dep
 // group membership on a server that holds nothing else - which is all
-// resolveDependencies needs, and keeps the transaction and get counts free of a
-// running server's other reads.
+// resolveDependencies needs, and keeps a measurement of it free of a running
+// server's other work.
 func dgrResolutionFixture(t *testing.T, ctx context.Context, jobs []*Job) (store, *Server, []*Job) {
 	t.Helper()
 

@@ -31,7 +31,7 @@ package jobqueue
 // and startCounterBackfill removed, startup no longer seeds any status counts:
 // the web-UI status bars are fed purely by live jstateCount deltas, so a large
 // completed-only history cannot make startup scale. The CLI count path
-// (getStatusByRepGroup) still scans the live queue + complete bucket, so it
+// (getStatusByRepGroup) still scans the live queue + history, so it
 // stays accurate after a restart even though the web feed carries no history.
 
 import (
@@ -55,7 +55,7 @@ const (
 // restart on a DB with N archived jobs in a rep group, with no web-UI counter
 // (the live delta feed carries no history), the CLI fast-count path still
 // returns an accurate complete count because getStatusByRepGroup scans the live
-// queue + complete bucket rather than consuming any server-side counter.
+// queue + history rather than consuming any server-side counter.
 func TestReliable2CLIStatusCountStaysAScan(t *testing.T) {
 	if runnermode || servermode {
 		return
@@ -89,8 +89,8 @@ func TestReliable2CLIStatusCountStaysAScan(t *testing.T) {
 
 // prepareArchivedJobsInRepGroup creates a DB with n genuinely-archived complete
 // jobs in repGroup, each with a distinct command (so each has a distinct key),
-// via the normal store+archive path so they are queryable by
-// GetStatusByRepGroupMatch's complete-bucket scan.
+// via the normal store+archive path so they are in history, where
+// GetStatusByRepGroupMatch counts complete jobs.
 func prepareArchivedJobsInRepGroup(ctx context.Context, t *testing.T, config ServerConfig,
 	repGroup string, n int,
 ) {

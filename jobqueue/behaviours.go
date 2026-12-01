@@ -495,9 +495,9 @@ func (p pinnedBehaviours) trigger() error {
 // manager - all over again. The pin then refuses the `run` behaviour instead of
 // running the user's command with the wrong environment; see jobRunEnv.unread.
 //
-// db.retrieve draws that distinction for us, copying only a value bolt found, so
-// an environment stored as empty comes back non-nil and empty while an absent
-// key comes back nil.
+// The store's retrieveEnv must draw that distinction for us: an environment
+// stored as empty comes back non-nil and empty while an absent key comes back
+// nil.
 //
 // It must be called with no lock held, since it reads the database, and it reads
 // nothing unless a `run` behaviour is there to need it.

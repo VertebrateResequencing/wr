@@ -367,7 +367,7 @@ type histFooterCache struct {
 	byN   map[histSectionKey]*list.Element
 
 	// reads counts the footers read from disk: inert observability, as
-	// db.archivedDecodes.
+	// logStore.archivedDecodes.
 	reads atomic.Int64
 }
 
@@ -883,7 +883,7 @@ func (x *histIndex) lookedUp(repGroup string, fn func(k logKey)) error {
 
 // reverseDeps calls fn with the key of each reverse dep group posting under
 // depGroup in x's segments that no modify has dropped since, as bbolt's
-// reverseDepgroupToKey would hold it: valid as an rglookup is (spec D2),
+// reverseDepgroupToKey would have held it: valid as an rglookup is (spec D2),
 // whichever segment holds its key's record. A key with postings in more than
 // one segment is given more than once.
 func (x *histIndex) reverseDeps(depGroup string, fn func(k logKey)) error {

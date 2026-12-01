@@ -55,10 +55,10 @@ const (
 
 // TestReliable3RecoveryRestoresSchedulerGroup pins the fix for the recovery
 // scheduler-group bug. It persists a JobStateRunning job with non-trivial
-// Requirements+LimitGroups directly into the live DB (so gob-decoding on recovery
-// clears its unexported schedulerGroup), restarts the manager, and asserts the
-// recovered running job carries its real scheduler group - both on the Job itself
-// and in accountForRunningJobs' bucketing.
+// Requirements+LimitGroups directly into the DB as live (so decoding it on
+// recovery leaves its unexported schedulerGroup empty), restarts the manager,
+// and asserts the recovered running job carries its real scheduler group - both
+// on the Job itself and in accountForRunningJobs' bucketing.
 func TestReliable3RecoveryRestoresSchedulerGroup(t *testing.T) {
 	if runnermode || servermode {
 		return
@@ -126,10 +126,10 @@ func recoverySchedGroupServerConfig() ServerConfig {
 }
 
 // persistRunningJobForRecovery stores a single JobStateRunning job with the given
-// Requirements and LimitGroups into serverConfig's live DB, then closes the DB so
-// a subsequent serve() recovers it. It returns the job's Key(). The job is stored
-// with the normal store path (populating indices) but with State pre-set to
-// Running, mirroring how a crashed manager leaves an in-flight job in jobslive.
+// Requirements and LimitGroups into serverConfig's DB as live, then closes it
+// so a subsequent serve() recovers it. It returns the job's Key(). The job is
+// stored with the normal store path (populating indices) but with State pre-set
+// to Running, mirroring how a crashed manager leaves an in-flight job live.
 func persistRunningJobForRecovery(ctx context.Context, t *testing.T, serverConfig ServerConfig,
 	req *scheduler.Requirements, limitGroups []string) string {
 	t.Helper()

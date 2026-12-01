@@ -1443,7 +1443,7 @@ func (c *Client) requestWatchingForResendLocked(cr *clientRequest) (*serverRespo
 // A fork/exec failure that can never succeed (see permanentStartFailReason) is
 // buried on this FIRST attempt with a FailReason naming the real cause: releasing
 // it just spends another scheduled runner, another reservation, another copy of
-// the command over RPC and another bolt write to learn the same answer again.
+// the command over RPC and another store write to learn the same answer again.
 // Those retries are no longer unbounded - releaseAfterAttempt below makes a
 // pre-start release spend one of the job's Retries, so even an unclassified
 // never-startable command now stops after Retries+1 attempts - but Retries+1

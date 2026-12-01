@@ -183,10 +183,10 @@ func appendDependencyViaJSON(deps Dependencies, dep dependencyViaJSON) Dependenc
 // A dep group edge stays at the granularity the user declared it: one opaque key
 // for the whole group, never one key per member job. Whether the group still has
 // a live member is answered from groups, in memory. Only a group with no live
-// member needs the database, to tell "seen, so all its jobs are done and the
+// member is asked of the store, to tell "seen, so all its jobs are done and the
 // edge is satisfied" from "never seen, so the edge blocks and is reported as
-// waited for"; a job whose groups all have live members therefore opens no read
-// transaction for the seen check.
+// waited for"; a job whose groups all have live members therefore asks the
+// store about none of them.
 //
 // The returned slice is built fresh for every call, and must be: Item's
 // Dependencies() returns the live backing slice and ChangedKey() mutates it in

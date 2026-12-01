@@ -30,8 +30,9 @@ package jobqueue
 // The in-process reproduction of phase 1 gate item 1g.5's soak failure
 // (.docs/bugfixes/261111-reserve-tail-nfs-4766eb70.md): reservations' waits
 // for their record to be durable, while the incremental backup copies a
-// production-sized history.bolt; it is tagged, not part of `make test`, as it
-// builds a history of 300,000 completed jobs (about 840MB) first.
+// production-sized history (history.bolt when 1g.5 ran); it is tagged, not
+// part of `make test`, as it builds a history of 300,000 completed jobs (about
+// 840MB) first.
 //
 //	go test -tags reliability_repro ./jobqueue -run TestReserveWaitDuringBackup -v -timeout 30m
 //
@@ -125,8 +126,8 @@ func TestReserveWaitDuringBackup(t *testing.T) {
 }
 
 // seedReserveTailHistory makes the log store at dbFile with
-// reserveTailHistoryJobs completed jobs, all folded into its history.bolt
-// file.
+// reserveTailHistoryJobs completed jobs, all folded into its history
+// segments.
 func seedReserveTailHistory(ctx context.Context, dbFile string) {
 	s, err := openLogStore(ctx, dbFile)
 	So(err, ShouldBeNil)
