@@ -825,6 +825,39 @@ func TestLogStoreCheckpointOpenSegment(t *testing.T) {
 	})
 }
 
+// TestLogStoreCheckpointKeepsEmptyEnv covers an empty env, what a REST add
+// stores, across a checkpoint that drops the wal file holding it: it still
+// reads back non-nil and empty, also after a reopen, as fillEnvFromDB needs to
+// tell it from an env never stored.
+func TestLogStoreCheckpointKeepsEmptyEnv(t *testing.T) {
+	if runnermode || servermode {
+		return
+	}
+
+	ctx := context.Background()
+
+	Convey("Given a log store with an empty env stored", t, func() {
+		pauseLogFolder()
+
+		s, dir := openTestLogStore(t, ctx)
+
+		key, err := s.storeEnv([]byte{})
+		So(err, ShouldBeNil)
+
+		Convey("a checkpoint dropping the wal file holding it keeps it non-nil and empty, also after reopen",
+			func() {
+				cut := checkpointed(s)
+				So(walFilesBelow(dir, cut), ShouldBeEmpty)
+
+				eachReopen(ctx, &s, func(st *logStore) {
+					env := st.retrieveEnv(ctx, key)
+					So(env, ShouldNotBeNil)
+					So(env, ShouldBeEmpty)
+				})
+			})
+	})
+}
+
 // incompleteOf returns the keys of those of jobs s does not find complete.
 func incompleteOf(s *logStore, jobs []*Job) []string {
 	var incomplete []string

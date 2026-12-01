@@ -483,6 +483,19 @@ func asChangesAhead(t *testing.T, path string) string {
 	return writeRecording(t, calls...)
 }
 
+// duringChangeStore is a store whose queueJobChange, having queued the change,
+// calls during.
+type duringChangeStore struct {
+	store
+
+	during func()
+}
+
+func (d *duringChangeStore) queueJobChange(ctx context.Context, job *Job, change func(*Job)) {
+	d.store.queueJobChange(ctx, job, change)
+	d.during()
+}
+
 // replayedFoldErrors replays the recording at path against a fresh store with
 // a fold that fails with errBoom on its failAt'th call (never, for 0). It
 // returns the number of folds the replay ran if it then failed with that
@@ -1412,6 +1425,52 @@ func TestStoreReplayOverlap(t *testing.T) {
 			wrongWrite.Digest = [32]byte{1}
 
 			So(replayed(wrongWrite, write(3, 4)), ShouldResemble, []replayMismatch{{Seq: 2, Method: "storeEnv"}})
+		})
+	})
+
+	Convey("Given a log recording of a wrongly answered read made during a queued job change, "+
+		"and of the same read after it", t, func() {
+		recorded := filepath.Join(t.TempDir(), "queued.rec")
+		job := testDBJob("echo record queued overlap", "record-queued-overlap")
+		changing := &duringChangeStore{store: openStoreIn(ctx, t.TempDir())}
+
+		s, err := newRecordingStore(ctx, changing, recorded)
+		So(err, ShouldBeNil)
+
+		changing.during = func() {
+			_, errr := s.retrieveRepGroups()
+			So(errr, ShouldBeNil)
+		}
+
+		_, err = s.storeNewJobsGuarded(ctx, []*Job{job}, false, nil)
+		So(err, ShouldBeNil)
+
+		s.queueJobChange(ctx, job, func(job *Job) { job.State, job.UntilBuried = JobStateBuried, 0 })
+
+		_, err = s.retrieveRepGroups()
+		So(err, ShouldBeNil)
+		So(s.close(ctx), ShouldBeNil)
+
+		calls := recordedCalls(t, recorded)
+		So(calls, ShouldHaveLength, 4)
+
+		var afterChange uint64
+
+		for i := range calls {
+			if calls[i].Method == recordRepGroupsMethod {
+				calls[i].Digest = [32]byte{1}
+				afterChange = calls[i].End
+			}
+		}
+
+		Convey("replayed, only the read after the change is a mismatch", func() {
+			replayTo, _ := openTestStore(t, ctx)
+
+			stats, err := replayRecording(ctx, writeRecording(t, calls...), replayTo)
+			So(err, ShouldBeNil)
+			So(stats.calls, ShouldEqual, 4)
+			So(stats.mismatches, ShouldResemble,
+				[]replayMismatch{{Seq: afterChange, Method: recordRepGroupsMethod}})
 		})
 	})
 

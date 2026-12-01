@@ -55,6 +55,10 @@ const (
 	statusSummaryDecodeLiveKey  = 3
 	statusSummaryDecodeCmdBytes = 32768
 
+	// statusSummaryStartZoneMinutes is how many minutes ahead of UTC the zone
+	// archived jobs start in is.
+	statusSummaryStartZoneMinutes = 60
+
 	// statusSummaryEndZoneMinutes is how many minutes behind UTC the zone some
 	// archived jobs end in is, unlike the one they started in.
 	statusSummaryEndZoneMinutes = 330
@@ -91,7 +95,7 @@ func TestStatusSummaryWithoutDecodingHistory(t *testing.T) {
 		defer func() { So(testDB.close(ctx), ShouldBeNil) }()
 
 		archivedKeys, err := seedStatusSummaryHistory(ctx, testDB, statusSummaryDecodeArchived,
-			statusSummaryDecodeCmdBytes, true)
+			statusSummaryDecodeCmdBytes, statusSummaryStartZoneMinutes, -statusSummaryEndZoneMinutes)
 		So(err, ShouldBeNil)
 
 		// the folder folds the history out of the in-memory overlay, which holds
@@ -167,7 +171,8 @@ func TestStatusSummaryDetailsMatchFullDecode(t *testing.T) {
 	Convey("Given a RepGroup's archived history, folded into the open segment", t, func() {
 		s, _ := openTestLogStore(t, ctx)
 
-		archivedKeys, err := seedStatusSummaryHistory(ctx, s, statusSummaryDecodeArchived, 0, true)
+		archivedKeys, err := seedStatusSummaryHistory(ctx, s, statusSummaryDecodeArchived, 0,
+			statusSummaryStartZoneMinutes, -statusSummaryEndZoneMinutes)
 		So(err, ShouldBeNil)
 		So(s.foldNow(), ShouldBeNil)
 
@@ -330,16 +335,16 @@ func TestStatusSummaryDetailsMatchFullDecode(t *testing.T) {
 // each with a cmdBytes-long Cmd and its own usage figures, interleaved with
 // another RepGroup's. One of them is then added again (to be re-run), so is live
 // again, and the RepGroup also has a live-only job, so both must be left out of
-// the summary. With endZoned, as a job that started in GMT and ended in BST
-// would, most end in another zone than they started in, the first to start (1)
-// and the last to end (296 of 300) among them, so that the summary's times
-// show it. It returns the keys of the test RepGroup's jobs that are only
-// archived.
-func seedStatusSummaryHistory(ctx context.Context, testDB store, count, cmdBytes int, endZoned bool) ([]string,
-	error,
-) {
-	endZone := time.FixedZone("summary-end", -statusSummaryEndZoneMinutes*secondsPerMinute)
-	zone := time.FixedZone("summary", 3600)
+// the summary. Jobs start in a zone startMinutes from UTC, and most end in one
+// endMinutes from it, as jobs running across a change to or from summer time
+// do; with the two different, the first to start (1) and the last to end (296
+// of 300) are among those, so that the summary's times show it. It returns the
+// keys of the test RepGroup's jobs that are only archived.
+func seedStatusSummaryHistory(ctx context.Context, testDB store, count, cmdBytes, startMinutes,
+	endMinutes int,
+) ([]string, error) {
+	endZone := time.FixedZone("summary-end", endMinutes*secondsPerMinute)
+	zone := time.FixedZone("summary", startMinutes*secondsPerMinute)
 	base := time.Date(2026, 9, 28, 10, 0, 0, 0, zone)
 	padding := strings.Repeat("x", cmdBytes)
 
@@ -351,7 +356,7 @@ func seedStatusSummaryHistory(ctx context.Context, testDB store, count, cmdBytes
 	for i := range count {
 		for _, rg := range []string{statusSummaryDecodeRepGroup, statusSummaryDecodeOther} {
 			job := statusSummaryArchivedJob(rg, i, base, padding)
-			if endZoned && i%3 != 0 {
+			if i%3 != 0 {
 				job.EndTime = job.EndTime.In(endZone)
 			}
 
@@ -567,16 +572,27 @@ func fullDecodeCompleteJobStatus(inspector storeInspector, keys []string) *RepGr
 // BenchmarkRepGroupStatusDetails measures the detailed status summary of a
 // RepGroup with an archived history of 20KB-command jobs, the shape prodsim's
 // portal jobs had, reporting full archived decodes per summary alongside the
-// usual time and allocations.
+// usual time and allocations. Its "two-zones" cases end most jobs in a zone
+// other than the one they started in, as jobs running across a change to or
+// from summer time do: one whole-hour zone and one not, or two zones that are
+// not whole hours (Adelaide's).
 func BenchmarkRepGroupStatusDetails(b *testing.B) {
 	for _, archived := range []int{1000, 10000} {
 		b.Run(strconv.Itoa(archived), func(b *testing.B) {
-			benchRepGroupStatusDetails(b, archived)
+			benchRepGroupStatusDetails(b, archived, statusSummaryStartZoneMinutes, statusSummaryStartZoneMinutes)
 		})
 	}
+
+	b.Run("1000-two-zones", func(b *testing.B) {
+		benchRepGroupStatusDetails(b, 1000, statusSummaryStartZoneMinutes, -statusSummaryEndZoneMinutes)
+	})
+
+	b.Run("1000-two-half-hour-zones", func(b *testing.B) {
+		benchRepGroupStatusDetails(b, 1000, 570, 630) // +9:30 and +10:30
+	})
 }
 
-func benchRepGroupStatusDetails(b *testing.B, archived int) {
+func benchRepGroupStatusDetails(b *testing.B, archived, startMinutes, endMinutes int) {
 	b.Helper()
 
 	ctx := context.Background()
@@ -594,7 +610,7 @@ func benchRepGroupStatusDetails(b *testing.B, archived int) {
 		}
 	}()
 
-	if _, err = seedStatusSummaryHistory(ctx, testDB, archived, 20*1024, false); err != nil {
+	if _, err = seedStatusSummaryHistory(ctx, testDB, archived, 20*1024, startMinutes, endMinutes); err != nil {
 		b.Fatal(err)
 	}
 

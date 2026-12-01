@@ -92,6 +92,47 @@ func TestFlatCodec(t *testing.T) {
 			So(flatRoundTrip(ch, job), ShouldResemble, persistedCopy(bboltRoundTrip(ch, job)))
 		})
 
+		Convey("times in more zones than the zone cache holds, some under an hour apart or the same "+
+			"distance either side of UTC or the same minutes past the hour, each decode at their own offset, whether the zone was cached or not", func() {
+			offsets := []int{
+				9*3600 + 1800, 10*3600 + 1800, 5*3600 + 1800, -(5*3600 + 1800), 5*3600 + 2700, 3600 + 1800, -(4*3600 + 1800),
+				3600, -3600, 5 * 3600,
+			}
+
+			cachedZones := 0
+
+			for _, offset := range offsets {
+				if offset%3600 != 0 {
+					cachedZones++
+				}
+			}
+
+			So(cachedZones, ShouldBeGreaterThan, flatZoneSlots)
+
+			rs := newLogRunState(fullFlatJob())
+
+			var got logRunState
+
+			// Each pair of neighbouring offsets is decoded twice, so the first
+			// decode can miss the zone cache, and the second hits it for both,
+			// as they are the last two zones looked up.
+			for i := range len(offsets) - 1 {
+				rs.StartTime = time.Date(2026, 7, 1, 12, 0, 0, 7, time.FixedZone("", offsets[i]))
+				rs.EndTime = time.Date(2026, 7, 1, 13, 0, 0, 9, time.FixedZone("", offsets[i+1]))
+				encoded := appendFlatRunState(nil, &rs)
+
+				for range 2 {
+					So(decodeFlatRunState(encoded, &got), ShouldBeNil)
+
+					_, startOffset := got.StartTime.Zone()
+					_, endOffset := got.EndTime.Zone()
+					So([]int{startOffset, endOffset}, ShouldResemble, offsets[i:i+2])
+					So(got.StartTime.UnixNano(), ShouldEqual, rs.StartTime.UnixNano())
+					So(got.EndTime.UnixNano(), ShouldEqual, rs.EndTime.UnixNano())
+				}
+			}
+		})
+
 		Convey("a zero Job round-trips as bbolt's did", func() {
 			job := &Job{}
 
@@ -553,6 +594,41 @@ func TestFlatCodecAllocations(t *testing.T) {
 
 			So(decodeErr, ShouldBeNil)
 			So(allocs, ShouldEqual, 0)
+
+			Convey("even when its start and end times are in different zones, whole-hour or not", func() {
+				encodeIn := func(start, end int) []byte {
+					rs.StartTime = time.Date(2026, 10, 25, 1, 0, 0, 0, time.FixedZone("start", start))
+					rs.EndTime = time.Date(2026, 10, 25, 4, 0, 0, 0, time.FixedZone("end", end))
+
+					return appendFlatRunState(nil, &rs)
+				}
+
+				odd := encodeIn(5*3600+1800, 5*3600+2700)
+				whole := encodeIn(2*3600, 3600)
+
+				var gotWhole logRunState
+
+				allocs = testing.AllocsPerRun(1000, func() {
+					if err := decodeFlatRunState(odd, &got); err != nil {
+						decodeErr = err
+					}
+
+					if err := decodeFlatRunState(whole, &gotWhole); err != nil {
+						decodeErr = err
+					}
+				})
+
+				_, oddStart := got.StartTime.Zone()
+				_, oddEnd := got.EndTime.Zone()
+				_, wholeStart := gotWhole.StartTime.Zone()
+				_, wholeEnd := gotWhole.EndTime.Zone()
+
+				So(decodeErr, ShouldBeNil)
+				So([]int{oddStart, oddEnd, wholeStart, wholeEnd}, ShouldResemble,
+					[]int{5*3600 + 1800, 5*3600 + 2700, 2 * 3600, 3600})
+				So(gotWhole.EndTime.UnixNano(), ShouldEqual, rs.EndTime.UnixNano())
+				So(allocs, ShouldEqual, 0)
+			})
 		})
 	})
 }

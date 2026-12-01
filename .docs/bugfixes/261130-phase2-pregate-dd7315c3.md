@@ -475,16 +475,143 @@
     `store_fold`, `store_inspect`, `store_log_ops`, `store_open`,
     `store_record`, `suspend_stale_job`; `CHANGELOG.md`, `DEVELOPERS.md`,
     `.docs/customdb/spec.md`, `.docs/customdb/phases/incidentals.md`.
-- [ ] `flatZoneOf` in `jobqueue/store_flat.go` caches only the last zone it
+- [x] `flatZoneOf` in `jobqueue/store_flat.go` caches only the last zone it
   decoded, so records whose start and end zones alternate (jobs running
   across a GMT/BST change) build a new `time.FixedZone` per decode:
   `BenchmarkRepGroupStatusDetails` with alternating zones went from 64 to
   3,304 allocs/op at 1,000 jobs. Cache a few zones (incidental from item 1
   cycle 2).
-- [ ] No test asserts that a recorded `queueJobChange` is flagged as a write:
+  - Cause: at d835827f every miss of the one-slot cache allocated its own
+    `&flatZone{}`, and, for a zone that is not a whole number of hours from
+    UTC, a new Location from `time.FixedZone` (3 allocations). Go 1.27's
+    `time.FixedZone("", offset)` returns a shared Location, allocating
+    nothing, for whole-hour offsets from -12h to +14h (GOROOT
+    `src/time/zoneinfo.go`; measured 0 allocs for +1h, -1h, +14h; 3 for
+    +15h and +5:30). So a decode alternating CEST and CET cost 2 allocs
+    (two `flatZone`s), and one alternating +5:30 and +5:45 cost 8.
+  - Design: `flatZoneOf` returns `time.FixedZone` directly for whole-hour
+    offsets, uncached. Other offsets go through `flatZones`, the last 2
+    (`flatZoneSlots`, the two zones either side of a summer time change,
+    such as Adelaide's +9:30 and +10:30) in an array of
+    `atomic.Pointer[flatZone]`, still lock-free; a miss replaces the
+    older slot, picked by an atomic counter. Two racing misses can add one
+    zone twice, which is harmless.
+  - Red command:
+    `CGO_ENABLED=1 go test -tags netgo --count 1 ./jobqueue -run 'TestFlatCodec'`.
+    `TestFlatCodecAllocations`'s "even when its start and end times are in
+    different zones, whole-hour or not" decodes a run state in +5:30 and
+    +5:45 and one in CEST and CET in each run, requiring their offsets and
+    0 allocs. At d835827f's `store_flat.go`:
+
+    ```text
+    store_flat_test.go Line 630:
+    Expected: 0
+    Actual:   10
+    ```
+
+  - Zone match test: `TestFlatCodec`'s "times in more zones than the zone
+    cache holds, some under an hour apart or the same distance either side
+    of UTC or the same minutes past the hour, ..." takes the offsets
+    +9:30, +10:30, +5:30, -5:30, +5:45, +1:30, -4:30, +1:00, -1:00 and
+    +5:00 (seven not whole hours, more than `flatZoneSlots`). +9:30 and
+    +10:30 were added after the third review, whose mutant N1 (match on
+    `z.minutes%60 == minutes%60`) survived; it is now KILLED (+10:30
+    decoded as +9:30).
+    Each neighbouring pair is a run state's StartTime and EndTime, decoded
+    twice in a row, so the first decode can miss and the second hits both
+    zones (the last two looked up), without relying on the fixture's own
+    times. Every decode requires both offsets and both `UnixNano`s.
+  - Mutants, each alone in a scratchpad copy, run with
+    `go test -tags netgo -count 1 ./jobqueue -run 'TestFlatCodec|TestStatusSummary'`:
+
+    | Mutant | Change | Verdict |
+    | --- | --- | --- |
+    | C2 | match on `z.minutes/60 == minutes/60` | KILLED (Line 129: +5:45 read as +5:30) |
+    | M2 | match on `z.minutes*z.minutes == minutes*minutes` | KILLED (Line 129: -5:30 read as +5:30) |
+    | M6 | scan `range flatZoneSlots - 1` slots | KILLED (Line 630: 5 allocs) |
+    | M7 | never store into `flatZones` | KILLED (Line 630: 6 allocs) |
+    | S1 | store every miss in slot 0 | KILLED (Line 630: 8 allocs) |
+    | S2 | slot `Add(1)%flatZoneSlots`, no `-1` | SURVIVED, equivalent |
+    | ST1 | match any non-nil slot | KILLED (Line 129) |
+    | ST2 | store the zone under `minutes + 1` | KILLED (Line 630: 8 allocs) |
+    | B1 | no whole-hour bypass | KILLED (Line 630: 10 allocs) |
+    | B2 | bypass on `minutes%30 == 0` | KILLED (Line 630: 3 allocs) |
+    | B3 | bypass on `minutes%minutesPerHour != 0` | KILLED (Line 630: 6 allocs) |
+    | B4 | bypass returns `-minutes` | KILLED (Line 68, fixture's BST EndTime) |
+    | d835827f | the one-slot cache | KILLED (Line 630: 10 allocs) |
+
+    S2 is equivalent: it only moves which slot the first miss takes. Any
+    `flatZoneSlots` consecutive counter values map to distinct slots
+    either way, so both keep the last `flatZoneSlots` zones missed, and
+    2 divides 2^32, so the counter's wrap keeps that too.
+  - Benchmark: `BenchmarkRepGroupStatusDetails` gained `1000-two-zones`
+    (jobs start at +1:00 and most end at -5:30) and
+    `1000-two-half-hour-zones` (+9:30 and +10:30);
+    `seedStatusSummaryHistory` now takes the start and end zones' minutes.
+    12 interleaved rounds of four `store_flat.go`s, benchstat
+    (`<scratchpad>/impl-zone2/bench/`):
+    - d835827f against this fix: `1000-two-zones` 3,304 -> 64 allocs/op
+      (-98.06%), 399.9Ki -> 278.4Ki B/op (-30.38%), 883.0us -> 725.2us
+      (-17.87%); `1000-two-half-hour-zones` 5,248 -> 64 allocs/op
+      (-98.78%), 501.1Ki -> 278.4Ki B/op (-44.45%), 998.1us -> 730.6us
+      (-26.81%), all p=0.000. `1000` 704.9us -> 746.2us (+5.85%,
+      p=0.006, allocs and B/op unchanged, the same code path for a single
+      whole-hour zone, under 10%; `make speed` below reads it as unchanged
+      at p=0.799); `10000` unchanged.
+    - M7 (bypass, never caching) against this fix: `1000-two-zones` 2,062
+      -> 64 allocs/op and 863.8us -> 725.2us (-16.05%);
+      `1000-two-half-hour-zones` 5,926 -> 64 allocs/op and 1,055.7us ->
+      730.6us (-30.80%). So the cache, not the bypass, makes these gains:
+      the bypass alone only stops the +1:00 misses' `flatZone` allocations
+      (3,304 -> 2,062), and a non-whole-hour zone allocates 3 times per
+      decode without the cache.
+    - The reviewed 4-slot cache without the bypass against this fix: every
+      figure unchanged (~).
+  - `make speed` with `SPEED_BENCH='^BenchmarkRepGroupStatusDetails$'`
+    and `SPEED_SCENARIOS=none` against a `git archive` of d835827f given
+    the DEVELOPERS.md harness copy plus this tree's
+    `status_summary_decode_test.go` (so base has both two-zone cases):
+    PASS. `1000-two-zones` -18.22% sec/op, -30.38% B/op, -98.06%
+    allocs/op; `1000-two-half-hour-zones` -26.35% sec/op, -44.45% B/op,
+    -98.78% allocs/op (all p=0.000); `1000` and `10000` unchanged (~,
+    p=0.799 and 0.977). Results in
+    `<scratchpad>/impl-zone2/speed/run-1796107160/`.
+  - Files: `jobqueue/store_flat.go` (fix), `jobqueue/store_flat_test.go`,
+    `jobqueue/status_summary_decode_test.go`.
+  - Gates (with items 9 and 12): `go vet` (netgo; netgo,race;
+    netgo,reliability; netgo,reliability_repro;
+    netgo,reliability_repro,reliability) clean; `make lint` 0 issues;
+    `make test` 1338 passed, 26 skipped; `make race` 1338 passed, 25
+    skipped (37 packages). Logs in `<scratchpad>/impl-zone2/gates/`.
+- [x] No test asserts that a recorded `queueJobChange` is flagged as a write:
   removing it from `recordedWrites` in `jobqueue/store_record.go` survives
   the suite (also at 10a66ac6 for `queueJobChangeAhead`). Add a test
   that fails without it (incidental from item 5 review, mutant M10).
+  - What the flag drives: a replay does not count a mismatch for a call
+    that overlapped a recorded write (`writeSpans.overlaps`), and probes
+    learned requirements after a write. The overlap is the observable one.
+  - Test: `TestStoreReplayOverlap` gained "Given a log recording of a
+    wrongly answered read made during a queued job change, and of the same
+    read after it". A `recordingStore` over `duringChangeStore` (whose
+    `queueJobChange` runs a `retrieveRepGroups` through the recorder once
+    the change is queued) records an add, the change with the read inside
+    it, and the read again after; both reads' digests are then made wrong.
+    Replayed, only the read after the change is a mismatch.
+  - Red (mutant M10, in a scratchpad copy, `"queueJobChange": true`
+    removed from `recordedWrites`):
+    `CGO_ENABLED=1 go test -tags netgo --count 1 ./jobqueue -run 'TestStoreReplay|TestStoreRecord'`
+
+    ```text
+    store_record_test.go Line 1472:
+    Expected: []jobqueue.replayMismatch{jobqueue.replayMismatch{Seq:8, Method:"retrieveRepGroups"}}
+    Actual:   []jobqueue.replayMismatch{jobqueue.replayMismatch{Seq:5, Method:"retrieveRepGroups"}, jobqueue.replayMismatch{Seq:8, Method:"retrieveRepGroups"}}
+    --- FAIL: TestStoreReplayOverlap (0.08s)
+    ```
+
+    `queueJobChangeAhead` is no longer recorded (the recorder records only
+    `queueJobChange`; a bbolt recording carries its own Write flag), so it
+    has no `recordedWrites` entry to defend.
+  - Files: `jobqueue/store_record_test.go` (test only).
 - [ ] The Phase 0 prodsim A5 replay (400,863 calls) takes about 1,600s on
   10a66ac6 and on item 5's tree under matched load, against 331.7s at
   gate 1g.2: about 4.8x slower. Find the commit that slowed it and fix the
@@ -546,9 +673,24 @@
     netgo,reliability_repro; netgo,reliability_repro,reliability) clean;
     `make lint` 0 issues; `make test` 1337 passed, 26 skipped; `make race`
     1337 passed, 25 skipped (37 packages). Logs in `<scratchpad>/impl-env/`.
-- [ ] No test covers an empty env across a checkpoint: changing
+- [x] No test covers an empty env across a checkpoint: changing
   `store_checkpoint.go`'s env rewrite to skip empty blobs survives the
   suite, and would refuse a REST-added job's `run` behaviour after a
   checkpoint and reopen. Add a test: store `[]byte{}`, checkpoint, reopen,
   and require `retrieveEnv` non-nil and empty (incidental from the storeEnv
   review, mutant M5).
+  - Test: `TestLogStoreCheckpointKeepsEmptyEnv` stores `[]byte{}`, makes a
+    checkpoint (asserting it dropped every wal file below its cut, so the
+    env can come back only from the checkpoint), then requires
+    `retrieveEnv` non-nil and empty, live and after a reopen.
+  - Red (mutant M5, in a scratchpad copy, `if len(blob) == 0 { continue }`
+    in `checkpointMerge.unreferenced`'s env loop):
+    `CGO_ENABLED=1 go test -tags netgo --count 1 ./jobqueue -run 'TestLogStoreCheckpointKeepsEmptyEnv|TestStoreEnv$'`
+
+    ```text
+    store_checkpoint_test.go Line 854:
+    Expected '[]' to NOT be nil (but it was)!
+    --- FAIL: TestLogStoreCheckpointKeepsEmptyEnv (0.01s)
+    ```
+
+  - Files: `jobqueue/store_checkpoint_test.go` (test only).

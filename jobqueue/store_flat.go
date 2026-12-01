@@ -102,15 +102,31 @@ var (
 	errFlatMalformed = errors.New("malformed flat record")
 )
 
+// flatZoneSlots is how many zones flatZones holds: the two either side of a
+// change to or from summer time.
+const flatZoneSlots = 2
+
+// minutesPerHour tells whole-hour zone offsets from the rest.
+const minutesPerHour = 60
+
 // flatZone is a fixed zone decoded times are in, with its offset in minutes.
 type flatZone struct {
 	minutes int64
 	loc     *time.Location
 }
 
-// lastFlatZone caches the last non-UTC zone a flat time decoded to, so that
-// decoding a run of times in one zone allocates no Location.
-var lastFlatZone atomic.Pointer[flatZone] //nolint:gochecknoglobals // a lock-free cache
+var (
+	// flatZones caches the last flatZoneSlots zones flat times decoded to
+	// that are not a whole number of hours from UTC. time.FixedZone allocates
+	// a new Location for each such zone, so this keeps decoding times in both
+	// zones of a summer time change there (Adelaide's +9:30 and +10:30, say)
+	// from allocating.
+	flatZones [flatZoneSlots]atomic.Pointer[flatZone] //nolint:gochecknoglobals // a lock-free cache
+
+	// flatZoneNext counts the zones added to flatZones, which replaces its
+	// oldest.
+	flatZoneNext atomic.Uint32 //nolint:gochecknoglobals // a lock-free cache's cursor
+)
 
 // logRunState is a flat run state: every jobRunState field, plus the persisted
 // Job fields that a transition (release, bury, kick, dependency resolution)
@@ -660,15 +676,23 @@ func (r *flatReader) time() time.Time {
 	return inFlatZone(t, minutes)
 }
 
-// flatZoneOf returns the unnamed fixed zone minutes from UTC, from the cache
-// when it last decoded the same zone.
+// flatZoneOf returns the unnamed fixed zone minutes from UTC. A whole-hour
+// zone comes straight from time.FixedZone, which returns a shared Location,
+// allocating nothing, for those from 12 hours behind UTC to 14 ahead (no real
+// zone is outside that); any other comes from flatZones when it holds it.
 func flatZoneOf(minutes int64) *time.Location {
-	if z := lastFlatZone.Load(); z != nil && z.minutes == minutes {
-		return z.loc
+	if minutes%minutesPerHour == 0 {
+		return time.FixedZone("", int(minutes*secondsPerMinute))
+	}
+
+	for i := range flatZones {
+		if z := flatZones[i].Load(); z != nil && z.minutes == minutes {
+			return z.loc
+		}
 	}
 
 	z := &flatZone{minutes: minutes, loc: time.FixedZone("", int(minutes*secondsPerMinute))}
-	lastFlatZone.Store(z)
+	flatZones[(flatZoneNext.Add(1)-1)%flatZoneSlots].Store(z)
 
 	return z.loc
 }
