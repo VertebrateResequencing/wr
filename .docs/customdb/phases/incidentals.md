@@ -3144,6 +3144,12 @@ called ready, or explicitly deferred with the owner.
   bbolt, so `make speed-full` is `make speed`. Whether the log store needs
   big-DB speed scenarios is the question 1g.4's results left for the spec
   owner. Owner: phase-2 gate (2g.4).
+  Decided at 2g.4's review (orchestrator, 2026-12-01, under the owner's
+  ruling that speed-gate criteria are the orchestrator's to set but real
+  slowdowns must not get through): yes. 2g.4 passed as specified, but no
+  remaining gate times adds or archives against a production-sized
+  history, and 9fe14c0e showed store-size costs do appear. Routed to the
+  new gate item 2g.8 in [phase2-gate.md](phase2-gate.md).
 - [x] (from 2e.1, 2026-11-30) Two `wrdev.sh` scale gates lost their fixture
   generators with `boltOnlyTests`: dep-granularity-check's
   `TestDepGranularityFixture` and control-rpc-history's

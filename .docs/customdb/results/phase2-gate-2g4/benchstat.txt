@@ -1,0 +1,654 @@
+goos: linux
+goarch: amd64
+pkg: github.com/VertebrateResequencing/wr/jobqueue
+cpu: Intel Xeon Processor (Skylake, IBRS)
+                                                 │      base      │                 head                 │
+                                                 │     sec/op     │    sec/op     vs base                │
+JobCleanup-8                                         360.6µ ±  4%   360.0µ ±  4%        ~ (p=0.671 n=12)
+JobCleanupDepth1-8                                   3.399m ±  2%   3.425m ±  6%        ~ (p=0.178 n=12)
+JobCleanupDepth8-8                                   3.697m ±  2%   3.787m ±  5%        ~ (p=0.219 n=12)
+AddJobs-8                                           130.83m ±  2%   20.62m ±  5%  -84.24% (p=0.000 n=12)
+UpdateJobState-8                                     56.35m ±  3%   10.33m ±  5%  -81.67% (p=0.000 n=12)
+ArchiveJobs-8                                       260.20m ±  3%   82.84m ±  4%  -68.16% (p=0.000 n=12)
+ModifyLiveJobsReverseLookup-8                      11468.6µ ±  0%   679.1µ ±  4%  -94.08% (p=0.000 n=12)
+AddDepGroupMember-8                                  364.3m ±  4%   270.0m ±  7%  -25.88% (p=0.000 n=12)
+JobKey-8                                             30.94n ±  3%   29.96n ±  3%        ~ (p=0.242 n=12)
+KickUnderReserveLoad-8                              111.53m ±  8%   53.77m ± 11%  -51.79% (p=0.000 n=12)
+ResumeUnderReserveLoad-8                            100.86m ±  4%   33.95m ± 18%  -66.34% (p=0.000 n=12)
+SuspendUnderReserveLoad-8                            97.85m ±  8%   32.74m ±  9%  -66.55% (p=0.000 n=12)
+AddManyUnderReserveLoad/norc-8                       580.3m ±  7%   262.3m ±  4%  -54.80% (p=0.000 n=12)
+AddManyUnderReserveLoad/rc-8                         584.7m ±  7%   277.2m ±  3%  -52.59% (p=0.000 n=12)
+BuildSchedulerGroupsBacklog/priorities=1-8           91.55m ± 13%   88.87m ±  9%        ~ (p=0.478 n=12)
+BuildSchedulerGroupsBacklog/priorities=4-8           164.0m ± 16%   146.5m ±  5%        ~ (p=0.551 n=12)
+RACCycleCounted/leavers=0-8                          90.22m ± 12%   84.30m ±  4%        ~ (p=0.178 n=12)
+RACCycleCounted/leavers=100-8                        94.23m ±  9%   90.42m ± 11%        ~ (p=0.478 n=12)
+ReadyBacklogSnapshot-8                               1.463m ± 12%   1.411m ±  8%        ~ (p=0.410 n=12)
+RepGroupStatusDetails/1000-8                        3355.4µ ±  4%   763.2µ ±  4%  -77.25% (p=0.000 n=12)
+RepGroupStatusDetails/10000-8                        39.92m ± 15%   13.25m ±  4%  -66.81% (p=0.000 n=12)
+RepGroupStatusDetails/1000-two-zones-8                              732.6µ ± 12%
+RepGroupStatusDetails/1000-two-half-hour-zones-8                    712.8µ ±  2%
+geomean                                              21.59m         8.320m        -51.38%
+
+                                                 │       base       │                  head                  │
+                                                 │       B/op       │     B/op      vs base                  │
+JobCleanup-8                                         9.053Ki ± 0%     9.049Ki ± 0%        ~ (p=0.561 n=12)
+JobCleanupDepth1-8                                   22.03Ki ± 1%     21.88Ki ± 0%        ~ (p=0.058 n=12)
+JobCleanupDepth8-8                                   29.34Ki ± 0%     29.34Ki ± 0%        ~ (p=0.855 n=12)
+AddJobs-8                                            30.41Mi ± 4%     18.90Mi ± 2%  -37.85% (p=0.000 n=12)
+UpdateJobState-8                                     14.00Mi ± 2%     10.54Mi ± 0%  -24.71% (p=0.000 n=12)
+ArchiveJobs-8                                        34.81Mi ± 2%     22.01Mi ± 1%  -36.77% (p=0.000 n=12)
+ModifyLiveJobsReverseLookup-8                        97.35Ki ± 0%     14.71Ki ± 5%  -84.89% (p=0.000 n=12)
+AddDepGroupMember-8                                  102.2Mi ± 0%     110.9Mi ± 0%   +8.54% (p=0.000 n=12)
+JobKey-8                                               0.000 ± 0%       0.000 ± 0%        ~ (p=1.000 n=12) ¹
+KickUnderReserveLoad-8                             188.676Mi ± 4%     7.225Mi ± 8%  -96.17% (p=0.000 n=12)
+ResumeUnderReserveLoad-8                           186.801Mi ± 3%     4.494Mi ± 5%  -97.59% (p=0.000 n=12)
+SuspendUnderReserveLoad-8                          184.125Mi ± 2%     4.266Mi ± 2%  -97.68% (p=0.000 n=12)
+AddManyUnderReserveLoad/norc-8                       158.9Mi ± 0%     150.7Mi ± 0%   -5.14% (p=0.000 n=12)
+AddManyUnderReserveLoad/rc-8                         160.5Mi ± 1%     152.6Mi ± 0%   -4.87% (p=0.000 n=12)
+BuildSchedulerGroupsBacklog/priorities=1-8           13.74Mi ± 0%     13.74Mi ± 0%        ~ (p=0.217 n=12)
+BuildSchedulerGroupsBacklog/priorities=4-8           13.74Mi ± 0%     13.74Mi ± 0%        ~ (p=1.000 n=12)
+RACCycleCounted/leavers=0-8                          8.434Mi ± 0%     8.434Mi ± 0%        ~ (p=0.434 n=12)
+RACCycleCounted/leavers=100-8                        8.453Mi ± 0%     8.453Mi ± 0%        ~ (p=0.541 n=12)
+ReadyBacklogSnapshot-8                                 0.000 ± 0%       0.000 ± 0%        ~ (p=1.000 n=12) ¹
+RepGroupStatusDetails/1000-8                         289.7Ki ± 0%     278.4Ki ± 0%   -3.91% (p=0.000 n=12)
+RepGroupStatusDetails/10000-8                        3.060Mi ± 7%     2.115Mi ± 0%  -30.90% (p=0.000 n=12)
+RepGroupStatusDetails/1000-two-zones-8                                278.4Ki ± 0%
+RepGroupStatusDetails/1000-two-half-hour-zones-8                      278.4Ki ± 0%
+geomean                                                           ²                 -49.39%                ²
+¹ all samples are equal
+² summaries must be >0 to compute geomean
+
+                                                 │       base       │                 head                  │
+                                                 │    allocs/op     │  allocs/op   vs base                  │
+JobCleanup-8                                          175.0 ±  0%      175.0 ± 0%        ~ (p=1.000 n=12) ¹
+JobCleanupDepth1-8                                    792.0 ±  0%      792.0 ± 0%        ~ (p=1.000 n=12) ¹
+JobCleanupDepth8-8                                    960.0 ±  0%      960.0 ± 0%        ~ (p=1.000 n=12) ¹
+AddJobs-8                                           164.99k ±  2%     49.71k ± 2%  -69.87% (p=0.000 n=12)
+UpdateJobState-8                                    120.51k ±  0%     78.25k ± 0%  -35.07% (p=0.000 n=12)
+ArchiveJobs-8                                        328.7k ±  1%     138.5k ± 0%  -57.86% (p=0.000 n=12)
+ModifyLiveJobsReverseLookup-8                        607.50 ±  0%      97.00 ± 1%  -84.03% (p=0.000 n=12)
+AddDepGroupMember-8                                 1175.7k ±  0%     602.4k ± 0%  -48.76% (p=0.000 n=12)
+JobKey-8                                              0.000 ±  0%      0.000 ± 0%        ~ (p=1.000 n=12) ¹
+KickUnderReserveLoad-8                               94.91k ±  5%     97.24k ± 5%        ~ (p=0.671 n=12)
+ResumeUnderReserveLoad-8                             56.34k ±  4%     54.88k ± 5%        ~ (p=0.198 n=12)
+SuspendUnderReserveLoad-8                            56.06k ±  5%     52.16k ± 4%   -6.96% (p=0.010 n=12)
+AddManyUnderReserveLoad/norc-8                       797.5k ±  1%     352.2k ± 1%  -55.83% (p=0.000 n=12)
+AddManyUnderReserveLoad/rc-8                         887.5k ±  2%     441.2k ± 2%  -50.28% (p=0.000 n=12)
+BuildSchedulerGroupsBacklog/priorities=1-8            106.0 ±  0%      106.0 ± 0%        ~ (p=1.000 n=12) ¹
+BuildSchedulerGroupsBacklog/priorities=4-8            106.0 ±  0%      106.0 ± 0%        ~ (p=1.000 n=12) ¹
+RACCycleCounted/leavers=0-8                           58.50 ±  1%      58.00 ± 2%        ~ (p=0.496 n=12)
+RACCycleCounted/leavers=100-8                         77.00 ±  0%      77.00 ± 0%        ~ (p=1.000 n=12)
+ReadyBacklogSnapshot-8                                0.000 ±  0%      0.000 ± 0%        ~ (p=1.000 n=12) ¹
+RepGroupStatusDetails/1000-8                       16834.00 ±  0%      64.00 ± 0%  -99.62% (p=0.000 n=12)
+RepGroupStatusDetails/10000-8                      200848.0 ± 15%      251.0 ± 1%  -99.88% (p=0.000 n=12)
+RepGroupStatusDetails/1000-two-zones-8                                 64.00 ± 0%
+RepGroupStatusDetails/1000-two-half-hour-zones-8                       64.00 ± 0%
+geomean                                                           ²                -59.26%                ²
+¹ all samples are equal
+² summaries must be >0 to compute geomean
+
+                 │      base      │
+                 │ bolt_pages/job │
+AddJobs-8              1.587 ± 5%
+UpdateJobState-8      822.9m ± 1%
+ArchiveJobs-8          3.167 ± 2%
+geomean                1.605
+
+                 │      base       │
+                 │ bolt_writes/job │
+AddJobs-8               1.589 ± 5%
+UpdateJobState-8       824.3m ± 1%
+ArchiveJobs-8           3.199 ± 1%
+geomean                 1.612
+
+              │     base      │
+              │ bolt_txns/job │
+ArchiveJobs-8     31.58m ± 0%
+
+                               │     base     │                 head                 │
+                               │ max-qlock-us │ max-qlock-us  vs base                │
+KickUnderReserveLoad-8           1153.0 ± 36%    406.9 ± 42%  -64.71% (p=0.000 n=12)
+ResumeUnderReserveLoad-8         1280.5 ± 39%    279.4 ± 50%  -78.18% (p=0.000 n=12)
+SuspendUnderReserveLoad-8        1130.5 ± 58%    285.5 ± 23%  -74.75% (p=0.000 n=12)
+AddManyUnderReserveLoad/norc-8   17.18k ± 12%   14.19k ± 16%  -17.39% (p=0.001 n=12)
+AddManyUnderReserveLoad/rc-8     16.78k ± 21%   15.62k ±  3%        ~ (p=0.098 n=12)
+geomean                          3.439k         1.484k        -56.86%
+
+                               │      base      │                  head                  │
+                               │ reserve-max-us │ reserve-max-us  vs base                │
+KickUnderReserveLoad-8             6.595k ± 30%     3.445k ± 20%  -47.76% (p=0.000 n=12)
+ResumeUnderReserveLoad-8           6.671k ± 56%     3.192k ± 67%  -52.15% (p=0.000 n=12)
+SuspendUnderReserveLoad-8          7.011k ± 12%     2.547k ± 61%  -63.66% (p=0.000 n=12)
+AddManyUnderReserveLoad/norc-8     20.54k ± 24%     17.23k ± 31%        ~ (p=0.160 n=12)
+AddManyUnderReserveLoad/rc-8       18.84k ± 24%     19.02k ± 14%        ~ (p=0.977 n=12)
+geomean                            10.36k           6.202k        -40.13%
+
+                               │      base      │                  head                  │
+                               │ reserve-p50-us │ reserve-p50-us  vs base                │
+KickUnderReserveLoad-8              7.319 ± 25%      6.142 ± 10%  -16.08% (p=0.014 n=12)
+ResumeUnderReserveLoad-8            9.870 ± 13%      5.953 ± 19%  -39.69% (p=0.000 n=12)
+SuspendUnderReserveLoad-8           8.375 ± 46%      5.889 ±  6%  -29.68% (p=0.000 n=12)
+AddManyUnderReserveLoad/norc-8      5.352 ± 10%      5.063 ± 10%        ~ (p=0.242 n=12)
+AddManyUnderReserveLoad/rc-8        5.010 ± 10%      4.949 ± 13%        ~ (p=0.887 n=12)
+geomean                             6.951            5.577        -19.76%
+
+                               │      base      │                  head                  │
+                               │ reserve-p99-us │ reserve-p99-us  vs base                │
+KickUnderReserveLoad-8              605.3 ± 30%      222.2 ± 31%  -63.30% (p=0.000 n=12)
+ResumeUnderReserveLoad-8            669.1 ± 14%      175.9 ± 25%  -73.71% (p=0.000 n=12)
+SuspendUnderReserveLoad-8           639.7 ± 34%      162.7 ± 17%  -74.57% (p=0.000 n=12)
+AddManyUnderReserveLoad/norc-8      130.0 ± 20%      131.6 ± 11%        ~ (p=0.932 n=12)
+AddManyUnderReserveLoad/rc-8        114.2 ± 18%      118.3 ± 11%        ~ (p=0.713 n=12)
+geomean                             328.9            158.2        -51.91%
+
+                               │            base             │                        head                         │
+                               │ reserves-over-1.25ms-tol/op │ reserves-over-1.25ms-tol/op  vs base                │
+KickUnderReserveLoad-8                         7445.0m ± 52%                 899.8m ± 108%  -87.91% (p=0.000 n=12)
+ResumeUnderReserveLoad-8                       9011.5m ± 33%                 921.9m ±  79%  -89.77% (p=0.000 n=12)
+SuspendUnderReserveLoad-8                      7950.0m ± 36%                 357.9m ± 198%  -95.50% (p=0.000 n=12)
+AddManyUnderReserveLoad/norc-8                   16.25 ± 38%                  10.50 ±  24%  -35.38% (p=0.007 n=12)
+AddManyUnderReserveLoad/rc-8                     16.00 ± 25%                  10.00 ±  18%  -37.50% (p=0.006 n=12)
+geomean                                          10.68                        1.990         -81.36%
+
+                               │          base           │                      head                       │
+                               │ reserves-over-1.25ms/op │ reserves-over-1.25ms/op  vs base                │
+KickUnderReserveLoad-8                       9.878 ± 56%              1.103 ±  72%  -88.83% (p=0.000 n=12)
+ResumeUnderReserveLoad-8                    11.040 ± 33%              1.188 ±  64%  -89.24% (p=0.000 n=12)
+SuspendUnderReserveLoad-8                  9615.0m ± 30%             369.9m ± 223%  -96.15% (p=0.000 n=12)
+AddManyUnderReserveLoad/norc-8               19.09 ± 48%              10.62 ±  32%  -44.33% (p=0.006 n=12)
+AddManyUnderReserveLoad/rc-8                 16.00 ± 19%              10.12 ±  21%  -36.72% (p=0.001 n=12)
+geomean                                      12.62                    2.205         -82.53%
+
+                               │            base            │                        head                        │
+                               │ reserves-over-1.5ms-tol/op │ reserves-over-1.5ms-tol/op  vs base                │
+KickUnderReserveLoad-8                        5989.0m ± 33%                807.4m ±  65%  -86.52% (p=0.000 n=12)
+ResumeUnderReserveLoad-8                      6507.5m ± 38%                656.2m ±  81%  -89.92% (p=0.000 n=12)
+SuspendUnderReserveLoad-8                     6583.5m ± 42%                271.0m ± 200%  -95.88% (p=0.000 n=12)
+AddManyUnderReserveLoad/norc-8                  13.00 ± 31%                 10.00 ±  25%  -23.08% (p=0.034 n=12)
+AddManyUnderReserveLoad/rc-8                    13.75 ± 38%                 10.00 ±  18%        ~ (p=0.163 n=12)
+geomean                                         8.556                       1.704         -80.09%
+
+                               │          base          │                      head                      │
+                               │ reserves-over-1.5ms/op │ reserves-over-1.5ms/op  vs base                │
+KickUnderReserveLoad-8                    6422.0m ± 52%            807.4m ± 106%  -87.43% (p=0.000 n=12)
+ResumeUnderReserveLoad-8                  7846.0m ± 39%            812.5m ±  93%  -89.64% (p=0.000 n=12)
+SuspendUnderReserveLoad-8                 7033.5m ± 40%            343.0m ± 164%  -95.12% (p=0.000 n=12)
+AddManyUnderReserveLoad/norc-8              15.25 ± 34%             10.00 ±  30%  -34.43% (p=0.006 n=12)
+AddManyUnderReserveLoad/rc-8                14.25 ± 19%             10.00 ±  18%  -29.82% (p=0.025 n=12)
+geomean                                     9.491                   1.864         -80.36%
+
+                               │           base            │                        head                        │
+                               │ reserves-over-10ms-tol/op │ reserves-over-10ms-tol/op  vs base                 │
+KickUnderReserveLoad-8                        0.000 ± 0%                    0.000 ± 0%       ~ (p=1.000 n=12) ¹
+ResumeUnderReserveLoad-8                      0.000 ± 0%                    0.000 ± 0%       ~ (p=0.478 n=12)
+SuspendUnderReserveLoad-8                     0.000 ± 0%                    0.000 ± 0%       ~ (p=1.000 n=12) ¹
+AddManyUnderReserveLoad/norc-8                8.000 ± 6%                    8.000 ± 0%       ~ (p=0.124 n=12)
+AddManyUnderReserveLoad/rc-8                  8.000 ± 0%                    8.000 ± 0%       ~ (p=1.000 n=12)
+geomean                                                  ²                              +0.00%                ²
+¹ all samples are equal
+² summaries must be >0 to compute geomean
+
+                               │         base          │                      head                      │
+                               │ reserves-over-10ms/op │ reserves-over-10ms/op  vs base                 │
+KickUnderReserveLoad-8                    0.000 ± 0%                0.000 ± 0%       ~ (p=1.000 n=12) ¹
+ResumeUnderReserveLoad-8                  0.000 ±  ?                0.000 ± 0%       ~ (p=0.217 n=12)
+SuspendUnderReserveLoad-8                 0.000 ± 0%                0.000 ± 0%       ~ (p=1.000 n=12) ¹
+AddManyUnderReserveLoad/norc-8            8.000 ± 6%                8.000 ± 0%       ~ (p=0.124 n=12)
+AddManyUnderReserveLoad/rc-8              8.000 ± 0%                8.000 ± 0%       ~ (p=0.478 n=12)
+geomean                                              ²                          +0.00%                ²
+¹ all samples are equal
+² summaries must be >0 to compute geomean
+
+                               │           base            │                        head                         │
+                               │ reserves-over-12ms-tol/op │ reserves-over-12ms-tol/op  vs base                  │
+KickUnderReserveLoad-8                       0.000 ±  0%                   0.000 ±  0%        ~ (p=1.000 n=12) ¹
+ResumeUnderReserveLoad-8                     0.000 ±  0%                   0.000 ±  0%        ~ (p=1.000 n=12)
+SuspendUnderReserveLoad-8                    0.000 ±  0%                   0.000 ±  0%        ~ (p=1.000 n=12) ¹
+AddManyUnderReserveLoad/norc-8               8.000 ± 50%                   4.000 ± 50%  -50.00% (p=0.008 n=12)
+AddManyUnderReserveLoad/rc-8                 8.000 ±  0%                   8.000 ± 19%        ~ (p=0.217 n=12)
+geomean                                                  ²                              -12.94%                ²
+¹ all samples are equal
+² summaries must be >0 to compute geomean
+
+                               │         base          │                      head                       │
+                               │ reserves-over-12ms/op │ reserves-over-12ms/op  vs base                  │
+KickUnderReserveLoad-8                    0.000 ± 0%               0.000 ±  0%        ~ (p=1.000 n=12) ¹
+ResumeUnderReserveLoad-8                  0.000 ± 0%               0.000 ±  0%        ~ (p=1.000 n=12)
+SuspendUnderReserveLoad-8                 0.000 ± 0%               0.000 ±  0%        ~ (p=1.000 n=12) ¹
+AddManyUnderReserveLoad/norc-8            8.000 ± 0%               7.100 ± 15%  -11.25% (p=0.046 n=12)
+AddManyUnderReserveLoad/rc-8              8.000 ± 0%               8.000 ±  0%        ~ (p=1.000 n=12) ¹
+geomean                                              ²                           -2.36%                ²
+¹ all samples are equal
+² summaries must be >0 to compute geomean
+
+                               │           base            │                        head                         │
+                               │ reserves-over-16ms-tol/op │ reserves-over-16ms-tol/op  vs base                  │
+KickUnderReserveLoad-8                        0.000 ± 0%                    0.000 ± 0%        ~ (p=1.000 n=12) ¹
+ResumeUnderReserveLoad-8                      0.000 ± 0%                    0.000 ± 0%        ~ (p=1.000 n=12) ¹
+SuspendUnderReserveLoad-8                     0.000 ± 0%                    0.000 ± 0%        ~ (p=1.000 n=12) ¹
+AddManyUnderReserveLoad/norc-8                4.000 ±  ?                    1.000 ±  ?  -75.00% (p=0.018 n=12)
+AddManyUnderReserveLoad/rc-8                  4.000 ±  ?                    2.000 ±  ?        ~ (p=0.145 n=12)
+geomean                                                  ²                              -34.02%                ²
+¹ all samples are equal
+² summaries must be >0 to compute geomean
+
+                               │         base          │                      head                       │
+                               │ reserves-over-16ms/op │ reserves-over-16ms/op  vs base                  │
+KickUnderReserveLoad-8                  0.000 ±   0%              0.000 ±   0%        ~ (p=1.000 n=12) ¹
+ResumeUnderReserveLoad-8                0.000 ±   0%              0.000 ±   0%        ~ (p=1.000 n=12) ¹
+SuspendUnderReserveLoad-8               0.000 ±   0%              0.000 ±   0%        ~ (p=1.000 n=12) ¹
+AddManyUnderReserveLoad/norc-8          4.000 ±  38%              2.000 ±    ?  -50.00% (p=0.009 n=12)
+AddManyUnderReserveLoad/rc-8            4.000 ± 100%              2.000 ± 100%  -50.00% (p=0.014 n=12)
+geomean                                              ²                          -24.21%                ²
+¹ all samples are equal
+² summaries must be >0 to compute geomean
+
+                               │            base            │                          head                           │
+                               │ reserves-over-2.5ms-tol/op │ reserves-over-2.5ms-tol/op  vs base                     │
+KickUnderReserveLoad-8                       2250.0m ± 105%                 130.7m ±   ?   -94.19% (p=0.000 n=12)
+ResumeUnderReserveLoad-8                    2822.50m ± 110%                 45.03m ±   ?   -98.40% (p=0.000 n=12)
+SuspendUnderReserveLoad-8                      2.696 ±  56%                  0.000 ±   ?  -100.00% (p=0.000 n=12)
+AddManyUnderReserveLoad/norc-8                11.750 ±  28%                  8.500 ± 18%   -27.66% (p=0.012 n=12)
+AddManyUnderReserveLoad/rc-8                   9.250 ±  30%                  9.750 ±  8%         ~ (p=0.830 n=12)
+geomean                                        4.508                                      ?                       ¹ ²
+¹ summaries must be >0 to compute geomean
+² ratios must be >0 to compute geomean
+
+                               │          base          │                      head                      │
+                               │ reserves-over-2.5ms/op │ reserves-over-2.5ms/op  vs base                │
+KickUnderReserveLoad-8                    2961.5m ± 79%            162.3m ± 135%  -94.52% (p=0.000 n=12)
+ResumeUnderReserveLoad-8                 3532.00m ± 79%            76.28m ±    ?  -97.84% (p=0.000 n=12)
+SuspendUnderReserveLoad-8                3315.50m ± 46%            22.32m ±    ?  -99.33% (p=0.000 n=12)
+AddManyUnderReserveLoad/norc-8             12.000 ± 29%             9.125 ±  18%  -23.96% (p=0.020 n=12)
+AddManyUnderReserveLoad/rc-8                9.250 ± 30%             9.750 ±   8%        ~ (p=0.830 n=12)
+geomean                                     5.213                  476.6m         -90.86%
+
+                               │           base            │                        head                        │
+                               │ reserves-over-20ms-tol/op │ reserves-over-20ms-tol/op  vs base                 │
+KickUnderReserveLoad-8                        0.000 ± 0%                    0.000 ± 0%       ~ (p=1.000 n=12) ¹
+ResumeUnderReserveLoad-8                      0.000 ± 0%                    0.000 ± 0%       ~ (p=1.000 n=12) ¹
+SuspendUnderReserveLoad-8                     0.000 ± 0%                    0.000 ± 0%       ~ (p=1.000 n=12) ¹
+AddManyUnderReserveLoad/norc-8                0.000 ±  ?                    0.000 ±  ?       ~ (p=1.000 n=12)
+AddManyUnderReserveLoad/rc-8                  0.000 ±  ?                    0.000 ± 0%       ~ (p=0.385 n=12)
+geomean                                                  ²                              +0.00%                ²
+¹ all samples are equal
+² summaries must be >0 to compute geomean
+
+                               │         base          │                    head                     │
+                               │ reserves-over-20ms/op │ reserves-over-20ms/op  vs base              │
+KickUnderReserveLoad-8                    0.000 ± 0%                0.000 ± 0%  ~ (p=1.000 n=12) ¹
+ResumeUnderReserveLoad-8                  0.000 ± 0%                0.000 ± 0%  ~ (p=1.000 n=12) ¹
+SuspendUnderReserveLoad-8                 0.000 ± 0%                0.000 ± 0%  ~ (p=1.000 n=12) ¹
+AddManyUnderReserveLoad/norc-8            2.250 ±  ?                0.000 ±  ?  ~ (p=0.109 n=12)
+AddManyUnderReserveLoad/rc-8              0.000 ±  ?                0.000 ±  ?  ~ (p=0.529 n=12)
+geomean                                              ²                          ?                ² ³
+¹ all samples are equal
+² summaries must be >0 to compute geomean
+³ ratios must be >0 to compute geomean
+
+                               │           base            │                        head                        │
+                               │ reserves-over-24ms-tol/op │ reserves-over-24ms-tol/op  vs base                 │
+KickUnderReserveLoad-8                        0.000 ± 0%                    0.000 ± 0%       ~ (p=1.000 n=12) ¹
+ResumeUnderReserveLoad-8                      0.000 ± 0%                    0.000 ± 0%       ~ (p=1.000 n=12) ¹
+SuspendUnderReserveLoad-8                     0.000 ± 0%                    0.000 ± 0%       ~ (p=1.000 n=12) ¹
+AddManyUnderReserveLoad/norc-8                0.000 ± 0%                    0.000 ± 0%       ~ (p=1.000 n=12)
+AddManyUnderReserveLoad/rc-8                  0.000 ± 0%                    0.000 ± 0%       ~ (p=0.478 n=12)
+geomean                                                  ²                              +0.00%                ²
+¹ all samples are equal
+² summaries must be >0 to compute geomean
+
+                               │         base          │                      head                      │
+                               │ reserves-over-24ms/op │ reserves-over-24ms/op  vs base                 │
+KickUnderReserveLoad-8                    0.000 ± 0%                0.000 ± 0%       ~ (p=1.000 n=12) ¹
+ResumeUnderReserveLoad-8                  0.000 ± 0%                0.000 ± 0%       ~ (p=1.000 n=12) ¹
+SuspendUnderReserveLoad-8                 0.000 ± 0%                0.000 ± 0%       ~ (p=1.000 n=12) ¹
+AddManyUnderReserveLoad/norc-8            0.000 ±  ?                0.000 ± 0%       ~ (p=0.385 n=12)
+AddManyUnderReserveLoad/rc-8              0.000 ± 0%                0.000 ± 0%       ~ (p=0.727 n=12)
+geomean                                              ²                          +0.00%                ²
+¹ all samples are equal
+² summaries must be >0 to compute geomean
+
+                               │           base           │                       head                       │
+                               │ reserves-over-2ms-tol/op │ reserves-over-2ms-tol/op  vs base                │
+KickUnderReserveLoad-8                      4083.5m ± 39%               314.6m ± 50%  -92.30% (p=0.000 n=12)
+ResumeUnderReserveLoad-8                    4734.5m ± 62%               296.9m ±   ?  -93.73% (p=0.000 n=12)
+SuspendUnderReserveLoad-8                  4716.50m ± 46%               49.45m ±   ?  -98.95% (p=0.000 n=12)
+AddManyUnderReserveLoad/norc-8               12.250 ± 31%                9.625 ± 17%  -21.43% (p=0.031 n=12)
+AddManyUnderReserveLoad/rc-8                  9.250 ± 30%                9.875 ±  9%        ~ (p=0.875 n=12)
+geomean                                       6.351                     848.2m        -86.65%
+
+                               │         base         │                     head                     │
+                               │ reserves-over-2ms/op │ reserves-over-2ms/op  vs base                │
+KickUnderReserveLoad-8                  4541.5m ± 31%           577.9m ± 66%  -87.28% (p=0.000 n=12)
+ResumeUnderReserveLoad-8                5488.5m ± 51%           359.4m ± 86%  -93.45% (p=0.000 n=12)
+SuspendUnderReserveLoad-8              5583.50m ± 45%           99.19m ±   ?  -98.22% (p=0.000 n=12)
+AddManyUnderReserveLoad/norc-8           12.500 ± 32%            9.750 ± 18%        ~ (p=0.060 n=12)
+AddManyUnderReserveLoad/rc-8             10.000 ± 20%            9.875 ±  9%        ~ (p=0.966 n=12)
+geomean                                   7.048                  1.147        -83.73%
+
+                               │           base            │                        head                        │
+                               │ reserves-over-32ms-tol/op │ reserves-over-32ms-tol/op  vs base                 │
+KickUnderReserveLoad-8                        0.000 ± 0%                    0.000 ± 0%       ~ (p=1.000 n=12) ¹
+ResumeUnderReserveLoad-8                      0.000 ± 0%                    0.000 ± 0%       ~ (p=1.000 n=12) ¹
+SuspendUnderReserveLoad-8                     0.000 ± 0%                    0.000 ± 0%       ~ (p=1.000 n=12) ¹
+AddManyUnderReserveLoad/norc-8                0.000 ± 0%                    0.000 ± 0%       ~ (p=1.000 n=12) ¹
+AddManyUnderReserveLoad/rc-8                  0.000 ± 0%                    0.000 ± 0%       ~ (p=1.000 n=12) ¹
+geomean                                                  ²                              +0.00%                ²
+¹ all samples are equal
+² summaries must be >0 to compute geomean
+
+                               │         base          │                      head                      │
+                               │ reserves-over-32ms/op │ reserves-over-32ms/op  vs base                 │
+KickUnderReserveLoad-8                    0.000 ± 0%                0.000 ± 0%       ~ (p=1.000 n=12) ¹
+ResumeUnderReserveLoad-8                  0.000 ± 0%                0.000 ± 0%       ~ (p=1.000 n=12) ¹
+SuspendUnderReserveLoad-8                 0.000 ± 0%                0.000 ± 0%       ~ (p=1.000 n=12) ¹
+AddManyUnderReserveLoad/norc-8            0.000 ± 0%                0.000 ± 0%       ~ (p=1.000 n=12) ¹
+AddManyUnderReserveLoad/rc-8              0.000 ± 0%                0.000 ± 0%       ~ (p=1.000 n=12)
+geomean                                              ²                          +0.00%                ²
+¹ all samples are equal
+² summaries must be >0 to compute geomean
+
+                               │           base           │                         head                          │
+                               │ reserves-over-3ms-tol/op │ reserves-over-3ms-tol/op  vs base                     │
+KickUnderReserveLoad-8                      1873.0m ± 81%               125.0m ±   ?   -93.33% (p=0.000 n=12)
+ResumeUnderReserveLoad-8                   2080.00m ± 74%               15.62m ±   ?   -99.25% (p=0.000 n=12)
+SuspendUnderReserveLoad-8                     2.177 ± 49%                0.000 ±   ?  -100.00% (p=0.000 n=12)
+AddManyUnderReserveLoad/norc-8               11.750 ± 32%                8.375 ± 19%   -28.72% (p=0.038 n=12)
+AddManyUnderReserveLoad/rc-8                  8.500 ± 41%                9.500 ±  5%         ~ (p=0.482 n=12)
+geomean                                       3.851                                   ?                       ¹ ²
+¹ summaries must be >0 to compute geomean
+² ratios must be >0 to compute geomean
+
+                               │         base         │                       head                        │
+                               │ reserves-over-3ms/op │ reserves-over-3ms/op  vs base                     │
+KickUnderReserveLoad-8                 1911.5m ±  94%           130.7m ±   ?   -93.16% (p=0.000 n=12)
+ResumeUnderReserveLoad-8              2330.00m ± 127%           30.33m ±   ?   -98.70% (p=0.000 n=12)
+SuspendUnderReserveLoad-8                2.466 ±  51%            0.000 ±   ?  -100.00% (p=0.000 n=12)
+AddManyUnderReserveLoad/norc-8          11.750 ±  28%            8.500 ± 18%   -27.66% (p=0.012 n=12)
+AddManyUnderReserveLoad/rc-8             9.250 ±  30%            9.750 ±  8%         ~ (p=0.830 n=12)
+geomean                                  4.124                                ?                       ¹ ²
+¹ summaries must be >0 to compute geomean
+² ratios must be >0 to compute geomean
+
+                               │           base            │                        head                        │
+                               │ reserves-over-40ms-tol/op │ reserves-over-40ms-tol/op  vs base                 │
+KickUnderReserveLoad-8                        0.000 ± 0%                    0.000 ± 0%       ~ (p=1.000 n=12) ¹
+ResumeUnderReserveLoad-8                      0.000 ± 0%                    0.000 ± 0%       ~ (p=1.000 n=12) ¹
+SuspendUnderReserveLoad-8                     0.000 ± 0%                    0.000 ± 0%       ~ (p=1.000 n=12) ¹
+AddManyUnderReserveLoad/norc-8                0.000 ± 0%                    0.000 ± 0%       ~ (p=1.000 n=12) ¹
+AddManyUnderReserveLoad/rc-8                  0.000 ± 0%                    0.000 ± 0%       ~ (p=1.000 n=12) ¹
+geomean                                                  ²                              +0.00%                ²
+¹ all samples are equal
+² summaries must be >0 to compute geomean
+
+                               │         base          │                      head                      │
+                               │ reserves-over-40ms/op │ reserves-over-40ms/op  vs base                 │
+KickUnderReserveLoad-8                    0.000 ± 0%                0.000 ± 0%       ~ (p=1.000 n=12) ¹
+ResumeUnderReserveLoad-8                  0.000 ± 0%                0.000 ± 0%       ~ (p=1.000 n=12) ¹
+SuspendUnderReserveLoad-8                 0.000 ± 0%                0.000 ± 0%       ~ (p=1.000 n=12) ¹
+AddManyUnderReserveLoad/norc-8            0.000 ± 0%                0.000 ± 0%       ~ (p=1.000 n=12) ¹
+AddManyUnderReserveLoad/rc-8              0.000 ± 0%                0.000 ± 0%       ~ (p=1.000 n=12) ¹
+geomean                                              ²                          +0.00%                ²
+¹ all samples are equal
+² summaries must be >0 to compute geomean
+
+                               │           base            │                        head                        │
+                               │ reserves-over-48ms-tol/op │ reserves-over-48ms-tol/op  vs base                 │
+KickUnderReserveLoad-8                        0.000 ± 0%                    0.000 ± 0%       ~ (p=1.000 n=12) ¹
+ResumeUnderReserveLoad-8                      0.000 ± 0%                    0.000 ± 0%       ~ (p=1.000 n=12) ¹
+SuspendUnderReserveLoad-8                     0.000 ± 0%                    0.000 ± 0%       ~ (p=1.000 n=12) ¹
+AddManyUnderReserveLoad/norc-8                0.000 ± 0%                    0.000 ± 0%       ~ (p=1.000 n=12) ¹
+AddManyUnderReserveLoad/rc-8                  0.000 ± 0%                    0.000 ± 0%       ~ (p=1.000 n=12) ¹
+geomean                                                  ²                              +0.00%                ²
+¹ all samples are equal
+² summaries must be >0 to compute geomean
+
+                               │         base          │                      head                      │
+                               │ reserves-over-48ms/op │ reserves-over-48ms/op  vs base                 │
+KickUnderReserveLoad-8                    0.000 ± 0%                0.000 ± 0%       ~ (p=1.000 n=12) ¹
+ResumeUnderReserveLoad-8                  0.000 ± 0%                0.000 ± 0%       ~ (p=1.000 n=12) ¹
+SuspendUnderReserveLoad-8                 0.000 ± 0%                0.000 ± 0%       ~ (p=1.000 n=12) ¹
+AddManyUnderReserveLoad/norc-8            0.000 ± 0%                0.000 ± 0%       ~ (p=1.000 n=12) ¹
+AddManyUnderReserveLoad/rc-8              0.000 ± 0%                0.000 ± 0%       ~ (p=1.000 n=12) ¹
+geomean                                              ²                          +0.00%                ²
+¹ all samples are equal
+² summaries must be >0 to compute geomean
+
+                               │           base           │                         head                          │
+                               │ reserves-over-4ms-tol/op │ reserves-over-4ms-tol/op  vs base                     │
+KickUnderReserveLoad-8                       1.238 ±  73%                0.000 ±  0%  -100.00% (p=0.000 n=12)
+ResumeUnderReserveLoad-8                    784.6m ± 102%                 0.0m ±   ?  -100.00% (p=0.000 n=12)
+SuspendUnderReserveLoad-8                   900.0m ± 178%                 0.0m ±  0%  -100.00% (p=0.000 n=12)
+AddManyUnderReserveLoad/norc-8               9.250 ±  30%                8.000 ± 16%         ~ (p=0.081 n=12)
+AddManyUnderReserveLoad/rc-8                 8.000 ±  50%                8.500 ± 18%         ~ (p=0.772 n=12)
+geomean                                      2.303                                    ?                       ¹ ²
+¹ summaries must be >0 to compute geomean
+² ratios must be >0 to compute geomean
+
+                               │         base         │                       head                        │
+                               │ reserves-over-4ms/op │ reserves-over-4ms/op  vs base                     │
+KickUnderReserveLoad-8                   1.469 ±  50%            0.000 ±   ?  -100.00% (p=0.000 n=12)
+ResumeUnderReserveLoad-8                 1.027 ± 192%            0.000 ±   ?  -100.00% (p=0.000 n=12)
+SuspendUnderReserveLoad-8                1.077 ± 139%            0.000 ±   ?  -100.00% (p=0.000 n=12)
+AddManyUnderReserveLoad/norc-8           9.416 ±  27%            8.000 ± 25%         ~ (p=0.085 n=12)
+AddManyUnderReserveLoad/rc-8             8.250 ±  45%            9.500 ± 13%         ~ (p=0.743 n=12)
+geomean                                  2.632                                ?                       ¹ ²
+¹ summaries must be >0 to compute geomean
+² ratios must be >0 to compute geomean
+
+                               │           base           │                         head                          │
+                               │ reserves-over-5ms-tol/op │ reserves-over-5ms-tol/op  vs base                     │
+KickUnderReserveLoad-8                      366.7m ±  89%                 0.0m ±  0%  -100.00% (p=0.000 n=12)
+ResumeUnderReserveLoad-8                    392.3m ±    ?                 0.0m ±  0%  -100.00% (p=0.000 n=12)
+SuspendUnderReserveLoad-8                   480.8m ± 229%                 0.0m ±  0%  -100.00% (p=0.000 n=12)
+AddManyUnderReserveLoad/norc-8               8.000 ±  50%                8.000 ±  0%     0.00% (p=0.037 n=12)
+AddManyUnderReserveLoad/rc-8                 8.000 ±   6%                8.125 ± 20%         ~ (p=0.415 n=12)
+geomean                                      1.346                                    ?                       ¹ ²
+¹ summaries must be >0 to compute geomean
+² ratios must be >0 to compute geomean
+
+                               │         base         │                       head                        │
+                               │ reserves-over-5ms/op │ reserves-over-5ms/op  vs base                     │
+KickUnderReserveLoad-8                  547.6m ± 123%             0.0m ±  0%  -100.00% (p=0.000 n=12)
+ResumeUnderReserveLoad-8                538.5m ± 132%             0.0m ±   ?  -100.00% (p=0.000 n=12)
+SuspendUnderReserveLoad-8               576.9m ± 276%             0.0m ±  0%  -100.00% (p=0.000 n=12)
+AddManyUnderReserveLoad/norc-8           8.250 ±  45%            8.000 ±  3%         ~ (p=0.115 n=12)
+AddManyUnderReserveLoad/rc-8             8.000 ±  50%            8.125 ± 23%         ~ (p=0.890 n=12)
+geomean                                  1.622                                ?                       ¹ ²
+¹ summaries must be >0 to compute geomean
+² ratios must be >0 to compute geomean
+
+                               │           base            │                        head                        │
+                               │ reserves-over-64ms-tol/op │ reserves-over-64ms-tol/op  vs base                 │
+KickUnderReserveLoad-8                        0.000 ± 0%                    0.000 ± 0%       ~ (p=1.000 n=12) ¹
+ResumeUnderReserveLoad-8                      0.000 ± 0%                    0.000 ± 0%       ~ (p=1.000 n=12) ¹
+SuspendUnderReserveLoad-8                     0.000 ± 0%                    0.000 ± 0%       ~ (p=1.000 n=12) ¹
+AddManyUnderReserveLoad/norc-8                0.000 ± 0%                    0.000 ± 0%       ~ (p=1.000 n=12) ¹
+AddManyUnderReserveLoad/rc-8                  0.000 ± 0%                    0.000 ± 0%       ~ (p=1.000 n=12) ¹
+geomean                                                  ²                              +0.00%                ²
+¹ all samples are equal
+² summaries must be >0 to compute geomean
+
+                               │         base          │                      head                      │
+                               │ reserves-over-64ms/op │ reserves-over-64ms/op  vs base                 │
+KickUnderReserveLoad-8                    0.000 ± 0%                0.000 ± 0%       ~ (p=1.000 n=12) ¹
+ResumeUnderReserveLoad-8                  0.000 ± 0%                0.000 ± 0%       ~ (p=1.000 n=12) ¹
+SuspendUnderReserveLoad-8                 0.000 ± 0%                0.000 ± 0%       ~ (p=1.000 n=12) ¹
+AddManyUnderReserveLoad/norc-8            0.000 ± 0%                0.000 ± 0%       ~ (p=1.000 n=12) ¹
+AddManyUnderReserveLoad/rc-8              0.000 ± 0%                0.000 ± 0%       ~ (p=1.000 n=12) ¹
+geomean                                              ²                          +0.00%                ²
+¹ all samples are equal
+² summaries must be >0 to compute geomean
+
+                               │           base           │                         head                          │
+                               │ reserves-over-6ms-tol/op │ reserves-over-6ms-tol/op  vs base                     │
+KickUnderReserveLoad-8                       76.90m ±   ?                 0.00m ± 0%  -100.00% (p=0.014 n=12)
+ResumeUnderReserveLoad-8                     31.25m ±   ?                 0.00m ± 0%  -100.00% (p=0.014 n=12)
+SuspendUnderReserveLoad-8                    76.92m ±   ?                 0.00m ± 0%  -100.00% (p=0.005 n=12)
+AddManyUnderReserveLoad/norc-8                8.000 ± 44%                 8.000 ± 0%         ~ (p=0.093 n=12)
+AddManyUnderReserveLoad/rc-8                  8.000 ±  6%                 8.125 ± 8%         ~ (p=0.429 n=12)
+geomean                                      411.7m                                   ?                       ¹ ²
+¹ summaries must be >0 to compute geomean
+² ratios must be >0 to compute geomean
+
+                               │         base         │                       head                        │
+                               │ reserves-over-6ms/op │ reserves-over-6ms/op  vs base                     │
+KickUnderReserveLoad-8                   176.9m ±   ?             0.0m ±  0%  -100.00% (p=0.001 n=12)
+ResumeUnderReserveLoad-8                 303.8m ±   ?             0.0m ±  0%  -100.00% (p=0.000 n=12)
+SuspendUnderReserveLoad-8                303.5m ± 76%             0.0m ±  0%  -100.00% (p=0.000 n=12)
+AddManyUnderReserveLoad/norc-8            8.000 ± 44%            8.000 ±  0%         ~ (p=0.093 n=12)
+AddManyUnderReserveLoad/rc-8              8.000 ±  6%            8.125 ± 20%         ~ (p=0.415 n=12)
+geomean                                   1.009                               ?                       ¹ ²
+¹ summaries must be >0 to compute geomean
+² ratios must be >0 to compute geomean
+
+                               │           base           │                       head                        │
+                               │ reserves-over-8ms-tol/op │ reserves-over-8ms-tol/op  vs base                 │
+KickUnderReserveLoad-8                      0.000 ±  0%                   0.000 ± 0%       ~ (p=1.000 n=12)
+ResumeUnderReserveLoad-8                    0.000 ±   ?                   0.000 ± 0%       ~ (p=0.217 n=12)
+SuspendUnderReserveLoad-8                   0.000 ±  0%                   0.000 ± 0%       ~ (p=1.000 n=12)
+AddManyUnderReserveLoad/norc-8              8.000 ± 44%                   8.000 ± 0%       ~ (p=0.124 n=12)
+AddManyUnderReserveLoad/rc-8                8.000 ±  0%                   8.000 ± 3%       ~ (p=0.590 n=12)
+geomean                                                 ¹                             +0.00%                ¹
+¹ summaries must be >0 to compute geomean
+
+                               │         base         │                     head                      │
+                               │ reserves-over-8ms/op │ reserves-over-8ms/op  vs base                 │
+KickUnderReserveLoad-8                  0.000 ±   ?               0.000 ± 0%       ~ (p=0.217 n=12)
+ResumeUnderReserveLoad-8                0.000 ±   ?               0.000 ± 0%       ~ (p=0.217 n=12)
+SuspendUnderReserveLoad-8               0.000 ±  0%               0.000 ± 0%       ~ (p=1.000 n=12)
+AddManyUnderReserveLoad/norc-8          8.000 ± 44%               8.000 ± 0%       ~ (p=0.217 n=12)
+AddManyUnderReserveLoad/rc-8            8.000 ±  0%               8.000 ± 3%       ~ (p=0.590 n=12)
+geomean                                             ¹                         +0.00%                ¹
+¹ summaries must be >0 to compute geomean
+
+                               │     base      │                 head                 │
+                               │  reserves/op  │ reserves/op   vs base                │
+KickUnderReserveLoad-8            5.062k ±  5%   3.925k ±  8%  -22.46% (p=0.000 n=12)
+ResumeUnderReserveLoad-8          4.339k ±  5%   2.724k ± 10%  -37.21% (p=0.000 n=12)
+SuspendUnderReserveLoad-8         4.168k ± 10%   2.648k ±  7%  -36.46% (p=0.000 n=12)
+AddManyUnderReserveLoad/norc-8   15.492k ± 14%   5.750k ± 13%  -62.88% (p=0.000 n=12)
+AddManyUnderReserveLoad/rc-8     14.565k ± 22%   6.293k ± 20%  -56.79% (p=0.000 n=12)
+geomean                           7.295k         4.001k        -45.16%
+
+                               │        base         │                     head                     │
+                               │ slow-reserve-p50-us │ slow-reserve-p50-us  vs base                 │
+KickUnderReserveLoad-8                 1.181k ±   3%          1.293k ± 17%    +9.48% (p=0.015 n=12)
+ResumeUnderReserveLoad-8               1.210k ±   3%          1.484k ± 15%   +22.60% (p=0.000 n=12)
+SuspendUnderReserveLoad-8              1.193k ±   3%          1.213k ± 21%         ~ (p=0.242 n=12)
+AddManyUnderReserveLoad/norc-8         3.232k ± 165%         12.142k ±  6%  +275.61% (p=0.006 n=12)
+AddManyUnderReserveLoad/rc-8           3.634k ± 321%         14.657k ±  5%  +303.39% (p=0.033 n=12)
+geomean                                1.821k                 3.337k         +83.28%
+
+                               │          base           │                      head                       │
+                               │ slow-reserve-wait-us/op │ slow-reserve-wait-us/op  vs base                │
+KickUnderReserveLoad-8                     38.130k ± 53%              3.744k ± 36%  -90.18% (p=0.000 n=12)
+ResumeUnderReserveLoad-8                   44.264k ± 25%              3.600k ± 71%  -91.87% (p=0.000 n=12)
+SuspendUnderReserveLoad-8                  38.710k ± 42%              1.444k ± 91%  -96.27% (p=0.000 n=12)
+AddManyUnderReserveLoad/norc-8              169.6k ± 19%              124.3k ± 22%  -26.72% (p=0.000 n=12)
+AddManyUnderReserveLoad/rc-8                151.1k ± 32%              135.5k ± 11%  -10.34% (p=0.004 n=12)
+geomean                                     69.95k                    12.68k        -81.87%
+
+                               │       base       │                   head                   │
+                               │ slow-reserves/op │ slow-reserves/op  vs base                │
+KickUnderReserveLoad-8               23.115 ± 38%        2.523 ± 42%  -89.09% (p=0.000 n=12)
+ResumeUnderReserveLoad-8             24.145 ± 21%        2.578 ± 74%  -89.32% (p=0.000 n=12)
+SuspendUnderReserveLoad-8          23500.0m ± 31%       887.0m ± 82%  -96.23% (p=0.000 n=12)
+AddManyUnderReserveLoad/norc-8        22.75 ± 30%        13.88 ± 15%  -39.01% (p=0.006 n=12)
+AddManyUnderReserveLoad/rc-8          18.50 ± 16%        10.75 ± 30%  -41.89% (p=0.000 n=12)
+geomean                               22.30              3.863        -82.68%
+
+                                                 │     base     │                head                 │
+                                                 │  decodes/op  │ decodes/op  vs base                 │
+RepGroupStatusDetails/1000-8                       0.000 ± 0%     0.000 ± 0%       ~ (p=1.000 n=12) ¹
+RepGroupStatusDetails/10000-8                      0.000 ± 0%     0.000 ± 0%       ~ (p=1.000 n=12) ¹
+RepGroupStatusDetails/1000-two-zones-8                            0.000 ± 0%
+RepGroupStatusDetails/1000-two-half-hour-zones-8                  0.000 ± 0%
+geomean                                                       ²               +0.00%                ²
+¹ all samples are equal
+² summaries must be >0 to compute geomean
+
+pkg: github.com/VertebrateResequencing/wr/limiter
+                         │    base     │                head                │
+                         │   sec/op    │   sec/op     vs base               │
+LimiterIncDecUnlimited-8   2.113µ ± 6%   2.092µ ± 4%       ~ (p=0.378 n=12)
+LimiterIncDec-8            2.287µ ± 3%   2.266µ ± 9%       ~ (p=0.755 n=12)
+LimiterCapacity-8          1.968µ ± 3%   1.960µ ± 6%       ~ (p=0.799 n=12)
+geomean                    2.118µ        2.102µ       -0.76%
+
+                         │    base    │                head                 │
+                         │    B/op    │    B/op     vs base                 │
+LimiterIncDecUnlimited-8   640.0 ± 0%   640.0 ± 0%       ~ (p=1.000 n=12) ¹
+LimiterIncDec-8            552.0 ± 0%   552.0 ± 0%       ~ (p=1.000 n=12) ¹
+LimiterCapacity-8          640.0 ± 0%   640.0 ± 0%       ~ (p=1.000 n=12) ¹
+geomean                    609.2        609.2       +0.00%
+¹ all samples are equal
+
+                         │    base    │                head                 │
+                         │ allocs/op  │ allocs/op   vs base                 │
+LimiterIncDecUnlimited-8   11.00 ± 0%   11.00 ± 0%       ~ (p=1.000 n=12) ¹
+LimiterIncDec-8            9.000 ± 0%   9.000 ± 0%       ~ (p=1.000 n=12) ¹
+LimiterCapacity-8          11.00 ± 0%   11.00 ± 0%       ~ (p=1.000 n=12) ¹
+geomean                    10.29        10.29       +0.00%
+¹ all samples are equal
+
+                    │     base     │              head               │
+                    │    jobs/s    │    jobs/s     vs base           │
+ScenarioReportStorm   3.125k ± ∞ ¹   3.175k ± ∞ ¹  ~ (p=1.000 n=1) ²
+¹ need >= 6 samples for confidence interval at level 0.95
+² need >= 4 samples to detect a difference at alpha level 0.05
+
+                    │      base      │               head                │
+                    │ max-archive-ms │ max-archive-ms  vs base           │
+ScenarioReportStorm      172.0 ± ∞ ¹      185.0 ± ∞ ¹  ~ (p=1.000 n=1) ²
+¹ need >= 6 samples for confidence interval at level 0.95
+² need >= 4 samples to detect a difference at alpha level 0.05
+
+                    │    base     │              head              │
+                    │  wall-sec   │  wall-sec    vs base           │
+ScenarioReportStorm   6.400 ± ∞ ¹   6.300 ± ∞ ¹  ~ (p=1.000 n=1) ²
+¹ need >= 6 samples for confidence interval at level 0.95
+² need >= 4 samples to detect a difference at alpha level 0.05
+
+                       │     base      │               head               │
+                       │  peak-rss-B   │  peak-rss-B    vs base           │
+ScenarioDepGranularity   305.2Mi ± ∞ ¹   264.2Mi ± ∞ ¹  ~ (p=1.000 n=1) ²
+¹ need >= 6 samples for confidence interval at level 0.95
+² need >= 4 samples to detect a difference at alpha level 0.05
+
+                       │     base     │              head               │
+                       │ recovery-sec │ recovery-sec  vs base           │
+ScenarioDepGranularity   216.0m ± ∞ ¹   171.0m ± ∞ ¹  ~ (p=1.000 n=1) ²
+¹ need >= 6 samples for confidence interval at level 0.95
+² need >= 4 samples to detect a difference at alpha level 0.05
+
+                       │     base     │              head               │
+                       │   add-sec    │   add-sec     vs base           │
+ScenarioDepGranularity   508.0m ± ∞ ¹   377.0m ± ∞ ¹  ~ (p=1.000 n=1) ²
+¹ need >= 6 samples for confidence interval at level 0.95
+² need >= 4 samples to detect a difference at alpha level 0.05
+
+pkg: github.com/VertebrateResequencing/wr/queue
+                                             │    base     │                head                │
+                                             │   sec/op    │   sec/op     vs base               │
+QueueLifecycle/groups=1-8                      2.876m ± 2%   2.902m ± 3%       ~ (p=0.630 n=12)
+QueueLifecycle/groups=100-8                    2.025m ± 4%   2.010m ± 4%       ~ (p=0.755 n=12)
+QueueLifecycle/groups=1,callback=running-8     2.971m ± 3%   2.965m ± 3%       ~ (p=0.932 n=12)
+QueueLifecycle/groups=100,callback=running-8   2.162m ± 6%   2.099m ± 5%       ~ (p=0.160 n=12)
+geomean                                        2.473m        2.455m       -0.74%
+
+                                             │     base     │                head                 │
+                                             │     B/op     │     B/op      vs base               │
+QueueLifecycle/groups=1-8                      413.7Ki ± 0%   413.7Ki ± 0%       ~ (p=0.478 n=12)
+QueueLifecycle/groups=100-8                    430.7Ki ± 0%   430.7Ki ± 0%       ~ (p=0.701 n=12)
+QueueLifecycle/groups=1,callback=running-8     449.8Ki ± 0%   449.8Ki ± 0%       ~ (p=0.702 n=12)
+QueueLifecycle/groups=100,callback=running-8   467.0Ki ± 0%   467.0Ki ± 0%  -0.01% (p=0.006 n=12)
+geomean                                        439.8Ki        439.8Ki       -0.00%
+
+                                             │    base     │                head                │
+                                             │  allocs/op  │  allocs/op   vs base               │
+QueueLifecycle/groups=1-8                      1.814k ± 0%   1.813k ± 0%       ~ (p=0.356 n=12)
+QueueLifecycle/groups=100-8                    2.309k ± 0%   2.309k ± 0%       ~ (p=1.000 n=12)
+QueueLifecycle/groups=1,callback=running-8     1.862k ± 0%   1.862k ± 0%       ~ (p=0.739 n=12)
+QueueLifecycle/groups=100,callback=running-8   2.358k ± 0%   2.358k ± 0%       ~ (p=0.640 n=12)
+geomean                                        2.071k        2.071k       -0.01%

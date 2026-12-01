@@ -1,0 +1,18 @@
+== base
+reliable4_reportstorm_test.go:988: REPORTSTORM VERDICT: completed=20000/20000 live=0[ready=0 run=0 delay=0 bury=0] reserves=20000 reconnects=0
+reliable4_reportstorm_test.go:991: REPORTSTORM VERDICT: started[accepted=20000 badjob=0 mustReserve=0 timeout=0 otherErr=0]
+reliable4_reportstorm_test.go:992: REPORTSTORM VERDICT: archive[accepted=20000 badjob=0 mustReserve=0 timeout=0 otherErr=0]
+reliable4_reportstorm_test.go:993: REPORTSTORM VERDICT: touch[accepted=0 badjob=0 mustReserve=0 timeout=0 otherErr=0]
+reliable4_reportstorm_test.go:994: REPORTSTORM VERDICT: archive latency max=172ms p50=<=50ms p99=<=100ms; max in-flight report RPC=145ms
+--- PASS: TestReliable4ReportStorm (6.40s)
+DEPGRAN-SUMMARY waiters=30000 members=3000 peakRssMb=320 recoverySec=0.216 statusInWindow=starting addSec=0.508 errors=-
+PASS: peakRssMb=320, recovery in 216ms, 'wr manager status' answered 'starting' inside the window, and one more member added in 508ms
+== head
+reliable4_reportstorm_test.go:1016: REPORTSTORM VERDICT: completed=20000/20000 live=0[ready=0 run=0 delay=0 bury=0] reserves=20000 reconnects=0
+reliable4_reportstorm_test.go:1019: REPORTSTORM VERDICT: started[accepted=20000 badjob=0 mustReserve=0 timeout=0 otherErr=0]
+reliable4_reportstorm_test.go:1020: REPORTSTORM VERDICT: archive[accepted=20000 badjob=0 mustReserve=0 timeout=0 otherErr=0]
+reliable4_reportstorm_test.go:1021: REPORTSTORM VERDICT: touch[accepted=0 badjob=0 mustReserve=0 timeout=0 otherErr=0]
+reliable4_reportstorm_test.go:1022: REPORTSTORM VERDICT: archive latency max=185ms p50=<=50ms p99=<=100ms; max in-flight report RPC=112ms
+--- PASS: TestReliable4ReportStorm (6.30s)
+DEPGRAN-SUMMARY waiters=30000 members=3000 peakRssMb=277 recoverySec=0.171 statusInWindow=starting addSec=0.377 errors=-
+PASS: peakRssMb=277, recovery in 171ms, 'wr manager status' answered 'starting' inside the window, and one more member added in 377ms

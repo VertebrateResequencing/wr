@@ -52,7 +52,7 @@ Repeat item 1g.1 of [phase1-gate.md](phase1-gate.md) against the final
 store.
 
 - [x] implemented
-- [ ] reviewed
+- [x] reviewed
 
 ### Item 2g.2: A5 replay of the Phase 0 recording
 
@@ -85,8 +85,8 @@ spec.md section: Implementation Order, Phase 2, Gates
 
 Run `make speed-full` against `d1a4b6d7`: within 10%.
 
-- [ ] implemented
-- [ ] reviewed
+- [x] implemented
+- [x] reviewed
 
 ### Item 2g.5: Daytime NFS targets
 
@@ -116,6 +116,26 @@ spec.md section: Implementation Order, Phase 2, Gates; D3
 Time `wr status -i` for production's biggest rep group on the converted
 `runstate-gate/fixtures/prod.db` and on develop with the bbolt fixture;
 the new store is no slower. Record both timings in the PR.
+
+- [ ] implemented
+- [ ] reviewed
+
+### Item 2g.8: Add and archive speed at production history size
+
+spec.md section: Implementation Order, Phase 2, Gates
+
+Added by the orchestrator at 2g.4's review (2026-12-01; incidentals.md,
+"The speed gate measures less of the store than at 1g.4"). 2e.1 retired
+speed-full's big-DB scenarios (add-storm on `prod.db`, archive-rate on
+`pristine10`, archive-ceiling on `pristine6`) with bbolt, so no gate
+times adds or archives against a production-sized history. Restore
+equivalents that run a real manager on the final store with that
+history (each fixture converted to the log store, the conversion outside
+the timed part), and compare them with `d1a4b6d7` on the bbolt fixtures
+as 1g.4 did: adds/s and add p99 at 700 clients, archives/s and archive
+p99, and the archive ceiling, each no more than 10% worse. Keep the
+scenarios in `wrdev.sh` and `make speed-full` so later work keeps
+running them.
 
 - [ ] implemented
 - [ ] reviewed
