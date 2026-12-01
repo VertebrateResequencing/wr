@@ -163,25 +163,15 @@ var boltDependentWrites = []string{ //nolint:gochecknoglobals
 	"not marked to run again, being unmarked",
 }
 
-// flippedChangeAheadStore is a store whose prepareJobChange discards the handle
-// its store prepared and returns none, or returns a handle where its store
-// prepared none: a store whose handle answer differs from the recorded one,
-// whether the recording was of bbolt, which prepares handles, or of the log
-// store, which does not.
-type flippedChangeAheadStore struct {
-	store
-}
+// recordJobChanges kicks buried b[20], and a job replacing b[42], through
+// queueJobChange. bbolt's recording of this workload (see bolt_workload.rec)
+// also prepared, discarded and moved change-ahead handles, which a replay
+// skips.
+func recordJobChanges(ctx context.Context, s store, b []*Job) {
+	s.queueJobChange(ctx, b[20], recordKickChange)
 
-func (f flippedChangeAheadStore) prepareJobChange(ctx context.Context, job *Job,
-	change func(*Job)) *jobChangeAhead {
-	ahead := f.store.prepareJobChange(ctx, job, change)
-	if ahead == nil {
-		return &jobChangeAhead{}
-	}
-
-	f.discardJobChangeAhead(job, ahead)
-
-	return nil
+	replacement := testDBJob("echo record b 42 replacement", recordTestRepGroupB)
+	s.queueJobChange(ctx, replacement, recordKickChange)
 }
 
 // TestStoreRecordReplayLiveDependents covers the live dependents of an add in
@@ -202,7 +192,7 @@ func TestStoreRecordReplayLiveDependents(t *testing.T) {
 			path := boltDependentRecording(name)
 
 			Convey("replayed against a fresh log store, there is no mismatch", func() {
-				replayTo, _ := openTestStore(t, ctx, storeKindLog)
+				replayTo, _ := openTestStore(t, ctx)
 
 				stats, err := replayRecordingFolding(ctx, path, replayTo, replayTo)
 				So(err, ShouldBeNil)
@@ -217,7 +207,7 @@ func TestStoreRecordReplayLiveDependents(t *testing.T) {
 		path := boltDependentRecording("flipped")
 
 		Convey("replayed against a fresh log store, there is no mismatch", func() {
-			replayTo, _ := openTestStore(t, ctx, storeKindLog)
+			replayTo, _ := openTestStore(t, ctx)
 
 			stats, err := replayRecordingFolding(ctx, path, replayTo, replayTo)
 			So(err, ShouldBeNil)
@@ -232,7 +222,7 @@ func TestStoreRecordReplayLiveDependents(t *testing.T) {
 		So(rewritten, ShouldEqual, 1)
 
 		Convey("replayed against a fresh log store, there is no mismatch", func() {
-			replayTo, _ := openTestStore(t, ctx, storeKindLog)
+			replayTo, _ := openTestStore(t, ctx)
 
 			stats, err := replayRecordingFolding(ctx, path, replayTo, replayTo)
 			So(err, ShouldBeNil)
@@ -245,7 +235,7 @@ func TestStoreRecordReplayLiveDependents(t *testing.T) {
 		path := boltDependentRecording("failing")
 
 		Convey("replayed against such a log store, there is no mismatch", func() {
-			replayTo, _ := openTestStore(t, ctx, storeKindLog)
+			replayTo, _ := openTestStore(t, ctx)
 
 			stats, err := replayRecordingFolding(ctx, path, failingDependentsAddStore{store: replayTo}, replayTo)
 			So(err, ShouldBeNil)
@@ -257,7 +247,7 @@ func TestStoreRecordReplayLiveDependents(t *testing.T) {
 		path := boltDependentRecording("started")
 
 		Convey("replayed against a log store whose add reading it also fails, that add mismatches", func() {
-			replayTo, _ := openTestStore(t, ctx, storeKindLog)
+			replayTo, _ := openTestStore(t, ctx)
 
 			stats, err := replayRecordingFolding(ctx, path, failingDependentsAddStore{store: replayTo}, replayTo)
 			So(err, ShouldBeNil)
@@ -371,19 +361,6 @@ func (u undependentStore) storeNewJobsGuarded(ctx context.Context, jobs []*Job, 
 	return stored, err
 }
 
-// nilMoveStore is a store whose moveJobChangeAhead discards the handle its
-// store moved and returns none: a store that drops a handle it was given, which
-// only prepareJobChange may answer none for (spec, The store interface).
-type nilMoveStore struct {
-	store
-}
-
-func (n nilMoveStore) moveJobChangeAhead(from, to *Job, ahead *jobChangeAhead) *jobChangeAhead {
-	n.discardJobChangeAhead(to, n.store.moveJobChangeAhead(from, to, ahead))
-
-	return nil
-}
-
 // failingDependentsAddStore is a store whose storeNewJobsGuarded, when it
 // answers live dependents, also answers errBoom.
 type failingDependentsAddStore struct {
@@ -400,14 +377,121 @@ func (f failingDependentsAddStore) storeNewJobsGuarded(ctx context.Context, jobs
 	return stored, err
 }
 
+// TestStoreReplayQueuedChanges covers replaying job changes (spec A5): a
+// recording of two changes queued in the reverse order of their jobs' add
+// replays with no mismatch and the changes stored, both as recorded and as a
+// bbolt recording held such changes, each queueJobChangeAhead given the handle
+// a prepareJobChange returned, which a replay skips.
+func TestStoreReplayQueuedChanges(t *testing.T) {
+	if runnermode || servermode {
+		return
+	}
+
+	ctx := context.Background()
+
+	Convey("Given a log recording of two changes queued in reverse order", t, func() {
+		path := filepath.Join(t.TempDir(), "changes.rec")
+		first := testDBJob("echo record change 1", "record-change")
+		second := testDBJob("echo record change 2", "record-change")
+
+		bury := func(job *Job) { job.State, job.UntilBuried = JobStateBuried, 0 }
+		delay := func(job *Job) { job.State, job.UntilBuried = JobStateDelayed, 2 }
+
+		s := openRecordingStoreIn(t, ctx, path)
+		_, err := s.storeNewJobsGuarded(ctx, []*Job{first, second}, false, nil)
+		So(err, ShouldBeNil)
+
+		s.queueJobChange(ctx, second, delay)
+		s.queueJobChange(ctx, first, bury)
+		So(s.close(ctx), ShouldBeNil)
+
+		soChangesStored := func(replayTo store) {
+			inspector := inspectorOf(replayTo)
+			So(inspector.flush(), ShouldBeNil)
+
+			stored := storedLiveJob(t, inspector, first.Key())
+			So(stored.State, ShouldEqual, JobStateBuried)
+			So(stored.UntilBuried, ShouldEqual, 0)
+
+			stored = storedLiveJob(t, inspector, second.Key())
+			So(stored.State, ShouldEqual, JobStateDelayed)
+			So(stored.UntilBuried, ShouldEqual, 2)
+		}
+
+		Convey("replayed against a fresh store, there is no skip or mismatch and the changes are stored", func() {
+			replayTo, _ := openTestStore(t, ctx)
+
+			stats, err := replayRecording(ctx, path, replayTo)
+			So(err, ShouldBeNil)
+			So(stats.skipped, ShouldEqual, 0)
+			So(stats.mismatches, ShouldBeEmpty)
+			soChangesStored(replayTo)
+		})
+
+		Convey("rewritten as bbolt recorded them, both prepared ahead and then queued with their handles, "+
+			"it replays with the 2 prepares skipped, no mismatch, and the changes stored", func() {
+			replayTo, _ := openTestStore(t, ctx)
+
+			stats, err := replayRecording(ctx, asChangesAhead(t, path), replayTo)
+			So(err, ShouldBeNil)
+			So(stats.skipped, ShouldEqual, 2)
+			So(stats.mismatches, ShouldBeEmpty)
+			soChangesStored(replayTo)
+		})
+	})
+}
+
+// asChangesAhead writes the recording at path as a bbolt store recorded its
+// changes, returning the path written: a prepareJobChange answering a handle
+// for each queueJobChange, all before the first, each queueJobChange recorded
+// as queueJobChangeAhead given its prepare's handle. Calls are renumbered in
+// order.
+func asChangesAhead(t *testing.T, path string) string {
+	t.Helper()
+
+	var calls, prepares []recordedCall
+
+	firstQueue := -1
+
+	for _, call := range recordedCalls(t, path) {
+		if call.Method == "queueJobChange" {
+			if firstQueue < 0 {
+				firstQueue = len(calls)
+			}
+
+			var args recChange
+			So(decodeRecorded(call.Args, &args), ShouldBeNil)
+
+			prepare := recordedCall{Method: legacyPrepareJobChange, Args: call.Args, Digest: storeDigest(true)}
+			prepares = append(prepares, prepare)
+
+			call.Method = legacyQueueJobChange
+			args.Ahead = uint64(len(prepares))
+			call.Args = encodeRecorded(args)
+		}
+
+		calls = append(calls, call)
+	}
+
+	So(firstQueue, ShouldBeGreaterThanOrEqualTo, 0)
+
+	calls = slices.Insert(calls, firstQueue, prepares...)
+
+	for i := range calls {
+		calls[i].Start, calls[i].End = uint64(2*i+1), uint64(2*i+2)
+	}
+
+	return writeRecording(t, calls...)
+}
+
 // replayedFoldErrors replays the recording at path against a fresh store of
 // the given kind with a fold that fails with errBoom on its failAt'th call
 // (never, for 0). It returns the number of folds the replay ran if it then
 // failed with that error, or ran them all with no error; -1 otherwise.
-func replayedFoldErrors(t *testing.T, ctx context.Context, kind storeKind, path string, failAt int) int {
+func replayedFoldErrors(t *testing.T, ctx context.Context, path string, failAt int) int {
 	t.Helper()
 
-	replayTo, _ := openTestStore(t, ctx, kind)
+	replayTo, _ := openTestStore(t, ctx)
 
 	var folds int
 
@@ -440,8 +524,8 @@ func foldedRunToCompletion(s, inner store, job *Job, i int) {
 }
 
 // TestStoreReplay replays the recording named by WR_STORE_REPLAY against a
-// fresh store of each kind WR_TEST_STORE selects, folding it before each probe
-// of learned requirements as spec A5 says. It is the A5 gate's runner, and
+// fresh store, folding it before each probe of learned requirements as spec A5
+// says. It is the A5 gate's runner, and
 // skips when WR_STORE_REPLAY is unset.
 func TestStoreReplay(t *testing.T) {
 	path := os.Getenv(storeReplayEnv)
@@ -451,21 +535,18 @@ func TestStoreReplay(t *testing.T) {
 
 	ctx := context.Background()
 
-	forEachStore(t, func(kind storeKind) {
-		Convey(fmt.Sprintf("The recording at %s replays against a fresh %s store with no mismatch", path,
-			storeKindName(kind)), t, func() {
-			replayTo, _ := openTestStore(t, ctx, kind)
+	Convey(fmt.Sprintf("The recording at %s replays against a fresh log store with no mismatch", path), t, func() {
+		replayTo, _ := openTestStore(t, ctx)
 
-			stats, err := replayRecordingFolding(ctx, path, replayTo, replayTo)
-			t.Logf("replayed %d calls, %d skipped, %d mismatches", stats.calls, stats.skipped,
-				len(stats.mismatches))
-			So(err, ShouldBeNil)
-			So(stats.mismatches, ShouldBeEmpty)
-		})
+		stats, err := replayRecordingFolding(ctx, path, replayTo, replayTo)
+		t.Logf("replayed %d calls, %d skipped, %d mismatches", stats.calls, stats.skipped,
+			len(stats.mismatches))
+		So(err, ShouldBeNil)
+		So(stats.mismatches, ShouldBeEmpty)
 	})
 }
 
-// recordKickChange is the change recordChangesAhead makes ahead of time.
+// recordKickChange is the change recordJobChanges makes.
 func recordKickChange(job *Job) {
 	job.State = JobStateReady
 	job.UntilBuried = 3
@@ -493,228 +574,204 @@ func TestStoreRecordReplay(t *testing.T) {
 
 	ctx := context.Background()
 
-	forEachStore(t, func(kind storeKind) {
-		Convey(fmt.Sprintf("Given a scripted workload recorded against a %s store", storeKindName(kind)), t, func() {
-			path := filepath.Join(t.TempDir(), "workload.rec")
-			recordWorkloadTo(t, ctx, kind, path)
+	Convey("Given a scripted workload recorded against a log store", t, func() {
+		path := filepath.Join(t.TempDir(), "workload.rec")
+		recordWorkloadTo(t, ctx, path)
 
-			methods := recordedMethods(t, path)
+		methods := recordedMethods(t, path)
 
-			Convey("every store method but close was recorded", func() {
-				recorded := make(map[string]bool)
-				for _, method := range methods {
-					recorded[method] = true
+		Convey("every store method but close was recorded", func() {
+			recorded := make(map[string]bool)
+			for _, method := range methods {
+				recorded[method] = true
+			}
+
+			var missing []string
+
+			for _, name := range storeMethodNames() {
+				if name != "close" && !recorded[name] {
+					missing = append(missing, name)
 				}
+			}
 
-				var missing []string
-
-				for _, name := range storeMethodNames() {
-					if name != "close" && !recorded[name] {
-						missing = append(missing, name)
-					}
-				}
-
-				So(missing, ShouldBeEmpty)
-				So(recorded[expectJobExitUpdateDone], ShouldBeTrue)
-			})
-
-			Convey("replayed against a fresh store, every call replays with no skip or mismatch", func() {
-				replayTo, _ := openTestStore(t, ctx, kind)
-
-				stats, err := replayRecordingFolding(ctx, path, replayTo, replayTo)
-				So(err, ShouldBeNil)
-				So(stats.calls, ShouldEqual, len(methods))
-				So(stats.skipped, ShouldEqual, 0)
-				So(stats.mismatches, ShouldBeEmpty)
-			})
-
-			Convey("replayed against a store whose retrieveCompleteJobsByKeys drops its last result, "+
-				"the first mismatch is that call", func() {
-				replayTo, _ := openTestStore(t, ctx, kind)
-
-				stats, err := replayRecordingFolding(ctx, path, dropLastCompleteStore{store: replayTo}, replayTo)
-				So(err, ShouldBeNil)
-				So(stats.mismatches, ShouldNotBeEmpty)
-				So(stats.mismatches[0].Method, ShouldEqual, "retrieveCompleteJobsByKeys")
-			})
-
-			Convey("replayed against a store asking a dependency question the recording has no answer to, "+
-				"the first mismatch is that call", func() {
-				replayTo, _ := openTestStore(t, ctx, kind)
-
-				stats, err := replayRecordingFolding(ctx, path, unaskedQuestions()[0].asking(replayTo), replayTo)
-				So(err, ShouldBeNil)
-				So(stats.mismatches, ShouldNotBeEmpty)
-				So(stats.mismatches[0].Method, ShouldEqual, "resolveDependencies")
-			})
-
-			Convey("replayed against a store asking any question the recording has no answer to, "+
-				"the only mismatch is the call that asked it", func() {
-				questions := unaskedQuestions()
-				got, want := make([][]string, 0, len(questions)), make([][]string, 0, len(questions))
-
-				for _, question := range questions {
-					replayTo, _ := openTestStore(t, ctx, kind)
-
-					stats, err := replayRecordingFolding(ctx, path, question.asking(replayTo), replayTo)
-					So(err, ShouldBeNil)
-
-					got = append(got, mismatchedMethods(stats))
-					want = append(want, []string{question.method})
-				}
-
-				So(got, ShouldResemble, want)
-			})
-
-			Convey("replayed against a store whose archiveCompletion reports writing nothing, "+
-				"the mismatches are those calls", func() {
-				replayTo, _ := openTestStore(t, ctx, kind)
-
-				stats, err := replayRecordingFolding(ctx, path, notWrittenArchiveStore{store: replayTo}, replayTo)
-				So(err, ShouldBeNil)
-				So(mismatchedMethods(stats), ShouldResemble, []string{"archiveCompletion"})
-			})
-
-			Convey("replayed against a store whose prepareJobChange answers a handle where the recording "+
-				"has none, the first mismatch is that call", func() {
-				replayTo, _ := openTestStore(t, ctx, kind)
-
-				stats, err := replayRecordingFolding(ctx, path, flippedChangeAheadStore{store: replayTo}, replayTo)
-				So(err, ShouldBeNil)
-				So(stats.mismatches, ShouldNotBeEmpty)
-				So(stats.mismatches[0].Method, ShouldEqual, "prepareJobChange")
-			})
-
-			Convey("replayed against a store whose moveJobChangeAhead answers none, given none, there is no "+
-				"mismatch", func() {
-				replayTo, _ := openTestStore(t, ctx, kind)
-
-				stats, err := replayRecordingFolding(ctx, path, nilMoveStore{store: replayTo}, replayTo)
-				So(err, ShouldBeNil)
-				So(stats.mismatches, ShouldBeEmpty)
-			})
-
-			Convey("replayed against a store whose add answers its live dependent without its dependencies, "+
-				"the mismatch is that call", func() {
-				replayTo, _ := openTestStore(t, ctx, kind)
-
-				stats, err := replayRecordingFolding(ctx, path, undependentStore{store: replayTo}, replayTo)
-				So(err, ShouldBeNil)
-				So(mismatchedMethods(stats), ShouldResemble, []string{recStoreNewJobsGuarded})
-			})
-
-			Convey("replayed against a store whose retrieveRepGroups also returns an error, "+
-				"the mismatch is that call", func() {
-				replayTo, _ := openTestStore(t, ctx, kind)
-
-				stats, err := replayRecordingFolding(ctx, path, boomRepGroupsStore{store: replayTo}, replayTo)
-				So(err, ShouldBeNil)
-				So(mismatchedMethods(stats), ShouldResemble, []string{recordRepGroupsMethod})
-			})
-
-			Convey("replayed against a store giving its unordered results in reverse, there is no mismatch",
-				func() {
-					replayTo, _ := openTestStore(t, ctx, kind)
-
-					stats, err := replayRecordingFolding(ctx, path, reversingStore{store: replayTo}, replayTo)
-					So(err, ShouldBeNil)
-					So(stats.mismatches, ShouldBeEmpty)
-				})
-
-			Convey("replayed, the replay no longer holds the jobs it saw archived or deleted", func() {
-				replayTo, _ := openTestStore(t, ctx, kind)
-
-				rp := newReplayer(ctx, replayTo)
-				rp.fold = learnedFold(replayTo)
-				stats, err := rp.replayFile(path)
-				So(err, ShouldBeNil)
-				So(stats.mismatches, ShouldBeEmpty)
-
-				var held []string
-
-				for i := range 50 {
-					a := testDBJob(fmt.Sprintf("echo record a %d", i), recordTestRepGroupA).Key()
-					b := testDBJob(fmt.Sprintf("echo record b %d", i), recordTestRepGroupB).Key()
-
-					// a[0] and a[1] are named again after they are archived
-					if i > 1 && rp.jobs[a] != nil {
-						held = append(held, a)
-					}
-
-					if i < 10 && rp.jobs[b] != nil {
-						held = append(held, b)
-					}
-				}
-
-				So(held, ShouldBeEmpty)
-				So(rp.jobs, ShouldContainKey, testDBJob("echo record b 20", recordTestRepGroupB).Key())
-			})
-
-			Convey("with its last frame truncated by 3 bytes, it replays every complete frame with no error", func() {
-				info, err := os.Stat(path)
-				So(err, ShouldBeNil)
-				So(os.Truncate(path, info.Size()-3), ShouldBeNil)
-
-				replayTo, _ := openTestStore(t, ctx, kind)
-
-				stats, err := replayRecordingFolding(ctx, path, replayTo, replayTo)
-				So(err, ShouldBeNil)
-				So(stats.calls, ShouldEqual, len(methods)-1)
-				So(stats.mismatches, ShouldBeEmpty)
-			})
+			So(missing, ShouldBeEmpty)
+			So(recorded[expectJobExitUpdateDone], ShouldBeTrue)
 		})
 
-		Convey(fmt.Sprintf("Given a %s store opened without %s, it is not wrapped", storeKindName(kind), storeRecordEnv),
-			t, func() {
-				t.Setenv(storeRecordEnv, "")
+		Convey("replayed against a fresh store, every call replays with no skip or mismatch", func() {
+			replayTo, _ := openTestStore(t, ctx)
 
-				s, _ := openTestStore(t, ctx, kind)
-				_, recording := s.(*recordingStore)
-				So(recording, ShouldBeFalse)
-			})
-
-		Convey(fmt.Sprintf("Given %s naming a file that exists, a %s store does not open", storeRecordEnv,
-			storeKindName(kind)), t, func() {
-			path := filepath.Join(t.TempDir(), "exists.rec")
-			So(os.WriteFile(path, []byte("kept"), recordFileMode), ShouldBeNil)
-
-			t.Setenv(storeRecordEnv, path)
-
-			dir := t.TempDir()
-			_, _, err := openStore(ctx, storeConfig{
-				dbFile:     filepath.Join(dir, "queue.db"),
-				dbBkFile:   filepath.Join(dir, testStoreBackupFile),
-				deployment: "development",
-				kind:       kind,
-			})
-			So(err, ShouldNotBeNil)
-
-			content, err := os.ReadFile(path)
+			stats, err := replayRecordingFolding(ctx, path, replayTo, replayTo)
 			So(err, ShouldBeNil)
-			So(string(content), ShouldEqual, "kept")
+			So(stats.calls, ShouldEqual, len(methods))
+			So(stats.skipped, ShouldEqual, 0)
+			So(stats.mismatches, ShouldBeEmpty)
 		})
+
+		Convey("replayed against a store whose retrieveCompleteJobsByKeys drops its last result, "+
+			"the first mismatch is that call", func() {
+			replayTo, _ := openTestStore(t, ctx)
+
+			stats, err := replayRecordingFolding(ctx, path, dropLastCompleteStore{store: replayTo}, replayTo)
+			So(err, ShouldBeNil)
+			So(stats.mismatches, ShouldNotBeEmpty)
+			So(stats.mismatches[0].Method, ShouldEqual, "retrieveCompleteJobsByKeys")
+		})
+
+		Convey("replayed against a store asking a dependency question the recording has no answer to, "+
+			"the first mismatch is that call", func() {
+			replayTo, _ := openTestStore(t, ctx)
+
+			stats, err := replayRecordingFolding(ctx, path, unaskedQuestions()[0].asking(replayTo), replayTo)
+			So(err, ShouldBeNil)
+			So(stats.mismatches, ShouldNotBeEmpty)
+			So(stats.mismatches[0].Method, ShouldEqual, "resolveDependencies")
+		})
+
+		Convey("replayed against a store asking any question the recording has no answer to, "+
+			"the only mismatch is the call that asked it", func() {
+			questions := unaskedQuestions()
+			got, want := make([][]string, 0, len(questions)), make([][]string, 0, len(questions))
+
+			for _, question := range questions {
+				replayTo, _ := openTestStore(t, ctx)
+
+				stats, err := replayRecordingFolding(ctx, path, question.asking(replayTo), replayTo)
+				So(err, ShouldBeNil)
+
+				got = append(got, mismatchedMethods(stats))
+				want = append(want, []string{question.method})
+			}
+
+			So(got, ShouldResemble, want)
+		})
+
+		Convey("replayed against a store whose archiveCompletion reports writing nothing, "+
+			"the mismatches are those calls", func() {
+			replayTo, _ := openTestStore(t, ctx)
+
+			stats, err := replayRecordingFolding(ctx, path, notWrittenArchiveStore{store: replayTo}, replayTo)
+			So(err, ShouldBeNil)
+			So(mismatchedMethods(stats), ShouldResemble, []string{"archiveCompletion"})
+		})
+
+		Convey("replayed against a store whose add answers its live dependent without its dependencies, "+
+			"the mismatch is that call", func() {
+			replayTo, _ := openTestStore(t, ctx)
+
+			stats, err := replayRecordingFolding(ctx, path, undependentStore{store: replayTo}, replayTo)
+			So(err, ShouldBeNil)
+			So(mismatchedMethods(stats), ShouldResemble, []string{recStoreNewJobsGuarded})
+		})
+
+		Convey("replayed against a store whose retrieveRepGroups also returns an error, "+
+			"the mismatch is that call", func() {
+			replayTo, _ := openTestStore(t, ctx)
+
+			stats, err := replayRecordingFolding(ctx, path, boomRepGroupsStore{store: replayTo}, replayTo)
+			So(err, ShouldBeNil)
+			So(mismatchedMethods(stats), ShouldResemble, []string{recordRepGroupsMethod})
+		})
+
+		Convey("replayed against a store giving its unordered results in reverse, there is no mismatch",
+			func() {
+				replayTo, _ := openTestStore(t, ctx)
+
+				stats, err := replayRecordingFolding(ctx, path, reversingStore{store: replayTo}, replayTo)
+				So(err, ShouldBeNil)
+				So(stats.mismatches, ShouldBeEmpty)
+			})
+
+		Convey("replayed, the replay no longer holds the jobs it saw archived or deleted", func() {
+			replayTo, _ := openTestStore(t, ctx)
+
+			rp := newReplayer(ctx, replayTo)
+			rp.fold = learnedFold(replayTo)
+			stats, err := rp.replayFile(path)
+			So(err, ShouldBeNil)
+			So(stats.mismatches, ShouldBeEmpty)
+
+			var held []string
+
+			for i := range 50 {
+				a := testDBJob(fmt.Sprintf("echo record a %d", i), recordTestRepGroupA).Key()
+				b := testDBJob(fmt.Sprintf("echo record b %d", i), recordTestRepGroupB).Key()
+
+				// a[0] and a[1] are named again after they are archived
+				if i > 1 && rp.jobs[a] != nil {
+					held = append(held, a)
+				}
+
+				if i < 10 && rp.jobs[b] != nil {
+					held = append(held, b)
+				}
+			}
+
+			So(held, ShouldBeEmpty)
+			So(rp.jobs, ShouldContainKey, testDBJob("echo record b 20", recordTestRepGroupB).Key())
+		})
+
+		Convey("with its last frame truncated by 3 bytes, it replays every complete frame with no error", func() {
+			info, err := os.Stat(path)
+			So(err, ShouldBeNil)
+			So(os.Truncate(path, info.Size()-3), ShouldBeNil)
+
+			replayTo, _ := openTestStore(t, ctx)
+
+			stats, err := replayRecordingFolding(ctx, path, replayTo, replayTo)
+			So(err, ShouldBeNil)
+			So(stats.calls, ShouldEqual, len(methods)-1)
+			So(stats.mismatches, ShouldBeEmpty)
+		})
+	})
+
+	Convey(fmt.Sprintf("Given a log store opened without %s, it is not wrapped", storeRecordEnv),
+		t, func() {
+			t.Setenv(storeRecordEnv, "")
+
+			s, _ := openTestStore(t, ctx)
+			_, recording := s.(*recordingStore)
+			So(recording, ShouldBeFalse)
+		})
+
+	Convey(fmt.Sprintf("Given %s naming a file that exists, a log store does not open", storeRecordEnv), t, func() {
+		path := filepath.Join(t.TempDir(), "exists.rec")
+		So(os.WriteFile(path, []byte("kept"), recordFileMode), ShouldBeNil)
+
+		t.Setenv(storeRecordEnv, path)
+
+		dir := t.TempDir()
+		_, _, err := openStore(ctx, storeConfig{
+			dbFile:     filepath.Join(dir, "queue.db"),
+			dbBkFile:   filepath.Join(dir, testStoreBackupFile),
+			deployment: "development",
+		})
+		So(err, ShouldNotBeNil)
+
+		content, err := os.ReadFile(path)
+		So(err, ShouldBeNil)
+		So(string(content), ShouldEqual, "kept")
 	})
 }
 
-// recordWorkloadTo records recordWorkload against a store of the given kind to
-// path.
-func recordWorkloadTo(t *testing.T, ctx context.Context, kind storeKind, path string) {
+// recordWorkloadTo records recordWorkload against a fresh store to path.
+func recordWorkloadTo(t *testing.T, ctx context.Context, path string) {
 	t.Helper()
 
-	s := openRecordingStoreIn(t, ctx, kind, path)
+	s := openRecordingStoreIn(t, ctx, path)
 	recordWorkload(ctx, s)
 	So(s.close(ctx), ShouldBeNil)
 }
 
-// openRecordingStoreIn opens a store of the given kind in a new temporary
-// directory through openStore with WR_STORE_RECORD set to path, so that it
-// records every call to path. The caller closes it, which ends the recording.
-func openRecordingStoreIn(t *testing.T, ctx context.Context, kind storeKind, path string) store {
+// openRecordingStoreIn opens a store in a new temporary directory through
+// openStore with WR_STORE_RECORD set to path, so that it records every call to
+// path. The caller closes it, which ends the recording.
+func openRecordingStoreIn(t *testing.T, ctx context.Context, path string) store {
 	t.Helper()
 
 	t.Setenv(storeRecordEnv, path)
 
-	s := openStoreIn(ctx, kind, t.TempDir())
+	s := openStoreIn(ctx, t.TempDir())
 
 	t.Setenv(storeRecordEnv, "")
 
@@ -724,9 +781,8 @@ func openRecordingStoreIn(t *testing.T, ctx context.Context, kind storeKind, pat
 // recordWorkload makes calls to s covering every store method: it adds 100 jobs
 // in 2 calls, reserves, starts and archives 50 of them, deletes 10 and modifies
 // 5, reads history every way a server does (status by RepGroup, recent
-// completions with a fixed cutoff, by key), kicks a buried job through
-// prepareJobChange and queueJobChangeAhead, discards and moves changes ahead,
-// makes a guarded add, spends an archived-bytes budget and resolves the
+// completions with a fixed cutoff, by key), kicks a buried job and a job
+// replacing another through queueJobChange, makes a guarded add, spends an archived-bytes budget and resolves the
 // dependencies of two jobs. s is a recordingStore wrapping a store.
 func recordWorkload(ctx context.Context, s store) {
 	_, _, err := s.recoverIncompleteJobs()
@@ -784,7 +840,7 @@ func recordWorkload(ctx context.Context, s store) {
 
 	So(s.modifyLiveJobs(ctx, oldKeys, modified), ShouldBeNil)
 
-	recordChangesAhead(ctx, s, b)
+	recordJobChanges(ctx, s, b)
 	recordHistoryReads(ctx, s, a)
 	recordGuardedAdd(ctx, s, b[30], b[31])
 
@@ -856,30 +912,6 @@ func recordJobExits(ctx context.Context, s store, b []*Job) {
 	durable, err := reservation.WaitWithin(time.Minute)
 	So(durable, ShouldBeTrue)
 	So(err, ShouldBeNil)
-}
-
-// recordChangesAhead kicks buried b[20] through prepareJobChange and
-// queueJobChangeAhead, prepares and discards a kick of b[21], and moves a change
-// prepared for b[42] onto a job replacing it. bbolt returned a handle from each
-// prepare and move, so its recording maps handles (see bolt_workload.rec);
-// the log store returns none (spec, The store interface), so its recording
-// holds nil ones.
-func recordChangesAhead(ctx context.Context, s store, b []*Job) {
-	handle := ShouldBeNil
-
-	ahead := s.prepareJobChange(ctx, b[20], recordKickChange)
-	So(ahead, handle)
-	s.queueJobChangeAhead(ctx, b[20], ahead, recordKickChange)
-
-	discarded := s.prepareJobChange(ctx, b[21], recordKickChange)
-	So(discarded, handle)
-	s.discardJobChangeAhead(b[21], discarded)
-
-	replacement := testDBJob("echo record b 42 replacement", recordTestRepGroupB)
-	moving := s.prepareJobChange(ctx, b[42], recordKickChange)
-	moved := s.moveJobChangeAhead(b[42], replacement, moving)
-	So(moved, handle)
-	s.queueJobChangeAhead(ctx, replacement, moved, recordKickChange)
 }
 
 // recordGuardedAdd starts dependent, then adds, under a rerun guard, a job
@@ -1149,92 +1181,12 @@ func mismatchedMethods(stats replayStats) []string {
 	return slices.Compact(methods)
 }
 
-// handleNotingStore is a store that notes, by job key, the handle each
-// prepareJobChange returned, and whether each queueJobChangeAhead was given the
-// handle its own job's prepareJobChange returned (none, for a store that
-// prepares none).
-type handleNotingStore struct {
-	store
-
-	prepared map[string]*jobChangeAhead
-	queued   map[string]bool
-}
-
-func (h *handleNotingStore) prepareJobChange(ctx context.Context, job *Job, change func(*Job)) *jobChangeAhead {
-	ahead := h.store.prepareJobChange(ctx, job, change)
-	h.prepared[job.Key()] = ahead
-
-	return ahead
-}
-
-func (h *handleNotingStore) queueJobChangeAhead(ctx context.Context, job *Job, ahead *jobChangeAhead,
-	change func(*Job)) {
-	h.queued[job.Key()] = ahead == h.prepared[job.Key()]
-	h.store.queueJobChangeAhead(ctx, job, ahead, change)
-}
-
-func TestStoreReplayChangeHandles(t *testing.T) {
-	if runnermode || servermode {
-		return
-	}
-
-	ctx := context.Background()
-
-	forEachStore(t, func(kind storeKind) {
-		Convey(fmt.Sprintf("Given a %s recording of two changes prepared and then queued in reverse order",
-			storeKindName(kind)), t, func() {
-			path := filepath.Join(t.TempDir(), "changes.rec")
-			first := testDBJob("echo record change 1", "record-change")
-			second := testDBJob("echo record change 2", "record-change")
-
-			bury := func(job *Job) { job.State, job.UntilBuried = JobStateBuried, 0 }
-			delay := func(job *Job) { job.State, job.UntilBuried = JobStateDelayed, 2 }
-
-			s := openRecordingStoreIn(t, ctx, kind, path)
-			_, err := s.storeNewJobsGuarded(ctx, []*Job{first, second}, false, nil)
-			So(err, ShouldBeNil)
-
-			firstAhead := s.prepareJobChange(ctx, first, bury)
-			secondAhead := s.prepareJobChange(ctx, second, delay)
-			s.queueJobChangeAhead(ctx, second, secondAhead, delay)
-			s.queueJobChangeAhead(ctx, first, firstAhead, bury)
-			So(s.close(ctx), ShouldBeNil)
-
-			Convey("replayed against a store noting handles, each queue gets its own job's handle and the changes are stored",
-				func() {
-					replayTo, _ := openTestStore(t, ctx, kind)
-					noting := &handleNotingStore{store: replayTo, prepared: make(map[string]*jobChangeAhead),
-						queued: make(map[string]bool)}
-
-					stats, err := replayRecording(ctx, path, noting)
-					So(err, ShouldBeNil)
-					So(stats.mismatches, ShouldBeEmpty)
-					So(noting.prepared, ShouldHaveLength, 2)
-					So(noting.queued, ShouldResemble, map[string]bool{first.Key(): true, second.Key(): true})
-
-					So(noting.prepared[first.Key()], ShouldBeNil)
-					So(noting.prepared[second.Key()], ShouldBeNil)
-
-					inspector := inspectorOf(replayTo)
-					So(inspector.flush(), ShouldBeNil)
-
-					stored := storedLiveJob(t, inspector, first.Key())
-					So(stored.State, ShouldEqual, JobStateBuried)
-					So(stored.UntilBuried, ShouldEqual, 0)
-
-					stored = storedLiveJob(t, inspector, second.Key())
-					So(stored.State, ShouldEqual, JobStateDelayed)
-					So(stored.UntilBuried, ShouldEqual, 2)
-				})
-		})
-	})
-}
-
 // TestStoreRecordReplayAcrossStores replays a bbolt recording against the log
-// store, as the A5 gate replays the Phase 0 recording: the log store prepares
-// no change-ahead handle where bbolt prepared one, and answers an add's running
-// live dependent with its latest state where bbolt answered it as it was added,
-// neither of which is a different answer to a server.
+// store, as the A5 gate replays the Phase 0 recording: the replay skips the
+// change-ahead handle calls bbolt recorded, which the log store has no
+// counterpart of, and the log store answers an add's running live dependent
+// with its latest state where bbolt answered it as it was added, which is not a
+// different answer to a server.
 func TestStoreRecordReplayAcrossStores(t *testing.T) {
 	if runnermode || servermode {
 		return
@@ -1245,13 +1197,27 @@ func TestStoreRecordReplayAcrossStores(t *testing.T) {
 	Convey("Given the committed scripted workload recorded against a bbolt store", t, func() {
 		path := boltWorkloadRecording
 
-		Convey("replayed against a fresh log store, every call replays with no skip or mismatch", func() {
-			replayTo, _ := openTestStore(t, ctx, storeKindLog)
+		Convey("replayed against a fresh log store, every call replays with no mismatch, skipping only its 5 "+
+			"change-ahead handle calls", func() {
+			replayTo, _ := openTestStore(t, ctx)
+
+			methods := recordedMethods(t, path)
+			handleCalls := map[string]int{}
+
+			for _, method := range methods {
+				switch method {
+				case legacyPrepareJobChange, legacyMoveJobChangeAhead, legacyDiscardJobChangeAhead:
+					handleCalls[method]++
+				}
+			}
+
+			So(handleCalls, ShouldResemble,
+				map[string]int{legacyPrepareJobChange: 3, legacyMoveJobChangeAhead: 1, legacyDiscardJobChangeAhead: 1})
 
 			stats, err := replayRecordingFolding(ctx, path, replayTo, replayTo)
 			So(err, ShouldBeNil)
-			So(stats.calls, ShouldEqual, len(recordedMethods(t, path)))
-			So(stats.skipped, ShouldEqual, 0)
+			So(stats.calls, ShouldEqual, len(methods))
+			So(stats.skipped, ShouldEqual, 5)
 			So(mismatchedMethods(stats), ShouldBeEmpty)
 		})
 	})
@@ -1270,27 +1236,24 @@ func TestStoreRecordRemovedMethodsInput(t *testing.T) {
 
 	ctx := context.Background()
 
-	forEachStore(t, func(kind storeKind) {
-		Convey(fmt.Sprintf("The committed removed-methods recording holds its calls and replays onto a %s store",
-			storeKindName(kind)), t, func() {
-			So(recordedMethods(t, removedMethodsRecording), ShouldResemble, removedMethodsCalls)
+	Convey("The committed removed-methods recording holds its calls and replays onto a log store", t, func() {
+		So(recordedMethods(t, removedMethodsRecording), ShouldResemble, removedMethodsCalls)
 
-			replayTo, _ := openTestStore(t, ctx, kind)
+		replayTo, _ := openTestStore(t, ctx)
 
-			stats, err := replayRecording(ctx, removedMethodsRecording, replayTo)
-			So(err, ShouldBeNil)
-			So(stats.calls, ShouldEqual, len(removedMethodsCalls))
-			So(stats.skipped, ShouldEqual, 2)
-			So(stats.mismatches, ShouldBeEmpty)
+		stats, err := replayRecording(ctx, removedMethodsRecording, replayTo)
+		So(err, ShouldBeNil)
+		So(stats.calls, ShouldEqual, len(removedMethodsCalls))
+		So(stats.skipped, ShouldEqual, 2)
+		So(stats.mismatches, ShouldBeEmpty)
 
-			inspector := inspectorOf(replayTo)
-			So(inspector.flush(), ShouldBeNil)
+		inspector := inspectorOf(replayTo)
+		So(inspector.flush(), ShouldBeNil)
 
-			for i := range 3 {
-				job := testDBJob(fmt.Sprintf("echo removed methods %d", i), "removed-methods")
-				So(storedLiveJobState(t, inspector, job.Key()), ShouldEqual, JobStateReserved)
-			}
-		})
+		for i := range 3 {
+			job := testDBJob(fmt.Sprintf("echo removed methods %d", i), "removed-methods")
+			So(storedLiveJobState(t, inspector, job.Key()), ShouldEqual, JobStateReserved)
+		}
 	})
 }
 
@@ -1301,54 +1264,51 @@ func TestStoreRecordServe(t *testing.T) {
 
 	ctx := context.Background()
 
-	forEachStore(t, func(kind storeKind) {
-		Convey(fmt.Sprintf("Given a manager on a %s store serving with %s set", storeKindName(kind), storeRecordEnv),
-			t, func() {
-				_, serverConfig, addr, standardReqs, clientConnectTime := startDurabilityConfig(t)
-				serverConfig.storeKind = kind
-				path := filepath.Join(t.TempDir(), "serve.rec")
+	Convey(fmt.Sprintf("Given a manager on a log store serving with %s set", storeRecordEnv),
+		t, func() {
+			_, serverConfig, addr, standardReqs, clientConnectTime := startDurabilityConfig(t)
+			path := filepath.Join(t.TempDir(), "serve.rec")
 
-				t.Setenv(storeRecordEnv, path)
+			t.Setenv(storeRecordEnv, path)
 
-				server, _, token, err := serve(ctx, serverConfig)
+			server, _, token, err := serve(ctx, serverConfig)
+			So(err, ShouldBeNil)
+
+			t.Setenv(storeRecordEnv, "")
+
+			stopped := false
+
+			defer func() {
+				if !stopped {
+					server.Stop(ctx, true)
+				}
+			}()
+
+			jq, err := Connect(addr, serverConfig.CAFile, serverConfig.CertDomain, token, clientConnectTime)
+			So(err, ShouldBeNil)
+
+			defer disconnect(jq)
+
+			recordServedRun(jq, standardReqs)
+
+			server.Stop(ctx, true)
+
+			stopped = true
+
+			Convey("its recording replays against a fresh store with no mismatch", func() {
+				methods := recordedMethods(t, path)
+				So(methods, ShouldContain, recStoreNewJobsGuarded)
+				So(methods, ShouldContain, "archiveCompletion")
+				So(methods, ShouldContain, "retrieveCompleteJobsByKeys")
+
+				replayTo, _ := openTestStore(t, ctx)
+
+				stats, err := replayRecordingFolding(ctx, path, replayTo, replayTo)
 				So(err, ShouldBeNil)
-
-				t.Setenv(storeRecordEnv, "")
-
-				stopped := false
-
-				defer func() {
-					if !stopped {
-						server.Stop(ctx, true)
-					}
-				}()
-
-				jq, err := Connect(addr, serverConfig.CAFile, serverConfig.CertDomain, token, clientConnectTime)
-				So(err, ShouldBeNil)
-
-				defer disconnect(jq)
-
-				recordServedRun(jq, standardReqs)
-
-				server.Stop(ctx, true)
-
-				stopped = true
-
-				Convey("its recording replays against a fresh store with no mismatch", func() {
-					methods := recordedMethods(t, path)
-					So(methods, ShouldContain, recStoreNewJobsGuarded)
-					So(methods, ShouldContain, "archiveCompletion")
-					So(methods, ShouldContain, "retrieveCompleteJobsByKeys")
-
-					replayTo, _ := openTestStore(t, ctx, kind)
-
-					stats, err := replayRecordingFolding(ctx, path, replayTo, replayTo)
-					So(err, ShouldBeNil)
-					So(stats.calls, ShouldEqual, len(methods))
-					So(stats.mismatches, ShouldBeEmpty)
-				})
+				So(stats.calls, ShouldEqual, len(methods))
+				So(stats.mismatches, ShouldBeEmpty)
 			})
-	})
+		})
 }
 
 // recordServedRun adds 3 jobs through jq, runs 2 of them to completion and
@@ -1409,134 +1369,131 @@ func TestStoreReplayOverlap(t *testing.T) {
 
 	ctx := context.Background()
 
-	forEachStore(t, func(kind storeKind) {
-		Convey(fmt.Sprintf("Given storeEnv write calls with their %s answer and retrieveRepGroups calls with a "+
-			"wrong one", storeKindName(kind)), t, func() {
-			env := []byte("written env")
-			answerFrom, _ := openTestStore(t, ctx, kind)
-			envDigest := storeDigest(answerFrom.storeEnv(env))
+	Convey("Given storeEnv write calls with their log answer and retrieveRepGroups calls with a "+
+		"wrong one", t, func() {
+		env := []byte("written env")
+		answerFrom, _ := openTestStore(t, ctx)
+		envDigest := storeDigest(answerFrom.storeEnv(env))
 
-			write := func(start, end uint64) recordedCall {
-				return recordedCall{Start: start, End: end, Method: "storeEnv", Args: encodeRecorded(recEnv{Env: env}),
-					Digest: envDigest, Write: true}
-			}
-			wrongRead := func(start, end uint64) recordedCall {
-				return recordedCall{Start: start, End: end, Method: recordRepGroupsMethod,
-					Args: encodeRecorded(recNone{}), Digest: [32]byte{1}}
-			}
-			replayed := func(calls ...recordedCall) []replayMismatch {
-				replayTo, _ := openTestStore(t, ctx, kind)
+		write := func(start, end uint64) recordedCall {
+			return recordedCall{Start: start, End: end, Method: "storeEnv", Args: encodeRecorded(recEnv{Env: env}),
+				Digest: envDigest, Write: true}
+		}
+		wrongRead := func(start, end uint64) recordedCall {
+			return recordedCall{Start: start, End: end, Method: recordRepGroupsMethod,
+				Args: encodeRecorded(recNone{}), Digest: [32]byte{1}}
+		}
+		replayed := func(calls ...recordedCall) []replayMismatch {
+			replayTo, _ := openTestStore(t, ctx)
 
-				stats, err := replayRecording(ctx, writeRecording(t, calls...), replayTo)
-				So(err, ShouldBeNil)
-				So(stats.calls, ShouldEqual, len(calls))
+			stats, err := replayRecording(ctx, writeRecording(t, calls...), replayTo)
+			So(err, ShouldBeNil)
+			So(stats.calls, ShouldEqual, len(calls))
 
-				return stats.mismatches
-			}
+			return stats.mismatches
+		}
 
-			Convey("a read inside a write is not a mismatch, but the same read after it is", func() {
-				So(replayed(wrongRead(2, 3), write(1, 4), wrongRead(5, 6)), ShouldResemble,
-					[]replayMismatch{{Seq: 6, Method: recordRepGroupsMethod}})
-			})
-
-			Convey("a read during which a write started is not a mismatch", func() {
-				So(replayed(write(2, 3), wrongRead(1, 4)), ShouldBeEmpty)
-			})
-
-			Convey("a read after a short write but inside a long write that started before it is not a mismatch",
-				func() {
-					So(replayed(write(2, 3), wrongRead(5, 6), write(1, 10)), ShouldBeEmpty)
-				})
-
-			Convey("a write overlapping no other write is compared like a read", func() {
-				wrongWrite := write(1, 2)
-				wrongWrite.Digest = [32]byte{1}
-
-				So(replayed(wrongWrite, write(3, 4)), ShouldResemble, []replayMismatch{{Seq: 2, Method: "storeEnv"}})
-			})
+		Convey("a read inside a write is not a mismatch, but the same read after it is", func() {
+			So(replayed(wrongRead(2, 3), write(1, 4), wrongRead(5, 6)), ShouldResemble,
+				[]replayMismatch{{Seq: 6, Method: recordRepGroupsMethod}})
 		})
 
-		Convey(fmt.Sprintf("Given a %s recording of a read by key made while an archive of that key had "+
-			"written but not returned", storeKindName(kind)), t, func() {
-			path := filepath.Join(t.TempDir(), "overlap.rec")
-			job := testDBJob("echo record overlap", "record-overlap")
-
-			paused := &pausingArchiveStore{store: openStoreIn(ctx, kind, t.TempDir()),
-				archived: make(chan struct{}), release: make(chan struct{})}
-			s, err := newRecordingStore(ctx, paused, path)
-			So(err, ShouldBeNil)
-
-			_, err = s.storeNewJobsGuarded(ctx, []*Job{job}, false, nil)
-			So(err, ShouldBeNil)
-
-			job.State = JobStateRunning
-			So(s.updateJobRunStateDurable(job), ShouldBeNil)
-
-			job.State, job.Exited, job.EndTime = JobStateComplete, true, recordTestBase
-
-			archiveErr := make(chan error, 1)
-
-			go func() {
-				_, erra := s.archiveCompletion(job.Key(), job)
-				archiveErr <- erra
-			}()
-
-			So(waitFor(paused.archived), ShouldBeTrue)
-
-			found, err := s.retrieveCompleteJobsByKeys([]string{job.Key()})
-			So(err, ShouldBeNil)
-			So(found, ShouldHaveLength, 1)
-
-			close(paused.release)
-
-			select {
-			case err = <-archiveErr:
-				So(err, ShouldBeNil)
-			case <-time.After(pausingArchiveWait):
-				So("archiveCompletion returned", ShouldBeEmpty)
-			}
-
-			So(s.close(ctx), ShouldBeNil)
-
-			Convey("replayed, where the read comes before the archive, it is not a mismatch", func() {
-				replayTo, _ := openTestStore(t, ctx, kind)
-
-				stats, err := replayRecording(ctx, path, replayTo)
-				So(err, ShouldBeNil)
-				So(stats.calls, ShouldEqual, 4)
-				So(stats.mismatches, ShouldBeEmpty)
-			})
+		Convey("a read during which a write started is not a mismatch", func() {
+			So(replayed(write(2, 3), wrongRead(1, 4)), ShouldBeEmpty)
 		})
 
-		Convey(fmt.Sprintf("Given a %s recording of a rep group status with buried keys k1 and k2",
-			storeKindName(kind)), t, func() {
-			path := filepath.Join(t.TempDir(), "buried.rec")
-
-			s, err := newRecordingStore(ctx,
-				buriedStatusStore{store: openStoreIn(ctx, kind, t.TempDir()), keys: []string{"k1", "k2"}}, path)
-			So(err, ShouldBeNil)
-
-			_, err = s.retrieveCompleteJobStatusByRepGroup("record-buried", true)
-			So(err, ShouldBeNil)
-			So(s.close(ctx), ShouldBeNil)
-
-			replayedWith := func(keys ...string) []replayMismatch {
-				replayTo, _ := openTestStore(t, ctx, kind)
-
-				stats, errr := replayRecording(ctx, path, buriedStatusStore{store: replayTo, keys: keys})
-				So(errr, ShouldBeNil)
-
-				return stats.mismatches
-			}
-
-			Convey("replayed against a store giving them as k2 and k1, there is no mismatch", func() {
-				So(replayedWith("k2", "k1"), ShouldBeEmpty)
+		Convey("a read after a short write but inside a long write that started before it is not a mismatch",
+			func() {
+				So(replayed(write(2, 3), wrongRead(5, 6), write(1, 10)), ShouldBeEmpty)
 			})
 
-			Convey("replayed against a store giving k1 and k3, the status is a mismatch", func() {
-				So(replayedWith("k1", "k3"), ShouldResemble,
-					[]replayMismatch{{Seq: 2, Method: "retrieveCompleteJobStatusByRepGroup"}})
-			})
+		Convey("a write overlapping no other write is compared like a read", func() {
+			wrongWrite := write(1, 2)
+			wrongWrite.Digest = [32]byte{1}
+
+			So(replayed(wrongWrite, write(3, 4)), ShouldResemble, []replayMismatch{{Seq: 2, Method: "storeEnv"}})
+		})
+	})
+
+	Convey("Given a log recording of a read by key made while an archive of that key had "+
+		"written but not returned", t, func() {
+		path := filepath.Join(t.TempDir(), "overlap.rec")
+		job := testDBJob("echo record overlap", "record-overlap")
+
+		paused := &pausingArchiveStore{store: openStoreIn(ctx, t.TempDir()),
+			archived: make(chan struct{}), release: make(chan struct{})}
+		s, err := newRecordingStore(ctx, paused, path)
+		So(err, ShouldBeNil)
+
+		_, err = s.storeNewJobsGuarded(ctx, []*Job{job}, false, nil)
+		So(err, ShouldBeNil)
+
+		job.State = JobStateRunning
+		So(s.updateJobRunStateDurable(job), ShouldBeNil)
+
+		job.State, job.Exited, job.EndTime = JobStateComplete, true, recordTestBase
+
+		archiveErr := make(chan error, 1)
+
+		go func() {
+			_, erra := s.archiveCompletion(job.Key(), job)
+			archiveErr <- erra
+		}()
+
+		So(waitFor(paused.archived), ShouldBeTrue)
+
+		found, err := s.retrieveCompleteJobsByKeys([]string{job.Key()})
+		So(err, ShouldBeNil)
+		So(found, ShouldHaveLength, 1)
+
+		close(paused.release)
+
+		select {
+		case err = <-archiveErr:
+			So(err, ShouldBeNil)
+		case <-time.After(pausingArchiveWait):
+			So("archiveCompletion returned", ShouldBeEmpty)
+		}
+
+		So(s.close(ctx), ShouldBeNil)
+
+		Convey("replayed, where the read comes before the archive, it is not a mismatch", func() {
+			replayTo, _ := openTestStore(t, ctx)
+
+			stats, err := replayRecording(ctx, path, replayTo)
+			So(err, ShouldBeNil)
+			So(stats.calls, ShouldEqual, 4)
+			So(stats.mismatches, ShouldBeEmpty)
+		})
+	})
+
+	Convey("Given a log recording of a rep group status with buried keys k1 and k2", t, func() {
+		path := filepath.Join(t.TempDir(), "buried.rec")
+
+		s, err := newRecordingStore(ctx,
+			buriedStatusStore{store: openStoreIn(ctx, t.TempDir()), keys: []string{"k1", "k2"}}, path)
+		So(err, ShouldBeNil)
+
+		_, err = s.retrieveCompleteJobStatusByRepGroup("record-buried", true)
+		So(err, ShouldBeNil)
+		So(s.close(ctx), ShouldBeNil)
+
+		replayedWith := func(keys ...string) []replayMismatch {
+			replayTo, _ := openTestStore(t, ctx)
+
+			stats, errr := replayRecording(ctx, path, buriedStatusStore{store: replayTo, keys: keys})
+			So(errr, ShouldBeNil)
+
+			return stats.mismatches
+		}
+
+		Convey("replayed against a store giving them as k2 and k1, there is no mismatch", func() {
+			So(replayedWith("k2", "k1"), ShouldBeEmpty)
+		})
+
+		Convey("replayed against a store giving k1 and k3, the status is a mismatch", func() {
+			So(replayedWith("k1", "k3"), ShouldResemble,
+				[]replayMismatch{{Seq: 2, Method: "retrieveCompleteJobStatusByRepGroup"}})
 		})
 	})
 }
@@ -1596,120 +1553,118 @@ func TestStoreReplayLearned(t *testing.T) {
 
 	ctx := context.Background()
 
-	forEachStore(t, func(kind storeKind) {
-		Convey(fmt.Sprintf("Given a %s recording that loaded learned requirements once its refresh interval had "+
-			"passed", storeKindName(kind)), t, func() {
-			path := filepath.Join(t.TempDir(), "throttled.rec")
-			s := openRecordingStoreIn(t, ctx, kind, path)
-			recordLearnedThrottled(ctx, s)
-			So(s.close(ctx), ShouldBeNil)
+	Convey("Given a log recording that loaded learned requirements once its refresh interval had "+
+		"passed", t, func() {
+		path := filepath.Join(t.TempDir(), "throttled.rec")
+		s := openRecordingStoreIn(t, ctx, path)
+		recordLearnedThrottled(ctx, s)
+		So(s.close(ctx), ShouldBeNil)
 
-			replayedTo := func(wrap func(store) store) replayStats {
-				replayTo, _ := openTestStore(t, ctx, kind)
+		replayedTo := func(wrap func(store) store) replayStats {
+			replayTo, _ := openTestStore(t, ctx)
 
-				stats, err := replayRecordingFolding(ctx, path, wrap(replayTo), replayTo)
-				So(err, ShouldBeNil)
+			stats, err := replayRecordingFolding(ctx, path, wrap(replayTo), replayTo)
+			So(err, ShouldBeNil)
 
-				return stats
-			}
+			return stats
+		}
 
-			Convey("replayed at full speed against a fresh store, there is no mismatch", func() {
-				So(replayedTo(func(s store) store { return s }).mismatches, ShouldBeEmpty)
-			})
+		Convey("replayed at full speed against a fresh store, there is no mismatch", func() {
+			So(replayedTo(func(s store) store { return s }).mismatches, ShouldBeEmpty)
+		})
 
-			Convey("replayed against a store whose learned requirements are wrong, its reads of them mismatch",
-				func() {
-					stats := replayedTo(func(s store) store { return wrongLearnedStore{store: s} })
-					So(mismatchedMethods(stats), ShouldResemble, []string{recordCachedMethod, recordRefreshMethod})
-				})
-
-			Convey("replayed against a store whose learned requirements never change once loaded, its reads of "+
-				"them mismatch", func() {
-				stats := replayedTo(func(s store) store {
-					return &staleLearnedStore{store: s, first: make(map[string]*jqs.Requirements)}
-				})
+		Convey("replayed against a store whose learned requirements are wrong, its reads of them mismatch",
+			func() {
+				stats := replayedTo(func(s store) store { return wrongLearnedStore{store: s} })
 				So(mismatchedMethods(stats), ShouldResemble, []string{recordCachedMethod, recordRefreshMethod})
 			})
 
-			Convey("replayed against a store whose cache never reports its learned requirements current, "+
-				"cachedReqGroupRecs mismatches", func() {
-				stats := replayedTo(func(s store) store { return notCurrentLearnedStore{store: s} })
+		Convey("replayed against a store whose learned requirements never change once loaded, its reads of "+
+			"them mismatch", func() {
+			stats := replayedTo(func(s store) store {
+				return &staleLearnedStore{store: s, first: make(map[string]*jqs.Requirements)}
+			})
+			So(mismatchedMethods(stats), ShouldResemble, []string{recordCachedMethod, recordRefreshMethod})
+		})
+
+		Convey("replayed against a store whose cache never reports its learned requirements current, "+
+			"cachedReqGroupRecs mismatches", func() {
+			stats := replayedTo(func(s store) store { return notCurrentLearnedStore{store: s} })
+			So(mismatchedMethods(stats), ShouldResemble, []string{recordCachedMethod})
+		})
+
+		Convey("replayed against a store whose cache alone answers wrongly, cachedReqGroupRecs mismatches",
+			func() {
+				stats := replayedTo(func(s store) store { return wrongCacheOnlyStore{store: s} })
 				So(mismatchedMethods(stats), ShouldResemble, []string{recordCachedMethod})
 			})
 
-			Convey("replayed against a store whose cache alone answers wrongly, cachedReqGroupRecs mismatches",
-				func() {
-					stats := replayedTo(func(s store) store { return wrongCacheOnlyStore{store: s} })
-					So(mismatchedMethods(stats), ShouldResemble, []string{recordCachedMethod})
-				})
+		Convey("replayed against a store whose refreshes alternate between right and wrong answers, its "+
+			"refreshReqGroupRecs reads mismatch", func() {
+			stats := replayedTo(func(s store) store { return &alternatingLearnedStore{store: s} })
+			So(mismatchedMethods(stats), ShouldContain, recordRefreshMethod)
+		})
 
-			Convey("replayed against a store whose refreshes alternate between right and wrong answers, its "+
-				"refreshReqGroupRecs reads mismatch", func() {
-				stats := replayedTo(func(s store) store { return &alternatingLearnedStore{store: s} })
-				So(mismatchedMethods(stats), ShouldContain, recordRefreshMethod)
-			})
+		Convey("replayed against a store whose change stamp never rises, reqStatChanges mismatches", func() {
+			stats := replayedTo(func(s store) store { return fixedStampStore{store: s} })
+			So(mismatchedMethods(stats), ShouldResemble, []string{"reqStatChanges"})
+		})
 
-			Convey("replayed against a store whose change stamp never rises, reqStatChanges mismatches", func() {
-				stats := replayedTo(func(s store) store { return fixedStampStore{store: s} })
-				So(mismatchedMethods(stats), ShouldResemble, []string{"reqStatChanges"})
-			})
+		Convey("replayed with a fold that fails, whichever fold it is, the replay fails with the fold's error",
+			func() {
+				folds := replayedFoldErrors(t, ctx, path, 0)
+				So(folds, ShouldBeGreaterThan, 1)
 
-			Convey("replayed with a fold that fails, whichever fold it is, the replay fails with the fold's error",
-				func() {
-					folds := replayedFoldErrors(t, ctx, kind, path, 0)
-					So(folds, ShouldBeGreaterThan, 1)
+				var unreported int
 
-					var unreported int
-
-					for n := 1; n <= folds; n++ {
-						if replayedFoldErrors(t, ctx, kind, path, n) != n {
-							unreported++
-						}
+				for n := 1; n <= folds; n++ {
+					if replayedFoldErrors(t, ctx, path, n) != n {
+						unreported++
 					}
+				}
 
-					So(unreported, ShouldEqual, 0)
-				})
-		})
-
-		Convey(fmt.Sprintf("Given a bolt recording that read learned requirements between two archives, replayed "+
-			"against a %s store whose folder is paused", storeKindName(kind)), t, func() {
-			path := boltLearnedBetweenRecording
-
-			pauseLogFolder()
-
-			replayTo, _ := openTestStore(t, ctx, kind)
-
-			rp := newReplayer(ctx, replayTo)
-			rp.fold = learnedFold(replayTo)
-			stats, err := rp.replayFile(path)
-			So(err, ShouldBeNil)
-			So(stats.mismatches, ShouldBeEmpty)
-
-			Convey("the latest learned value it noted after the last archive is the store's", func() {
-				So(inspectorOf(replayTo).flush(), ShouldBeNil)
-				So(rp.learned.isLatest(learnedTestReqGroup, replayTo.refreshReqGroupRecs(learnedTestReqGroup)),
-					ShouldBeTrue)
+				So(unreported, ShouldEqual, 0)
 			})
+	})
+
+	Convey("Given a bolt recording that read learned requirements between two archives, replayed "+
+		"against a log store whose folder is paused", t, func() {
+		path := boltLearnedBetweenRecording
+
+		pauseLogFolder()
+
+		replayTo, _ := openTestStore(t, ctx)
+
+		rp := newReplayer(ctx, replayTo)
+		rp.fold = learnedFold(replayTo)
+		stats, err := rp.replayFile(path)
+		So(err, ShouldBeNil)
+		So(stats.mismatches, ShouldBeEmpty)
+
+		Convey("the latest learned value it noted after the last archive is the store's", func() {
+			So(inspectorOf(replayTo).flush(), ShouldBeNil)
+			So(rp.learned.isLatest(learnedTestReqGroup, replayTo.refreshReqGroupRecs(learnedTestReqGroup)),
+				ShouldBeTrue)
 		})
+	})
 
-		Convey(fmt.Sprintf("Given a %s recording whose ReqGroups were first named by a cache read, a warm and a "+
-			"background load", storeKindName(kind)), t, func() {
-			path := filepath.Join(t.TempDir(), "first.rec")
-			recordLearnedFirstReads(t, ctx, kind, path)
+	Convey("Given a log recording whose ReqGroups were first named by a cache read, a warm and a "+
+		"background load", t, func() {
+		path := filepath.Join(t.TempDir(), "first.rec")
+		recordLearnedFirstReads(t, ctx, path)
 
-			Convey("replayed against a fresh store whose loads are slow, there is no mismatch", func() {
-				So(replayedWithSlowLoads(t, ctx, kind, path), ShouldBeEmpty)
-			})
+		Convey("replayed against a fresh store whose loads are slow, there is no mismatch", func() {
+			So(replayedWithSlowLoads(t, ctx, path), ShouldBeEmpty)
 		})
+	})
 
-		Convey(fmt.Sprintf("Given a %s recording whose background load of learned requirements read them between "+
-			"two archives", storeKindName(kind)), t, func() {
-			path := filepath.Join(t.TempDir(), "between.rec")
-			recordLearnedBetweenWrites(t, ctx, kind, path)
+	Convey("Given a log recording whose background load of learned requirements read them between "+
+		"two archives", t, func() {
+		path := filepath.Join(t.TempDir(), "between.rec")
+		recordLearnedBetweenWrites(t, ctx, path)
 
-			Convey("replayed against a fresh store whose loads are slow, there is no mismatch", func() {
-				So(replayedWithSlowLoads(t, ctx, kind, path), ShouldBeEmpty)
-			})
+		Convey("replayed against a fresh store whose loads are slow, there is no mismatch", func() {
+			So(replayedWithSlowLoads(t, ctx, path), ShouldBeEmpty)
 		})
 	})
 }
@@ -1717,10 +1672,10 @@ func TestStoreReplayLearned(t *testing.T) {
 // replayedWithSlowLoads replays the recording at path against a fresh store of
 // the given kind, each of whose loads of learned requirements takes
 // learnedTestLoadDelay, and returns the mismatches.
-func replayedWithSlowLoads(t *testing.T, ctx context.Context, kind storeKind, path string) []replayMismatch {
+func replayedWithSlowLoads(t *testing.T, ctx context.Context, path string) []replayMismatch {
 	t.Helper()
 
-	replayTo, _ := openTestStore(t, ctx, kind)
+	replayTo, _ := openTestStore(t, ctx)
 
 	reqStatLoadHook = func(string) error {
 		time.Sleep(learnedTestLoadDelay)
@@ -1786,10 +1741,10 @@ func recordLearnedThrottled(ctx context.Context, s store) {
 // only after a third archive, and a fourth archive once it has; then a read of
 // the cache, which holds the values that held only between the third and
 // fourth archives, and of the change stamp.
-func recordLearnedBetweenWrites(t *testing.T, ctx context.Context, kind storeKind, path string) {
+func recordLearnedBetweenWrites(t *testing.T, ctx context.Context, path string) {
 	t.Helper()
 
-	inner := openStoreIn(ctx, kind, t.TempDir())
+	inner := openStoreIn(ctx, t.TempDir())
 	s, err := newRecordingStore(ctx, inner, path)
 	So(err, ShouldBeNil)
 
@@ -1831,15 +1786,15 @@ func recordLearnedBetweenWrites(t *testing.T, ctx context.Context, kind storeKin
 	So(s.close(ctx), ShouldBeNil)
 }
 
-// recordLearnedFirstReads records to path, against a store of the given kind,
-// the first naming of three ReqGroups, each with one job archived: the first by
-// a read of the cache before any load; the second by a warm, after which a
-// second job is archived and the cache read; and the third by a background
-// load, which completes before the cache is read.
-func recordLearnedFirstReads(t *testing.T, ctx context.Context, kind storeKind, path string) {
+// recordLearnedFirstReads records to path, against a fresh store, the first
+// naming of three ReqGroups, each with one job archived: the first by a read of
+// the cache before any load; the second by a warm, after which a second job is
+// archived and the cache read; and the third by a background load, which
+// completes before the cache is read.
+func recordLearnedFirstReads(t *testing.T, ctx context.Context, path string) {
 	t.Helper()
 
-	inner := openStoreIn(ctx, kind, t.TempDir())
+	inner := openStoreIn(ctx, t.TempDir())
 	s, err := newRecordingStore(ctx, inner, path)
 	So(err, ShouldBeNil)
 

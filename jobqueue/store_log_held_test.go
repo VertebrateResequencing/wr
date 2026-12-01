@@ -76,7 +76,7 @@ func TestLogHeldArchiveStall(t *testing.T) {
 		syncs.install()
 
 		config, _, _, _, _ := startDurabilityConfig(t)
-		m := startReserveTestManager(t, ctx, storeKindLog, func(c *ServerConfig) {
+		m := startReserveTestManager(t, ctx, func(c *ServerConfig) {
 			c.Timings.ItemTTR = archiveStallTTR
 			c.Timings.TouchInterval = archiveStallTTR / 5
 		})
@@ -156,7 +156,7 @@ func TestLogHeldLateStart(t *testing.T) {
 		syncs := &reserveTestSyncs{}
 		syncs.install()
 
-		m := startReserveTestManager(t, ctx, storeKindLog, nil)
+		m := startReserveTestManager(t, ctx, nil)
 
 		inserts, _, err := m.jq.Add([]*Job{{
 			Cmd: "true logheld latestart", Cwd: testCwd, RepGroup: archiveBeforeStartRepGroup,
@@ -264,7 +264,7 @@ func TestLogHeldCloseDrains(t *testing.T) {
 			change := func(job *Job) { job.State = state }
 
 			for _, job := range toChange {
-				s.queueJobChangeAhead(ctx, job, s.prepareJobChange(ctx, job, change), change)
+				s.queueJobChange(ctx, job, change)
 			}
 		}
 
@@ -347,7 +347,7 @@ func TestLogHeldArchiveBeatsChange(t *testing.T) {
 		Convey("a change of one and an exit of the other queued behind them leave both archived and neither "+
 			"live, also after a reopen", func() {
 			reserve := func(job *Job) { job.State = JobStateReserved }
-			s.queueJobChangeAhead(ctx, changed, s.prepareJobChange(ctx, changed, reserve), reserve)
+			s.queueJobChange(ctx, changed, reserve)
 			s.updateJobAfterExit(ctx, exited, []byte("stdout"), []byte("stderr"), true)
 
 			So(<-archived, ShouldBeNil)
@@ -537,7 +537,7 @@ func TestLogHeldBuriedStd(t *testing.T) {
 func startedLogJob(t *testing.T, ctx context.Context, retries uint8) (*reserveTestManager, *Job) {
 	t.Helper()
 
-	m := startReserveTestManager(t, ctx, storeKindLog, func(c *ServerConfig) {
+	m := startReserveTestManager(t, ctx, func(c *ServerConfig) {
 		c.Timings.ItemTTR = time.Minute
 		c.Timings.ReleaseDelayMin = time.Millisecond
 	})

@@ -880,15 +880,14 @@ func unreadableOr(err error, dbFile string) error {
 }
 
 // openLogStoreInOrder opens the log store at cfg.dbFile in spec E2's order,
-// after openStoreKind has taken lock and made any development wipe: it puts
-// back or removes what an interrupted restore left beside dbFile (see
-// undoRestoreLeftovers), resumes or makes a
-// conversion of a bbolt file there (E1), then opens what dbFile is: nothing
-// (see openMissingLogStore), a self-contained backup (see
-// openSelfContainedLogStore) or a store. A corrupt store, a corrupt bbolt
-// file, or anything else at dbFile is restored from backup (see
-// restoreCorruptLogStore). The store holds lock until it closes; if it cannot
-// be opened, lock is released.
+// after openStoreUnwrapped has taken lock and made any development wipe: it
+// puts back or removes what an interrupted restore left beside dbFile (see
+// undoRestoreLeftovers), resumes or makes a conversion of a bbolt file there
+// (E1), then opens what dbFile is: nothing (see openMissingLogStore), a
+// self-contained backup (see openSelfContainedLogStore) or a store. A corrupt
+// store, a corrupt bbolt file, or anything else at dbFile is restored from
+// backup (see restoreCorruptLogStore). The store holds lock until it closes; if
+// it cannot be opened, lock is released.
 func openLogStoreInOrder(ctx context.Context, cfg storeConfig, lock *storeLock) (*logStore, string, error) {
 	s, msg, err := openLogStoreAt(ctx, cfg)
 	if err != nil {

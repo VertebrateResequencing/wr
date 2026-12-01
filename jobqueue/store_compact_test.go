@@ -409,26 +409,24 @@ func TestStoreCompact(t *testing.T) {
 
 	ctx := context.Background()
 
-	forEachStore(t, func(kind storeKind) {
-		Convey("Given a "+storeKindName(kind)+" store's manager holding the lock (E6 test 3)", t, func() {
-			dbFile := filepath.Join(t.TempDir(), convertDBName)
-			s := openStoreOf(ctx, dbFile, kind)
+	Convey("Given a log store's manager holding the lock (E6 test 3)", t, func() {
+		dbFile := filepath.Join(t.TempDir(), convertDBName)
+		s := openStoreOf(ctx, dbFile)
 
-			Reset(func() { So(s.close(ctx), ShouldBeNil) })
+		Reset(func() { So(s.close(ctx), ShouldBeNil) })
 
-			previous := managerDBOpenTimeout
+		previous := managerDBOpenTimeout
 
-			Reset(func() { managerDBOpenTimeout = previous })
+		Reset(func() { managerDBOpenTimeout = previous })
 
-			managerDBOpenTimeout = 100 * time.Millisecond
+		managerDBOpenTimeout = 100 * time.Millisecond
 
-			Convey("CompactDBFileStats returns an error wrapping ErrDBLocked", func() {
-				before := besideDBFile(dbFile)
+		Convey("CompactDBFileStats returns an error wrapping ErrDBLocked", func() {
+			before := besideDBFile(dbFile)
 
-				_, err := CompactDBFileStats(dbFile)
-				So(err, ShouldWrap, ErrDBLocked)
-				So(besideDBFile(dbFile), ShouldResemble, before)
-			})
+			_, err := CompactDBFileStats(dbFile)
+			So(err, ShouldWrap, ErrDBLocked)
+			So(besideDBFile(dbFile), ShouldResemble, before)
 		})
 	})
 
@@ -559,7 +557,7 @@ func TestStoreCompact(t *testing.T) {
 			_, err = CompactDBFileStats(dbFile)
 			So(err, ShouldBeNil)
 
-			s, _, err := openStore(ctx, convertStoreConfig(dbFile, storeKindLog))
+			s, _, err := openStore(ctx, convertStoreConfig(dbFile))
 			So(err, ShouldBeNil)
 			So(s.close(ctx), ShouldBeNil)
 		})
@@ -705,7 +703,7 @@ func TestStoreCompactDirectory(t *testing.T) {
 			So(err, ShouldWrap, errCompactTestFault)
 			So(histFileCount(dbFile), ShouldBeGreaterThan, 1)
 
-			s := openStoreOf(ctx, dbFile, storeKindLog)
+			s := openStoreOf(ctx, dbFile)
 			defer func() { So(s.close(ctx), ShouldBeNil) }()
 
 			jobs, err := s.retrieveCompleteJobsByRepGroup(convertRG1)
@@ -763,7 +761,7 @@ func TestStoreCompactDirectory(t *testing.T) {
 			So(segRecordCount(dbFile, 4), ShouldEqual, segKeyCount(dbFile, 4))
 			So(histHighestSeq(dbFile), ShouldEqual, highest)
 
-			s := openStoreOf(ctx, dbFile, storeKindLog)
+			s := openStoreOf(ctx, dbFile)
 			defer func() { So(s.close(ctx), ShouldBeNil) }()
 
 			for _, rg := range []string{convertMovedFromRG, convertRG2} {
@@ -907,7 +905,7 @@ func walRecordCount(path string) int {
 
 // compactedAnswers opens the store at dbFile and returns convertAnswers of it.
 func compactedAnswers(ctx context.Context, dbFile string, f convertFixture) map[string][32]byte {
-	s := openStoreOf(ctx, dbFile, storeKindLog)
+	s := openStoreOf(ctx, dbFile)
 	defer func() { So(s.close(ctx), ShouldBeNil) }()
 
 	return convertAnswers(ctx, s, f)

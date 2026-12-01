@@ -95,7 +95,7 @@ func TestReserveWaitDuringBackup(t *testing.T) {
 			Reset(func() { logBackupEvery.Store(old) })
 
 			st, _, err := openStore(ctx, storeConfig{dbFile: dbFile, dbBkFile: filepath.Join(dir, "db_bk"),
-				deployment: internal.Production, kind: storeKindLog})
+				deployment: internal.Production})
 			So(err, ShouldBeNil)
 
 			s, ok := st.(*logStore)

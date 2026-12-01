@@ -207,16 +207,16 @@ func TestFailedSuspendLeavesJobAndStops(t *testing.T) {
 			reserveErr error
 		)
 
-		jobChangeAheadHook = func(hooked string) {
+		beforeJobChangeHook = func(hooked string) {
 			if hooked == key {
 				reserved, reserveErr = runner.Reserve(2 * time.Second)
 			}
 		}
-		defer func() { jobChangeAheadHook = nil }()
+		defer func() { beforeJobChangeHook = nil }()
 
 		Convey("suspending it suspends nothing, leaves it reserved, and the manager stops", func() {
 			suspended, errs := jq.Suspend([]*JobEssence{{JobKey: key}})
-			jobChangeAheadHook = nil
+			beforeJobChangeHook = nil
 
 			So(errs, ShouldBeNil)
 			So(reserveErr, ShouldBeNil)

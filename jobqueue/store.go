@@ -86,12 +86,6 @@ var errDBClosed = errors.New("database closed")
 // updateJobAfterExit() calls to complete.
 const jobExitUpdatePollInterval = 10 * time.Millisecond
 
-// storeKind picks the store implementation openStore opens.
-type storeKind uint8
-
-// storeKindLog, the log store, is the only kind, and the default.
-const storeKindLog storeKind = iota
-
 // archiveOutcome is what writing the archive of a job's successful completion
 // did.
 type archiveOutcome int
@@ -116,16 +110,6 @@ const (
 type pendingCommit interface {
 	WaitWithin(d time.Duration) (done bool, err error)
 }
-
-// jobChangeAhead is a job's change, prepared by prepareJobChange ahead of the
-// change it records, for queueJobChangeAhead to record once the change is made.
-// The log store prepares none: it records each change afresh.
-type jobChangeAhead struct{}
-
-// outdate makes queueJobChangeAhead record the job afresh, for a change that
-// turned out not to be the one prepared. A store that prepares none records
-// every change afresh, so it does nothing.
-func (a *jobChangeAhead) outdate() {}
 
 // store is how the server reaches its persistent storage: the live jobs, their
 // history, and the environments, limits and learned requirements beside them.
@@ -169,14 +153,7 @@ type store interface {
 	expectJobExitUpdate() func()
 	archiveCompletion(key string, job *Job) (archiveOutcome, error)
 
-	// prepareJobChange may return nil, as the log store always does; its
-	// queueJobChangeAhead given nil records the change afresh.
-	prepareJobChange(ctx context.Context, job *Job,
-		change func(*Job)) *jobChangeAhead
-	queueJobChangeAhead(ctx context.Context, job *Job, ahead *jobChangeAhead,
-		change func(*Job))
-	moveJobChangeAhead(from, to *Job, ahead *jobChangeAhead) *jobChangeAhead
-	discardJobChangeAhead(job *Job, ahead *jobChangeAhead)
+	queueJobChange(ctx context.Context, job *Job, change func(*Job))
 
 	deleteLiveJobs(ctx context.Context, keys []string) error
 	modifyLiveJobs(ctx context.Context, oldKeys []string, jobs []*Job) error
@@ -223,7 +200,7 @@ type store interface {
 // call made to it there (see recordingStore); otherwise it is not wrapped at
 // all, so recording costs nothing unless asked for.
 func openStore(ctx context.Context, cfg storeConfig) (store, string, error) {
-	s, msg, err := openStoreKind(ctx, cfg)
+	s, msg, err := openStoreUnwrapped(ctx, cfg)
 	if err != nil {
 		return nil, msg, err
 	}
@@ -241,12 +218,12 @@ func openStore(ctx context.Context, cfg storeConfig) (store, string, error) {
 	return recording, msg, nil
 }
 
-// openStoreKind opens the store of cfg.kind, unwrapped. The manager is
+// openStoreUnwrapped opens the log store, unwrapped. The manager is
 // unreachable for the whole of this and the recovery phases that follow it, so
 // each phase reports its own elapsed time at warn, where the default log level
 // shows it and an operator sizing the startup window can see where the time
 // went (dep-granularity spec E9); this is the first.
-func openStoreKind(ctx context.Context, cfg storeConfig) (s store, msg string, err error) {
+func openStoreUnwrapped(ctx context.Context, cfg storeConfig) (s store, msg string, err error) {
 	started := time.Now()
 
 	defer func() {
@@ -277,7 +254,6 @@ type storeConfig struct {
 	// messages and logs name it.
 	configuredDBFile        string
 	wipeDevDB, forceBackups bool
-	kind                    storeKind
 }
 
 // lockStoreResolving takes the lock of the store cfg names, beside its dbFile

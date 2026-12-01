@@ -596,7 +596,7 @@ func TestMovedOnRunnerAfterRestartSecondReserved(t *testing.T) {
 		// best-effort writer; wait for it, so the base image always holds that
 		// release and only the composed live record makes the first running.
 		So(f.server.inspector().flush(), ShouldBeNil)
-		f.crashOnto(ctx, withLiveRecord(ctx, t, f.serverConfig.storeKind, f.backup(), firstStarted, first.Key()))
+		f.crashOnto(ctx, withLiveRecord(ctx, t, f.backup(), firstStarted, first.Key()))
 		f.soStillRunning(first.Key())
 		f.soStillRunning(second.Key())
 
@@ -628,9 +628,9 @@ func TestMovedOnRunnerAfterRestartSecondReserved(t *testing.T) {
 
 // withLiveRecord returns base with key's live job replaced by the one in from,
 // as recovery would read each: from's job, with its run state, is stored over
-// base's as the job's full live record, through a store of the given kind,
-// whose backup is returned.
-func withLiveRecord(ctx context.Context, t *testing.T, kind storeKind, base, from *bytes.Buffer,
+// base's as the job's full live record, through a store whose backup is
+// returned.
+func withLiveRecord(ctx context.Context, t *testing.T, base, from *bytes.Buffer,
 	key string) *bytes.Buffer {
 	t.Helper()
 
@@ -650,7 +650,7 @@ func withLiveRecord(ctx context.Context, t *testing.T, kind storeKind, base, fro
 	basePath := filepath.Join(baseDir, "queue.db")
 	So(os.WriteFile(basePath, base.Bytes(), 0o600), ShouldBeNil)
 
-	s := openStoreIn(ctx, kind, baseDir)
+	s := openStoreIn(ctx, baseDir)
 	So(s.updateJobAfterChangeDurable(job), ShouldBeNil)
 
 	composed := &bytes.Buffer{}

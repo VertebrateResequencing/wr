@@ -75,16 +75,16 @@ func TestWriteDBStartFixture(t *testing.T) {
 	Convey("dbstart's fixture is written through a log store", t, func() {
 		So(os.MkdirAll(dir, 0o700), ShouldBeNil)
 
-		writeDBStartFixture(ctx, filepath.Join(dir, "store"), storeKindLog)
+		writeDBStartFixture(ctx, filepath.Join(dir, "store"))
 	})
 }
 
 // writeDBStartFixture writes to a new store of kind at dbFile one live psimjob
 // reserved on host h1 as pid 7, and one complete psimjob that exited 0, which
 // a log store folds into a sealed history segment.
-func writeDBStartFixture(ctx context.Context, dbFile string, kind storeKind) {
+func writeDBStartFixture(ctx context.Context, dbFile string) {
 	s, _, err := openStore(ctx, storeConfig{dbFile: dbFile, dbBkFile: dbFile + ".bk",
-		deployment: internal.Development, kind: kind})
+		deployment: internal.Development})
 	So(err, ShouldBeNil)
 
 	reserved, complete := dbstartFixtureJob("portal 12"), dbstartFixtureJob("compress 3")

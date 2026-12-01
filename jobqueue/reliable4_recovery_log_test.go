@@ -190,7 +190,7 @@ func recoveryLogFixtureConfig(t *testing.T, ctx context.Context, serverConfig Se
 
 	s, _, err := openStore(ctx, storeConfig{
 		dbFile: serverConfig.DBFile, dbBkFile: serverConfig.DBFileBackup,
-		deployment: internal.Development, kind: serverConfig.storeKind,
+		deployment: internal.Development,
 	})
 	So(err, ShouldBeNil)
 

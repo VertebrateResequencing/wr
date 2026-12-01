@@ -46,121 +46,119 @@ func TestAlreadyCompleteDuplicateAttribution(t *testing.T) {
 
 	completedAt := time.Date(2026, 8, 28, 9, 30, 0, 0, time.UTC)
 
-	forEachStore(t, func(kind storeKind) {
-		Convey("Given a command that completed under one report group", t, func() {
-			s, _ := openTestStore(t, ctx, kind)
+	Convey("Given a command that completed under one report group", t, func() {
+		s, _ := openTestStore(t, ctx)
 
-			seedCompletedJob(ctx, s, doneCmd, firstRepGroup, completedAt)
+		seedCompletedJob(ctx, s, doneCmd, firstRepGroup, completedAt)
 
-			Convey("Adding it again under that same report group is attributed to it", func() {
-				sameDups, errs := addedDuplicates(ctx, s, []*Job{testDBJob(doneCmd, firstRepGroup)})
-				So(errs, ShouldBeNil)
-				So(sameDups.Total(), ShouldEqual, 1)
-				So(sameDups.Complete, ShouldEqual, 1)
-				So(sameDups.CompleteSameRepGroup, ShouldEqual, 1)
-				So(sameDups.CompleteOtherRepGroups(), ShouldEqual, 0)
-				So(sameDups.OtherRepGroups, ShouldBeEmpty)
+		Convey("Adding it again under that same report group is attributed to it", func() {
+			sameDups, errs := addedDuplicates(ctx, s, []*Job{testDBJob(doneCmd, firstRepGroup)})
+			So(errs, ShouldBeNil)
+			So(sameDups.Total(), ShouldEqual, 1)
+			So(sameDups.Complete, ShouldEqual, 1)
+			So(sameDups.CompleteSameRepGroup, ShouldEqual, 1)
+			So(sameDups.CompleteOtherRepGroups(), ShouldEqual, 0)
+			So(sameDups.OtherRepGroups, ShouldBeEmpty)
+		})
+
+		Convey("Adding it again under a different report group names the one it completed under", func() {
+			otherDups, erro := addedDuplicates(ctx, s, []*Job{testDBJob(doneCmd, otherRepGroup)})
+			So(erro, ShouldBeNil)
+			So(otherDups.Complete, ShouldEqual, 1)
+			So(otherDups.CompleteSameRepGroup, ShouldEqual, 0)
+			So(otherDups.CompleteOtherRepGroups(), ShouldEqual, 1)
+			So(dupRepGroupSummaries(otherDups.OtherRepGroups), ShouldResemble,
+				[]string{firstRepGroup + " x1 completed 2026-08-28"})
+		})
+
+		Convey("Each input job of one add is attributed by its own report group", func() {
+			mixedDups, errm := addedDuplicates(ctx, s, []*Job{
+				testDBJob(doneCmd, firstRepGroup),
+				testDBJob(doneCmd, otherRepGroup),
 			})
+			So(errm, ShouldBeNil)
+			So(mixedDups.Complete, ShouldEqual, 2)
+			So(mixedDups.CompleteSameRepGroup, ShouldEqual, 1)
+			So(dupRepGroupSummaries(mixedDups.OtherRepGroups), ShouldResemble,
+				[]string{firstRepGroup + " x1 completed 2026-08-28"})
+		})
 
-			Convey("Adding it again under a different report group names the one it completed under", func() {
-				otherDups, erro := addedDuplicates(ctx, s, []*Job{testDBJob(doneCmd, otherRepGroup)})
-				So(erro, ShouldBeNil)
-				So(otherDups.Complete, ShouldEqual, 1)
-				So(otherDups.CompleteSameRepGroup, ShouldEqual, 0)
-				So(otherDups.CompleteOtherRepGroups(), ShouldEqual, 1)
-				So(dupRepGroupSummaries(otherDups.OtherRepGroups), ShouldResemble,
-					[]string{firstRepGroup + " x1 completed 2026-08-28"})
+		Convey("A command repeated within one add counts once per input job", func() {
+			repeatDups, errr := addedDuplicates(ctx, s, []*Job{
+				testDBJob(doneCmd, firstRepGroup),
+				testDBJob(doneCmd, firstRepGroup),
 			})
+			So(errr, ShouldBeNil)
+			So(repeatDups, ShouldResemble, DuplicateBreakdown{Complete: 2, CompleteSameRepGroup: 2})
+			So(repeatDups.Total(), ShouldEqual, 2)
+		})
 
-			Convey("Each input job of one add is attributed by its own report group", func() {
-				mixedDups, errm := addedDuplicates(ctx, s, []*Job{
-					testDBJob(doneCmd, firstRepGroup),
-					testDBJob(doneCmd, otherRepGroup),
-				})
-				So(errm, ShouldBeNil)
-				So(mixedDups.Complete, ShouldEqual, 2)
-				So(mixedDups.CompleteSameRepGroup, ShouldEqual, 1)
-				So(dupRepGroupSummaries(mixedDups.OtherRepGroups), ShouldResemble,
-					[]string{firstRepGroup + " x1 completed 2026-08-28"})
+		Convey("A command that never completed is not a duplicate", func() {
+			freshDups, errf := addedDuplicates(ctx, s, []*Job{testDBJob("echo fresh", firstRepGroup)})
+			So(errf, ShouldBeNil)
+			So(freshDups, ShouldResemble, DuplicateBreakdown{})
+		})
+	})
+
+	Convey("Given commands that completed under 2 other report groups", t, func() {
+		s, _ := openTestStore(t, ctx)
+
+		const (
+			busierRepGroup  = "attributionBusy"
+			quieterRepGroup = "attributionQuiet"
+			newRepGroup     = "attributionNew"
+			busyCmd         = "echo busy 1"
+			busierCmd       = "echo busy 2"
+			quietCmd        = "echo quiet 1"
+		)
+
+		newest := completedAt.Add(48 * time.Hour)
+
+		seedCompletedJob(ctx, s, busyCmd, busierRepGroup, completedAt)
+		seedCompletedJob(ctx, s, busierCmd, busierRepGroup, newest)
+		seedCompletedJob(ctx, s, quietCmd, quieterRepGroup, completedAt)
+
+		Convey("They are grouped per report group, biggest count first, newest end time each", func() {
+			dups, err := addedDuplicates(ctx, s, []*Job{
+				testDBJob(quietCmd, newRepGroup),
+				testDBJob(busyCmd, newRepGroup),
+				testDBJob(busierCmd, newRepGroup),
 			})
-
-			Convey("A command repeated within one add counts once per input job", func() {
-				repeatDups, errr := addedDuplicates(ctx, s, []*Job{
-					testDBJob(doneCmd, firstRepGroup),
-					testDBJob(doneCmd, firstRepGroup),
-				})
-				So(errr, ShouldBeNil)
-				So(repeatDups, ShouldResemble, DuplicateBreakdown{Complete: 2, CompleteSameRepGroup: 2})
-				So(repeatDups.Total(), ShouldEqual, 2)
-			})
-
-			Convey("A command that never completed is not a duplicate", func() {
-				freshDups, errf := addedDuplicates(ctx, s, []*Job{testDBJob("echo fresh", firstRepGroup)})
-				So(errf, ShouldBeNil)
-				So(freshDups, ShouldResemble, DuplicateBreakdown{})
+			So(err, ShouldBeNil)
+			So(dups.Complete, ShouldEqual, 3)
+			So(dups.CompleteOtherRepGroups(), ShouldEqual, 3)
+			So(dupRepGroupSummaries(dups.OtherRepGroups), ShouldResemble, []string{
+				busierRepGroup + " x2 completed 2026-08-30",
+				quieterRepGroup + " x1 completed 2026-08-28",
 			})
 		})
 
-		Convey("Given commands that completed under 2 other report groups", t, func() {
-			s, _ := openTestStore(t, ctx, kind)
-
-			const (
-				busierRepGroup  = "attributionBusy"
-				quieterRepGroup = "attributionQuiet"
-				newRepGroup     = "attributionNew"
-				busyCmd         = "echo busy 1"
-				busierCmd       = "echo busy 2"
-				quietCmd        = "echo quiet 1"
-			)
-
-			newest := completedAt.Add(48 * time.Hour)
-
-			seedCompletedJob(ctx, s, busyCmd, busierRepGroup, completedAt)
-			seedCompletedJob(ctx, s, busierCmd, busierRepGroup, newest)
-			seedCompletedJob(ctx, s, quietCmd, quieterRepGroup, completedAt)
-
-			Convey("They are grouped per report group, biggest count first, newest end time each", func() {
-				dups, err := addedDuplicates(ctx, s, []*Job{
-					testDBJob(quietCmd, newRepGroup),
-					testDBJob(busyCmd, newRepGroup),
-					testDBJob(busierCmd, newRepGroup),
-				})
-				So(err, ShouldBeNil)
-				So(dups.Complete, ShouldEqual, 3)
-				So(dups.CompleteOtherRepGroups(), ShouldEqual, 3)
-				So(dupRepGroupSummaries(dups.OtherRepGroups), ShouldResemble, []string{
-					busierRepGroup + " x2 completed 2026-08-30",
-					quieterRepGroup + " x1 completed 2026-08-28",
-				})
+		Convey("Equal counts are ordered by report group, so the report is deterministic", func() {
+			dups, err := addedDuplicates(ctx, s, []*Job{
+				testDBJob(quietCmd, newRepGroup),
+				testDBJob(busierCmd, newRepGroup),
 			})
-
-			Convey("Equal counts are ordered by report group, so the report is deterministic", func() {
-				dups, err := addedDuplicates(ctx, s, []*Job{
-					testDBJob(quietCmd, newRepGroup),
-					testDBJob(busierCmd, newRepGroup),
-				})
-				So(err, ShouldBeNil)
-				So(dupRepGroupSummaries(dups.OtherRepGroups), ShouldResemble, []string{
-					busierRepGroup + " x1 completed 2026-08-30",
-					quieterRepGroup + " x1 completed 2026-08-28",
-				})
+			So(err, ShouldBeNil)
+			So(dupRepGroupSummaries(dups.OtherRepGroups), ShouldResemble, []string{
+				busierRepGroup + " x1 completed 2026-08-30",
+				quieterRepGroup + " x1 completed 2026-08-28",
 			})
 		})
+	})
 
-		Convey("Given a command that completed without recording an end time", t, func() {
-			s, _ := openTestStore(t, ctx, kind)
+	Convey("Given a command that completed without recording an end time", t, func() {
+		s, _ := openTestStore(t, ctx)
 
-			seedCompletedJob(ctx, s, doneCmd, firstRepGroup, time.Time{})
+		seedCompletedJob(ctx, s, doneCmd, firstRepGroup, time.Time{})
 
-			Convey("The report group it completed under is named with no end time", func() {
-				dups, err := addedDuplicates(ctx, s, []*Job{testDBJob(doneCmd, otherRepGroup)})
-				So(err, ShouldBeNil)
-				So(dups, ShouldResemble, DuplicateBreakdown{
-					Complete:       1,
-					OtherRepGroups: []DuplicateRepGroup{{RepGroup: firstRepGroup, Count: 1}},
-				})
-				So(dups.OtherRepGroups[0].LastCompleted.IsZero(), ShouldBeTrue)
+		Convey("The report group it completed under is named with no end time", func() {
+			dups, err := addedDuplicates(ctx, s, []*Job{testDBJob(doneCmd, otherRepGroup)})
+			So(err, ShouldBeNil)
+			So(dups, ShouldResemble, DuplicateBreakdown{
+				Complete:       1,
+				OtherRepGroups: []DuplicateRepGroup{{RepGroup: firstRepGroup, Count: 1}},
 			})
+			So(dups.OtherRepGroups[0].LastCompleted.IsZero(), ShouldBeTrue)
 		})
 	})
 }

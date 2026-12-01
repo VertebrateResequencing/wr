@@ -122,16 +122,16 @@ func TestSuspendOfReplacedJobSuspendsItemsJob(t *testing.T) {
 		// still complete.
 		var added bool
 
-		jobChangeAheadHook = func(hooked string) {
+		beforeJobChangeHook = func(hooked string) {
 			if hooked == key && !added {
 				added = true
 				addCount, _, addErr = adder.Add([]*Job{rerun}, envVars, false)
 			}
 		}
-		defer func() { jobChangeAheadHook = nil }()
+		defer func() { beforeJobChangeHook = nil }()
 
 		suspended, err := jq.Suspend([]*JobEssence{{JobKey: key}})
-		jobChangeAheadHook = nil
+		beforeJobChangeHook = nil
 
 		So(added, ShouldBeTrue)
 

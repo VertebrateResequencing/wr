@@ -402,89 +402,86 @@ func TestStoreStatsLogLines(t *testing.T) {
 
 	ctx := context.Background()
 
-	forEachStore(t, func(kind storeKind) {
-		Convey("Given a "+storeKindName(kind)+" server reporting every 50ms", t, func() {
-			productionInterval := archiveFoldReportInterval
-			archiveFoldReportInterval = storeStatsTestInterval
+	Convey("Given a log server reporting every 50ms", t, func() {
+		productionInterval := archiveFoldReportInterval
+		archiveFoldReportInterval = storeStatsTestInterval
 
-			defer func() { archiveFoldReportInterval = productionInterval }()
+		defer func() { archiveFoldReportInterval = productionInterval }()
 
-			_, serverConfig, addr, standardReqs, clientConnectTime := startDurabilityConfig(t)
-			serverConfig.storeKind = kind
-			logPath, serverCtx := managerLogContext(t, ctx)
+		_, serverConfig, addr, standardReqs, clientConnectTime := startDurabilityConfig(t)
+		logPath, serverCtx := managerLogContext(t, ctx)
 
-			server, _, token, err := serve(serverCtx, serverConfig)
-			So(err, ShouldBeNil)
+		server, _, token, err := serve(serverCtx, serverConfig)
+		So(err, ShouldBeNil)
 
-			defer server.Stop(ctx, true)
+		defer server.Stop(ctx, true)
 
-			So(waitUntilRecovered(server), ShouldBeTrue)
+		So(waitUntilRecovered(server), ShouldBeTrue)
 
-			Convey("3 adds and 5 reservations are reported within 500ms", func() {
-				jq, errc := Connect(addr, serverConfig.CAFile, serverConfig.CertDomain, token, clientConnectTime)
-				So(errc, ShouldBeNil)
+		Convey("3 adds and 5 reservations are reported within 500ms", func() {
+			jq, errc := Connect(addr, serverConfig.CAFile, serverConfig.CertDomain, token, clientConnectTime)
+			So(errc, ShouldBeNil)
 
-				defer jq.Disconnect() //nolint:errcheck // best-effort test cleanup
+			defer jq.Disconnect() //nolint:errcheck // best-effort test cleanup
 
-				for add, jobs := range []int{1, 2, 2} {
-					batch := make([]*Job, 0, jobs)
-					for i := range jobs {
-						batch = append(batch, &Job{
-							Cmd: "echo store stats " + strconv.Itoa(add) + " " + strconv.Itoa(i), Cwd: testCwd,
-							RepGroup: storeStatsGroup, ReqGroup: storeStatsGroup, Requirements: standardReqs,
-						})
-					}
-
-					inserts, _, erra := jq.Add(batch, os.Environ(), true)
-					So(erra, ShouldBeNil)
-					So(inserts, ShouldEqual, jobs)
+			for add, jobs := range []int{1, 2, 2} {
+				batch := make([]*Job, 0, jobs)
+				for i := range jobs {
+					batch = append(batch, &Job{
+						Cmd: "echo store stats " + strconv.Itoa(add) + " " + strconv.Itoa(i), Cwd: testCwd,
+						RepGroup: storeStatsGroup, ReqGroup: storeStatsGroup, Requirements: standardReqs,
+					})
 				}
 
-				reserved := 0
+				inserts, _, erra := jq.Add(batch, os.Environ(), true)
+				So(erra, ShouldBeNil)
+				So(inserts, ShouldEqual, jobs)
+			}
 
-				for range 5 {
-					job, errr := jq.Reserve(5 * time.Second)
-					So(errr, ShouldBeNil)
+			reserved := 0
 
-					if job != nil {
-						reserved++
-					}
+			for range 5 {
+				job, errr := jq.Reserve(5 * time.Second)
+				So(errr, ShouldBeNil)
+
+				if job != nil {
+					reserved++
 				}
+			}
 
-				So(reserved, ShouldEqual, 5)
+			So(reserved, ShouldEqual, 5)
 
-				wantWriter := storeKindName(kind)
+			wantWriter := logWriterName
 
-				var adds, reservations, writers []string
+			var adds, reservations, writers []string
 
-				reported := pollUntilFor(storeStatsReportWait, func() bool {
-					logged := readLogFile(t, logPath)
-					adds = logLinesContaining(logged, addWaitLogMatch)
-					reservations = logLinesContaining(logged, reservationWaitLogMatch)
-					writers = storeStatsWriterLines(logged, wantWriter)
-
-					return storeStatsN(t, adds) == 3 && storeStatsN(t, reservations) == 5 &&
-						len(writers) > 0
-				})
-
-				for _, line := range append(append(adds, reservations...), writers...) {
-					t.Logf("STORE-STATS: %s", line)
-				}
-
-				So(reported, ShouldBeTrue)
-				So(storeStatsN(t, adds), ShouldEqual, 3)
-				So(storeStatsN(t, reservations), ShouldEqual, 5)
-				So(writers, ShouldNotBeEmpty)
-			})
-
-			Convey("an idle server writes none of the lines over 3 intervals", func() {
-				time.Sleep(storeStatsIdleIntervals*storeStatsTestInterval + storeStatsTestInterval/2)
-
+			reported := pollUntilFor(storeStatsReportWait, func() bool {
 				logged := readLogFile(t, logPath)
-				So(logLinesContaining(logged, dbWriterLogMatch), ShouldBeEmpty)
-				So(logLinesContaining(logged, addWaitLogMatch), ShouldBeEmpty)
-				So(logLinesContaining(logged, reservationWaitLogMatch), ShouldBeEmpty)
+				adds = logLinesContaining(logged, addWaitLogMatch)
+				reservations = logLinesContaining(logged, reservationWaitLogMatch)
+				writers = storeStatsWriterLines(logged, wantWriter)
+
+				return storeStatsN(t, adds) == 3 && storeStatsN(t, reservations) == 5 &&
+					len(writers) > 0
 			})
+
+			for _, line := range append(append(adds, reservations...), writers...) {
+				t.Logf("STORE-STATS: %s", line)
+			}
+
+			So(reported, ShouldBeTrue)
+			So(storeStatsN(t, adds), ShouldEqual, 3)
+			So(storeStatsN(t, reservations), ShouldEqual, 5)
+			So(writers, ShouldNotBeEmpty)
+		})
+
+		Convey("an idle server writes none of the lines over 3 intervals", func() {
+			time.Sleep(storeStatsIdleIntervals*storeStatsTestInterval + storeStatsTestInterval/2)
+
+			logged := readLogFile(t, logPath)
+			So(logLinesContaining(logged, dbWriterLogMatch), ShouldBeEmpty)
+			So(logLinesContaining(logged, addWaitLogMatch), ShouldBeEmpty)
+			So(logLinesContaining(logged, reservationWaitLogMatch), ShouldBeEmpty)
 		})
 	})
 }
@@ -499,60 +496,57 @@ func TestStoreStatsReportedAtStop(t *testing.T) {
 
 	ctx := context.Background()
 
-	forEachStore(t, func(kind storeKind) {
-		Convey("Given a "+storeKindName(kind)+" server whose report interval never ends", t, func() {
-			productionInterval := archiveFoldReportInterval
-			archiveFoldReportInterval = time.Hour
+	Convey("Given a log server whose report interval never ends", t, func() {
+		productionInterval := archiveFoldReportInterval
+		archiveFoldReportInterval = time.Hour
 
-			defer func() { archiveFoldReportInterval = productionInterval }()
+		defer func() { archiveFoldReportInterval = productionInterval }()
 
-			_, serverConfig, addr, standardReqs, clientConnectTime := startDurabilityConfig(t)
-			serverConfig.storeKind = kind
-			logPath, serverCtx := managerLogContext(t, ctx)
+		_, serverConfig, addr, standardReqs, clientConnectTime := startDurabilityConfig(t)
+		logPath, serverCtx := managerLogContext(t, ctx)
 
-			server, _, token, err := serve(serverCtx, serverConfig)
-			So(err, ShouldBeNil)
+		server, _, token, err := serve(serverCtx, serverConfig)
+		So(err, ShouldBeNil)
 
-			stopped := false
+		stopped := false
 
-			defer func() {
-				if !stopped {
-					server.Stop(ctx, true)
-				}
-			}()
-
-			So(waitUntilRecovered(server), ShouldBeTrue)
-
-			Convey("an add and a reservation are logged when it stops", func() {
-				jq, errc := Connect(addr, serverConfig.CAFile, serverConfig.CertDomain, token, clientConnectTime)
-				So(errc, ShouldBeNil)
-
-				inserts, _, erra := jq.Add([]*Job{{
-					Cmd: "echo store stats at stop", Cwd: testCwd,
-					RepGroup: storeStatsGroup, ReqGroup: storeStatsGroup, Requirements: standardReqs,
-				}}, os.Environ(), true)
-				So(erra, ShouldBeNil)
-				So(inserts, ShouldEqual, 1)
-
-				job, errr := jq.Reserve(5 * time.Second)
-				So(errr, ShouldBeNil)
-				So(job, ShouldNotBeNil)
-
-				So(jq.Disconnect(), ShouldBeNil)
-
-				So(logLinesContaining(readLogFile(t, logPath), addWaitLogMatch), ShouldBeEmpty)
-
+		defer func() {
+			if !stopped {
 				server.Stop(ctx, true)
+			}
+		}()
 
-				stopped = true
+		So(waitUntilRecovered(server), ShouldBeTrue)
 
-				wantWriter := storeKindName(kind)
+		Convey("an add and a reservation are logged when it stops", func() {
+			jq, errc := Connect(addr, serverConfig.CAFile, serverConfig.CertDomain, token, clientConnectTime)
+			So(errc, ShouldBeNil)
 
-				logged := readLogFile(t, logPath)
-				So(storeStatsN(t, logLinesContaining(logged, addWaitLogMatch)), ShouldEqual, 1)
-				So(storeStatsN(t, logLinesContaining(logged, reservationWaitLogMatch)), ShouldEqual, 1)
-				So(storeStatsWriterLines(logged, wantWriter), ShouldNotBeEmpty)
-			})
+			inserts, _, erra := jq.Add([]*Job{{
+				Cmd: "echo store stats at stop", Cwd: testCwd,
+				RepGroup: storeStatsGroup, ReqGroup: storeStatsGroup, Requirements: standardReqs,
+			}}, os.Environ(), true)
+			So(erra, ShouldBeNil)
+			So(inserts, ShouldEqual, 1)
+
+			job, errr := jq.Reserve(5 * time.Second)
+			So(errr, ShouldBeNil)
+			So(job, ShouldNotBeNil)
+
+			So(jq.Disconnect(), ShouldBeNil)
+
+			So(logLinesContaining(readLogFile(t, logPath), addWaitLogMatch), ShouldBeEmpty)
+
+			server.Stop(ctx, true)
+
+			stopped = true
+
+			wantWriter := logWriterName
+
+			logged := readLogFile(t, logPath)
+			So(storeStatsN(t, logLinesContaining(logged, addWaitLogMatch)), ShouldEqual, 1)
+			So(storeStatsN(t, logLinesContaining(logged, reservationWaitLogMatch)), ShouldEqual, 1)
+			So(storeStatsWriterLines(logged, wantWriter), ShouldNotBeEmpty)
 		})
 	})
 }

@@ -27,7 +27,6 @@ package jobqueue
 
 import (
 	"context"
-	"fmt"
 	"slices"
 	"testing"
 
@@ -43,7 +42,7 @@ const (
 )
 
 // TestStoreLimitGroups proves what storeLimitGroups reports as changed and
-// removed, and what it leaves stored, on every store kind.
+// removed, and what it leaves stored.
 func TestStoreLimitGroups(t *testing.T) {
 	if runnermode || servermode {
 		return
@@ -51,77 +50,75 @@ func TestStoreLimitGroups(t *testing.T) {
 
 	ctx := context.Background()
 
-	forEachStore(t, func(kind storeKind) {
-		Convey(fmt.Sprintf("Given a %s store", storeKindName(kind)), t, func() {
-			s, _ := openTestStore(t, ctx, kind)
+	Convey("Given a log store", t, func() {
+		s, _ := openTestStore(t, ctx)
 
-			storeGroups := func(groups map[string]*limiter.GroupData) ([]string, []string) {
-				changed, removed, err := s.storeLimitGroups(groups)
-				So(err, ShouldBeNil)
+		storeGroups := func(groups map[string]*limiter.GroupData) ([]string, []string) {
+			changed, removed, err := s.storeLimitGroups(groups)
+			So(err, ShouldBeNil)
 
-				return slices.Sorted(slices.Values(changed)), removed
+			return slices.Sorted(slices.Values(changed)), removed
+		}
+
+		stored := func(group string) int64 {
+			limits, err := s.retrieveStoredLimits([]string{group})
+			So(err, ShouldBeNil)
+			So(limits, ShouldHaveLength, 1)
+
+			return limits[0]
+		}
+
+		Convey("storing no limit groups reports nothing", func() {
+			for _, groups := range []map[string]*limiter.GroupData{{}, nil} {
+				changed, removed := storeGroups(groups)
+				So(changed, ShouldBeEmpty)
+				So(removed, ShouldBeEmpty)
 			}
+		})
 
-			stored := func(group string) int64 {
-				limits, err := s.retrieveStoredLimits([]string{group})
-				So(err, ShouldBeNil)
-				So(limits, ShouldHaveLength, 1)
+		Convey("storing new limit groups reports them changed and stores them", func() {
+			changed, removed := storeGroups(limitGroupsAB(3, 0))
+			So(changed, ShouldResemble, []string{addTxLimitGroupA, addTxLimitGroupB})
+			So(removed, ShouldBeEmpty)
+			So(stored(addTxLimitGroupA), ShouldEqual, 3)
+			So(stored(addTxLimitGroupB), ShouldEqual, 0)
+			So(s.retrieveLimitGroup(ctx, addTxLimitGroupA).Limit(), ShouldEqual, 3)
 
-				return limits[0]
-			}
-
-			Convey("storing no limit groups reports nothing", func() {
-				for _, groups := range []map[string]*limiter.GroupData{{}, nil} {
-					changed, removed := storeGroups(groups)
-					So(changed, ShouldBeEmpty)
-					So(removed, ShouldBeEmpty)
-				}
-			})
-
-			Convey("storing new limit groups reports them changed and stores them", func() {
-				changed, removed := storeGroups(limitGroupsAB(3, 0))
-				So(changed, ShouldResemble, []string{addTxLimitGroupA, addTxLimitGroupB})
+			Convey("storing the same limits again reports nothing", func() {
+				changed, removed = storeGroups(limitGroupsAB(3, 0))
+				So(changed, ShouldBeEmpty)
 				So(removed, ShouldBeEmpty)
 				So(stored(addTxLimitGroupA), ShouldEqual, 3)
 				So(stored(addTxLimitGroupB), ShouldEqual, 0)
-				So(s.retrieveLimitGroup(ctx, addTxLimitGroupA).Limit(), ShouldEqual, 3)
-
-				Convey("storing the same limits again reports nothing", func() {
-					changed, removed = storeGroups(limitGroupsAB(3, 0))
-					So(changed, ShouldBeEmpty)
-					So(removed, ShouldBeEmpty)
-					So(stored(addTxLimitGroupA), ShouldEqual, 3)
-					So(stored(addTxLimitGroupB), ShouldEqual, 0)
-				})
-
-				Convey("changing one limit reports only it changed", func() {
-					changed, removed = storeGroups(limitGroupsAB(5, 0))
-					So(changed, ShouldResemble, []string{addTxLimitGroupA})
-					So(removed, ShouldBeEmpty)
-					So(stored(addTxLimitGroupA), ShouldEqual, 5)
-					So(stored(addTxLimitGroupB), ShouldEqual, 0)
-				})
-
-				Convey("removing one limit reports it removed and deletes only its record", func() {
-					name, gd := limiter.NameToGroupData(addTxLimitGroupB + ":-1")
-					So(name, ShouldEqual, addTxLimitGroupB)
-
-					changed, removed = storeGroups(map[string]*limiter.GroupData{name: gd})
-					So(changed, ShouldBeEmpty)
-					So(removed, ShouldResemble, []string{addTxLimitGroupB})
-					So(stored(addTxLimitGroupA), ShouldEqual, 3)
-					So(stored(addTxLimitGroupB), ShouldBeLessThan, 0)
-				})
 			})
 
-			Convey("a non-count group with no record is reported removed", func() {
-				name, gd := limiter.NameToGroupData("storelg-nc:-1")
-				So(gd.IsCount(), ShouldBeFalse)
+			Convey("changing one limit reports only it changed", func() {
+				changed, removed = storeGroups(limitGroupsAB(5, 0))
+				So(changed, ShouldResemble, []string{addTxLimitGroupA})
+				So(removed, ShouldBeEmpty)
+				So(stored(addTxLimitGroupA), ShouldEqual, 5)
+				So(stored(addTxLimitGroupB), ShouldEqual, 0)
+			})
 
-				changed, removed := storeGroups(map[string]*limiter.GroupData{name: gd})
+			Convey("removing one limit reports it removed and deletes only its record", func() {
+				name, gd := limiter.NameToGroupData(addTxLimitGroupB + ":-1")
+				So(name, ShouldEqual, addTxLimitGroupB)
+
+				changed, removed = storeGroups(map[string]*limiter.GroupData{name: gd})
 				So(changed, ShouldBeEmpty)
-				So(removed, ShouldResemble, []string{"storelg-nc"})
+				So(removed, ShouldResemble, []string{addTxLimitGroupB})
+				So(stored(addTxLimitGroupA), ShouldEqual, 3)
+				So(stored(addTxLimitGroupB), ShouldBeLessThan, 0)
 			})
+		})
+
+		Convey("a non-count group with no record is reported removed", func() {
+			name, gd := limiter.NameToGroupData("storelg-nc:-1")
+			So(gd.IsCount(), ShouldBeFalse)
+
+			changed, removed := storeGroups(map[string]*limiter.GroupData{name: gd})
+			So(changed, ShouldBeEmpty)
+			So(removed, ShouldResemble, []string{"storelg-nc"})
 		})
 	})
 }

@@ -114,14 +114,13 @@ func reservedAgainThenReleasedByManager(released int) releaseResendRun {
 // the given store, has runner A reserve and start it, and then has endRun end
 // A's run. With restart, it then stops the manager and starts it again on the
 // same store, and reconnects A under its old client ID.
-func newReleaseResendFixture(t *testing.T, kind storeKind, retries uint8, restart bool,
+func newReleaseResendFixture(t *testing.T, retries uint8, restart bool,
 	endRun releaseResendRun) *releaseResendFixture {
 	t.Helper()
 
 	ctx := context.Background()
 
 	_, serverConfig, addr, standardReqs, clientConnectTime := startDurabilityConfig(t)
-	serverConfig.storeKind = kind
 	serverConfig.Timings.ItemTTR = time.Minute
 	serverConfig.Timings.ReleaseDelayMin = time.Millisecond
 
@@ -231,100 +230,97 @@ func TestReleaseResendAppliedKeepsNewest(t *testing.T) {
 		byManager = runners / 2
 	)
 
-	forEachStore(t, func(kind storeKind) {
-		Convey(fmt.Sprintf("Given a %s store holding a job released by %d runners in turn, then restarted",
-			storeKindName(kind), runners), t, func() {
-			ctx := context.Background()
+	Convey(fmt.Sprintf("Given a log store holding a job released by %d runners in turn, then restarted",
+		runners), t, func() {
+		ctx := context.Background()
 
-			_, serverConfig, addr, standardReqs, clientConnectTime := startDurabilityConfig(t)
-			serverConfig.storeKind = kind
-			serverConfig.Timings.ItemTTR = time.Minute
-			serverConfig.Timings.ReleaseDelayMin = time.Millisecond
+		_, serverConfig, addr, standardReqs, clientConnectTime := startDurabilityConfig(t)
+		serverConfig.Timings.ItemTTR = time.Minute
+		serverConfig.Timings.ReleaseDelayMin = time.Millisecond
 
-			server, _, token, err := serve(ctx, serverConfig)
-			So(err, ShouldBeNil)
+		server, _, token, err := serve(ctx, serverConfig)
+		So(err, ShouldBeNil)
 
-			connect := func() *Client {
-				jq, errc := Connect(addr, serverConfig.CAFile, serverConfig.CertDomain, token, clientConnectTime)
-				So(errc, ShouldBeNil)
+		connect := func() *Client {
+			jq, errc := Connect(addr, serverConfig.CAFile, serverConfig.CertDomain, token, clientConnectTime)
+			So(errc, ShouldBeNil)
 
-				return jq
+			return jq
+		}
+
+		added := &Job{
+			Cmd: restFormTrue + " releaseresendkept", Cwd: testCwd, RepGroup: releaseResendRepGroup,
+			ReqGroup: releaseResendRepGroup, Requirements: standardReqs, Retries: runners - 1,
+		}
+
+		adder := connect()
+		inserts, _, err := adder.Add([]*Job{added}, os.Environ(), true)
+		So(err, ShouldBeNil)
+		So(inserts, ShouldEqual, 1)
+		disconnect(adder)
+
+		ids := make([]uuid.UUID, runners)
+		jobs := make([]*Job, runners)
+		ended := make([]*JobEndState, runners)
+
+		f := &releaseResendFixture{ctx: ctx, server: server, key: added.Key(), connect: connect}
+
+		// every run but the one at byManager is released by its runner; that
+		// one is released by the manager, as a lost run confirmed dead.
+		for i := range runners {
+			runner, job := f.reserveAgain()
+			ids[i], jobs[i], ended[i] = runner.clientid, job, failedAttempt()
+
+			if i != byManager {
+				So(runner.releaseAfterAttempt(job, ended[i], FailReasonExit), ShouldBeNil)
+			} else {
+				So(server.releaseJob(ctx, server.runSubQueueJob(f.key), lostJobReleaseReport()), ShouldBeNil)
 			}
 
-			added := &Job{
-				Cmd: restFormTrue + " releaseresendkept", Cwd: testCwd, RepGroup: releaseResendRepGroup,
-				ReqGroup: releaseResendRepGroup, Requirements: standardReqs, Retries: runners - 1,
-			}
+			disconnect(runner)
+		}
 
-			adder := connect()
-			inserts, _, err := adder.Add([]*Job{added}, os.Environ(), true)
-			So(err, ShouldBeNil)
-			So(inserts, ShouldEqual, 1)
-			disconnect(adder)
+		server.Stop(ctx, true)
 
-			ids := make([]uuid.UUID, runners)
-			jobs := make([]*Job, runners)
-			ended := make([]*JobEndState, runners)
+		serverConfig.dontWipeDevDB = true
 
-			f := &releaseResendFixture{ctx: ctx, server: server, key: added.Key(), connect: connect}
+		server, _, token, err = serve(ctx, serverConfig)
+		So(err, ShouldBeNil)
 
-			// every run but the one at byManager is released by its runner; that
-			// one is released by the manager, as a lost run confirmed dead.
-			for i := range runners {
-				runner, job := f.reserveAgain()
-				ids[i], jobs[i], ended[i] = runner.clientid, job, failedAttempt()
+		defer func() { server.Stop(ctx, true) }()
 
-				if i != byManager {
-					So(runner.releaseAfterAttempt(job, ended[i], FailReasonExit), ShouldBeNil)
-				} else {
-					So(server.releaseJob(ctx, server.runSubQueueJob(f.key), lostJobReleaseReport()), ShouldBeNil)
+		So(waitUntilRecovered(server), ShouldBeTrue)
+
+		resend := func(i int) error {
+			runner := connect()
+			defer disconnect(runner)
+
+			runner.clientid = ids[i]
+
+			return runner.releaseAfterAttempt(jobs[i], ended[i], FailReasonExit)
+		}
+
+		Convey("the newest runners' re-sends are acknowledged, the oldest's and the never-applied one's "+
+			"refused, and the job is unchanged", func() {
+			acked := 0
+
+			for i := 1; i < runners; i++ {
+				if i != byManager && resend(i) == nil {
+					acked++
 				}
-
-				disconnect(runner)
 			}
 
-			server.Stop(ctx, true)
+			So(acked, ShouldEqual, releasedByKept)
+			soRefusedWith(resend(0), ErrBadJob)
+			soRefusedWith(resend(byManager), ErrBadJob)
 
-			serverConfig.dontWipeDevDB = true
+			f.other = connect()
+			defer disconnect(f.other)
 
-			server, _, token, err = serve(ctx, serverConfig)
-			So(err, ShouldBeNil)
-
-			defer func() { server.Stop(ctx, true) }()
-
-			So(waitUntilRecovered(server), ShouldBeTrue)
-
-			resend := func(i int) error {
-				runner := connect()
-				defer disconnect(runner)
-
-				runner.clientid = ids[i]
-
-				return runner.releaseAfterAttempt(jobs[i], ended[i], FailReasonExit)
-			}
-
-			Convey("the newest runners' re-sends are acknowledged, the oldest's and the never-applied one's "+
-				"refused, and the job is unchanged", func() {
-				acked := 0
-
-				for i := 1; i < runners; i++ {
-					if i != byManager && resend(i) == nil {
-						acked++
-					}
-				}
-
-				So(acked, ShouldEqual, releasedByKept)
-				soRefusedWith(resend(0), ErrBadJob)
-				soRefusedWith(resend(byManager), ErrBadJob)
-
-				f.other = connect()
-				defer disconnect(f.other)
-
-				job := f.state()
-				So(job.State, ShouldEqual, JobStateBuried)
-				So(job.UntilBuried, ShouldEqual, 0)
-				So(job.Attempts, ShouldEqual, runners)
-			})
+			job := f.state()
+			So(job.State, ShouldEqual, JobStateBuried)
+			So(job.UntilBuried, ShouldEqual, 0)
+			So(job.Attempts, ShouldEqual, runners)
 		})
 	})
 }
@@ -349,143 +345,139 @@ func TestReleaseResendApplied(t *testing.T) {
 		return
 	}
 
-	forEachStore(t, func(kind storeKind) {
-		Convey(fmt.Sprintf("Given a %s store whose manager restarted after applying runner A's release",
-			storeKindName(kind)), t, func() {
-			f := newReleaseResendFixture(t, kind, releaseDurabilityRetries, true, releasedByRunner)
-			defer f.stop()
+	Convey("Given a log store whose manager restarted after applying runner A's release", t, func() {
+		f := newReleaseResendFixture(t, releaseDurabilityRetries, true, releasedByRunner)
+		defer f.stop()
 
-			Convey("A's re-send is acknowledged while the job waits to run again, and changes nothing", func() {
-				So(f.resend(), ShouldBeNil)
+		Convey("A's re-send is acknowledged while the job waits to run again, and changes nothing", func() {
+			So(f.resend(), ShouldBeNil)
 
-				job := f.state()
-				So(job.State, ShouldBeIn, []JobState{JobStateDelayed, JobStateReady})
-				So(job.UntilBuried, ShouldEqual, releaseDurabilityRetries)
-				So(job.Attempts, ShouldEqual, 1)
-			})
-
-			Convey("once runner B is running the job, A's re-send is acknowledged and B's run is left alone", func() {
-				runnerB, jobB := f.reserveAgain()
-				defer disconnect(runnerB)
-
-				So(f.resend(), ShouldBeNil)
-
-				job := f.state()
-				So(job.State, ShouldEqual, JobStateRunning)
-				So(job.UntilBuried, ShouldEqual, releaseDurabilityRetries)
-				So(job.Attempts, ShouldEqual, 2)
-
-				So(runnerB.releaseAfterAttempt(jobB, failedAttempt(), FailReasonExit), ShouldBeNil)
-				So(f.state().State, ShouldEqual, JobStateBuried)
-			})
-
-			Convey("once runner B has buried the job after its last attempt, A's re-send is acknowledged", func() {
-				runnerB, jobB := f.reserveAgain()
-				defer disconnect(runnerB)
-
-				So(runnerB.releaseAfterAttempt(jobB, failedAttempt(), FailReasonExit), ShouldBeNil)
-
-				So(f.resend(), ShouldBeNil)
-
-				job := f.state()
-				So(job.State, ShouldEqual, JobStateBuried)
-				So(job.UntilBuried, ShouldEqual, 0)
-				So(job.Attempts, ShouldEqual, 2)
-			})
-
-			Convey("A's re-send while runner B's reservation is part way through is acknowledged, "+
-				"and B's run is left alone", func() {
-				runnerB := f.connect()
-				defer disconnect(runnerB)
-
-				var (
-					once      sync.Once
-					resendErr = errNotResent
-				)
-
-				reservationQueuedHook = func(key string) {
-					if key == f.key {
-						once.Do(func() { resendErr = f.resend() })
-					}
-				}
-				defer func() { reservationQueuedHook = nil }()
-
-				var jobB *Job
-
-				deadline := time.Now().Add(releaseResendReserveWait)
-				for time.Now().Before(deadline) && jobB == nil {
-					jobB, _ = runnerB.Reserve(200 * time.Millisecond) //nolint:errcheck // retried until the deadline
-				}
-
-				So(jobB, ShouldNotBeNil)
-				So(resendErr, ShouldBeNil)
-
-				job := f.state()
-				So(job.State, ShouldEqual, JobStateReserved)
-				So(job.UntilBuried, ShouldEqual, releaseDurabilityRetries)
-
-				So(runnerB.Started(jobB, os.Getpid()), ShouldBeNil)
-				So(runnerB.releaseAfterAttempt(jobB, failedAttempt(), FailReasonExit), ShouldBeNil)
-				So(f.state().State, ShouldEqual, JobStateBuried)
-			})
-
-			Convey("a release from a client that never held the job is refused", func() {
-				soRefusedWith(f.other.releaseAfterAttempt(f.firstJob, failedAttempt(), FailReasonExit),
-					ErrMustReserve)
-
-				runnerB, jobB := f.reserveAgain()
-				defer disconnect(runnerB)
-
-				stranger := f.connect()
-				defer disconnect(stranger)
-
-				soRefusedWith(stranger.releaseAfterAttempt(f.firstJob, failedAttempt(), FailReasonExit),
-					ErrMustReserve)
-
-				So(runnerB.releaseAfterAttempt(jobB, failedAttempt(), FailReasonExit), ShouldBeNil)
-
-				soRefusedWith(stranger.releaseAfterAttempt(f.firstJob, failedAttempt(), FailReasonExit),
-					ErrBadJob)
-				So(f.state().State, ShouldEqual, JobStateBuried)
-			})
+			job := f.state()
+			So(job.State, ShouldBeIn, []JobState{JobStateDelayed, JobStateReady})
+			So(job.UntilBuried, ShouldEqual, releaseDurabilityRetries)
+			So(job.Attempts, ShouldEqual, 1)
 		})
 
-		Convey(fmt.Sprintf("Given a %s store whose manager released runner A's run itself, then restarted",
-			storeKindName(kind)), t, func() {
-			f := newReleaseResendFixture(t, kind, releaseDurabilityRetries, true, releasedByManager)
-			defer f.stop()
+		Convey("once runner B is running the job, A's re-send is acknowledged and B's run is left alone", func() {
+			runnerB, jobB := f.reserveAgain()
+			defer disconnect(runnerB)
 
-			Convey("A's release, which was never applied, is refused once the job has moved on", func() {
-				runnerB, jobB := f.reserveAgain()
-				defer disconnect(runnerB)
+			So(f.resend(), ShouldBeNil)
 
-				soRefusedWith(f.resend(), ErrMustReserve)
-				So(f.state().State, ShouldEqual, JobStateRunning)
+			job := f.state()
+			So(job.State, ShouldEqual, JobStateRunning)
+			So(job.UntilBuried, ShouldEqual, releaseDurabilityRetries)
+			So(job.Attempts, ShouldEqual, 2)
 
-				So(runnerB.releaseAfterAttempt(jobB, failedAttempt(), FailReasonExit), ShouldBeNil)
+			So(runnerB.releaseAfterAttempt(jobB, failedAttempt(), FailReasonExit), ShouldBeNil)
+			So(f.state().State, ShouldEqual, JobStateBuried)
+		})
 
-				soRefusedWith(f.resend(), ErrBadJob)
+		Convey("once runner B has buried the job after its last attempt, A's re-send is acknowledged", func() {
+			runnerB, jobB := f.reserveAgain()
+			defer disconnect(runnerB)
 
-				job := f.state()
-				So(job.State, ShouldEqual, JobStateBuried)
-				So(job.Attempts, ShouldEqual, 2)
-			})
+			So(runnerB.releaseAfterAttempt(jobB, failedAttempt(), FailReasonExit), ShouldBeNil)
 
-			Convey("A's report, applied over the manager's release, is acknowledged when re-sent "+
-				"once the job has moved on", func() {
-				So(f.resend(), ShouldBeNil)
+			So(f.resend(), ShouldBeNil)
 
-				runnerB, jobB := f.reserveAgain()
-				defer disconnect(runnerB)
+			job := f.state()
+			So(job.State, ShouldEqual, JobStateBuried)
+			So(job.UntilBuried, ShouldEqual, 0)
+			So(job.Attempts, ShouldEqual, 2)
+		})
 
-				So(f.resend(), ShouldBeNil)
-				So(runnerB.releaseAfterAttempt(jobB, failedAttempt(), FailReasonExit), ShouldBeNil)
-				So(f.resend(), ShouldBeNil)
+		Convey("A's re-send while runner B's reservation is part way through is acknowledged, "+
+			"and B's run is left alone", func() {
+			runnerB := f.connect()
+			defer disconnect(runnerB)
 
-				job := f.state()
-				So(job.State, ShouldEqual, JobStateBuried)
-				So(job.Attempts, ShouldEqual, 2)
-			})
+			var (
+				once      sync.Once
+				resendErr = errNotResent
+			)
+
+			reservationQueuedHook = func(key string) {
+				if key == f.key {
+					once.Do(func() { resendErr = f.resend() })
+				}
+			}
+			defer func() { reservationQueuedHook = nil }()
+
+			var jobB *Job
+
+			deadline := time.Now().Add(releaseResendReserveWait)
+			for time.Now().Before(deadline) && jobB == nil {
+				jobB, _ = runnerB.Reserve(200 * time.Millisecond) //nolint:errcheck // retried until the deadline
+			}
+
+			So(jobB, ShouldNotBeNil)
+			So(resendErr, ShouldBeNil)
+
+			job := f.state()
+			So(job.State, ShouldEqual, JobStateReserved)
+			So(job.UntilBuried, ShouldEqual, releaseDurabilityRetries)
+
+			So(runnerB.Started(jobB, os.Getpid()), ShouldBeNil)
+			So(runnerB.releaseAfterAttempt(jobB, failedAttempt(), FailReasonExit), ShouldBeNil)
+			So(f.state().State, ShouldEqual, JobStateBuried)
+		})
+
+		Convey("a release from a client that never held the job is refused", func() {
+			soRefusedWith(f.other.releaseAfterAttempt(f.firstJob, failedAttempt(), FailReasonExit),
+				ErrMustReserve)
+
+			runnerB, jobB := f.reserveAgain()
+			defer disconnect(runnerB)
+
+			stranger := f.connect()
+			defer disconnect(stranger)
+
+			soRefusedWith(stranger.releaseAfterAttempt(f.firstJob, failedAttempt(), FailReasonExit),
+				ErrMustReserve)
+
+			So(runnerB.releaseAfterAttempt(jobB, failedAttempt(), FailReasonExit), ShouldBeNil)
+
+			soRefusedWith(stranger.releaseAfterAttempt(f.firstJob, failedAttempt(), FailReasonExit),
+				ErrBadJob)
+			So(f.state().State, ShouldEqual, JobStateBuried)
+		})
+	})
+
+	Convey("Given a log store whose manager released runner A's run itself, then restarted", t, func() {
+		f := newReleaseResendFixture(t, releaseDurabilityRetries, true, releasedByManager)
+		defer f.stop()
+
+		Convey("A's release, which was never applied, is refused once the job has moved on", func() {
+			runnerB, jobB := f.reserveAgain()
+			defer disconnect(runnerB)
+
+			soRefusedWith(f.resend(), ErrMustReserve)
+			So(f.state().State, ShouldEqual, JobStateRunning)
+
+			So(runnerB.releaseAfterAttempt(jobB, failedAttempt(), FailReasonExit), ShouldBeNil)
+
+			soRefusedWith(f.resend(), ErrBadJob)
+
+			job := f.state()
+			So(job.State, ShouldEqual, JobStateBuried)
+			So(job.Attempts, ShouldEqual, 2)
+		})
+
+		Convey("A's report, applied over the manager's release, is acknowledged when re-sent "+
+			"once the job has moved on", func() {
+			So(f.resend(), ShouldBeNil)
+
+			runnerB, jobB := f.reserveAgain()
+			defer disconnect(runnerB)
+
+			So(f.resend(), ShouldBeNil)
+			So(runnerB.releaseAfterAttempt(jobB, failedAttempt(), FailReasonExit), ShouldBeNil)
+			So(f.resend(), ShouldBeNil)
+
+			job := f.state()
+			So(job.State, ShouldEqual, JobStateBuried)
+			So(job.Attempts, ShouldEqual, 2)
 		})
 	})
 }
@@ -501,35 +493,31 @@ func TestReleaseResendAppliedOlderBury(t *testing.T) {
 
 	ctx := context.Background()
 
-	forEachStore(t, func(kind storeKind) {
-		Convey(fmt.Sprintf("Given a %s store's job buried by its runner, whose ReleasedBy is then forgotten",
-			storeKindName(kind)), t, func() {
-			server, jq, job := startedJobForResend(ctx, t, releaseDurabilityRetries,
-				func(c *ServerConfig) { c.storeKind = kind })
+	Convey("Given a log store's job buried by its runner, whose ReleasedBy is then forgotten", t, func() {
+		server, jq, job := startedJobForResend(ctx, t, releaseDurabilityRetries)
 
-			defer server.Stop(ctx, true)
-			defer disconnect(jq)
+		defer server.Stop(ctx, true)
+		defer disconnect(jq)
 
-			ended := failedAttempt()
+		ended := failedAttempt()
+		So(jq.Bury(job, ended, FailReasonExit), ShouldBeNil)
+
+		item, err := server.q.Get(job.Key())
+		So(err, ShouldBeNil)
+
+		stored, ok := item.Data().(*Job)
+		So(ok, ShouldBeTrue)
+
+		stored.Lock()
+		So(stored.ReleasedBy, ShouldResemble, []uuid.UUID{jq.clientid})
+		stored.ReleasedBy = nil
+		stored.Unlock()
+
+		Convey("its runner's re-sent bury is acknowledged, and another client's refused", func() {
 			So(jq.Bury(job, ended, FailReasonExit), ShouldBeNil)
 
-			item, err := server.q.Get(job.Key())
-			So(err, ShouldBeNil)
-
-			stored, ok := item.Data().(*Job)
-			So(ok, ShouldBeTrue)
-
-			stored.Lock()
-			So(stored.ReleasedBy, ShouldResemble, []uuid.UUID{jq.clientid})
-			stored.ReleasedBy = nil
-			stored.Unlock()
-
-			Convey("its runner's re-sent bury is acknowledged, and another client's refused", func() {
-				So(jq.Bury(job, ended, FailReasonExit), ShouldBeNil)
-
-				jq.clientid = uuid.Must(uuid.NewV4())
-				soRefusedWith(jq.Bury(job, failedAttempt(), FailReasonExit), ErrBadJob)
-			})
+			jq.clientid = uuid.Must(uuid.NewV4())
+			soRefusedWith(jq.Bury(job, failedAttempt(), FailReasonExit), ErrBadJob)
 		})
 	})
 }
@@ -544,35 +532,31 @@ func TestReleaseResendAppliedNotFromAdd(t *testing.T) {
 
 	ctx := context.Background()
 
-	forEachStore(t, func(kind storeKind) {
-		Convey(fmt.Sprintf("Given a %s store, and a job added naming a runner in its ReleasedBy",
-			storeKindName(kind)), t, func() {
-			_, serverConfig, addr, standardReqs, clientConnectTime := startDurabilityConfig(t)
-			serverConfig.storeKind = kind
+	Convey("Given a log store, and a job added naming a runner in its ReleasedBy", t, func() {
+		_, serverConfig, addr, standardReqs, clientConnectTime := startDurabilityConfig(t)
 
-			server, _, token, err := serve(ctx, serverConfig)
-			So(err, ShouldBeNil)
+		server, _, token, err := serve(ctx, serverConfig)
+		So(err, ShouldBeNil)
 
-			defer server.Stop(ctx, true)
+		defer server.Stop(ctx, true)
 
-			jq, err := Connect(addr, serverConfig.CAFile, serverConfig.CertDomain, token, clientConnectTime)
-			So(err, ShouldBeNil)
+		jq, err := Connect(addr, serverConfig.CAFile, serverConfig.CertDomain, token, clientConnectTime)
+		So(err, ShouldBeNil)
 
-			defer disconnect(jq)
+		defer disconnect(jq)
 
-			job := &Job{
-				Cmd: restFormTrue + " releaseresendadded", Cwd: testCwd, RepGroup: releaseResendRepGroup,
-				ReqGroup: releaseResendRepGroup, Requirements: standardReqs,
-				ReleasedBy: []uuid.UUID{jq.clientid},
-			}
+		job := &Job{
+			Cmd: restFormTrue + " releaseresendadded", Cwd: testCwd, RepGroup: releaseResendRepGroup,
+			ReqGroup: releaseResendRepGroup, Requirements: standardReqs,
+			ReleasedBy: []uuid.UUID{jq.clientid},
+		}
 
-			inserts, _, err := jq.Add([]*Job{job}, os.Environ(), true)
-			So(err, ShouldBeNil)
-			So(inserts, ShouldEqual, 1)
+		inserts, _, err := jq.Add([]*Job{job}, os.Environ(), true)
+		So(err, ShouldBeNil)
+		So(inserts, ShouldEqual, 1)
 
-			Convey("that runner's release of it, never reserved, is refused", func() {
-				soRefusedWith(jq.releaseAfterAttempt(job, failedAttempt(), FailReasonExit), ErrMustReserve)
-			})
+		Convey("that runner's release of it, never reserved, is refused", func() {
+			soRefusedWith(jq.releaseAfterAttempt(job, failedAttempt(), FailReasonExit), ErrMustReserve)
 		})
 	})
 }
@@ -589,52 +573,48 @@ func TestReleaseResendAppliedReservedAgain(t *testing.T) {
 		return
 	}
 
-	forEachStore(t, func(kind storeKind) {
-		for _, c := range []struct {
-			released int
-			restart  bool
-		}{{1, false}, {1, true}, {2, false}} {
-			Convey(fmt.Sprintf("Given a %s store's job runner A released %d times, each time reserving it again, "+
-				"and whose last run the manager released itself (restarted after: %t)",
-				storeKindName(kind), c.released, c.restart), t, func() {
-				f := newReleaseResendFixture(t, kind, releaseResendRetries, c.restart,
-					reservedAgainThenReleasedByManager(c.released))
-				defer f.stop()
-
-				Convey("A's release of its second run is refused once runner B holds or has buried the job", func() {
-					runnerB, jobB := f.reserveAgain()
-					defer disconnect(runnerB)
-
-					soRefusedWith(f.resend(), ErrMustReserve)
-					So(f.state().State, ShouldEqual, JobStateRunning)
-
-					So(runnerB.Bury(jobB, failedAttempt(), FailReasonExit), ShouldBeNil)
-
-					soRefusedWith(f.resend(), ErrBadJob)
-
-					job := f.state()
-					So(job.State, ShouldEqual, JobStateBuried)
-					So(job.Attempts, ShouldEqual, c.released+2)
-				})
-			})
-		}
-
-		Convey(fmt.Sprintf("Given a %s store's job runner A released and then reserved again",
-			storeKindName(kind)), t, func() {
-			f := newReleaseResendFixture(t, kind, releaseResendRetries, true, releasedByRunner)
+	for _, c := range []struct {
+		released int
+		restart  bool
+	}{{1, false}, {1, true}, {2, false}} {
+		Convey(fmt.Sprintf("Given a log store's job runner A released %d times, each time reserving it again, "+
+			"and whose last run the manager released itself (restarted after: %t)", c.released, c.restart), t, func() {
+			f := newReleaseResendFixture(t, releaseResendRetries, c.restart,
+				reservedAgainThenReleasedByManager(c.released))
 			defer f.stop()
 
-			f.reserveAndStart(f.first)
+			Convey("A's release of its second run is refused once runner B holds or has buried the job", func() {
+				runnerB, jobB := f.reserveAgain()
+				defer disconnect(runnerB)
 
-			Convey("a re-send of A's first release, which the manager cannot tell from a release of the run "+
-				"A now holds, releases that run", func() {
-				So(f.resend(), ShouldBeNil)
+				soRefusedWith(f.resend(), ErrMustReserve)
+				So(f.state().State, ShouldEqual, JobStateRunning)
+
+				So(runnerB.Bury(jobB, failedAttempt(), FailReasonExit), ShouldBeNil)
+
+				soRefusedWith(f.resend(), ErrBadJob)
 
 				job := f.state()
-				So(job.State, ShouldBeIn, []JobState{JobStateDelayed, JobStateReady})
-				So(job.UntilBuried, ShouldEqual, releaseResendRetries-1)
-				So(job.Attempts, ShouldEqual, 2)
+				So(job.State, ShouldEqual, JobStateBuried)
+				So(job.Attempts, ShouldEqual, c.released+2)
 			})
+		})
+	}
+
+	Convey("Given a log store's job runner A released and then reserved again", t, func() {
+		f := newReleaseResendFixture(t, releaseResendRetries, true, releasedByRunner)
+		defer f.stop()
+
+		f.reserveAndStart(f.first)
+
+		Convey("a re-send of A's first release, which the manager cannot tell from a release of the run "+
+			"A now holds, releases that run", func() {
+			So(f.resend(), ShouldBeNil)
+
+			job := f.state()
+			So(job.State, ShouldBeIn, []JobState{JobStateDelayed, JobStateReady})
+			So(job.UntilBuried, ShouldEqual, releaseResendRetries-1)
+			So(job.Attempts, ShouldEqual, 2)
 		})
 	})
 }
@@ -647,26 +627,24 @@ func TestReleaseResendAppliedNotAfterLostBury(t *testing.T) {
 		return
 	}
 
-	forEachStore(t, func(kind storeKind) {
-		for _, restart := range []bool{false, true} {
-			Convey(fmt.Sprintf("Given a %s store's job with no retries whose run the manager released and buried "+
-				"(restarted after: %t)", storeKindName(kind), restart), t, func() {
-				f := newReleaseResendFixture(t, kind, 0, restart, releasedByManager)
-				defer f.stop()
+	for _, restart := range []bool{false, true} {
+		Convey(fmt.Sprintf("Given a log store's job with no retries whose run the manager released and buried "+
+			"(restarted after: %t)", restart), t, func() {
+			f := newReleaseResendFixture(t, 0, restart, releasedByManager)
+			defer f.stop()
 
-				So(f.state().State, ShouldEqual, JobStateBuried)
+			So(f.state().State, ShouldEqual, JobStateBuried)
 
-				Convey("its runner's release and bury are refused, and the job stays buried as lost", func() {
-					soRefusedWith(f.resend(), ErrBadJob)
-					soRefusedWith(f.first.Bury(f.firstJob, f.firstEnded, FailReasonExit), ErrBadJob)
+			Convey("its runner's release and bury are refused, and the job stays buried as lost", func() {
+				soRefusedWith(f.resend(), ErrBadJob)
+				soRefusedWith(f.first.Bury(f.firstJob, f.firstEnded, FailReasonExit), ErrBadJob)
 
-					job := f.state()
-					So(job.State, ShouldEqual, JobStateBuried)
-					So(job.FailReason, ShouldEqual, FailReasonLost)
-				})
+				job := f.state()
+				So(job.State, ShouldEqual, JobStateBuried)
+				So(job.FailReason, ShouldEqual, FailReasonLost)
 			})
-		}
-	})
+		})
+	}
 }
 
 // TestReleaseResendAppliedNotAfterDelete proves that runner A's re-sent
@@ -677,23 +655,21 @@ func TestReleaseResendAppliedNotAfterDelete(t *testing.T) {
 		return
 	}
 
-	forEachStore(t, func(kind storeKind) {
-		for _, restart := range []bool{false, true} {
-			Convey(fmt.Sprintf("Given a %s store's job runner A released, then deleted (restarted before the "+
-				"delete: %t)", storeKindName(kind), restart), t, func() {
-				f := newReleaseResendFixture(t, kind, releaseResendRetries, restart, releasedByRunner)
-				defer f.stop()
+	for _, restart := range []bool{false, true} {
+		Convey(fmt.Sprintf("Given a log store's job runner A released, then deleted (restarted before the "+
+			"delete: %t)", restart), t, func() {
+			f := newReleaseResendFixture(t, releaseResendRetries, restart, releasedByRunner)
+			defer f.stop()
 
-				deleted, err := f.other.Delete([]*JobEssence{{JobKey: f.key}})
-				So(err, ShouldBeNil)
-				So(deleted, ShouldEqual, 1)
+			deleted, err := f.other.Delete([]*JobEssence{{JobKey: f.key}})
+			So(err, ShouldBeNil)
+			So(deleted, ShouldEqual, 1)
 
-				Convey("A's re-send is refused", func() {
-					soRefusedWith(f.resend(), ErrBadJob)
-				})
+			Convey("A's re-send is refused", func() {
+				soRefusedWith(f.resend(), ErrBadJob)
 			})
-		}
-	})
+		})
+	}
 }
 
 // releasedByRunnerThenRepeatedly has runner A release its run, and then has one
@@ -718,15 +694,13 @@ func TestReleaseResendAppliedRepeatReleaser(t *testing.T) {
 		return
 	}
 
-	forEachStore(t, func(kind storeKind) {
-		Convey(fmt.Sprintf("Given a %s store's job runner A released, then runner B released %d times, "+
-			"then restarted", storeKindName(kind), releasedByKept), t, func() {
-			f := newReleaseResendFixture(t, kind, releasedByKept+1, true, releasedByRunnerThenRepeatedly)
-			defer f.stop()
+	Convey(fmt.Sprintf("Given a log store's job runner A released, then runner B released %d times, "+
+		"then restarted", releasedByKept), t, func() {
+		f := newReleaseResendFixture(t, releasedByKept+1, true, releasedByRunnerThenRepeatedly)
+		defer f.stop()
 
-			Convey("A's re-send is still acknowledged", func() {
-				So(f.resend(), ShouldBeNil)
-			})
+		Convey("A's re-send is still acknowledged", func() {
+			So(f.resend(), ShouldBeNil)
 		})
 	})
 }
@@ -740,32 +714,29 @@ func TestReleaseResendAppliedNotKeptComplete(t *testing.T) {
 		return
 	}
 
-	forEachStore(t, func(kind storeKind) {
-		Convey(fmt.Sprintf("Given a %s store's job runner A released, which runner B then ran to success",
-			storeKindName(kind)), t, func() {
-			f := newReleaseResendFixture(t, kind, releaseResendRetries, false, releasedByRunner)
-			defer f.stop()
+	Convey("Given a log store's job runner A released, which runner B then ran to success", t, func() {
+		f := newReleaseResendFixture(t, releaseResendRetries, false, releasedByRunner)
+		defer f.stop()
 
-			runnerB, jobB := f.reserveAgain()
-			defer disconnect(runnerB)
+		runnerB, jobB := f.reserveAgain()
+		defer disconnect(runnerB)
 
-			So(runnerB.Archive(jobB, &JobEndState{Exited: true, Exitcode: 0, EndTime: time.Now()}), ShouldBeNil)
+		So(runnerB.Archive(jobB, &JobEndState{Exited: true, Exitcode: 0, EndTime: time.Now()}), ShouldBeNil)
 
-			Convey("neither its stored complete record nor the job clients are sent names A, "+
-				"and A's re-send is acknowledged", func() {
-				stored, err := f.server.db.retrieveCompleteJobsByKeys([]string{f.key})
-				So(err, ShouldBeNil)
-				So(stored, ShouldHaveLength, 1)
-				So(stored[0].ReleasedBy, ShouldBeNil)
+		Convey("neither its stored complete record nor the job clients are sent names A, "+
+			"and A's re-send is acknowledged", func() {
+			stored, err := f.server.db.retrieveCompleteJobsByKeys([]string{f.key})
+			So(err, ShouldBeNil)
+			So(stored, ShouldHaveLength, 1)
+			So(stored[0].ReleasedBy, ShouldBeNil)
 
-				jobs, err := f.other.GetByRepGroup(releaseResendRepGroup, false, 0, JobStateComplete, false, false)
-				So(err, ShouldBeNil)
-				So(jobs, ShouldHaveLength, 1)
-				So(jobs[0].State, ShouldEqual, JobStateComplete)
-				So(jobs[0].ReleasedBy, ShouldBeNil)
+			jobs, err := f.other.GetByRepGroup(releaseResendRepGroup, false, 0, JobStateComplete, false, false)
+			So(err, ShouldBeNil)
+			So(jobs, ShouldHaveLength, 1)
+			So(jobs[0].State, ShouldEqual, JobStateComplete)
+			So(jobs[0].ReleasedBy, ShouldBeNil)
 
-				So(f.resend(), ShouldBeNil)
-			})
+			So(f.resend(), ShouldBeNil)
 		})
 	})
 }
@@ -881,49 +852,46 @@ func TestReleaseResendAppliedManagerReleaseMidReservation(t *testing.T) {
 		return
 	}
 
-	forEachStore(t, func(kind storeKind) {
-		Convey(fmt.Sprintf("Given a %s store whose manager restarted after applying runner A's release",
-			storeKindName(kind)), t, func() {
-			f := newReleaseResendFixture(t, kind, releaseResendRetries, true, releasedByRunner)
-			defer f.stop()
+	Convey("Given a log store whose manager restarted after applying runner A's release", t, func() {
+		f := newReleaseResendFixture(t, releaseResendRetries, true, releasedByRunner)
+		defer f.stop()
 
-			runnerB := f.connect()
-			defer disconnect(runnerB)
+		runnerB := f.connect()
+		defer disconnect(runnerB)
 
-			var once sync.Once
+		var once sync.Once
 
-			released := make(chan error, 1)
+		released := make(chan error, 1)
 
-			reservationQueuedHook = func(key string) {
-				if key == f.key {
-					once.Do(func() {
-						released <- f.server.releaseJob(f.ctx, f.server.runSubQueueJob(key), lostJobReleaseReport())
-					})
-				}
+		reservationQueuedHook = func(key string) {
+			if key == f.key {
+				once.Do(func() {
+					released <- f.server.releaseJob(f.ctx, f.server.runSubQueueJob(key), lostJobReleaseReport())
+				})
 			}
-			defer func() { reservationQueuedHook = nil }()
+		}
+		defer func() { reservationQueuedHook = nil }()
 
-			var (
-				releaseErr error
-				hooked     bool
-			)
+		var (
+			releaseErr error
+			hooked     bool
+		)
 
-			deadline := time.Now().Add(releaseResendReserveWait)
-			for time.Now().Before(deadline) && !hooked {
-				runnerB.Reserve(200 * time.Millisecond) //nolint:errcheck // retried until the hook has run
+		deadline := time.Now().Add(releaseResendReserveWait)
+		for time.Now().Before(deadline) && !hooked {
+			runnerB.Reserve(200 * time.Millisecond) //nolint:errcheck // retried until the hook has run
 
-				select {
-				case releaseErr = <-released:
-					hooked = true
-				default:
-				}
+			select {
+			case releaseErr = <-released:
+				hooked = true
+			default:
 			}
+		}
 
-			Convey("A's re-send is still acknowledged", func() {
-				So(hooked, ShouldBeTrue)
-				So(releaseErr, ShouldBeNil)
-				So(f.resend(), ShouldBeNil)
-			})
+		Convey("A's re-send is still acknowledged", func() {
+			So(hooked, ShouldBeTrue)
+			So(releaseErr, ShouldBeNil)
+			So(f.resend(), ShouldBeNil)
 		})
 	})
 }

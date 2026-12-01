@@ -3114,7 +3114,7 @@ called ready, or explicitly deferred with the owner.
   passed. It is not a flake until a load-matched A/B (the same extra load
   before and after the 2d.2 change) shows it fails without the change
   too. Owner: phase-2 gate.
-- [ ] (from 2e.1, 2026-11-30) With one store kind, `storeKind`
+- [x] (from 2e.1, 2026-11-30) With one store kind, `storeKind`
   (`storeKindLog` alone), `ServerConfig.storeKind`, `forEachStore` and
   `WR_TEST_STORE` are vestigial, as is the change-ahead seam
   (`prepareJobChange`, `moveJobChangeAhead`, `discardJobChangeAhead`, the
@@ -3122,6 +3122,13 @@ called ready, or explicitly deferred with the owner.
   them, as removing them touches about 335 test lines and the A5 recording
   format (`store_record.go` maps bbolt's handles when replaying its
   recordings). Owner: orchestrator (remove, or keep as harmless).
+  Done in pre-gate item 5
+  (`.docs/bugfixes/261130-phase2-pregate-dd7315c3.md`): all removed, with
+  `Job`'s `changesAhead`/`writeLocks` counting and `queueJobChangeAhead`
+  renamed `queueJobChange`. Replay skips a recorded prepare, move or
+  discard and replays `queueJobChangeAhead` as `queueJobChange`, so every
+  committed bbolt recording and the Phase 0 prodsim recording still replay
+  with no mismatch; spec A1, A2 and A5 amended 2026-11-30.
 - [ ] (from 2e.1, 2026-11-30) The speed gate measures less of the store
   than at 1g.4. `db_bench_test.go`'s store-neutral benchmarks keep their
   names on the log store in `store_bench_test.go` (`AddJobs`,

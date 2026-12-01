@@ -523,13 +523,14 @@ const touchAfterRunEnded = ErrBadJob + "; its runner already reported how its ru
 //nolint:gochecknoglobals // deliberate test seam, mirroring archiveCommittedHook
 var scheduleRetryEndingHook func()
 
-// jobChangeAheadHook, when non-nil, is called with a job's key by the server's
-// prepareJobChange once the store has prepared the job's change ahead of it,
-// before the change is made. It is nil in production and exists so tests can
-// change the job in between, whatever the store.
+// beforeJobChangeHook, when non-nil, is called with a job's key by a kick,
+// suspend or resume of the job, or the release of its abandoned reservation,
+// before it asks the queue to change the job's item, and so before the change
+// is made. It is nil in production and exists so tests can change the job in
+// between.
 //
 //nolint:gochecknoglobals // prod-inert test seam, like archiveTxObserver.
-var jobChangeAheadHook func(key string)
+var beforeJobChangeHook func(key string)
 
 const (
 	errMissingSubscriptionScope subscriptionRequestError = "missing subscription scope"
@@ -3337,10 +3338,10 @@ func yieldQueueTurn() {
 // suspendJob suspends the job with the given key if its item is suspendable,
 // returning whether it did and whether the item was ready.
 //
-// The job's write is encoded before the queue is locked, and the job is changed
-// and its write queued while the queue holds the item, before it can be resumed:
-// a resume then starts from the suspended job, and its write queues after this
-// one, so neither the suspend's State nor its write can supersede the resume's.
+// The job is changed and its write queued while the queue holds the item,
+// before it can be resumed: a resume then starts from the suspended job, and
+// its write queues after this one, so neither the suspend's State nor its write
+// can supersede the resume's.
 func (s *Server) suspendJob(ctx context.Context, key string) (bool, bool) {
 	item, err := s.q.Get(key)
 	if err != nil || item == nil {
@@ -3357,14 +3358,12 @@ func (s *Server) suspendJob(ctx context.Context, key string) (bool, bool) {
 		return false, false
 	}
 
-	ahead := s.prepareJobChange(ctx, job, suspendChange)
+	callBeforeJobChangeHook(job)
 
 	err = s.q.SuspendWith(ctx, key, func(data any) {
-		s.markItemJobChanged(ctx, job, data, ahead, suspendChange)
+		s.markItemJobChanged(ctx, job, data, suspendChange)
 	})
 	if err != nil {
-		s.db.discardJobChangeAhead(job, ahead)
-
 		return false, false
 	}
 
@@ -3375,11 +3374,15 @@ func (s *Server) suspendJob(ctx context.Context, key string) (bool, bool) {
 	return true, state == queue.ItemStateReady
 }
 
+// callBeforeJobChangeHook calls beforeJobChangeHook, if set, with job's key.
+func callBeforeJobChangeHook(job *Job) {
+	if beforeJobChangeHook != nil {
+		beforeJobChangeHook(job.Key())
+	}
+}
+
 // resumeJobs resumes matching suspended jobs and returns the number affected.
-//
-// It encodes each job's write before it tries to resume it, holding the job's
-// write lock for that encode, but only for a key whose item is suspended, so
-// callers may pass any keys.
+// Callers may pass any keys: only those whose item is suspended are resumed.
 func (s *Server) resumeJobs(ctx context.Context, keys []string) (resumed int) {
 	s.db.warmReqGroupRecs(s.queuedJobs(keys))
 
@@ -3395,24 +3398,18 @@ func (s *Server) resumeJobs(ctx context.Context, keys []string) (resumed int) {
 }
 
 func (s *Server) resumeJob(ctx context.Context, key string) bool {
-	job, likelyTo, ok := s.suspendedJob(key)
+	job, ok := s.suspendedJob(key)
 	if !ok {
 		return false
 	}
 
-	ahead := s.prepareJobChange(ctx, job, s.resumeChange(likelyTo))
+	callBeforeJobChangeHook(job)
 
 	resuming := func(_ any, to queue.ItemState) {
-		if to != likelyTo {
-			ahead.outdate()
-		}
-
-		s.markResumed(ctx, job, to, ahead)
+		s.markResumed(ctx, job, to)
 	}
 
 	if !s.resumeQueueItem(ctx, key, resuming) {
-		s.db.discardJobChangeAhead(job, ahead)
-
 		return false
 	}
 
@@ -3424,13 +3421,12 @@ func (s *Server) resumeJob(ctx context.Context, key string) bool {
 }
 
 // markResumed updates a job whose suspended item is being resumed to the given
-// item state, and queues its write, prepared ahead for the state resumeJob
-// expected. resumeJob calls it while the queue holds the item, so it happens
-// only for an item that really is being resumed, and before the item can be
-// reserved: a reservation, and the runner's start report, then come after it, so
-// the resume's State cannot overwrite theirs.
-func (s *Server) markResumed(ctx context.Context, job *Job, to queue.ItemState, ahead *jobChangeAhead) {
-	s.db.queueJobChangeAhead(ctx, job, ahead, s.resumeChange(to))
+// item state, and queues its write. resumeJob calls it while the queue holds
+// the item, so it happens only for an item that really is being resumed, and
+// before the item can be reserved: a reservation, and the runner's start
+// report, then come after it, so the resume's State cannot overwrite theirs.
+func (s *Server) markResumed(ctx context.Context, job *Job, to queue.ItemState) {
+	s.db.queueJobChange(ctx, job, s.resumeChange(to))
 }
 
 // resumeChange returns the change a resume of a job to the given item state
@@ -3441,23 +3437,16 @@ func (s *Server) resumeChange(to queue.ItemState) func(*Job) {
 	}
 }
 
-// suspendedJob returns the job of the suspended item with the given key, and the
-// state a resume would move the item to as things stand: dependent if it has
-// unresolved dependencies, otherwise ready.
-func (s *Server) suspendedJob(key string) (*Job, queue.ItemState, bool) {
+// suspendedJob returns the job of the suspended item with the given key.
+func (s *Server) suspendedJob(key string) (*Job, bool) {
 	item, err := s.q.Get(key)
 	if err != nil || item == nil || item.Stats().State != queue.ItemStateSuspended {
-		return nil, "", false
+		return nil, false
 	}
 
 	job, ok := item.Data().(*Job)
 
-	to := queue.ItemStateReady
-	if len(item.UnresolvedDependencies()) > 0 {
-		to = queue.ItemStateDependent
-	}
-
-	return job, to, ok
+	return job, ok
 }
 
 // resumeQueueItem resumes the suspended item with the given key, calling
@@ -4160,24 +4149,22 @@ func (s *Server) currentGroupCount(name string) int {
 }
 
 // markItemJobChanged makes change to the job of an item being kicked or
-// suspended, and queues its write, prepared ahead for job, and returns the job it
-// changed. kickJobs and suspendJob call it with the item's data while the queue
-// holds the item, so it happens only for an item that really is being kicked or
-// suspended, and before the item can be reserved or resumed: a reservation or
-// resume then starts from the changed job, and its write queues after this one,
-// so neither this change's State nor its write can supersede theirs.
+// suspended, queues its write, and returns the job it changed. kickJobs and
+// suspendJob call it with the item's data while the queue holds the item, so it
+// happens only for an item that really is being kicked or suspended, and before
+// the item can be reserved or resumed: a reservation or resume then starts from
+// the changed job, and its write queues after this one, so neither this
+// change's State nor its write can supersede theirs.
 //
 // If the item's data is no longer job, because an add that re-runs it replaced
 // the item's job after the caller looked it up, the item's job is the one changed
-// and written, encoded afresh, which is rare.
-func (s *Server) markItemJobChanged(ctx context.Context, job *Job, data any, ahead *jobChangeAhead,
-	change func(*Job),
-) *Job {
+// and written, which is rare.
+func (s *Server) markItemJobChanged(ctx context.Context, job *Job, data any, change func(*Job)) *Job {
 	if current, ok := data.(*Job); ok && current != job {
-		job, ahead = current, s.db.moveJobChangeAhead(job, current, ahead)
+		job = current
 	}
 
-	s.db.queueJobChangeAhead(ctx, job, ahead, change)
+	s.db.queueJobChange(ctx, job, change)
 
 	return job
 }
@@ -4662,17 +4649,6 @@ func jobHasDependents(q *queue.Queue, job *Job, jobKey string) (bool, error) {
 	}
 
 	return false, nil
-}
-
-// prepareJobChange is s.db's, followed by jobChangeAheadHook.
-func (s *Server) prepareJobChange(ctx context.Context, job *Job, change func(*Job)) *jobChangeAhead {
-	ahead := s.db.prepareJobChange(ctx, job, change)
-
-	if jobChangeAheadHook != nil {
-		jobChangeAheadHook(job.Key())
-	}
-
-	return ahead
 }
 
 func matchesWaitingForDepGroupsFilter(job *Job, filter bool) bool {
@@ -5282,9 +5258,6 @@ type ServerConfig struct {
 	// forceBackups enables database backups even for a development deployment
 	// (production always backs up regardless). Only set by tests.
 	forceBackups bool
-
-	// storeKind picks the store implementation. Only set by tests.
-	storeKind storeKind
 }
 
 // resolveServerLogger returns the logger to use for the server: the one
@@ -5557,7 +5530,7 @@ func Serve(ctx context.Context, config ServerConfig) (s *Server, msg string, tok
 	// we need to persist stuff to disk, and we do so using boltdb
 	db, msg, err := openStore(ctx, storeConfig{
 		dbFile: config.DBFile, dbBkFile: config.DBFileBackup, deployment: config.Deployment,
-		wipeDevDB: !config.dontWipeDevDB, forceBackups: config.forceBackups, kind: config.storeKind,
+		wipeDevDB: !config.dontWipeDevDB, forceBackups: config.forceBackups,
 	})
 	msg = joinStartupMessages(certMsg, msg)
 
@@ -7974,11 +7947,6 @@ func refreshJobFromLiveItem(job *Job, item *queue.Item) {
 }
 
 // kickJobs unburies the given jobs and returns the number affected.
-//
-// It encodes each job's write before it tries to kick it, holding the job's
-// write lock for that encode, so callers should pass only buried jobs, as
-// handleKick and the web UI do: a job that is not buried costs that encode for
-// nothing.
 func (s *Server) kickJobs(ctx context.Context, jobs []*Job) (kicked int) {
 	s.db.warmReqGroupRecs(jobs)
 
@@ -7987,36 +7955,32 @@ func (s *Server) kickJobs(ctx context.Context, jobs []*Job) (kicked int) {
 		// command line paid for that once per call site.
 		key := job.Key()
 
-		// prepared before the kick, so the encode is not done under the queue's
-		// lock.
-		ahead := s.prepareJobChange(ctx, job, kickChange)
+		callBeforeJobChangeHook(job)
 
 		kickedJob := job
 
 		err := s.q.KickWith(ctx, key, func(data any) {
-			kickedJob = s.markItemJobChanged(ctx, job, data, ahead, kickChange)
+			kickedJob = s.markItemJobChanged(ctx, job, data, kickChange)
 		})
 
 		yieldQueueTurn()
 
-		if err == nil {
-			if kickQueuedHook != nil {
-				kickQueuedHook(key)
-			}
-
-			// logged here rather than in markItemJobChanged, to keep it out of the
-			// queue's lock.
-			kickedJob.RLock()
-			clog.Debug(ctx, "unburied job", "key", key, "cmd", kickedJob.loggableCmd(),
-				"schedGrp", kickedJob.schedulerGroup)
-			kickedJob.RUnlock()
-
-			kicked++
-
+		if err != nil {
 			continue
 		}
 
-		s.db.discardJobChangeAhead(job, ahead)
+		if kickQueuedHook != nil {
+			kickQueuedHook(key)
+		}
+
+		// logged here rather than in markItemJobChanged, to keep it out of the
+		// queue's lock.
+		kickedJob.RLock()
+		clog.Debug(ctx, "unburied job", "key", key, "cmd", kickedJob.loggableCmd(),
+			"schedGrp", kickedJob.schedulerGroup)
+		kickedJob.RUnlock()
+
+		kicked++
 	}
 
 	return kicked

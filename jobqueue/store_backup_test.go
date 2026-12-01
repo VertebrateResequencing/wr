@@ -113,7 +113,6 @@ func TestClientBackupDBSelfContained(t *testing.T) {
 
 	Convey("Given a manager on the log store holding one job", t, func() {
 		config, serverConfig, addr, standardReqs, clientConnectTime := jobqueueTestInit(false)
-		serverConfig.storeKind = storeKindLog
 
 		server, _, token, err := serve(ctx, serverConfig)
 		So(err, ShouldBeNil)
@@ -167,7 +166,6 @@ func TestClientBackupDBSelfContained(t *testing.T) {
 		pauseLogFolder()
 
 		config, serverConfig, addr, standardReqs, clientConnectTime := jobqueueTestInit(false)
-		serverConfig.storeKind = storeKindLog
 
 		server, _, token, err := serve(ctx, serverConfig)
 		So(err, ShouldBeNil)
@@ -864,7 +862,7 @@ func TestLogStoreSelfContainedBackupSegments(t *testing.T) {
 		dbFile := filepath.Join(t.TempDir(), "converted")
 		copyTestFile(boltFile, dbFile)
 
-		s, ok := openStoreOf(ctx, dbFile, storeKindLog).(*logStore)
+		s, ok := openStoreOf(ctx, dbFile).(*logStore)
 		So(ok, ShouldBeTrue)
 
 		Reset(func() { So(s.close(ctx), ShouldBeNil) })

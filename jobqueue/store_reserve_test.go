@@ -139,7 +139,7 @@ type reserveTestManager struct {
 // startReserveTestManager starts a manager on a store of kind in a new
 // directory, after configure has had its config, and connects a client to it.
 // Both are stopped when the Convey block ends.
-func startReserveTestManager(t *testing.T, ctx context.Context, kind storeKind,
+func startReserveTestManager(t *testing.T, ctx context.Context,
 	configure func(*ServerConfig),
 ) *reserveTestManager {
 	t.Helper()
@@ -153,7 +153,6 @@ func startReserveTestManager(t *testing.T, ctx context.Context, kind storeKind,
 	})
 
 	_, serverConfig, addr, reqs, connectTime := startDurabilityConfig(t)
-	serverConfig.storeKind = kind
 	serverConfig.dontWipeDevDB = true
 
 	if configure != nil {
@@ -175,10 +174,10 @@ func startReserveTestManager(t *testing.T, ctx context.Context, kind storeKind,
 	return m
 }
 
-// startAbandonTestManager starts a manager on a store of the given kind whose
-// failed jobs are ready again at once, and returns it with a function that
-// holds the store's writes for a duration, returning when they are released.
-func startAbandonTestManager(t *testing.T, ctx context.Context, kind storeKind) (*reserveTestManager,
+// startAbandonTestManager starts a manager whose failed jobs are ready again at
+// once, and returns it with a function that holds the store's writes for a
+// duration, returning when they are released.
+func startAbandonTestManager(t *testing.T, ctx context.Context) (*reserveTestManager,
 	func(time.Duration) time.Time,
 ) {
 	t.Helper()
@@ -190,7 +189,7 @@ func startAbandonTestManager(t *testing.T, ctx context.Context, kind storeKind) 
 	syncs := &reserveTestSyncs{}
 	syncs.install()
 
-	return startReserveTestManager(t, ctx, kind, configure), syncs.holdFor
+	return startReserveTestManager(t, ctx, configure), syncs.holdFor
 }
 
 // connect returns a new client of the manager, disconnected when the Convey
@@ -286,7 +285,7 @@ func TestStoreReserveHealthy(t *testing.T) {
 		syncs.set(reserveTestBound, 0)
 
 		logPath, logCtx := managerLogContext(t, ctx)
-		m := startReserveTestManager(t, logCtx, storeKindLog, nil)
+		m := startReserveTestManager(t, logCtx, nil)
 		key := m.add("healthy")
 
 		Convey("a runner reserving it gets the job, which a crash then leaves reserved by that runner, and "+
@@ -404,7 +403,7 @@ func TestStoreReserveStalled(t *testing.T) {
 		syncs.install()
 
 		logPath, logCtx := managerLogContext(t, ctx)
-		m := startReserveTestManager(t, logCtx, storeKindLog, nil)
+		m := startReserveTestManager(t, logCtx, nil)
 
 		Reset(setClientMinRequestTimeout(reserveTestRequestTimeout))
 
@@ -564,38 +563,36 @@ func TestStoreReserveAbandonKeepsLastAttempt(t *testing.T) {
 
 	ctx := context.Background()
 
-	forEachStore(t, func(kind storeKind) {
-		Convey("Given a manager on a "+storeKindName(kind)+" store holding a job whose first attempt failed", t,
-			func() {
-				m, hold := startAbandonTestManager(t, ctx, kind)
+	Convey("Given a manager on a log store holding a job whose first attempt failed", t,
+		func() {
+			m, hold := startAbandonTestManager(t, ctx)
 
-				Reset(setClientMinRequestTimeout(reserveTestRequestTimeout))
+			Reset(setClientMinRequestTimeout(reserveTestRequestTimeout))
 
-				key := m.add("last attempt")
-				failed := failFirstAttempt(m, key)
+			key := m.add("last attempt")
+			failed := failFirstAttempt(m, key)
 
-				Convey("when its next reservation is abandoned, it keeps that attempt's details, also after a "+
-					"restart", func() {
-					released := hold(reserveTestHold)
+			Convey("when its next reservation is abandoned, it keeps that attempt's details, also after a "+
+				"restart", func() {
+				released := hold(reserveTestHold)
 
-					reserved, errr := m.jq.Reserve(reserveTestBound / 2)
-					So(errr, ShouldBeNil)
-					So(reserved, ShouldBeNil)
+				reserved, errr := m.jq.Reserve(reserveTestBound / 2)
+				So(errr, ShouldBeNil)
+				So(reserved, ShouldBeNil)
 
-					item, _ := m.queued(key)
-					So(item.Stats().State, ShouldEqual, queue.ItemStateReady)
+				item, _ := m.queued(key)
+				So(item.Stats().State, ShouldEqual, queue.ItemStateReady)
 
-					So(lastAttemptOf(m.jq, key), ShouldResemble, failed)
-					So(managerLiveStd(m, key), ShouldResemble, abandonTestLiveStd)
+				So(lastAttemptOf(m.jq, key), ShouldResemble, failed)
+				So(managerLiveStd(m, key), ShouldResemble, abandonTestLiveStd)
 
-					time.Sleep(time.Until(released))
-					m.restart(ctx)
+				time.Sleep(time.Until(released))
+				m.restart(ctx)
 
-					So(lastAttemptOf(m.jq, key), ShouldResemble, failed)
-					So(managerLiveStd(m, key), ShouldResemble, abandonTestLiveStd)
-				})
+				So(lastAttemptOf(m.jq, key), ShouldResemble, failed)
+				So(managerLiveStd(m, key), ShouldResemble, abandonTestLiveStd)
 			})
-	})
+		})
 }
 
 // failFirstAttempt reserves, starts and fails the keyed job of m in a
@@ -709,7 +706,7 @@ func TestStoreReserveClosing(t *testing.T) {
 		reserveTestReportAtStop()
 
 		logPath, logCtx := managerLogContext(t, ctx)
-		m := startReserveTestManager(t, logCtx, storeKindLog, nil)
+		m := startReserveTestManager(t, logCtx, nil)
 		key := m.add("closing")
 
 		var closeErr error
@@ -764,7 +761,7 @@ func TestStoreReserveTTRFromHandOut(t *testing.T) {
 		syncs.install()
 		syncs.set(delay, 0)
 
-		m := startReserveTestManager(t, ctx, storeKindLog, func(c *ServerConfig) { c.Timings.ItemTTR = ttr })
+		m := startReserveTestManager(t, ctx, func(c *ServerConfig) { c.Timings.ItemTTR = ttr })
 		key := m.add("ttr")
 
 		Convey("a reserved job touched 250ms after its hand-out is not marked lost", func() {
@@ -804,7 +801,7 @@ func TestStoreReserveFailedSync(t *testing.T) {
 		syncs := &reserveTestSyncs{}
 		syncs.install()
 
-		m := startReserveTestManager(t, ctx, storeKindLog, nil)
+		m := startReserveTestManager(t, ctx, nil)
 		// a manager reserves by scheduler group, and so by limit group, only
 		// with a runner command.
 		m.server.setRC(serverRC)
@@ -905,7 +902,7 @@ func TestStoreReserveLimitGroupsGivenBack(t *testing.T) {
 		syncs := &reserveTestSyncs{}
 		syncs.install()
 
-		m := startReserveTestManager(t, ctx, storeKindLog, nil)
+		m := startReserveTestManager(t, ctx, nil)
 		m.server.setRC(serverRC)
 
 		key := m.add("limit given back", limitGroup+":"+strconv.Itoa(limit))
@@ -1027,7 +1024,7 @@ func TestStoreReserveReleaseLost(t *testing.T) {
 			return nil
 		}))
 
-		m := startReserveTestManager(t, ctx, storeKindLog, nil)
+		m := startReserveTestManager(t, ctx, nil)
 
 		Reset(setClientMinRequestTimeout(reserveTestRequestTimeout))
 
@@ -1069,7 +1066,7 @@ func TestStoreReserveReleaseLost(t *testing.T) {
 					So(rs.StartTime.IsZero(), ShouldBeTrue)
 				}
 
-				onLog := reserveTestVanishedRunner(ctx, m.serverConfig, storeKindLog, crashed, key)
+				onLog := reserveTestVanishedRunner(ctx, m.serverConfig, crashed, key)
 
 				So(onLog, ShouldResemble, reserveTestRecovered{inRun: true, reservedBy: client.String(), lost: true})
 			})
@@ -1080,12 +1077,11 @@ func TestStoreReserveReleaseLost(t *testing.T) {
 // reserveTestVanishedRunner starts a manager configured as serverConfig, but
 // with a short TTR, on the store of kind at dbFile, and returns what it made of
 // the keyed job's reservation.
-func reserveTestVanishedRunner(ctx context.Context, serverConfig ServerConfig, kind storeKind, dbFile,
+func reserveTestVanishedRunner(ctx context.Context, serverConfig ServerConfig, dbFile,
 	key string,
 ) reserveTestRecovered {
 	const ttr = 300 * time.Millisecond
 
-	serverConfig.storeKind = kind
 	serverConfig.dontWipeDevDB = true
 	serverConfig.DBFile = dbFile
 	serverConfig.Timings.ItemTTR = ttr
@@ -1141,7 +1137,7 @@ func TestStoreReserveWriteFailures(t *testing.T) {
 		syncs.install()
 
 		logPath, logCtx := managerLogContext(t, ctx)
-		m := startReserveTestManager(t, logCtx, storeKindLog, nil)
+		m := startReserveTestManager(t, logCtx, nil)
 
 		syncs.set(0, -1)
 
@@ -1310,7 +1306,7 @@ func TestStoreReserveRevivingBounded(t *testing.T) {
 			"finished, with a higher seq than the put-back's, so a reopen recovers it", func() {
 			changing := time.Now()
 
-			s.queueJobChangeAhead(ctx, job, nil, func(j *Job) { j.State = JobStateBuried })
+			s.queueJobChange(ctx, job, func(j *Job) { j.State = JobStateBuried })
 			So(time.Since(changing), ShouldBeLessThan, reserveTestAnswered)
 			So(<-putBack, ShouldBeNil)
 

@@ -60,12 +60,11 @@ const (
 )
 
 // Env vars by which TestStoreCrash tells its child, TestStoreCrashChild, what to
-// do: the round's directory, the round number, the store kind, and which
-// test-only wrapper, if any, to put around the store.
+// do: the round's directory, the round number, and which test-only wrapper,
+// if any, to put around the store.
 const (
 	envCrashChildDir     = "WR_CRASHTEST_CHILD_DIR"
 	envCrashChildRound   = "WR_CRASHTEST_CHILD_ROUND"
-	envCrashChildKind    = "WR_CRASHTEST_CHILD_KIND"
 	envCrashChildWrapper = "WR_CRASHTEST_CHILD_WRAPPER"
 )
 
@@ -270,7 +269,7 @@ type crashRoundResult struct {
 // and the parent kills it only if it is still alive after the delay; with
 // crashWrapBackup the child kills itself in a backup tick, and the parent only
 // waits for it to.
-func runCrashRound(t *testing.T, kind storeKind, dir string, round int, wrapper string) crashRoundResult {
+func runCrashRound(t *testing.T, dir string, round int, wrapper string) crashRoundResult {
 	t.Helper()
 
 	cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run", "^TestStoreCrashChild$") //nolint:gosec
@@ -278,7 +277,6 @@ func runCrashRound(t *testing.T, kind storeKind, dir string, round int, wrapper 
 	cmd.Env = append(os.Environ(),
 		envCrashChildDir+"="+dir,
 		envCrashChildRound+"="+strconv.Itoa(round),
-		envCrashChildKind+"="+storeKindName(kind),
 		envCrashChildWrapper+"="+wrapper,
 	)
 
@@ -402,7 +400,7 @@ func crashBackupRoundChecked(t *testing.T, ctx context.Context, dir string, roun
 	t.Helper()
 
 	prior := maps.Clone(acks)
-	result := runCrashRound(t, storeKindLog, dir, round, crashWrapBackup)
+	result := runCrashRound(t, dir, round, crashWrapBackup)
 
 	mergeCrashRound(result, acks, intents)
 
@@ -412,7 +410,7 @@ func crashBackupRoundChecked(t *testing.T, ctx context.Context, dir string, roun
 	recoveredAt := filepath.Join(dir, fmt.Sprintf("%s.%d", crashRecoveredAt, round))
 	So(copyCrashStore(filepath.Join(dir, crashStoreFile), recoveredAt), ShouldBeNil)
 
-	recovery := recoverCrashStore(ctx, storeKindLog, recoveredAt, acks)
+	recovery := recoverCrashStore(ctx, recoveredAt, acks)
 	So(os.RemoveAll(recoveredAt), ShouldBeNil)
 
 	t.Logf("backup round %d: killed %s; %d waves, %d keys acked this round, %d in all, %d ticks completed, "+
@@ -580,12 +578,12 @@ type crashRecovery struct {
 // of earlier rounds, and recovers the store, returning the round and which keys
 // acked in any round so far the store lost. If killed is not empty, it first
 // copies the store, as the killed child left it, into the directory killed.
-func crashRoundRecovered(t *testing.T, ctx context.Context, kind storeKind, dir string, round int,
+func crashRoundRecovered(t *testing.T, ctx context.Context, dir string, round int,
 	wrapper string, acks map[string]int, intents map[string][]int, killed string,
 ) (crashRoundResult, crashRecovery) {
 	t.Helper()
 
-	result := runCrashRound(t, kind, dir, round, wrapper)
+	result := runCrashRound(t, dir, round, wrapper)
 
 	if killed != "" {
 		So(copyCrashStore(filepath.Join(dir, crashStoreFile), killed), ShouldBeNil)
@@ -593,10 +591,10 @@ func crashRoundRecovered(t *testing.T, ctx context.Context, kind storeKind, dir 
 
 	mergeCrashRound(result, acks, intents)
 
-	recovery := recoverCrashStore(ctx, kind, filepath.Join(dir, crashStoreFile), acks)
-	t.Logf("%s %q round %d: killed after %s, %d waves, %d keys acked this round (%d archived), %d in all, "+
+	recovery := recoverCrashStore(ctx, filepath.Join(dir, crashStoreFile), acks)
+	t.Logf("log %q round %d: killed after %s, %d waves, %d keys acked this round (%d archived), %d in all, "+
 		"%d calls unacked; recovered %d live and %d complete; %d missing",
-		storeKindName(kind), wrapper, round, result.killDelay, result.waves, len(result.acks), result.archived,
+		wrapper, round, result.killDelay, result.waves, len(result.acks), result.archived,
 		len(acks), result.unacked, recovery.live, recovery.complete, len(recovery.missing))
 
 	return result, recovery
@@ -605,8 +603,8 @@ func crashRoundRecovered(t *testing.T, ctx context.Context, kind storeKind, dir 
 // recoverCrashStore opens the store at dbFile as a restarting manager would,
 // recovers its live jobs, and returns which acked keys it lost (see
 // crashRecovered).
-func recoverCrashStore(ctx context.Context, kind storeKind, dbFile string, acks map[string]int) crashRecovery {
-	s, err := openCrashStore(ctx, kind, dbFile, internal.Development)
+func recoverCrashStore(ctx context.Context, dbFile string, acks map[string]int) crashRecovery {
+	s, err := openCrashStore(ctx, dbFile, internal.Development)
 	So(err, ShouldBeNil)
 
 	defer func() { So(s.close(ctx), ShouldBeNil) }()
@@ -625,87 +623,75 @@ func TestStoreCrash(t *testing.T) {
 
 	ctx := context.Background()
 
-	forEachStore(t, func(kind storeKind) {
-		Convey(fmt.Sprintf("Given a child writing transitions to a %s store, SIGKILLed at a random moment each round",
-			storeKindName(kind)), t, func() {
-			dir := crashTestDir(t)
-			acks := make(map[string]int)
-			intents := make(map[string][]int)
+	Convey("Given a child writing transitions to a log store, SIGKILLed at a random moment each round", t, func() {
+		dir := crashTestDir(t)
+		acks := make(map[string]int)
+		intents := make(map[string][]int)
 
-			for round := range crashTestRounds(t) {
-				var killed string
-				if kind == storeKindLog {
-					killed = filepath.Join(dir, fmt.Sprintf("killed.%d", round))
-				}
+		for round := range crashTestRounds(t) {
+			killed := filepath.Join(dir, fmt.Sprintf("killed.%d", round))
 
-				result, recovery := crashRoundRecovered(t, ctx, kind, dir, round, crashWrapNone, acks, intents,
-					killed)
+			result, recovery := crashRoundRecovered(t, ctx, dir, round, crashWrapNone, acks, intents,
+				killed)
 
-				So(len(result.acks), ShouldBeGreaterThan, 0)
-				So(result.unacked, ShouldBeGreaterThan, 0)
-				So(shownMissing(recovery.missing), ShouldBeEmpty)
+			So(len(result.acks), ShouldBeGreaterThan, 0)
+			So(result.unacked, ShouldBeGreaterThan, 0)
+			So(shownMissing(recovery.missing), ShouldBeEmpty)
 
-				if killed != "" {
-					checkDamagedCrashCopies(ctx, kind, killed, intents)
-					So(os.RemoveAll(killed), ShouldBeNil)
-				}
+			checkDamagedCrashCopies(ctx, killed, intents)
+			So(os.RemoveAll(killed), ShouldBeNil)
+		}
+	})
+
+	Convey("Given a child writing transitions to a production log store making periodic backup ticks, "+
+		"which kills itself in a tick each round", t, func() {
+		dir := crashTestDir(t)
+		acks := make(map[string]int)
+		intents := make(map[string][]int)
+		guaranteed := make(map[string]int)
+		restored := 0
+
+		for round := range crashTestRounds(t) {
+			if !crashBackupRoundChecked(t, ctx, dir, round, acks, intents, guaranteed) {
+				restored++
 			}
-		})
-
-		if kind == storeKindLog {
-			Convey("Given a child writing transitions to a production log store making periodic backup ticks, "+
-				"which kills itself in a tick each round", t, func() {
-				dir := crashTestDir(t)
-				acks := make(map[string]int)
-				intents := make(map[string][]int)
-				guaranteed := make(map[string]int)
-				restored := 0
-
-				for round := range crashTestRounds(t) {
-					if !crashBackupRoundChecked(t, ctx, dir, round, acks, intents, guaranteed) {
-						restored++
-					}
-				}
-
-				So(restored, ShouldBeGreaterThan, 0)
-				So(guaranteed, ShouldNotBeEmpty)
-			})
 		}
 
-		Convey(fmt.Sprintf("Given a %s store wrapped in ackEarlyStore, killed after an ack and before its write",
-			storeKindName(kind)), t, func() {
-			dir := crashTestDir(t)
+		So(restored, ShouldBeGreaterThan, 0)
+		So(guaranteed, ShouldNotBeEmpty)
+	})
 
-			result, recovery := crashRoundRecovered(t, ctx, kind, dir, 0, crashWrapAckEarly,
-				make(map[string]int), make(map[string][]int), "")
-			So(len(result.acks), ShouldBeGreaterThan, 0)
+	Convey("Given a log store wrapped in ackEarlyStore, killed after an ack and before its write", t, func() {
+		dir := crashTestDir(t)
 
-			Convey("the round reports missing acked transitions", func() {
-				So(len(recovery.missing), ShouldBeGreaterThan, 0)
-			})
+		result, recovery := crashRoundRecovered(t, ctx, dir, 0, crashWrapAckEarly,
+			make(map[string]int), make(map[string][]int), "")
+		So(len(result.acks), ShouldBeGreaterThan, 0)
+
+		Convey("the round reports missing acked transitions", func() {
+			So(len(recovery.missing), ShouldBeGreaterThan, 0)
 		})
+	})
 
-		Convey(fmt.Sprintf("Given a %s store wrapped to drop acknowledged releases, killed at a random moment",
-			storeKindName(kind)), t, func() {
-			dir := crashTestDir(t)
-			acks := make(map[string]int)
-			intents := make(map[string][]int)
-			missingRounds := 0
+	Convey("Given a log store wrapped to drop acknowledged releases, killed at a random moment", t, func() {
+		dir := crashTestDir(t)
+		acks := make(map[string]int)
+		intents := make(map[string][]int)
+		missingRounds := 0
 
-			// The outcome needs one round with missing keys out of
-			// crashDropRounds, so later rounds cannot change it once one has.
-			for round := range crashDropRounds {
-				_, recovery := crashRoundRecovered(t, ctx, kind, dir, round, crashWrapDropRelease, acks, intents, "")
-				if len(recovery.missing) > 0 {
-					missingRounds++
+		// The outcome needs one round with missing keys out of
+		// crashDropRounds, so later rounds cannot change it once one has.
+		for round := range crashDropRounds {
+			_, recovery := crashRoundRecovered(t, ctx, dir, round, crashWrapDropRelease, acks, intents, "")
+			if len(recovery.missing) > 0 {
+				missingRounds++
 
-					break
-				}
+				break
 			}
+		}
 
-			Convey("a round reports missing acked transitions", func() {
-				So(missingRounds, ShouldBeGreaterThan, 0)
-			})
+		Convey("a round reports missing acked transitions", func() {
+			So(missingRounds, ShouldBeGreaterThan, 0)
 		})
 	})
 }
@@ -773,7 +759,7 @@ func shownMissing(missing []string) []string {
 // The copies must be of the store before it is reopened: the reopen starts a
 // new wal file holding only its header, which would then be the last file, so
 // the damage would miss every record the child wrote.
-func checkDamagedCrashCopies(ctx context.Context, kind storeKind, storeDir string, intents map[string][]int) {
+func checkDamagedCrashCopies(ctx context.Context, storeDir string, intents map[string][]int) {
 	wals, err := filepath.Glob(filepath.Join(storeDir, "*"+crashWalSuffix))
 	So(err, ShouldBeNil)
 	So(wals, ShouldNotBeEmpty)
@@ -790,7 +776,7 @@ func checkDamagedCrashCopies(ctx context.Context, kind storeKind, storeDir strin
 		So(copyCrashStore(storeDir, copyDir), ShouldBeNil)
 		So(damageCrashFile(filepath.Join(copyDir, lastWal), i%2 == 0), ShouldBeNil)
 
-		unwritten = append(unwritten, recoverDamagedCrashCopy(ctx, kind, copyDir, keys, intents)...)
+		unwritten = append(unwritten, recoverDamagedCrashCopy(ctx, copyDir, keys, intents)...)
 
 		So(os.RemoveAll(copyDir), ShouldBeNil)
 	}
@@ -897,10 +883,10 @@ func damageCrashFile(path string, truncate bool) error {
 // those it recovered both live and complete. The child never runs a job again
 // once it has archived it, so after a cut no key may recover both (spec
 // "Recovery", step 4): the cut lost its archive's delete record.
-func recoverDamagedCrashCopy(ctx context.Context, kind storeKind, copyDir string, keys []string,
+func recoverDamagedCrashCopy(ctx context.Context, copyDir string, keys []string,
 	intents map[string][]int,
 ) []string {
-	s, err := openCrashStore(ctx, kind, copyDir, internal.Development)
+	s, err := openCrashStore(ctx, copyDir, internal.Development)
 	So(err, ShouldBeNil)
 
 	defer func() { So(s.close(ctx), ShouldBeNil) }()
@@ -935,15 +921,14 @@ func recoverDamagedCrashCopy(ctx context.Context, kind storeKind, copyDir string
 	return unwritten
 }
 
-// openCrashStore opens the store of kind at dbFile, as a restarting manager of
+// openCrashStore opens the store at dbFile, as a restarting manager of
 // deployment does, without wiping it: in development with no backups, in
 // production making periodic backup ticks to dbFile + crashBackupExt.
-func openCrashStore(ctx context.Context, kind storeKind, dbFile, deployment string) (store, error) {
+func openCrashStore(ctx context.Context, dbFile, deployment string) (store, error) {
 	s, _, err := openStore(ctx, storeConfig{
 		dbFile:     dbFile,
 		dbBkFile:   dbFile + crashBackupExt,
 		deployment: deployment,
-		kind:       kind,
 	})
 
 	return s, err
@@ -1117,11 +1102,6 @@ type crashChild struct {
 func openCrashChild(t *testing.T, dir string, round int) (*crashChild, []*Job) {
 	t.Helper()
 
-	kind := storeKindLog
-	if name := os.Getenv(envCrashChildKind); name != storeKindName(kind) {
-		t.Fatalf("%s=%q: want %s", envCrashChildKind, name, storeKindName(kind))
-	}
-
 	wrapper := os.Getenv(envCrashChildWrapper)
 	child := &crashChild{acked: make(chan struct{})}
 	child.acks = openCrashAppend(t, filepath.Join(dir, crashFileName(crashAcksFile, round)))
@@ -1135,7 +1115,7 @@ func openCrashChild(t *testing.T, dir string, round int) (*crashChild, []*Job) {
 		deployment = internal.Production
 	}
 
-	s, err := openCrashStore(context.Background(), kind, filepath.Join(dir, crashStoreFile), deployment)
+	s, err := openCrashStore(context.Background(), filepath.Join(dir, crashStoreFile), deployment)
 	if err != nil {
 		t.Fatal(err)
 	}

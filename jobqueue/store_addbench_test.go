@@ -109,30 +109,28 @@ func TestAddLatency1000(t *testing.T) {
 		t.Skip(addBenchDirEnv + " is not set")
 	}
 
-	forEachStore(t, func(kind storeKind) {
-		Convey("Adds of 1,000 jobs to a "+storeKindName(kind)+" store holding 100,000 are fast enough", t, func() {
-			limit := addBenchDefaultP50
+	Convey("Adds of 1,000 jobs to a log store holding 100,000 are fast enough", t, func() {
+		limit := addBenchDefaultP50
 
-			if value := os.Getenv(addBenchP50Env); value != "" {
-				parsed, err := time.ParseDuration(value)
-				So(err, ShouldBeNil)
+		if value := os.Getenv(addBenchP50Env); value != "" {
+			parsed, err := time.ParseDuration(value)
+			So(err, ShouldBeNil)
 
-				limit = parsed
-			}
+			limit = parsed
+		}
 
-			summary := addBenchMeasure(t, filepath.Join(dir, storeKindName(kind)), kind)
+		summary := addBenchMeasure(t, filepath.Join(dir, "log"))
 
-			t.Logf("store=%s n=%d p50=%s p99=%s", storeKindName(kind), summary.n, summary.p50, summary.p99)
+		t.Logf("store=log n=%d p50=%s p99=%s", summary.n, summary.p50, summary.p99)
 
-			So(summary.n, ShouldEqual, addBenchAdds)
-			So(summary.p50, ShouldBeLessThanOrEqualTo, limit)
-		})
+		So(summary.n, ShouldEqual, addBenchAdds)
+		So(summary.p50, ShouldBeLessThanOrEqualTo, limit)
 	})
 }
 
 // addBenchMeasure starts a server whose database is under dir, adds the
 // background jobs, then returns the round trips of the measured adds.
-func addBenchMeasure(t *testing.T, dir string, kind storeKind) waitSummary {
+func addBenchMeasure(t *testing.T, dir string) waitSummary {
 	t.Helper()
 
 	ctx := context.Background()
@@ -142,7 +140,6 @@ func addBenchMeasure(t *testing.T, dir string, kind storeKind) waitSummary {
 	_, serverConfig, addr, standardReqs, clientConnectTime := jobqueueTestInit(false)
 	serverConfig.DBFile = filepath.Join(dir, "db")
 	serverConfig.DBFileBackup = filepath.Join(dir, "db.bk")
-	serverConfig.storeKind = kind
 
 	server, _, token, err := serve(ctx, serverConfig)
 	So(err, ShouldBeNil)

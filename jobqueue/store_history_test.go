@@ -170,9 +170,10 @@ func TestHistoryReplaySealedEachWrite(t *testing.T) {
 	ctx := context.Background()
 
 	// soReplaysSealed replays the recording at path against a new log store
-	// that seals its open segment after every write call, asserting nothing
-	// mismatches and that it sealed segments.
-	soReplaysSealed := func(path string) {
+	// that seals its open segment after every write call, asserting it skipped
+	// the given number of calls, nothing mismatches and that it sealed
+	// segments.
+	soReplaysSealed := func(path string, skipped int) {
 		pauseLogFolder()
 
 		s, dir := openTestLogStore(t, ctx)
@@ -181,7 +182,7 @@ func TestHistoryReplaySealedEachWrite(t *testing.T) {
 		stats, err := replayRecordingFolding(ctx, path, replayed, s)
 		So(err, ShouldBeNil)
 		So(stats.calls, ShouldBeGreaterThan, 0)
-		So(stats.skipped, ShouldEqual, 0)
+		So(stats.skipped, ShouldEqual, skipped)
 		So(mismatchedMethods(stats), ShouldBeEmpty)
 
 		numbers, err := histSegmentNumbers(dir)
@@ -191,20 +192,21 @@ func TestHistoryReplaySealedEachWrite(t *testing.T) {
 	}
 
 	Convey("Given the A5 workload recorded against bbolt, replayed against the log store sealing a segment "+
-		"after every write call, nothing mismatches", t, func() {
-		soReplaysSealed(boltWorkloadRecording)
-	})
+		"after every write call, nothing mismatches and only its 5 change-ahead handle calls are skipped", t,
+		func() {
+			soReplaysSealed(boltWorkloadRecording, 5)
+		})
 
 	for _, workload := range foldWorkloads {
 		Convey("Given a recording against a log store of "+workload.name+", replayed against a log store "+
 			"sealing a segment after every write call, nothing mismatches", t, func() {
 			path := filepath.Join(t.TempDir(), "workload.rec")
 
-			recording := openRecordingStoreIn(t, ctx, storeKindLog, path)
+			recording := openRecordingStoreIn(t, ctx, path)
 			workload.run(ctx, recording)
 			So(recording.close(ctx), ShouldBeNil)
 
-			soReplaysSealed(path)
+			soReplaysSealed(path, 0)
 		})
 	}
 }

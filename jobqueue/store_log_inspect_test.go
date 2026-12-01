@@ -97,7 +97,7 @@ func TestLogBackupInspectorChild(t *testing.T) {
 		src, err := newTestTempDir("inspector-src")
 		So(err, ShouldBeNil)
 
-		s := openStoreIn(ctx, storeKindLog, src)
+		s := openStoreIn(ctx, src)
 		So(inspectorOf(s).forceBackup(), ShouldBeNil)
 		So(s.close(ctx), ShouldBeNil)
 
@@ -151,7 +151,6 @@ func openLogBackupFileInspector(path string) (storeInspector, func() error, erro
 		dbFile:     filepath.Join(dir, "queue.db"),
 		dbBkFile:   path,
 		deployment: internal.Development,
-		kind:       storeKindLog,
 	})
 	if err != nil {
 		return nil, nil, errors.Join(err, os.RemoveAll(dir))

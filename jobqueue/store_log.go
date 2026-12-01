@@ -278,6 +278,40 @@ func (s *logStore) appendChange(c *logQueuedChange) {
 	}
 }
 
+// queueJobChange makes change to job under its write lock, then takes the seq
+// of job's state record and the run state it records, under job's read lock,
+// so a later change of job, or its next reservation, takes a later seq, and
+// recovery sees whichever was made last. It leaves the record to be encoded and
+// appended by the store's change appender (see logChangeQueue), without waiting
+// for it.
+//
+// The server calls it with its queue locked: once per job of a kick, resume or
+// suspend, and in releaseAbandonedItem, under ReleaseWith. The less it does
+// there, the sooner a reserve waiting on the queue gets in.
+func (s *logStore) queueJobChange(ctx context.Context, job *Job, change func(*Job)) {
+	job.Lock()
+	change(job)
+	job.Unlock()
+
+	k, err := parseLogKey(job.Key())
+	if err != nil {
+		clog.Error(ctx, "Database operation updateJobAfterChange failed", "err", err)
+
+		return
+	}
+
+	if s.lockIfNotReviving(job, k) != nil {
+		go (&logStateCommit{appended: make(chan struct{})}).append(s, job, k, s.stateFrames)
+
+		return
+	}
+
+	c := logQueuedChange{k: k}
+	c.rs, c.seq, c.finished = s.takeStateLocked(job, k)
+
+	s.changes.push(s, c)
+}
+
 // recoverLogStore is openBackedLogStore without starting the store's
 // background goroutines, which the caller then starts (see startBackground).
 func recoverLogStore(ctx context.Context, dir string, inc *incBackup) (*logStore, error) {
@@ -437,7 +471,7 @@ func jobOfFlat(spec, state []byte, ch codec.Handle) (*Job, error) {
 	return job, nil
 }
 
-// logChangeQueue holds the state records queueJobChangeAhead has taken the
+// logChangeQueue holds the state records queueJobChange has taken the
 // seqs and run states of, until one goroutine at a time, started by the push
 // that finds none running, encodes and appends them. A record appended after
 // a later seq's is no different from one appended before it: recovery and the
@@ -1647,54 +1681,6 @@ func (s *logStore) appendState(job *Job, k logKey) *logStateCommit {
 
 	return c
 }
-
-// prepareJobChange prepares nothing and returns nil: a change is one state
-// record, made once the change has been (see queueJobChangeAhead).
-func (s *logStore) prepareJobChange(context.Context, *Job, func(*Job)) *jobChangeAhead {
-	return nil
-}
-
-// queueJobChangeAhead makes change to job under its write lock, then takes
-// the seq of job's state record and the run state it records, under job's read
-// lock, so a later change of job, or its next reservation, takes a later seq,
-// and recovery sees whichever was made last. It leaves the record to be
-// encoded and appended by the store's change appender (see logChangeQueue),
-// without waiting for it. ahead is always nil, as prepareJobChange gives.
-//
-// The server calls it with its queue locked: once per job of a kick, resume or
-// suspend, and in releaseAbandonedItem, under ReleaseWith. The less it does
-// there, the sooner a reserve waiting on the queue gets in.
-func (s *logStore) queueJobChangeAhead(ctx context.Context, job *Job, _ *jobChangeAhead, change func(*Job)) {
-	job.Lock()
-	change(job)
-	job.Unlock()
-
-	k, err := parseLogKey(job.Key())
-	if err != nil {
-		clog.Error(ctx, "Database operation updateJobAfterChange failed", "err", err)
-
-		return
-	}
-
-	if s.lockIfNotReviving(job, k) != nil {
-		go (&logStateCommit{appended: make(chan struct{})}).append(s, job, k, s.stateFrames)
-
-		return
-	}
-
-	c := logQueuedChange{k: k}
-	c.rs, c.seq, c.finished = s.takeStateLocked(job, k)
-
-	s.changes.push(s, c)
-}
-
-// moveJobChangeAhead returns nil, ahead being always nil.
-func (s *logStore) moveJobChangeAhead(_, _ *Job, _ *jobChangeAhead) *jobChangeAhead {
-	return nil
-}
-
-// discardJobChangeAhead does nothing, ahead being always nil.
-func (s *logStore) discardJobChangeAhead(*Job, *jobChangeAhead) {}
 
 // resolveDependencies resolves the dependencies of every one of the given
 // jobs, answering from the store's in-memory state, returning each job paired

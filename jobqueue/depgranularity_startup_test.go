@@ -981,7 +981,7 @@ func dgsSeedIncompleteJobs(ctx context.Context, t *testing.T, config ServerConfi
 	t.Helper()
 
 	s, _, err := openStore(ctx, storeConfig{
-		dbFile: config.DBFile, dbBkFile: config.DBFileBackup, deployment: internal.Development, kind: config.storeKind,
+		dbFile: config.DBFile, dbBkFile: config.DBFileBackup, deployment: internal.Development,
 	})
 	So(err, ShouldBeNil)
 

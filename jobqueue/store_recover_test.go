@@ -1534,7 +1534,7 @@ func TestLogStoreRecoverDamage(t *testing.T) {
 			data[off] ^= 0x01
 			So(os.WriteFile(path, data, 0o600), ShouldBeNil)
 
-			cfg := storeConfig{dbFile: dir, kind: storeKindLog}
+			cfg := storeConfig{dbFile: dir}
 
 			_, _, erro := openStore(ctx, cfg)
 			So(erro, ShouldWrap, errStoreCorrupt)
@@ -1651,7 +1651,7 @@ func convertedWithReserved(ctx context.Context, t *testing.T, job *Job) *logStor
 
 	dbFile := copyBoltFixture(t, boltFixtureReserved)
 
-	s, err := openLogStoreLocked(ctx, convertStoreConfig(dbFile, storeKindLog))
+	s, err := openLogStoreLocked(ctx, convertStoreConfig(dbFile))
 	So(err, ShouldBeNil)
 	So(filepath.Join(dbFile, storeVersionFile), shouldExist)
 

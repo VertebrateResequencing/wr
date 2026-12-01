@@ -37,7 +37,6 @@ package jobqueue
 
 import (
 	"context"
-	"fmt"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -118,12 +117,12 @@ func newDepTxFixture(t *testing.T, ctx context.Context) *depTxFixture {
 	return seedDepTxFixture(ctx, testDB)
 }
 
-// newDepTxStoreFixture builds the fixture in a fresh store of the given kind,
-// closed when the Convey block ends.
-func newDepTxStoreFixture(t *testing.T, ctx context.Context, kind storeKind) *depTxFixture {
+// newDepTxStoreFixture builds the fixture in a fresh store, closed when the
+// Convey block ends.
+func newDepTxStoreFixture(t *testing.T, ctx context.Context) *depTxFixture {
 	t.Helper()
 
-	s, _ := openTestStore(t, ctx, kind)
+	s, _ := openTestStore(t, ctx)
 
 	return seedDepTxFixture(ctx, s)
 }
@@ -282,34 +281,31 @@ func TestStoreRecoveryDependencyPass(t *testing.T) {
 
 	ctx := context.Background()
 
-	forEachStore(t, func(kind storeKind) {
-		Convey(fmt.Sprintf("Given a %s store of live jobs and a recovery's worth of jobs to resolve",
-			storeKindName(kind)), t, func() {
-			fixture := newDepTxStoreFixture(t, ctx, kind)
-			jobs := depTxRecoveryJobs(depTxResolutions)
+	Convey("Given a log store of live jobs and a recovery's worth of jobs to resolve", t, func() {
+		fixture := newDepTxStoreFixture(t, ctx)
+		jobs := depTxRecoveryJobs(depTxResolutions)
 
-			Convey("The pass resolves every job exactly as per-job resolution does", func() {
-				depTxSoResolvesAsPerJob(ctx, fixture, jobs)
-			})
+		Convey("The pass resolves every job exactly as per-job resolution does", func() {
+			depTxSoResolvesAsPerJob(ctx, fixture, jobs)
+		})
 
-			Convey("A cancelled context ends the pass instead of resolving every job", func() {
-				cancelled, cancel := context.WithCancel(ctx)
-				cancel()
+		Convey("A cancelled context ends the pass instead of resolving every job", func() {
+			cancelled, cancel := context.WithCancel(ctx)
+			cancel()
 
-				resolved, err := fixture.s.resolveDependencies(cancelled, jobs, fixture.groups)
-				So(err, ShouldWrap, context.Canceled)
-				So(resolved, ShouldBeNil)
+			resolved, err := fixture.s.resolveDependencies(cancelled, jobs, fixture.groups)
+			So(err, ShouldWrap, context.Canceled)
+			So(resolved, ShouldBeNil)
 
-				waiting := 0
+			waiting := 0
 
-				for _, job := range jobs {
-					if len(job.WaitingForDepGroups) > 0 {
-						waiting++
-					}
+			for _, job := range jobs {
+				if len(job.WaitingForDepGroups) > 0 {
+					waiting++
 				}
+			}
 
-				So(waiting, ShouldEqual, 0)
-			})
+			So(waiting, ShouldEqual, 0)
 		})
 	})
 }
@@ -475,45 +471,41 @@ func TestReliable4RecoveryDependencyState(t *testing.T) {
 
 	ctx := context.Background()
 
-	forEachStore(t, func(kind storeKind) {
-		Convey(fmt.Sprintf("Given a stopped server whose %s store holds ready, dependent and waiting jobs",
-			storeKindName(kind)), t, func() {
-			config, serverConfig, addr, standardReqs, clientConnectTime := jobqueueTestInit(true)
-			serverConfig.storeKind = kind
+	Convey("Given a stopped server whose log store holds ready, dependent and waiting jobs", t, func() {
+		config, serverConfig, addr, standardReqs, clientConnectTime := jobqueueTestInit(true)
 
-			beforeRestart := depTxStoppedServer(ctx, config, serverConfig, addr, standardReqs, clientConnectTime)
+		beforeRestart := depTxStoppedServer(ctx, config, serverConfig, addr, standardReqs, clientConnectTime)
 
-			serverConfig.dontWipeDevDB = true
-			server, _, token, err := serve(ctx, serverConfig)
-			So(err, ShouldBeNil)
+		serverConfig.dontWipeDevDB = true
+		server, _, token, err := serve(ctx, serverConfig)
+		So(err, ShouldBeNil)
 
-			defer func() {
-				server.Stop(ctx, true)
-			}()
+		defer func() {
+			server.Stop(ctx, true)
+		}()
 
-			So(waitUntilRecovered(server), ShouldBeTrue)
+		So(waitUntilRecovered(server), ShouldBeTrue)
 
-			jq, err := Connect(addr, config.ManagerCAFile, config.ManagerCertDomain, token, clientConnectTime)
-			So(err, ShouldBeNil)
+		jq, err := Connect(addr, config.ManagerCAFile, config.ManagerCertDomain, token, clientConnectTime)
+		So(err, ShouldBeNil)
 
-			defer disconnect(jq)
+		defer disconnect(jq)
 
-			Convey("Recovery restores every job's state and waited-for dep groups", func() {
-				afterRestart, errs := depTxJobStates(jq)
-				So(errs, ShouldBeNil)
-				So(afterRestart, ShouldResemble, beforeRestart)
+		Convey("Recovery restores every job's state and waited-for dep groups", func() {
+			afterRestart, errs := depTxJobStates(jq)
+			So(errs, ShouldBeNil)
+			So(afterRestart, ShouldResemble, beforeRestart)
 
-				// the states really are a mix, so the comparison is not just
-				// agreeing that everything is ready.
-				So(beforeRestart["echo deptx e2e parent 0"], ShouldEqual, string(JobStateReady)+" waiting:")
-				So(beforeRestart["echo deptx e2e child 0"], ShouldEqual, string(JobStateDependent)+" waiting:")
-				So(beforeRestart["echo deptx e2e waiter"],
-					ShouldEqual, string(JobStateDependent)+" waiting:"+depTxE2EFutureGroup)
-			})
+			// the states really are a mix, so the comparison is not just
+			// agreeing that everything is ready.
+			So(beforeRestart["echo deptx e2e parent 0"], ShouldEqual, string(JobStateReady)+" waiting:")
+			So(beforeRestart["echo deptx e2e child 0"], ShouldEqual, string(JobStateDependent)+" waiting:")
+			So(beforeRestart["echo deptx e2e waiter"],
+				ShouldEqual, string(JobStateDependent)+" waiting:"+depTxE2EFutureGroup)
+		})
 
-			Convey("The recovered dependencies release the children once the parents complete", func() {
-				depTxSoReleasesChildren(ctx, jq, config.RunnerExecShell)
-			})
+		Convey("The recovered dependencies release the children once the parents complete", func() {
+			depTxSoReleasesChildren(ctx, jq, config.RunnerExecShell)
 		})
 	})
 }

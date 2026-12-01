@@ -129,40 +129,38 @@ func TestStoreModifyRace(t *testing.T) {
 
 	ctx := context.Background()
 
-	forEachStore(t, func(kind storeKind) {
-		Convey("Given a manager on a "+storeKindName(kind)+" store holding jobs A and B", t, func() {
-			entry := installModifyRaceEntry()
-			m := startReserveTestManager(t, ctx, kind, nil)
-			keys := []string{m.add("modify race A"), m.add("modify race B")}
-			cwdBase := t.TempDir()
+	Convey("Given a manager on a log store holding jobs A and B", t, func() {
+		entry := installModifyRaceEntry()
+		m := startReserveTestManager(t, ctx, nil)
+		keys := []string{m.add("modify race A"), m.add("modify race B")}
+		cwdBase := t.TempDir()
 
-			Convey("two concurrent Modify calls changing both their keys, each followed by a restart, "+
-				"lose no persist", func() {
-				var lost, unchanged []string
+		Convey("two concurrent Modify calls changing both their keys, each followed by a restart, "+
+			"lose no persist", func() {
+			var lost, unchanged []string
 
-				for round := range modifyRaceRounds {
-					lost = append(lost, modifyRacePair(ctx, m, entry, round, keys, filepath.Join(cwdBase, strconv.Itoa(round)))...)
+			for round := range modifyRaceRounds {
+				lost = append(lost, modifyRacePair(ctx, m, entry, round, keys, filepath.Join(cwdBase, strconv.Itoa(round)))...)
 
-					inMemory := modifyRaceJobs(m)
-					if len(inMemory) != len(keys) {
-						lost = append(lost, fmt.Sprintf("round %d held %d jobs in memory", round, len(inMemory)))
-					}
-
-					for _, key := range keys {
-						if _, ok := inMemory[key]; ok {
-							unchanged = append(unchanged, fmt.Sprintf("round %d kept key %s", round, key))
-						}
-					}
-
-					m.restart(ctx)
-
-					lost = append(lost, modifyRaceLost(round, inMemory, modifyRaceJobs(m))...)
-					keys = slices.Collect(maps.Keys(inMemory))
+				inMemory := modifyRaceJobs(m)
+				if len(inMemory) != len(keys) {
+					lost = append(lost, fmt.Sprintf("round %d held %d jobs in memory", round, len(inMemory)))
 				}
 
-				So(unchanged, ShouldBeEmpty)
-				So(lost, ShouldBeEmpty)
-			})
+				for _, key := range keys {
+					if _, ok := inMemory[key]; ok {
+						unchanged = append(unchanged, fmt.Sprintf("round %d kept key %s", round, key))
+					}
+				}
+
+				m.restart(ctx)
+
+				lost = append(lost, modifyRaceLost(round, inMemory, modifyRaceJobs(m))...)
+				keys = slices.Collect(maps.Keys(inMemory))
+			}
+
+			So(unchanged, ShouldBeEmpty)
+			So(lost, ShouldBeEmpty)
 		})
 	})
 }

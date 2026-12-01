@@ -193,7 +193,7 @@ func BenchmarkServerStoreLimitGroups(b *testing.B) {
 
 // BenchmarkUpdateJobState measures the per-job state-change persistence path
 // of the suspend, resume and kick style updates that the server makes with
-// queueJobChangeAhead and does not wait for. Each iteration changes the state
+// queueJobChange and does not wait for. Each iteration changes the state
 // of a batch of jobs, then waits until every change is durable, so the timer
 // covers the full persistence of the batch.
 func BenchmarkUpdateJobState(b *testing.B) {
@@ -227,7 +227,7 @@ func BenchmarkUpdateJobState(b *testing.B) {
 		}
 
 		for _, job := range jobs {
-			s.queueJobChangeAhead(ctx, job, nil, flip)
+			s.queueJobChange(ctx, job, flip)
 		}
 
 		if err := inspector.flush(); err != nil {
@@ -365,7 +365,7 @@ func TestArchiveJobsConcurrentlyDoesNotDeadlockOnError(t *testing.T) {
 
 	Convey("archiveJobsConcurrently drains its work channel even when every archive errors", t, func() {
 		ctx := context.Background()
-		s := openStoreIn(ctx, storeKindLog, t.TempDir())
+		s := openStoreIn(ctx, t.TempDir())
 
 		// closing the store makes every later archive fail, so all
 		// benchArchiveConcurrency workers take the error path.

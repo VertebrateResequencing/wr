@@ -1290,13 +1290,9 @@ func (s *Server) abandonReservation(ctx context.Context, sjob *Job, key string, 
 
 	s.waitStats.observeAbandonedReservation(waited)
 
-	// prepared for its write slot only: the change clears more than State, so it
-	// is encoded once made.
-	ahead := s.prepareJobChange(ctx, sjob, func(job *Job) { job.State = JobStateReady })
-	ahead.outdate()
+	callBeforeJobChangeHook(sjob)
 
-	if errr := s.releaseAbandonedItem(ctx, sjob, key, ahead, prev); errr != nil {
-		s.db.discardJobChangeAhead(sjob, ahead)
+	if errr := s.releaseAbandonedItem(ctx, sjob, key, prev); errr != nil {
 		clog.Warn(ctx, "abandoned reservation left the run sub-queue first", "key", key, "err", errr)
 	} else if reservationAbandonedHook != nil {
 		reservationAbandonedHook(key)
@@ -1310,11 +1306,8 @@ func (s *Server) abandonReservation(ctx context.Context, sjob *Job, key string, 
 // reserved again, it gives back the reservation's limit groups (a reserve of
 // the item once it is ready notes its own, which a later give-back would take
 // instead), forgets the reservation's runner hold, and makes the job ready with
-// no runner and its earlier run's details prev, queueing that change's write
-// ahead.
-func (s *Server) releaseAbandonedItem(ctx context.Context, sjob *Job, key string, ahead *jobChangeAhead,
-	prev runDetails,
-) error {
+// no runner and its earlier run's details prev, queueing that change's write.
+func (s *Server) releaseAbandonedItem(ctx context.Context, sjob *Job, key string, prev runDetails) error {
 	if err := s.q.SetDelay(key, 0); err != nil {
 		clog.Warn(ctx, "reserve queue SetDelay failed", "err", err)
 	}
@@ -1326,7 +1319,7 @@ func (s *Server) releaseAbandonedItem(ctx context.Context, sjob *Job, key string
 		sjob.Unlock()
 
 		s.runnerHolds.forget(reservedBy, key, reservation)
-		s.db.queueJobChangeAhead(ctx, sjob, ahead, unreserveChange(prev))
+		s.db.queueJobChange(ctx, sjob, unreserveChange(prev))
 	})
 }
 

@@ -328,16 +328,16 @@ func TestFailedResumeLeavesJobAndStops(t *testing.T) {
 
 		var itemResumeErr error
 
-		jobChangeAheadHook = func(hooked string) {
+		beforeJobChangeHook = func(hooked string) {
 			if hooked == key {
 				itemResumeErr = server.q.Resume(ctx, key)
 			}
 		}
-		defer func() { jobChangeAheadHook = nil }()
+		defer func() { beforeJobChangeHook = nil }()
 
 		Convey("resuming it resumes nothing, leaves it suspended, and the manager stops", func() {
 			resumed := server.resumeJobs(ctx, []string{key})
-			jobChangeAheadHook = nil
+			beforeJobChangeHook = nil
 
 			sjob.RLock()
 			state := sjob.State
@@ -529,15 +529,15 @@ func TestResumeAfterChangeWritesResumedJob(t *testing.T) {
 			So(errs, ShouldBeNil)
 			So(suspended, ShouldEqual, 1)
 
-			jobChangeAheadHook = func(hooked string) {
+			beforeJobChangeHook = func(hooked string) {
 				if hooked == key {
 					hook()
 				}
 			}
-			defer func() { jobChangeAheadHook = nil }()
+			defer func() { beforeJobChangeHook = nil }()
 
 			resumed := server.resumeJobs(ctx, []string{key})
-			jobChangeAheadHook = nil
+			beforeJobChangeHook = nil
 
 			otherItem, errg := server.q.Get(other.Key())
 			So(errg, ShouldBeNil)

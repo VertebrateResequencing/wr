@@ -121,15 +121,15 @@ func TestKickAfterModifyKeepsModification(t *testing.T) {
 			modifyErr error
 		)
 
-		jobChangeAheadHook = func(hooked string) {
+		beforeJobChangeHook = func(hooked string) {
 			if hooked == key {
 				modified, modifyErr = jq.Modify([]*JobEssence{{JobKey: key}}, modifier)
 			}
 		}
-		defer func() { jobChangeAheadHook = nil }()
+		defer func() { beforeJobChangeHook = nil }()
 
 		kicked := server.kickJobs(ctx, []*Job{sjob})
-		jobChangeAheadHook = nil
+		beforeJobChangeHook = nil
 
 		So(modifyErr, ShouldBeNil)
 		So(modified, ShouldResemble, map[string]string{key: key})

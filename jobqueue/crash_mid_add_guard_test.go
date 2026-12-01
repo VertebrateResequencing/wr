@@ -38,7 +38,6 @@ package jobqueue
 import (
 	"bytes"
 	"context"
-	"fmt"
 	"os"
 	"testing"
 	"time"
@@ -106,34 +105,32 @@ func TestCrashMidAddArchivedBeforeGuard(t *testing.T) {
 
 	ctx := context.Background()
 
-	forEachStore(t, func(kind storeKind) {
-		Convey(fmt.Sprintf("Given a running job on a %s store that depends on a dep group an add is adding a "+
-			"member to", storeKindName(kind)), t, func() {
-			d, jq, waiter := rdrRunningWaiter(ctx, func(c *ServerConfig) { c.storeKind = kind })
+	Convey("Given a running job on a log store that depends on a dep group an add is adding a "+
+		"member to", t, func() {
+		d, jq, waiter := rdrRunningWaiter(ctx)
 
-			defer d.stop(ctx)
-			defer disconnect(jq)
+		defer d.stop(ctx)
+		defer disconnect(jq)
 
-			defer func() {
-				dependentsGuardHook, dependencyUpdatesHook, archiveCommittedHook = nil, nil, nil
-			}()
+		defer func() {
+			dependentsGuardHook, dependencyUpdatesHook, archiveCommittedHook = nil, nil, nil
+		}()
 
-			second := dgaMemberJob(d, rdrGroup, rdrSecondName)
+		second := dgaMemberJob(d, rdrGroup, rdrSecondName)
 
-			for _, itemRemoved := range []bool{true, false} {
-				Convey("if its archive commits before the add guards it, "+cmgItemWhen(itemRemoved)+
-					", and the manager crashes before the add replies, it waits on the new member, then runs again",
-					func() {
-						client := cmgAddArchivedBeforeGuardAndCrash(ctx, d, jq, waiter, second, itemRemoved)
-						defer disconnect(client)
+		for _, itemRemoved := range []bool{true, false} {
+			Convey("if its archive commits before the add guards it, "+cmgItemWhen(itemRemoved)+
+				", and the manager crashes before the add replies, it waits on the new member, then runs again",
+				func() {
+					client := cmgAddArchivedBeforeGuardAndCrash(ctx, d, jq, waiter, second, itemRemoved)
+					defer disconnect(client)
 
-						rdrSoCompleteRecorded(d, waiter.Key())
-						So(cmrJobState(client, second), ShouldEqual, JobStateReady)
+					rdrSoCompleteRecorded(d, waiter.Key())
+					So(cmrJobState(client, second), ShouldEqual, JobStateReady)
 
-						cmrSoRerunsAfterSecond(ctx, d, client, waiter, second)
-					})
-			}
-		})
+					cmrSoRerunsAfterSecond(ctx, d, client, waiter, second)
+				})
+		}
 	})
 }
 

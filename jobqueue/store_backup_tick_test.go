@@ -1119,7 +1119,6 @@ func incBackupConfig(t *testing.T, deployment string) storeConfig {
 		dbFile:     filepath.Join(dir, "queue.db"),
 		dbBkFile:   filepath.Join(dir, incTestBackupName),
 		deployment: deployment,
-		kind:       storeKindLog,
 	}
 }
 

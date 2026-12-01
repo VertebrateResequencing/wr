@@ -79,8 +79,7 @@ func TestLogStoreStartupProbe(t *testing.T) {
 	}
 
 	ctx := context.Background()
-	cfg := storeConfig{dbFile: path, dbBkFile: path + ".probe_bk", deployment: internal.Development,
-		kind: storeKindLog}
+	cfg := storeConfig{dbFile: path, dbBkFile: path + ".probe_bk", deployment: internal.Development}
 
 	info, err := os.Stat(path)
 	if err != nil {

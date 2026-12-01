@@ -53,9 +53,7 @@ func TestRunningDependentRerunArchiveRaces(t *testing.T) {
 	ctx := context.Background()
 	success := func() *JobEndState { return &JobEndState{Exited: true, Exitcode: 0, EndTime: time.Now()} }
 
-	forEachStore(t, func(kind storeKind) {
-		rdaMarkedToRunAgain(t, ctx, kind, success)
-	})
+	rdaMarkedToRunAgain(t, ctx, success)
 
 	Convey("Given a running job that another job depends on directly", t, func() {
 		d, jq, waiter := rdrRunningWaiter(ctx)
@@ -155,16 +153,15 @@ func TestRunningDependentRerunArchiveRaces(t *testing.T) {
 	})
 }
 
-// rdaMarkedToRunAgain covers a running job, on a store of the given kind,
-// marked to run again because its dep group gained a member before its
-// successful archive decides, the order of spec C4 test 9 in which the archive
-// keeps it live (archiveKeptLive).
-func rdaMarkedToRunAgain(t *testing.T, ctx context.Context, kind storeKind, success func() *JobEndState) {
+// rdaMarkedToRunAgain covers a running job marked to run again because its dep
+// group gained a member before its successful archive decides, the order of
+// spec C4 test 9 in which the archive keeps it live (archiveKeptLive).
+func rdaMarkedToRunAgain(t *testing.T, ctx context.Context, success func() *JobEndState) {
 	t.Helper()
 
-	Convey("Given a running job on a "+storeKindName(kind)+" store marked to run again because its dep group "+
+	Convey("Given a running job on a log store marked to run again because its dep group "+
 		"gained a member", t, func() {
-		d, jq, waiter := rdrRunningWaiter(ctx, func(c *ServerConfig) { c.storeKind = kind })
+		d, jq, waiter := rdrRunningWaiter(ctx)
 
 		defer d.stop(ctx)
 		defer disconnect(jq)

@@ -350,7 +350,7 @@ func TestDBRecommendationRoundsWithDefaults(t *testing.T) {
 	Convey("Non-positive database recommendation rounds use package defaults", t, func() {
 		ctx := context.Background()
 
-		s, _ := openTestStore(t, ctx, storeKindLog)
+		s, _ := openTestStore(t, ctx)
 		s.setRecRounding(-1, -1)
 
 		job := testDBJob("echo negative rounds", "negative_rounds")

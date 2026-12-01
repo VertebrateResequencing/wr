@@ -95,7 +95,7 @@ var recordedWrites = map[string]bool{ //nolint:gochecknoglobals // a constant se
 	"updateJobAfterExit":          true,
 	"updateJobAfterExitDurable":   true,
 	"archiveCompletion":           true,
-	"queueJobChangeAhead":         true,
+	"queueJobChange":              true,
 	"deleteLiveJobs":              true,
 	"modifyLiveJobs":              true,
 	"storeLiveForRerun":           true,
@@ -104,11 +104,30 @@ var recordedWrites = map[string]bool{ //nolint:gochecknoglobals // a constant se
 
 var _ store = (*recordingStore)(nil)
 
-// skippedReplays are the methods removed in Phase 1 whose recorded calls have
-// nothing left to replay: replay counts each in skipped.
+// skippedReplays are the removed methods whose recorded calls have nothing
+// left to replay: logReserveNotDurable and setBatchTuning, removed in Phase 1,
+// and the change-ahead handle calls, removed with the change-ahead seam once
+// the log store, which prepares no handle, was the only store. replay counts
+// each in skipped.
 //
 //nolint:gochecknoglobals // a constant set
-var skippedReplays = map[string]bool{"logReserveNotDurable": true, "setBatchTuning": true}
+var skippedReplays = map[string]bool{
+	"logReserveNotDurable":      true,
+	"setBatchTuning":            true,
+	legacyPrepareJobChange:      true,
+	legacyMoveJobChangeAhead:    true,
+	legacyDiscardJobChangeAhead: true,
+}
+
+// The recorded method names of the change-ahead seam's calls, which only a
+// bbolt recording holds. replay skips the handle calls and replays
+// legacyQueueJobChange as queueJobChange.
+const (
+	legacyPrepareJobChange      = "prepareJobChange"
+	legacyMoveJobChangeAhead    = "moveJobChangeAhead"
+	legacyDiscardJobChangeAhead = "discardJobChangeAhead"
+	legacyQueueJobChange        = "queueJobChangeAhead"
+)
 
 // replayFunc replays one recorded call from its Binc arguments, returning the
 // digest of its results.
@@ -257,48 +276,8 @@ var storeReplays = map[string]replayFunc{
 
 		return storeDigest(outcome, err)
 	}),
-	"prepareJobChange": replayWith(func(rp *replayer, a *recChange) [32]byte {
-		job, change := rp.change(a.Job)
-		ahead := rp.s.prepareJobChange(rp.ctx, job, change)
-
-		if ahead != nil {
-			rp.aheads[rp.call.Start] = ahead
-		}
-
-		rp.acceptNoAhead(ahead)
-
-		return storeDigest(ahead)
-	}),
-	"queueJobChangeAhead": replayWith(func(rp *replayer, a *recChange) [32]byte {
-		job, change := rp.change(a.Job)
-		rp.s.queueJobChangeAhead(rp.ctx, job, rp.takeAhead(a.Ahead), change)
-
-		// bbolt wrote the change only with the handle it prepared
-		if a.Ahead != 0 {
-			rp.noteLive(job, a.Job)
-		}
-
-		return storeDigest()
-	}),
-	"moveJobChangeAhead": replayWith(func(rp *replayer, a *recMove) [32]byte {
-		given := rp.takeAhead(a.Ahead)
-		moved := rp.s.moveJobChangeAhead(rp.job(a.From), rp.job(a.To), given)
-
-		if moved != nil {
-			rp.aheads[rp.call.Start] = moved
-		}
-
-		if given == nil {
-			rp.acceptNoAhead(moved)
-		}
-
-		return storeDigest(moved)
-	}),
-	"discardJobChangeAhead": replayWith(func(rp *replayer, a *recChange) [32]byte {
-		rp.s.discardJobChangeAhead(rp.job(a.Job), rp.takeAhead(a.Ahead))
-
-		return storeDigest()
-	}),
+	"queueJobChange":     replayWith(replayQueueJobChange),
+	legacyQueueJobChange: replayWith(replayQueueJobChange),
 	"deleteLiveJobs": replayWith(func(rp *replayer, a *recKeys) [32]byte {
 		err := rp.s.deleteLiveJobs(rp.ctx, a.Keys)
 		rp.forget(a.Keys...)
@@ -471,13 +450,11 @@ type (
 	}
 	recEnv    struct{ Env []byte }
 	recLimits struct{ Limits map[string]int64 }
+	// recChange's Ahead is only ever set in a bbolt recording: the id of the
+	// call that prepared the change-ahead handle bbolt wrote the change with.
 	recChange struct {
 		Job   []byte
 		Ahead uint64
-	}
-	recMove struct {
-		From, To []byte
-		Ahead    uint64
 	}
 	recModify struct {
 		OldKeys []string
@@ -616,7 +593,6 @@ type replayer struct {
 	stored       map[string][]byte
 	runStateOver map[string]bool
 
-	aheads    map[uint64]*jobChangeAhead
 	exitDones map[uint64]func()
 	lastEnd   uint64
 
@@ -648,7 +624,6 @@ func newReplayer(ctx context.Context, s store) *replayer {
 		stored:       make(map[string][]byte),
 		runStateOver: make(map[string]bool),
 		guards:       make(map[uint64]*rerunGuard),
-		aheads:       make(map[uint64]*jobChangeAhead),
 		exitDones:    make(map[uint64]func()),
 		learned:      newLearnedReplay(),
 	}
@@ -922,23 +897,6 @@ func (rp *replayer) acceptDependentsAsStored(stored storedNewJobs, err error, di
 	rp.accept = func(recorded [32]byte) bool { return recorded == digest || recorded == alternative }
 }
 
-// acceptNoAhead accepts, for a prepareJobChange, or a moveJobChangeAhead given
-// no handle, that returned ahead, a recorded answer with or without a
-// change-ahead handle if ahead is nil: any store may prepare none (spec, The
-// store interface), and the log store, which always does, makes the change
-// afresh when its queueJobChangeAhead is given none. bbolt, whose
-// queueJobChangeAhead recorded nothing given none, prepared none only once
-// closed or when it could not encode the job. A move given a handle must answer
-// one.
-func (rp *replayer) acceptNoAhead(ahead *jobChangeAhead) {
-	if ahead != nil {
-		return
-	}
-
-	none, one := storeDigest(ahead), storeDigest(&jobChangeAhead{})
-	rp.accept = func(recorded [32]byte) bool { return recorded == none || recorded == one }
-}
-
 // job is the replay's job for a recorded job, set as recorded.
 func (rp *replayer) job(encoded []byte) *Job {
 	return rp.sharedJob(rp.decodedJob(encoded), true)
@@ -1009,13 +967,19 @@ func (rp *replayer) reserve(job *Job, wait time.Duration) error {
 	return err
 }
 
-// takeAhead returns the replay's ahead for a recorded id, forgetting it, since
-// the call it is passed to uses it up; nil for 0 or an unknown id.
-func (rp *replayer) takeAhead(id uint64) *jobChangeAhead {
-	ahead := rp.aheads[id]
-	delete(rp.aheads, id)
+// replayQueueJobChange replays a queueJobChange, or a bbolt recording's
+// queueJobChangeAhead, whose change-ahead handle, if any, it ignores: the log
+// store makes every change afresh.
+func replayQueueJobChange(rp *replayer, a *recChange) [32]byte {
+	job, change := rp.change(a.Job)
+	rp.s.queueJobChange(rp.ctx, job, change)
 
-	return ahead
+	// bbolt wrote the change only with the handle it prepared
+	if a.Ahead != 0 {
+		rp.noteLive(job, a.Job)
+	}
+
+	return storeDigest()
 }
 
 // replayWith returns a replayFunc that decodes the arguments into an A and
@@ -1134,9 +1098,9 @@ func (q *recordingJobsQuery) answers() (map[string]recGroupAnswer, map[string]in
 
 // recordingStore is a store that records each call made to the store it wraps
 // (spec A5), written at return as one wal frame holding a Binc recordedCall.
-// ctx is never recorded. A handle a call returns (a *rerunGuard, a
-// *jobChangeAhead, expectJobExitUpdate's func) is recorded by the Start of that
-// call, so that a replay can pass the handle its own store returned.
+// ctx is never recorded. A handle a call returns (a *rerunGuard,
+// expectJobExitUpdate's func) is recorded by the Start of that call, so that a
+// replay can pass the handle its own store returned.
 //
 // close is not recorded: it ends the recording, and the store a recording is
 // replayed against belongs to the replay's caller.
@@ -1153,7 +1117,6 @@ type recordingStore struct {
 
 	handlesMu sync.Mutex
 	guards    map[*rerunGuard]uint64
-	aheads    map[*jobChangeAhead]uint64
 }
 
 // newRecordingStore returns a recordingStore wrapping s that records to a new
@@ -1170,7 +1133,6 @@ func newRecordingStore(ctx context.Context, s store, path string) (*recordingSto
 		ctx:    ctx,
 		file:   file,
 		guards: make(map[*rerunGuard]uint64),
-		aheads: make(map[*jobChangeAhead]uint64),
 	}, nil
 }
 
@@ -1513,20 +1475,6 @@ func (r *recordingStore) archiveCompletion(key string, job *Job) (archiveOutcome
 	return outcome, err
 }
 
-// prepareJobChange records job as change left it, encoded by the closure the
-// store runs with the job's lock held; job as it was at entry if the store
-// never ran it.
-func (r *recordingStore) prepareJobChange(ctx context.Context, job *Job, change func(*Job)) *jobChangeAhead {
-	c := r.begin("prepareJobChange")
-	args := recChange{Job: recordJob(job)}
-
-	ahead := r.s.prepareJobChange(ctx, job, recordingChange(change, &args.Job))
-	setHandleID(r, r.aheads, ahead, c.start)
-	r.end(c, args, ahead)
-
-	return ahead
-}
-
 // recordJob returns job's persisted fields encoded, as encodeJob would, under
 // its read lock; nil for a nil job.
 func recordJob(job *Job) []byte {
@@ -1538,6 +1486,16 @@ func recordJob(job *Job) []byte {
 	defer job.RUnlock()
 
 	return recordJobLocked(job)
+}
+
+// queueJobChange records job as change left it, encoded by the closure the
+// store runs with the job's lock held; job as it was at entry if the store
+// never ran it.
+func (r *recordingStore) queueJobChange(ctx context.Context, job *Job, change func(*Job)) {
+	c := r.begin("queueJobChange")
+	args := recChange{Job: recordJob(job)}
+	r.s.queueJobChange(ctx, job, recordingChange(change, &args.Job))
+	r.end(c, args)
 }
 
 // recordingChange returns a change func that calls change, then encodes the
@@ -1563,31 +1521,6 @@ func setHandleID[H comparable](r *recordingStore, ids map[H]uint64, h H, start u
 	ids[h] = start
 
 	return start
-}
-
-func (r *recordingStore) queueJobChangeAhead(ctx context.Context, job *Job, ahead *jobChangeAhead,
-	change func(*Job)) {
-	c := r.begin("queueJobChangeAhead")
-	args := recChange{Job: recordJob(job), Ahead: takeHandleID(r, r.aheads, ahead)}
-	r.s.queueJobChangeAhead(ctx, job, ahead, recordingChange(change, &args.Job))
-	r.end(c, args)
-}
-
-func (r *recordingStore) moveJobChangeAhead(from, to *Job, ahead *jobChangeAhead) *jobChangeAhead {
-	c := r.begin("moveJobChangeAhead")
-	args := recMove{From: recordJob(from), To: recordJob(to), Ahead: takeHandleID(r, r.aheads, ahead)}
-	moved := r.s.moveJobChangeAhead(from, to, ahead)
-	setHandleID(r, r.aheads, moved, c.start)
-	r.end(c, args, moved)
-
-	return moved
-}
-
-func (r *recordingStore) discardJobChangeAhead(job *Job, ahead *jobChangeAhead) {
-	c := r.begin("discardJobChangeAhead")
-	args := recChange{Job: recordJob(job), Ahead: takeHandleID(r, r.aheads, ahead)}
-	r.s.discardJobChangeAhead(job, ahead)
-	r.end(c, args)
 }
 
 func (r *recordingStore) deleteLiveJobs(ctx context.Context, keys []string) error {
@@ -1929,7 +1862,7 @@ func canonicalResult(result any) any {
 		return canonicalJobs(r)
 	case []string:
 		return sortedStrings(r)
-	case *rerunGuard, *jobChangeAhead, func():
+	case *rerunGuard, func():
 		return !reflect.ValueOf(r).IsNil()
 	default:
 		return canonicalStoreResult(result)

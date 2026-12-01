@@ -135,7 +135,6 @@ func TestExportStore(t *testing.T) {
 
 		Convey("ExportStore, while a manager runs on the store, fails with ErrDBLocked", func() {
 			_, serverConfig, _, _, _ := jobqueueTestInit(false)
-			serverConfig.storeKind = storeKindLog
 			serverConfig.DBFile = dbDir
 			serverConfig.dontWipeDevDB = true
 
@@ -237,7 +236,7 @@ func exportSourceStore(ctx context.Context, t *testing.T) (string, storeSnapshot
 
 	dbDir := filepath.Join(t.TempDir(), "db")
 
-	s, err := openLogStoreLocked(ctx, storeConfig{dbFile: dbDir, deployment: internal.Development, kind: storeKindLog})
+	s, err := openLogStoreLocked(ctx, storeConfig{dbFile: dbDir, deployment: internal.Development})
 	So(err, ShouldBeNil)
 
 	jobs := make([]*Job, exportLiveJobs+exportCompleteJobs)
@@ -268,7 +267,6 @@ func exportStoreTo(dbDir, path string) {
 // recovered, with its startup message. It stops when the Convey block ends.
 func serveExported(ctx context.Context, path, deployment string) (*Server, string) {
 	_, serverConfig, _, _, _ := jobqueueTestInit(false) //nolint:dogsled
-	serverConfig.storeKind = storeKindLog
 	serverConfig.DBFile = path
 	serverConfig.DBFileBackup = path + "_bk"
 	serverConfig.Deployment = deployment
@@ -414,7 +412,6 @@ func TestReadStore(t *testing.T) {
 
 		Convey("ReadStore, while a manager runs on the store, fails with ErrDBLocked, calling fn for nothing", func() {
 			_, serverConfig, _, _, _ := jobqueueTestInit(false)
-			serverConfig.storeKind = storeKindLog
 			serverConfig.DBFile = dbDir
 			serverConfig.dontWipeDevDB = true
 
@@ -651,7 +648,6 @@ func reservedCrashImage(ctx context.Context, t *testing.T) (string, string) {
 	t.Helper()
 
 	config, serverConfig, addr, standardReqs, clientConnectTime := jobqueueTestInit(false)
-	serverConfig.storeKind = storeKindLog
 
 	server, _, token, err := serve(ctx, serverConfig)
 	So(err, ShouldBeNil)

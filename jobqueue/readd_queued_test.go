@@ -28,7 +28,6 @@ package jobqueue
 import (
 	"bytes"
 	"context"
-	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -363,68 +362,66 @@ func TestStoreNewJobsKeepsHandedOutRecord(t *testing.T) {
 
 	ctx := context.Background()
 
-	forEachStore(t, func(kind storeKind) {
-		Convey(fmt.Sprintf("Given a %s store holding a job's live record", storeKindName(kind)), t, func() {
-			database, _ := openTestStore(t, ctx, kind)
-			inspector := inspectorOf(database)
+	Convey("Given a log store holding a job's live record", t, func() {
+		database, _ := openTestStore(t, ctx)
+		inspector := inspectorOf(database)
 
-			freshJob := func() *Job {
-				job := testDBJob("echo readd_queued_store", readdQueuedRepGroup)
-				job.State = JobStateReady
+		freshJob := func() *Job {
+			job := testDBJob("echo readd_queued_store", readdQueuedRepGroup)
+			job.State = JobStateReady
 
-				return job
-			}
+			return job
+		}
 
-			_, err := database.storeNewJobsGuarded(ctx, []*Job{freshJob()}, false, nil)
-			So(err, ShouldBeNil)
+		_, err := database.storeNewJobsGuarded(ctx, []*Job{freshJob()}, false, nil)
+		So(err, ShouldBeNil)
 
-			key := freshJob().Key()
+		key := freshJob().Key()
 
-			recordOf := func() *Job {
-				record, found, errl := inspector.liveJob(key)
-				So(errl, ShouldBeNil)
-				So(found, ShouldBeTrue)
+		recordOf := func() *Job {
+			record, found, errl := inspector.liveJob(key)
+			So(errl, ShouldBeNil)
+			So(found, ShouldBeTrue)
 
-				return record
-			}
+			return record
+		}
 
-			progress := func(state JobState) *Job {
-				job := freshJob()
-				job.State = state
-				job.Attempts = 1
-				job.StartTime = time.Now()
-				job.Pid = 1
-				job.Host = reserveDurabilityHost
+		progress := func(state JobState) *Job {
+			job := freshJob()
+			job.State = state
+			job.Attempts = 1
+			job.StartTime = time.Now()
+			job.Pid = 1
+			job.Host = reserveDurabilityHost
 
-				So(database.updateJobAfterChangeDurable(job), ShouldBeNil)
+			So(database.updateJobAfterChangeDurable(job), ShouldBeNil)
 
-				return recordOf()
-			}
+			return recordOf()
+		}
 
-			for _, state := range []JobState{
-				JobStateReserved, JobStateRunning, JobStateLost, JobStateDelayed, JobStateBuried,
-				JobStateSuspended, JobStateReady,
-			} {
-				Convey("an add does not replace it once it is "+string(state), func() {
-					before := progress(state)
-
-					_, err = database.storeNewJobsGuarded(ctx, []*Job{freshJob()}, false, nil)
-					So(err, ShouldBeNil)
-					So(recordOf(), ShouldResemble, before)
-				})
-			}
-
-			Convey("an add replaces it when it is a complete job's, so re-running it", func() {
-				before := progress(JobStateComplete)
+		for _, state := range []JobState{
+			JobStateReserved, JobStateRunning, JobStateLost, JobStateDelayed, JobStateBuried,
+			JobStateSuspended, JobStateReady,
+		} {
+			Convey("an add does not replace it once it is "+string(state), func() {
+				before := progress(state)
 
 				_, err = database.storeNewJobsGuarded(ctx, []*Job{freshJob()}, false, nil)
 				So(err, ShouldBeNil)
-
-				stored := recordOf()
-				So(stored, ShouldNotResemble, before)
-				So(stored.State, ShouldEqual, JobStateReady)
-				So(stored.Attempts, ShouldEqual, 0)
+				So(recordOf(), ShouldResemble, before)
 			})
+		}
+
+		Convey("an add replaces it when it is a complete job's, so re-running it", func() {
+			before := progress(JobStateComplete)
+
+			_, err = database.storeNewJobsGuarded(ctx, []*Job{freshJob()}, false, nil)
+			So(err, ShouldBeNil)
+
+			stored := recordOf()
+			So(stored, ShouldNotResemble, before)
+			So(stored.State, ShouldEqual, JobStateReady)
+			So(stored.Attempts, ShouldEqual, 0)
 		})
 	})
 }

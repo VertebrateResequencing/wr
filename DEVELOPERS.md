@@ -520,9 +520,6 @@ may hold the key.
 
 **Test knobs.**
 
-- `WR_TEST_STORE` picks the store kind that store-neutral tests
-  (`forEachStore`) run against: `log` (the default) or `all`. Since bbolt
-  was retired both mean the log store.
 - `WR_STORE_RECORD=<file>` makes any manager (or test) that opens a store
   record every store call to that file, which must not exist yet. Unset, the
   store is not wrapped and recording costs nothing.
@@ -530,7 +527,9 @@ may hold the key.
   against a fresh store and fail on any answer that differs. The customdb
   gates replay the Phase 0 prodsim recording
   (`.docs/customdb/results/phase0-prodsim-recording.md` says where it is and
-  how to run it).
+  how to run it). A bbolt recording's change-ahead handle calls
+  (`prepareJobChange`, `moveJobChangeAhead`, `discardJobChangeAhead`) are
+  skipped, and its `queueJobChangeAhead` replays as `queueJobChange`.
 - `TestStoreCrash` kills a child process writing to a store with `kill -9`
   and checks every acknowledged write survives. `WR_CRASHTEST_ROUNDS` sets
   its number of kill rounds (default 2) and `WR_CRASHTEST_DIR` the directory

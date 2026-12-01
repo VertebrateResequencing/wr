@@ -2202,7 +2202,7 @@ func TestStoreFoldReplay(t *testing.T) {
 			"re-add after each step", t, func() {
 			path := filepath.Join(t.TempDir(), "workload.rec")
 
-			recording := openRecordingStoreIn(t, ctx, storeKindLog, path)
+			recording := openRecordingStoreIn(t, ctx, path)
 			workload.run(ctx, recording)
 			So(recording.close(ctx), ShouldBeNil)
 

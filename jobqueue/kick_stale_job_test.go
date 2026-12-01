@@ -123,15 +123,15 @@ func TestKickOfReplacedJobKicksItemsJob(t *testing.T) {
 
 		// the add lands after the kick's caller has looked the job up and before
 		// the kick takes the item out of the bury sub-queue.
-		jobChangeAheadHook = func(hooked string) {
+		beforeJobChangeHook = func(hooked string) {
 			if hooked == key {
 				addCount, _, addErr = adder.Add([]*Job{rerun}, envVars, false)
 			}
 		}
-		defer func() { jobChangeAheadHook = nil }()
+		defer func() { beforeJobChangeHook = nil }()
 
 		kicked, err := jq.Kick([]*JobEssence{{JobKey: key}})
-		jobChangeAheadHook = nil
+		beforeJobChangeHook = nil
 
 		So(err, ShouldBeNil)
 		So(addErr, ShouldBeNil)
@@ -158,17 +158,6 @@ func TestKickOfReplacedJobKicksItemsJob(t *testing.T) {
 
 			So(state, ShouldEqual, JobStateReady)
 			So(storedLiveJobState(t, d.server.inspector(), key), ShouldEqual, JobStateReady)
-
-			live.RLock()
-			liveAhead := live.changesAhead
-			live.RUnlock()
-
-			looked.RLock()
-			lookedAhead := looked.changesAhead
-			looked.RUnlock()
-
-			So(liveAhead, ShouldEqual, 0)
-			So(lookedAhead, ShouldEqual, 0)
 		})
 
 		Convey("a crash recovers the re-added job ready under its new rep group", func() {

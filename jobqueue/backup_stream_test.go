@@ -130,148 +130,145 @@ func TestBackupStreamLifecycle(t *testing.T) {
 
 	ctx := context.Background()
 
-	forEachStore(t, func(kind storeKind) {
-		Convey("Given a manager on the "+storeKindName(kind)+" store holding one job", t, func() {
-			config, serverConfig, addr, standardReqs, clientConnectTime := jobqueueTestInit(false)
-			serverConfig.storeKind = kind
+	Convey("Given a manager on the log store holding one job", t, func() {
+		config, serverConfig, addr, standardReqs, clientConnectTime := jobqueueTestInit(false)
 
-			setBackupChunkSize(backupStreamTestSmallChunk)
-			setBackupStreamIdleTimeout(backupStreamTestLongIdle)
+		setBackupChunkSize(backupStreamTestSmallChunk)
+		setBackupStreamIdleTimeout(backupStreamTestLongIdle)
 
-			server, _, token, err := serve(ctx, serverConfig)
+		server, _, token, err := serve(ctx, serverConfig)
+		So(err, ShouldBeNil)
+
+		defer server.Stop(ctx, true)
+
+		jq, err := Connect(addr, config.ManagerCAFile, config.ManagerCertDomain, token, clientConnectTime)
+		So(err, ShouldBeNil)
+
+		defer disconnect(jq)
+
+		backupTmpAddJob(jq, standardReqs)
+
+		path := filepath.Join(t.TempDir(), "mydb.db")
+
+		Convey("a backup left unfetched past its idle timeout is abandoned: fetching more of it fails, "+
+			"and another backup then completes", func() {
+			id := backupStreamStart(jq)
+			backupStreamFetchChunk(jq, id, 0)
+			backupStreamShortenIdle(server, id)
+			backupStreamFetchChunk(jq, id, backupStreamTestSmallChunk)
+
+			time.Sleep(backupStreamTestAbandonWait)
+
+			_, err := backupStreamRequest(jq, id, 2*backupStreamTestSmallChunk)
+			So(err, ShouldNotBeNil)
+			So(err.Error(), ShouldContainSubstring, errBackupStreamUnknown.Error())
+
+			So(jq.BackupDB(path), ShouldBeNil)
+			assertStoreFileLiveJobs(path, 1)
+		})
+
+		Convey("Client.BackupDB writes exactly the bytes the store's backup wrote", func() {
+			Convey("when they end part way through a chunk", func() {
+				backupStreamAssertExactFetch(jq, path, backupStreamTestFailAfter)
+			})
+
+			Convey("when they are a whole number of chunks, so the last reply is empty", func() {
+				backupStreamAssertExactFetch(jq, path, 3*backupStreamTestSmallChunk)
+			})
+
+			Convey("when they are less than a chunk", func() {
+				backupStreamAssertExactFetch(jq, path, backupStreamTestSmallChunk/2)
+			})
+
+			Convey("when there are none", func() {
+				backupStreamAssertExactFetch(jq, path, 0)
+			})
+		})
+
+		Convey("a backup whose store fails after writing more than a chunk fails Client.BackupDB, "+
+			"which leaves no file at its path nor a staged one", func() {
+			dir := t.TempDir()
+
+			Convey("when the store fails with a plain error", func() {
+				backupStreamAssertFailedFetch(jq, dir, errBackupStreamTestStore)
+			})
+
+			Convey("when the store fails with an error wrapping io.EOF, as copying a file "+
+				"shorter than it was would", func() {
+				backupStreamAssertFailedFetch(jq, dir, fmt.Errorf("copy history: %w", io.EOF))
+			})
+		})
+
+		Convey("a backup the client fails to write is ended at once, so it no longer counts "+
+			"towards maxBackupStreams", func() {
+			So(jq.fetchBackup(backupStreamFailingWriter{err: errBackupStreamTestWrite}), ShouldEqual,
+				errBackupStreamTestWrite)
+
+			backupStreamAssertNoneHeld(jq)
+		})
+
+		Convey("a manager stops promptly while a backup is part fetched", func() {
+			backupStreamFetchChunk(jq, backupStreamStart(jq), 0)
+
+			stopped := make(chan struct{})
+
+			go func() {
+				defer close(stopped)
+
+				server.Stop(ctx, true)
+			}()
+
+			select {
+			case <-stopped:
+			case <-time.After(backupStreamTestStopWait):
+				So("manager stop waited for the unfetched backup", ShouldBeEmpty)
+			}
+		})
+
+		Convey("no more than maxBackupStreams backups can be fetched at once", func() {
+			for range maxBackupStreams {
+				backupStreamStart(jq)
+			}
+
+			_, err := backupStreamRequest(jq, "", 0)
+			So(err, ShouldNotBeNil)
+			So(err.Error(), ShouldContainSubstring, errBackupStreamsFull.Error())
+		})
+
+		Convey("a chunk asked for again, as a resent request would, ends the backup", func() {
+			id := backupStreamStart(jq)
+			backupStreamFetchChunk(jq, id, 0)
+
+			_, err := backupStreamRequest(jq, id, 0)
+			So(err, ShouldNotBeNil)
+			So(err.Error(), ShouldContainSubstring, errBackupStreamOutOfStep.Error())
+
+			_, err = backupStreamRequest(jq, id, backupStreamTestSmallChunk)
+			So(err, ShouldNotBeNil)
+			So(err.Error(), ShouldContainSubstring, errBackupStreamUnknown.Error())
+
+			So(jq.BackupDB(path), ShouldBeNil)
+			assertStoreFileLiveJobs(path, 1)
+		})
+
+		Convey("a chunk asked for while another request is reading it, as a resent request would be, "+
+			"ends the backup, failing both requests", func() {
+			jq2, err := Connect(addr, config.ManagerCAFile, config.ManagerCertDomain, token, clientConnectTime)
 			So(err, ShouldBeNil)
 
-			defer server.Stop(ctx, true)
+			defer disconnect(jq2)
 
-			jq, err := Connect(addr, config.ManagerCAFile, config.ManagerCertDomain, token, clientConnectTime)
-			So(err, ShouldBeNil)
+			release := backupStreamHoldProducer()
+			id := backupStreamStart(jq)
 
-			defer disconnect(jq)
+			firstErr := backupStreamRequestAsync(jq, id, 0)
+			So(backupStreamWaitBusy(server, id), ShouldBeTrue)
 
-			backupTmpAddJob(jq, standardReqs)
+			secondErr := backupStreamRequestAsync(jq2, id, 0)
+			So(backupStreamAwaitErr(secondErr), ShouldContainSubstring, errBackupStreamOutOfStep.Error())
 
-			path := filepath.Join(t.TempDir(), "mydb.db")
-
-			Convey("a backup left unfetched past its idle timeout is abandoned: fetching more of it fails, "+
-				"and another backup then completes", func() {
-				id := backupStreamStart(jq)
-				backupStreamFetchChunk(jq, id, 0)
-				backupStreamShortenIdle(server, id)
-				backupStreamFetchChunk(jq, id, backupStreamTestSmallChunk)
-
-				time.Sleep(backupStreamTestAbandonWait)
-
-				_, err := backupStreamRequest(jq, id, 2*backupStreamTestSmallChunk)
-				So(err, ShouldNotBeNil)
-				So(err.Error(), ShouldContainSubstring, errBackupStreamUnknown.Error())
-
-				So(jq.BackupDB(path), ShouldBeNil)
-				assertStoreFileLiveJobs(path, 1)
-			})
-
-			Convey("Client.BackupDB writes exactly the bytes the store's backup wrote", func() {
-				Convey("when they end part way through a chunk", func() {
-					backupStreamAssertExactFetch(jq, path, backupStreamTestFailAfter)
-				})
-
-				Convey("when they are a whole number of chunks, so the last reply is empty", func() {
-					backupStreamAssertExactFetch(jq, path, 3*backupStreamTestSmallChunk)
-				})
-
-				Convey("when they are less than a chunk", func() {
-					backupStreamAssertExactFetch(jq, path, backupStreamTestSmallChunk/2)
-				})
-
-				Convey("when there are none", func() {
-					backupStreamAssertExactFetch(jq, path, 0)
-				})
-			})
-
-			Convey("a backup whose store fails after writing more than a chunk fails Client.BackupDB, "+
-				"which leaves no file at its path nor a staged one", func() {
-				dir := t.TempDir()
-
-				Convey("when the store fails with a plain error", func() {
-					backupStreamAssertFailedFetch(jq, dir, errBackupStreamTestStore)
-				})
-
-				Convey("when the store fails with an error wrapping io.EOF, as copying a file "+
-					"shorter than it was would", func() {
-					backupStreamAssertFailedFetch(jq, dir, fmt.Errorf("copy history: %w", io.EOF))
-				})
-			})
-
-			Convey("a backup the client fails to write is ended at once, so it no longer counts "+
-				"towards maxBackupStreams", func() {
-				So(jq.fetchBackup(backupStreamFailingWriter{err: errBackupStreamTestWrite}), ShouldEqual,
-					errBackupStreamTestWrite)
-
-				backupStreamAssertNoneHeld(jq)
-			})
-
-			Convey("a manager stops promptly while a backup is part fetched", func() {
-				backupStreamFetchChunk(jq, backupStreamStart(jq), 0)
-
-				stopped := make(chan struct{})
-
-				go func() {
-					defer close(stopped)
-
-					server.Stop(ctx, true)
-				}()
-
-				select {
-				case <-stopped:
-				case <-time.After(backupStreamTestStopWait):
-					So("manager stop waited for the unfetched backup", ShouldBeEmpty)
-				}
-			})
-
-			Convey("no more than maxBackupStreams backups can be fetched at once", func() {
-				for range maxBackupStreams {
-					backupStreamStart(jq)
-				}
-
-				_, err := backupStreamRequest(jq, "", 0)
-				So(err, ShouldNotBeNil)
-				So(err.Error(), ShouldContainSubstring, errBackupStreamsFull.Error())
-			})
-
-			Convey("a chunk asked for again, as a resent request would, ends the backup", func() {
-				id := backupStreamStart(jq)
-				backupStreamFetchChunk(jq, id, 0)
-
-				_, err := backupStreamRequest(jq, id, 0)
-				So(err, ShouldNotBeNil)
-				So(err.Error(), ShouldContainSubstring, errBackupStreamOutOfStep.Error())
-
-				_, err = backupStreamRequest(jq, id, backupStreamTestSmallChunk)
-				So(err, ShouldNotBeNil)
-				So(err.Error(), ShouldContainSubstring, errBackupStreamUnknown.Error())
-
-				So(jq.BackupDB(path), ShouldBeNil)
-				assertStoreFileLiveJobs(path, 1)
-			})
-
-			Convey("a chunk asked for while another request is reading it, as a resent request would be, "+
-				"ends the backup, failing both requests", func() {
-				jq2, err := Connect(addr, config.ManagerCAFile, config.ManagerCertDomain, token, clientConnectTime)
-				So(err, ShouldBeNil)
-
-				defer disconnect(jq2)
-
-				release := backupStreamHoldProducer()
-				id := backupStreamStart(jq)
-
-				firstErr := backupStreamRequestAsync(jq, id, 0)
-				So(backupStreamWaitBusy(server, id), ShouldBeTrue)
-
-				secondErr := backupStreamRequestAsync(jq2, id, 0)
-				So(backupStreamAwaitErr(secondErr), ShouldContainSubstring, errBackupStreamOutOfStep.Error())
-
-				release()
-				So(backupStreamAwaitErr(firstErr), ShouldContainSubstring, errBackupStreamOutOfStep.Error())
-			})
+			release()
+			So(backupStreamAwaitErr(firstErr), ShouldContainSubstring, errBackupStreamOutOfStep.Error())
 		})
 	})
 }
@@ -595,7 +592,6 @@ func TestBackupStreamStopEndsQueuedBackupAfterItsChunkIsRead(t *testing.T) {
 		"for the first to end", t, func() {
 		ctx, logs := cmdLogSyncCapture(context.Background())
 		config, serverConfig, addr, standardReqs, clientConnectTime := jobqueueTestInit(false)
-		serverConfig.storeKind = storeKindLog
 
 		setBackupChunkSize(backupStreamTestSmallChunk)
 		setBackupStreamIdleTimeout(backupStreamTestLongIdle)
@@ -677,56 +673,53 @@ func TestClientBackupDBStreams(t *testing.T) {
 
 	ctx := context.Background()
 
-	forEachStore(t, func(kind storeKind) {
-		Convey("Given a manager on the "+storeKindName(kind)+" store whose backup is many chunks long", t, func() {
-			config, serverConfig, addr, standardReqs, clientConnectTime := jobqueueTestInit(false)
-			serverConfig.storeKind = kind
+	Convey("Given a manager on the log store whose backup is many chunks long", t, func() {
+		config, serverConfig, addr, standardReqs, clientConnectTime := jobqueueTestInit(false)
 
-			setBackupChunkSize(backupStreamTestChunk)
+		setBackupChunkSize(backupStreamTestChunk)
 
-			server, _, token, err := serve(ctx, serverConfig)
+		server, _, token, err := serve(ctx, serverConfig)
+		So(err, ShouldBeNil)
+
+		defer server.Stop(ctx, true)
+
+		jq, err := Connect(addr, config.ManagerCAFile, config.ManagerCertDomain, token, clientConnectTime)
+		So(err, ShouldBeNil)
+
+		defer disconnect(jq)
+
+		backupStreamAddBigJobs(jq, standardReqs)
+
+		dir := t.TempDir()
+
+		Convey("Client.BackupDB writes the whole backup, which holds every job", func() {
+			path := filepath.Join(dir, "mydb.db")
+
+			So(jq.BackupDB(path), ShouldBeNil)
+
+			info, err := os.Stat(path)
+			So(err, ShouldBeNil)
+			So(info.Size(), ShouldBeGreaterThan, backupStreamTestMinChunks*backupStreamTestChunk)
+			assertStoreFileLiveJobs(path, backupStreamTestJobs)
+		})
+
+		Convey("the heap grows by far less than the backup's size while Client.BackupDB runs", func() {
+			warm := filepath.Join(dir, "warm.db")
+			So(jq.BackupDB(warm), ShouldBeNil)
+
+			path := filepath.Join(dir, "mydb.db")
+
+			var errb error
+
+			growth := peakHeapGrowthDuring(func() { errb = jq.BackupDB(path) })
+
+			So(errb, ShouldBeNil)
+
+			info, err := os.Stat(path)
 			So(err, ShouldBeNil)
 
-			defer server.Stop(ctx, true)
-
-			jq, err := Connect(addr, config.ManagerCAFile, config.ManagerCertDomain, token, clientConnectTime)
-			So(err, ShouldBeNil)
-
-			defer disconnect(jq)
-
-			backupStreamAddBigJobs(jq, standardReqs)
-
-			dir := t.TempDir()
-
-			Convey("Client.BackupDB writes the whole backup, which holds every job", func() {
-				path := filepath.Join(dir, "mydb.db")
-
-				So(jq.BackupDB(path), ShouldBeNil)
-
-				info, err := os.Stat(path)
-				So(err, ShouldBeNil)
-				So(info.Size(), ShouldBeGreaterThan, backupStreamTestMinChunks*backupStreamTestChunk)
-				assertStoreFileLiveJobs(path, backupStreamTestJobs)
-			})
-
-			Convey("the heap grows by far less than the backup's size while Client.BackupDB runs", func() {
-				warm := filepath.Join(dir, "warm.db")
-				So(jq.BackupDB(warm), ShouldBeNil)
-
-				path := filepath.Join(dir, "mydb.db")
-
-				var errb error
-
-				growth := peakHeapGrowthDuring(func() { errb = jq.BackupDB(path) })
-
-				So(errb, ShouldBeNil)
-
-				info, err := os.Stat(path)
-				So(err, ShouldBeNil)
-
-				size := uint64(info.Size()) //nolint:gosec // a file's size is never negative
-				So(growth, ShouldBeLessThan, size/backupStreamTestHeapShare)
-			})
+			size := uint64(info.Size()) //nolint:gosec // a file's size is never negative
+			So(growth, ShouldBeLessThan, size/backupStreamTestHeapShare)
 		})
 	})
 }
@@ -822,7 +815,6 @@ func TestBackupStreamStopWithQueuedBackup(t *testing.T) {
 		"for the first to end", t, func() {
 		ctx, logs := cmdLogSyncCapture(context.Background())
 		config, serverConfig, addr, standardReqs, clientConnectTime := jobqueueTestInit(false)
-		serverConfig.storeKind = storeKindLog
 
 		setBackupChunkSize(backupStreamTestSmallChunk)
 		setBackupStreamIdleTimeout(backupStreamTestLongIdle)

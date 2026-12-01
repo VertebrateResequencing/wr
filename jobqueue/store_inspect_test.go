@@ -40,9 +40,6 @@ import (
 	. "github.com/smartystreets/goconvey/convey"
 )
 
-// testStoreEnv names the env var that picks the store kind forEachStore runs.
-const testStoreEnv = "WR_TEST_STORE"
-
 // testStoreBackupFile is the name of the backup file openTestStore configures.
 const testStoreBackupFile = "queue.db.bak"
 
@@ -68,8 +65,8 @@ var boltReachPattern = regexp.MustCompile(`\.bolt\.|\*bolt\.Tx|bolt\.Open`)
 // that the store can fold them into few writes.
 const seedArchivers = 512
 
-// storeInspector is how a test looks at what a store holds, whatever the store,
-// so that one test can run against every store kind (see forEachStore).
+// storeInspector is how a test looks at what a store holds, through the
+// store's own reads rather than its files' layout.
 type storeInspector interface {
 	liveJob(key string) (*Job, bool, error)     // latest durable spec+state
 	completeJob(key string) (*Job, bool, error) // from history (+overlay)
@@ -147,148 +144,114 @@ func TestStoreInspector(t *testing.T) {
 
 	ctx := context.Background()
 
-	forEachStore(t, func(kind storeKind) {
-		Convey(fmt.Sprintf("Given a fresh %s store with 3 jobs added and 1 of them archived", storeKindName(kind)),
-			t, func() {
-				s, dir := openTestStore(t, ctx, kind)
-				inspector := inspectorOf(s)
-
-				jobs := []*Job{
-					testDBJob("echo inspect 1", "inspect"),
-					testDBJob("echo inspect 2", "inspect"),
-					testDBJob("echo inspect 3", "inspect"),
-				}
-				_, err := s.storeNewJobsGuarded(ctx, jobs, false, nil)
-				So(err, ShouldBeNil)
-
-				archived := jobs[0]
-				archived.State = JobStateComplete
-				archived.Exited = true
-				archived.EndTime = time.Now()
-				_, err = s.archiveCompletion(archived.Key(), archived)
-				So(err, ShouldBeNil)
-				So(inspector.flush(), ShouldBeNil)
-
-				Convey("it counts 2 live and 1 complete, and the archived key is not live", func() {
-					So(inspectedCount(inspector, kindLive), ShouldEqual, 2)
-					So(inspectedCount(inspector, kindComplete), ShouldEqual, 1)
-
-					_, live, errl := inspector.liveJob(archived.Key())
-					So(errl, ShouldBeNil)
-					So(live, ShouldBeFalse)
-
-					stored, live, errl := inspector.liveJob(jobs[1].Key())
-					So(errl, ShouldBeNil)
-					So(live, ShouldBeTrue)
-					So(stored.Cmd, ShouldEqual, jobs[1].Cmd)
-
-					complete, found, errc := inspector.completeJob(archived.Key())
-					So(errc, ShouldBeNil)
-					So(found, ShouldBeTrue)
-					So(complete.Cmd, ShouldEqual, archived.Cmd)
-					So(complete.State, ShouldEqual, JobStateComplete)
-
-					_, found, errc = inspector.completeJob(jobs[1].Key())
-					So(errc, ShouldBeNil)
-					So(found, ShouldBeFalse)
-				})
-
-				Convey("a forced backup holds what the store held when it was made", func() {
-					So(inspector.forceBackup(), ShouldBeNil)
-
-					backup, closeBackup, errb := openStoreFileInspector(filepath.Join(dir, testStoreBackupFile))
-					So(errb, ShouldBeNil)
-
-					defer func() { So(closeBackup(), ShouldBeNil) }()
-
-					So(inspectedCount(backup, kindLive), ShouldEqual, 2)
-					So(inspectedCount(backup, kindComplete), ShouldEqual, 1)
-				})
-			})
-
-		Convey(fmt.Sprintf("Given a %s store, a job that exited 1 with both std streams and one with only stdout",
-			storeKindName(kind)), t, func() {
-			s, _ := openTestStore(t, ctx, kind)
+	Convey("Given a fresh log store with 3 jobs added and 1 of them archived",
+		t, func() {
+			s, dir := openTestStore(t, ctx)
 			inspector := inspectorOf(s)
 
-			job := testDBJob("echo inspect std", "inspect")
-			outOnly := testDBJob("echo inspect stdout only", "inspect")
-			_, err := s.storeNewJobsGuarded(ctx, []*Job{job, outOnly}, false, nil)
+			jobs := []*Job{
+				testDBJob("echo inspect 1", "inspect"),
+				testDBJob("echo inspect 2", "inspect"),
+				testDBJob("echo inspect 3", "inspect"),
+			}
+			_, err := s.storeNewJobsGuarded(ctx, jobs, false, nil)
 			So(err, ShouldBeNil)
 
-			for _, failed := range []*Job{job, outOnly} {
-				failed.State = JobStateBuried
-				failed.Exited = true
-				failed.Exitcode = 1
-			}
+			archived := jobs[0]
+			archived.State = JobStateComplete
+			archived.Exited = true
+			archived.EndTime = time.Now()
+			_, err = s.archiveCompletion(archived.Key(), archived)
+			So(err, ShouldBeNil)
+			So(inspector.flush(), ShouldBeNil)
 
-			So(s.updateJobAfterExitDurable(job, []byte("o"), []byte("e"), false), ShouldBeNil)
-			So(s.updateJobAfterExitDurable(outOnly, []byte("o2"), nil, false), ShouldBeNil)
+			Convey("it counts 2 live and 1 complete, and the archived key is not live", func() {
+				So(inspectedCount(inspector, kindLive), ShouldEqual, 2)
+				So(inspectedCount(inspector, kindComplete), ShouldEqual, 1)
 
-			Convey("once flushed, 2 stdouts and 1 stderr are stored and retrieveJobStd returns both streams", func() {
-				So(inspector.flush(), ShouldBeNil)
-				So(inspectedCount(inspector, kindStdOut), ShouldEqual, 2)
-				So(inspectedCount(inspector, kindStdErr), ShouldEqual, 1)
+				_, live, errl := inspector.liveJob(archived.Key())
+				So(errl, ShouldBeNil)
+				So(live, ShouldBeFalse)
 
-				stdo, stde := s.retrieveJobStd(ctx, job.Key())
-				So(string(stdo), ShouldEqual, "o")
-				So(string(stde), ShouldEqual, "e")
+				stored, live, errl := inspector.liveJob(jobs[1].Key())
+				So(errl, ShouldBeNil)
+				So(live, ShouldBeTrue)
+				So(stored.Cmd, ShouldEqual, jobs[1].Cmd)
+
+				complete, found, errc := inspector.completeJob(archived.Key())
+				So(errc, ShouldBeNil)
+				So(found, ShouldBeTrue)
+				So(complete.Cmd, ShouldEqual, archived.Cmd)
+				So(complete.State, ShouldEqual, JobStateComplete)
+
+				_, found, errc = inspector.completeJob(jobs[1].Key())
+				So(errc, ShouldBeNil)
+				So(found, ShouldBeFalse)
 			})
+
+			Convey("a forced backup holds what the store held when it was made", func() {
+				So(inspector.forceBackup(), ShouldBeNil)
+
+				backup, closeBackup, errb := openStoreFileInspector(filepath.Join(dir, testStoreBackupFile))
+				So(errb, ShouldBeNil)
+
+				defer func() { So(closeBackup(), ShouldBeNil) }()
+
+				So(inspectedCount(backup, kindLive), ShouldEqual, 2)
+				So(inspectedCount(backup, kindComplete), ShouldEqual, 1)
+			})
+		})
+
+	Convey("Given a log store, a job that exited 1 with both std streams and one with only stdout", t, func() {
+		s, _ := openTestStore(t, ctx)
+		inspector := inspectorOf(s)
+
+		job := testDBJob("echo inspect std", "inspect")
+		outOnly := testDBJob("echo inspect stdout only", "inspect")
+		_, err := s.storeNewJobsGuarded(ctx, []*Job{job, outOnly}, false, nil)
+		So(err, ShouldBeNil)
+
+		for _, failed := range []*Job{job, outOnly} {
+			failed.State = JobStateBuried
+			failed.Exited = true
+			failed.Exitcode = 1
+		}
+
+		So(s.updateJobAfterExitDurable(job, []byte("o"), []byte("e"), false), ShouldBeNil)
+		So(s.updateJobAfterExitDurable(outOnly, []byte("o2"), nil, false), ShouldBeNil)
+
+		Convey("once flushed, 2 stdouts and 1 stderr are stored and retrieveJobStd returns both streams", func() {
+			So(inspector.flush(), ShouldBeNil)
+			So(inspectedCount(inspector, kindStdOut), ShouldEqual, 2)
+			So(inspectedCount(inspector, kindStdErr), ShouldEqual, 1)
+
+			stdo, stde := s.retrieveJobStd(ctx, job.Key())
+			So(string(stdo), ShouldEqual, "o")
+			So(string(stde), ShouldEqual, "e")
 		})
 	})
 }
 
-// forEachStore runs fn once for the store kind named by the WR_TEST_STORE env
-// var ("log", the default and, since bbolt was retired (spec F5), the only
-// kind), or for every kind when it is "all". An unknown kind fails the test.
-func forEachStore(t *testing.T, fn func(kind storeKind)) {
-	t.Helper()
-
-	for _, kind := range testStoreKinds(t) {
-		fn(kind)
-	}
-}
-
-// testStoreKinds returns the store kinds WR_TEST_STORE selects.
-func testStoreKinds(t *testing.T) []storeKind {
-	t.Helper()
-
-	switch name := os.Getenv(testStoreEnv); name {
-	case "", "log", "all":
-		return []storeKind{storeKindLog}
-	default:
-		t.Fatalf("%s=%q: want log or all", testStoreEnv, name)
-	}
-
-	return nil
-}
-
-// storeKindName returns the WR_TEST_STORE name of kind.
-func storeKindName(storeKind) string {
-	return "log"
-}
-
-// openTestStore opens a fresh store of the given kind in a temporary directory,
-// closed when the Convey block ends, and returns it with its directory.
-func openTestStore(t *testing.T, ctx context.Context, kind storeKind) (store, string) {
+// openTestStore opens a fresh store in a temporary directory, closed when the
+// Convey block ends, and returns it with its directory.
+func openTestStore(t *testing.T, ctx context.Context) (store, string) {
 	t.Helper()
 
 	dir := t.TempDir()
-	s := openStoreIn(ctx, kind, dir)
+	s := openStoreIn(ctx, dir)
 
 	Reset(func() { So(s.close(ctx), ShouldBeNil) })
 
 	return s, dir
 }
 
-// openStoreIn opens a store of the given kind on the database files in dir,
-// creating them if they do not exist. The caller closes it.
-func openStoreIn(ctx context.Context, kind storeKind, dir string) store {
+// openStoreIn opens a store on the database files in dir, creating them if
+// they do not exist. The caller closes it.
+func openStoreIn(ctx context.Context, dir string) store {
 	s, _, err := openStore(ctx, storeConfig{
 		dbFile:     filepath.Join(dir, "queue.db"),
 		dbBkFile:   filepath.Join(dir, testStoreBackupFile),
 		deployment: internal.Development,
-		kind:       kind,
 	})
 	So(err, ShouldBeNil)
 

@@ -101,7 +101,13 @@ lists plus the replacements for its leaks, 52 in all, closed as follows:
   store may return nil from `prepareJobChange`. The log store's
   `queueJobChangeAhead` with nil records the change afresh; bbolt's makes the
   change to the job and records nothing, as it does today (bbolt returns nil
-  only once closed or when it cannot encode the job).
+  only once closed or when it cannot encode the job). Amended 2026-11-30 (phase
+  2 pre-gate item 5): with bbolt deleted, no store prepares a change ahead, so
+  the seam is gone: `prepareJobChange`, `moveJobChangeAhead`,
+  `discardJobChangeAhead` and `jobChangeAhead` are removed, and
+  `queueJobChangeAhead` is `queueJobChange(ctx, job, change)`, which makes the
+  change and queues its write. The server makes a kick, suspend, resume or
+  abandoned reservation's change the same way as before, under the queue's lock.
 - `s.db.reqStats.changes`/`.interval` and `db.recSecRound`/`recMBRound`
   become `reqStatChanges`, `setReqStatRefreshInterval` and `setRecRounding`.
 - `s.db.rerunGuards.register/release` become `registerRerunGuard` and
@@ -212,7 +218,10 @@ func openStore(ctx context.Context, cfg storeConfig) (store, string, error)
 ```
 
 `ServerConfig` gains unexported `storeKind`, set only by tests. In Phase 0
-`openStore` always opens bbolt.
+`openStore` always opens bbolt. Amended 2026-11-30 (phase 2 pre-gate item 5):
+with one store kind, `storeKind`, `storeConfig.kind` and
+`ServerConfig.storeKind` are removed, and `openStore` always opens the log
+store.
 
 ### Log format (`jobqueue/wal`)
 
@@ -543,14 +552,14 @@ checkpoint:
   before returning. So a best-effort change queued before
   `close()` is recovered with its latest state, as today's best-effort
   writer drains on close (`TestStoreCloseDrainsWrites`).
-- `queueJobChangeAhead`, which the server calls with its queue locked,
-  only makes the change and takes its state record's seq and run state
-  there. One goroutine at a time (`logChangeQueue`) encodes and appends
-  the record afterwards, and `close` waits for it before it sets the
-  closed flag, so such a change is durable after `close` too. Every other
-  write first appends the changes queued before it, so a write made after
-  a change is durable no earlier than the change. A panic appending one is
-  logged and loses only that record, as a failed write does.
+- `queueJobChange` (`queueJobChangeAhead` until the 2026-11-30 amendment above),
+  which the server calls with its queue locked, only makes the change and takes
+  its state record's seq and run state there. One goroutine at a time
+  (`logChangeQueue`) encodes and appends the record afterwards, and `close`
+  waits for it before it sets the closed flag, so such a change is durable after
+  `close` too. Every other write first appends the changes queued before it, so
+  a write made after a change is durable no earlier than the change. A panic
+  appending one is logged and loses only that record, as a failed write does.
 - Reservation (C3): wait at most `reserveDurableWait()`
   (`min(10s, ClientMinRequestTimeout/4)`, today's bound); on timeout or any
   error, return the job to the ready queue, record a release state record
@@ -1438,7 +1447,9 @@ listed file and only listed files call it. `boltOnlyTests` lists every file
 Phase 2 deletes: the matching files, plus any file that tests only bbolt
 machinery without matching. `forEachStore(t, fn)` runs `fn` once with the
 kind named by env `WR_TEST_STORE` (`log` default from Phase 1, `bolt`), or
-both when it is `all`.
+both when it is `all`. Amended 2026-11-30 (phase 2 pre-gate item 5): with bbolt
+deleted, `forEachStore` and `WR_TEST_STORE` are removed, and the tests that ran
+through it are plain tests of the log store.
 
 ```go
 type recordKind uint8
@@ -1532,7 +1543,8 @@ type waitSummary struct {
 `TestAddLatency1000` (`jobqueue/store_addbench_test.go`) is the add gate's
 fixed-size measurement, since `"add wait"` mixes add sizes. It skips unless
 `WR_ADDBENCH_DIR` is set; it starts a server whose `DBFile` is under that
-directory, with the store kind from `WR_TEST_STORE`, adds 100,000 jobs, then
+directory, with the store kind from `WR_TEST_STORE` (the log store since
+the 2026-11-30 amendment to A2), adds 100,000 jobs, then
 makes 100 sequential `client.Add` calls of 1,000 new jobs each with
 `ignoreAdded` true (as `wr add`), and logs `n`, `p50` and `p99` of their
 round trips. It fails when p50 exceeds `WR_ADDBENCH_P50` (default 200ms).
@@ -1649,7 +1661,12 @@ given none that returns nil, matches a recorded handle too. A
 `moveJobChangeAhead` given a handle that returns nil, or either call
 returning a handle where the recording has none, still mismatches. A
 `*rerunGuard` or `expectJobExitUpdate` func that is nil where the
-recording has one still mismatches.
+recording has one still mismatches. Amended 2026-11-30 (phase 2 pre-gate item
+5): with the change-ahead seam removed (The store interface), a replay skips a
+recorded `prepareJobChange`, `moveJobChangeAhead` or `discardJobChangeAhead`,
+counting it in `skipped` as it does Phase 1's removed methods, and replays a
+recorded `queueJobChangeAhead` as `queueJobChange`, ignoring its handle except
+to note, as before, that bbolt wrote the change it carries.
 
 That replay found one more answer the stores give differently with no
 difference to a server: the live dependents in `storeNewJobsGuarded`'s
@@ -1756,6 +1773,7 @@ call whose store never ran `change` records the job unchanged.
 | `queueJobChangeAhead` | ahead id; job as `change` left it | same change; mapped ahead |
 | `moveJobChangeAhead` | from, to, ahead id; result id | mapped ahead; map result |
 | `discardJobChangeAhead` | job, ahead id | mapped ahead |
+| `queueJobChange` (from 2026-11-30) | job as `change` left it | same change |
 | `expectJobExitUpdate` | result id; calling the func records `expectJobExitUpdate.done` with that id | call the mapped func |
 | `registerRerunGuard`, `releaseRerunGuard` | result id; guard id | map result; mapped guard |
 | `storeNewJobsGuarded` | guard id with its member and dependent keys at entry | mapped guard given them (`setDependents`) first |
@@ -1798,7 +1816,8 @@ type replayMismatch struct {
 ```
 
 `TestStoreReplay` runs `replayRecording` on `WR_STORE_REPLAY=<path>` against
-the kind in `WR_TEST_STORE`, folding the store before each
+the kind in `WR_TEST_STORE` (a fresh log store since the 2026-11-30
+amendment to A2), folding the store before each
 learned-requirements probe as above (`replayRecordingFolding`,
 `jobqueue/store_record_test.go`), and skips when the variable is unset; it
 is the gate's runner, not an acceptance test of the harness.
@@ -1832,6 +1851,18 @@ is the gate's runner, not an acceptance test of the harness.
    each `queueJobChangeAhead` received the handle its own job's replayed
    `prepareJobChange` returned, and the replayed jobs' changed fields equal
    the recorded ones.
+
+Amended 2026-11-30 (phase 2 pre-gate item 5): with the change-ahead seam
+removed, test 1's workload kicks through `queueJobChange` (a buried job, and a
+job replacing another) and has no discarded or moved change; the committed bbolt
+recording of it replays against a fresh log store with no mismatch and `skipped`
+5, its 3 `prepareJobChange`, 1 `moveJobChangeAhead` and 1
+`discardJobChangeAhead` calls. Test 5 becomes: given a log recording of two
+changes queued in reverse order, when replayed against a fresh log store, then
+`skipped` is 0, `mismatches` is empty and the changes are stored; and when
+rewritten as bbolt recorded such changes (a `prepareJobChange` for each before
+the first, each queued as `queueJobChangeAhead` with its prepare's handle) and
+replayed, then `skipped` is 2, `mismatches` is empty and the changes are stored.
 
 ## B: Log engine (Phase 1)
 
@@ -2060,7 +2091,8 @@ undoes today:
    EndTime, PeakRAM, PeakDisk, CPUtime and the std tails), so `wr status`
    still shows why a retrying job last failed;
 5. records the reserved-to-ready change with
-   `prepareJobChange`/`queueJobChangeAhead` (step 1's queue move is what
+   `prepareJobChange`/`queueJobChangeAhead` (`queueJobChange` since the
+   2026-11-30 amendment to The store interface) (step 1's queue move is what
    moves status-feed counts back, from running to ready, as the reservation
    moved them from ready to running);
 6. logs `reserveAbandonedLogMsg` through `s.warns` and answers with no job,
@@ -3440,8 +3472,8 @@ everything done since the conversion; `wr manager backup -p` now writes a
 tar an older wr cannot open, so rollback uses the `.bolt-pre-` files, not
 such a backup; the two removed config keys.
 `cmd/conf.go` comments for the two paths. `DEVELOPERS.md`: store layout,
-`WR_TEST_STORE`, `WR_STORE_RECORD`, `WR_STORE_REPLAY`, crash-test env vars,
-and the fallback below for the key index.
+`WR_TEST_STORE` (removed 2026-11-30, A2), `WR_STORE_RECORD`, `WR_STORE_REPLAY`,
+crash-test env vars, and the fallback below for the key index.
 
 **Package:** docs
 **File:** `CHANGELOG.md`, `cmd/conf.go`, `DEVELOPERS.md`

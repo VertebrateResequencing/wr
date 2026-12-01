@@ -541,7 +541,7 @@ func CompactDBFileStats(dbFile string) (stats CompactStats, err error) {
 func compactLocked(ctx context.Context, dbFile string) (CompactStats, error) {
 	var stats CompactStats
 
-	cfg := storeConfig{dbFile: dbFile, configuredDBFile: dbFile, kind: storeKindLog}
+	cfg := storeConfig{dbFile: dbFile, configuredDBFile: dbFile}
 
 	var err error
 	if cfg.dbFile, err = resolveDBFile(dbFile); err != nil {

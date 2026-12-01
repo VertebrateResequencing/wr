@@ -386,7 +386,7 @@ func TestStoreConvert(t *testing.T) {
 				Convey(c.name, func() {
 					crashConvertAt(c.point, c.nth)
 
-					_, _, err := openStore(ctx, convertStoreConfig(dbFile, storeKindLog))
+					_, _, err := openStore(ctx, convertStoreConfig(dbFile))
 					So(err, ShouldWrap, errConvertTestCrash)
 					So(errors.Is(err, errStoreCorrupt), ShouldBeFalse)
 
@@ -407,7 +407,7 @@ func TestStoreConvert(t *testing.T) {
 			"the kept bbolt file, and the next start converts (E1 test 3)", func() {
 			crashConvertAt(convertAtPublishing, 1)
 
-			_, _, err := openStore(ctx, convertStoreConfig(dbFile, storeKindLog))
+			_, _, err := openStore(ctx, convertStoreConfig(dbFile))
 			So(err, ShouldWrap, errConvertTestCrash)
 			soResumable(dbFile, err)
 
@@ -443,7 +443,7 @@ func TestStoreConvert(t *testing.T) {
 					return nil
 				})
 
-				_, _, err := openStore(ctx, convertStoreConfig(dbFile, storeKindLog))
+				_, _, err := openStore(ctx, convertStoreConfig(dbFile))
 				So(err, ShouldNotBeNil)
 				So(err.Error(), ShouldContainSubstring, "a converter fault")
 				So(err.Error(), ShouldNotContainSubstring, "goroutine ")
@@ -462,7 +462,7 @@ func TestStoreConvert(t *testing.T) {
 					return nil
 				})
 
-				_, _, err := openStore(cctx, convertStoreConfig(dbFile, storeKindLog))
+				_, _, err := openStore(cctx, convertStoreConfig(dbFile))
 				So(err, ShouldWrap, context.Canceled)
 				soResumable(dbFile, err)
 			})
@@ -476,7 +476,7 @@ func TestStoreConvert(t *testing.T) {
 					return nil
 				})
 
-				_, _, err := openStore(ctx, convertStoreConfig(dbFile, storeKindLog))
+				_, _, err := openStore(ctx, convertStoreConfig(dbFile))
 				So(err, ShouldWrap, syscall.ENOSPC)
 				soResumable(dbFile, err)
 			})
@@ -491,12 +491,12 @@ func TestStoreConvert(t *testing.T) {
 			"still converts as an uninterrupted run (E1 test 3)", func() {
 			crashConvertAt(convertAtRenamed, 1)
 
-			_, _, err := openStore(ctx, convertStoreConfig(dbFile, storeKindLog))
+			_, _, err := openStore(ctx, convertStoreConfig(dbFile))
 			So(err, ShouldWrap, errConvertTestCrash)
 
 			crashConvertAt(convertAtJob, 2)
 
-			_, _, err = openStore(ctx, convertStoreConfig(dbFile, storeKindLog))
+			_, _, err = openStore(ctx, convertStoreConfig(dbFile))
 			So(err, ShouldWrap, errConvertTestCrash)
 
 			logConvertHook.Store(nil)
@@ -509,7 +509,7 @@ func TestStoreConvert(t *testing.T) {
 			"never does: it resumes on its SOURCE and converts (E1 test 3)", func() {
 			crashConvertAt(convertAtRenamed, 1)
 
-			_, _, err := openStore(ctx, convertStoreConfig(dbFile, storeKindLog))
+			_, _, err := openStore(ctx, convertStoreConfig(dbFile))
 			So(err, ShouldWrap, errConvertTestCrash)
 
 			crashConvertAt(convertAtCreating, 1)
@@ -533,7 +533,7 @@ func TestStoreConvert(t *testing.T) {
 			storeFreeSpaceHook.Store(&hook)
 			Reset(func() { storeFreeSpaceHook.Store(nil) })
 
-			_, _, err = openStore(ctx, convertStoreConfig(dbFile, storeKindLog))
+			_, _, err = openStore(ctx, convertStoreConfig(dbFile))
 			So(err, ShouldWrap, errNotEnoughSpace)
 			So(err.Error(), ShouldContainSubstring, strconv.FormatInt(info.Size(), 10))
 			So(err.Error(), ShouldContainSubstring, strconv.FormatInt(info.Size()-1, 10))
@@ -555,7 +555,7 @@ func TestStoreConvert(t *testing.T) {
 
 			preSum := sha256Of(pre)
 
-			_, _, err := openStore(ctx, convertStoreConfig(dbFile, storeKindLog))
+			_, _, err := openStore(ctx, convertStoreConfig(dbFile))
 			So(err, ShouldWrap, errBoltPreExists)
 			So(err.Error(), ShouldContainSubstring, pre)
 			So(sha256Of(dbFile), ShouldEqual, original)
@@ -567,7 +567,7 @@ func TestStoreConvert(t *testing.T) {
 			"conversion fails with errBoltPreExists and never overwrites it (E1 test 8)", func() {
 			crashConvertAt(convertAtCreated, 1)
 
-			_, _, err := openStore(ctx, convertStoreConfig(dbFile, storeKindLog))
+			_, _, err := openStore(ctx, convertStoreConfig(dbFile))
 			So(err, ShouldWrap, errConvertTestCrash)
 
 			logConvertHook.Store(nil)
@@ -577,7 +577,7 @@ func TestStoreConvert(t *testing.T) {
 
 			preSum := sha256Of(pre)
 
-			_, _, err = openStore(ctx, convertStoreConfig(dbFile, storeKindLog))
+			_, _, err = openStore(ctx, convertStoreConfig(dbFile))
 			So(err, ShouldWrap, errBoltPreExists)
 			So(err.Error(), ShouldContainSubstring, pre)
 			So(sha256Of(pre), ShouldEqual, preSum)
@@ -592,14 +592,14 @@ func TestStoreConvert(t *testing.T) {
 
 			crashConvertAt(convertAtRenamed, 1)
 
-			_, _, err := openStore(ctx, convertStoreConfig(dbFile, storeKindLog))
+			_, _, err := openStore(ctx, convertStoreConfig(dbFile))
 			So(err, ShouldWrap, errConvertTestCrash)
 
 			logConvertHook.Store(nil)
 
 			So(os.MkdirAll(filepath.Join(dbFile, "occupant"), logStoreDirPerm), ShouldBeNil)
 
-			_, _, err = openStore(ctx, convertStoreConfig(dbFile, storeKindLog))
+			_, _, err = openStore(ctx, convertStoreConfig(dbFile))
 			So(err, ShouldNotBeNil)
 			So(errors.Is(err, errStoreCorrupt), ShouldBeFalse)
 			So(sha256Of(dbFile+convertPreSuffix), ShouldEqual, damaged)
@@ -616,7 +616,7 @@ func TestStoreConvert(t *testing.T) {
 
 			damaged := sha256Of(dbFile)
 
-			_, _, err := openStore(ctx, convertStoreConfig(dbFile, storeKindLog))
+			_, _, err := openStore(ctx, convertStoreConfig(dbFile))
 			So(err, ShouldWrap, errBoltUnconvertible)
 			So(errors.Is(err, errStoreCorrupt), ShouldBeFalse)
 			So(err.Error(), ShouldContainSubstring, convertNeverKey)
@@ -626,14 +626,14 @@ func TestStoreConvert(t *testing.T) {
 			Convey("and found unconvertible again on a resumed conversion, after step 3", func() {
 				crashConvertAt(convertAtRenamed, 1)
 
-				_, _, err = openStore(ctx, convertStoreConfig(dbFile, storeKindLog))
+				_, _, err = openStore(ctx, convertStoreConfig(dbFile))
 				So(err, ShouldWrap, errConvertTestCrash)
 				So(besideDBFile(dbFile), ShouldResemble,
 					[]string{convertPreName, convertDBName + storeConvertingSuffix, convertLockName})
 
 				logConvertHook.Store(nil)
 
-				_, _, err = openStore(ctx, convertStoreConfig(dbFile, storeKindLog))
+				_, _, err = openStore(ctx, convertStoreConfig(dbFile))
 				So(err, ShouldWrap, errBoltUnconvertible)
 				So(errors.Is(err, errStoreCorrupt), ShouldBeFalse)
 				So(sha256Of(dbFile), ShouldEqual, damaged)
@@ -644,13 +644,13 @@ func TestStoreConvert(t *testing.T) {
 				"unconvertible again on the next start", func() {
 				crashConvertAt(convertAtRestored, 1)
 
-				_, _, err = openStore(ctx, convertStoreConfig(dbFile, storeKindLog))
+				_, _, err = openStore(ctx, convertStoreConfig(dbFile))
 				So(err, ShouldWrap, errConvertTestCrash)
 				So(sha256Of(dbFile), ShouldEqual, damaged)
 
 				logConvertHook.Store(nil)
 
-				_, _, err = openStore(ctx, convertStoreConfig(dbFile, storeKindLog))
+				_, _, err = openStore(ctx, convertStoreConfig(dbFile))
 				So(err, ShouldWrap, errBoltUnconvertible)
 				So(errors.Is(err, errStoreCorrupt), ShouldBeFalse)
 				So(sha256Of(dbFile), ShouldEqual, damaged)
@@ -670,7 +670,7 @@ func TestStoreConvert(t *testing.T) {
 
 			managerDBOpenTimeout = 100 * time.Millisecond
 
-			_, _, err = openStore(ctx, convertStoreConfig(dbFile, storeKindLog))
+			_, _, err = openStore(ctx, convertStoreConfig(dbFile))
 			So(err, ShouldWrap, ErrDBLocked)
 			So(sha256Of(dbFile), ShouldEqual, original)
 			So(besideDBFile(dbFile), ShouldResemble, []string{convertDBName, convertLockName})
@@ -680,7 +680,7 @@ func TestStoreConvert(t *testing.T) {
 			"starting fails with ErrDBLocked, not as corrupt, and leaves the conversion to resume", func() {
 			crashConvertAt(convertAtRenamed, 1)
 
-			_, _, err := openStore(ctx, convertStoreConfig(dbFile, storeKindLog))
+			_, _, err := openStore(ctx, convertStoreConfig(dbFile))
 			So(err, ShouldWrap, errConvertTestCrash)
 
 			logConvertHook.Store(nil)
@@ -695,7 +695,7 @@ func TestStoreConvert(t *testing.T) {
 
 			managerDBOpenTimeout = 100 * time.Millisecond
 
-			_, _, err = openStore(ctx, convertStoreConfig(dbFile, storeKindLog))
+			_, _, err = openStore(ctx, convertStoreConfig(dbFile))
 			So(err, ShouldWrap, ErrDBLocked)
 			soResumable(dbFile, err)
 
@@ -710,7 +710,7 @@ func TestStoreConvert(t *testing.T) {
 			"with ErrDBUnreadable and changes nothing", func() {
 			crashConvertAt(convertAtRenamed, 1)
 
-			_, _, err := openStore(ctx, convertStoreConfig(dbFile, storeKindLog))
+			_, _, err := openStore(ctx, convertStoreConfig(dbFile))
 			So(err, ShouldWrap, errConvertTestCrash)
 
 			logConvertHook.Store(nil)
@@ -719,7 +719,7 @@ func TestStoreConvert(t *testing.T) {
 			So(os.Chmod(source, 0), ShouldBeNil)
 			Reset(func() { So(os.Chmod(source, dbFilePermission), ShouldBeNil) })
 
-			_, _, err = openStore(ctx, convertStoreConfig(dbFile, storeKindLog))
+			_, _, err = openStore(ctx, convertStoreConfig(dbFile))
 			So(err, ShouldWrap, ErrDBUnreadable)
 			So(errors.Is(err, errStoreCorrupt), ShouldBeFalse)
 			So(besideDBFile(dbFile), ShouldResemble,
@@ -741,7 +741,7 @@ func TestStoreConvert(t *testing.T) {
 					dbFilePermission), ShouldBeNil)
 
 				for range 2 {
-					_, _, err := openStore(ctx, convertStoreConfig(dbFile, storeKindLog))
+					_, _, err := openStore(ctx, convertStoreConfig(dbFile))
 					So(err, ShouldWrap, errBadConvertSource)
 					So(errors.Is(err, errStoreCorrupt), ShouldBeFalse)
 					So(err.Error(), ShouldContainSubstring, name)
@@ -769,7 +769,7 @@ func TestStoreConvert(t *testing.T) {
 				}
 
 				for range 2 {
-					_, _, err := openStore(ctx, convertStoreConfig(dbFile, storeKindLog))
+					_, _, err := openStore(ctx, convertStoreConfig(dbFile))
 					So(err, ShouldWrap, errBadConvertSource)
 					So(errors.Is(err, errStoreCorrupt), ShouldBeFalse)
 					So(err.Error(), ShouldContainSubstring, other)
@@ -792,7 +792,7 @@ func TestStoreConvert(t *testing.T) {
 				return nil
 			})
 
-			s := openStoreOf(ctx, dbFile, storeKindLog)
+			s := openStoreOf(ctx, dbFile)
 
 			want := make([]uint64, len(seqs))
 			for i := range want {
@@ -805,7 +805,7 @@ func TestStoreConvert(t *testing.T) {
 			again := convertedOutranked(ctx, s, f)
 			So(s.close(ctx), ShouldBeNil)
 
-			reopened := openStoreOf(ctx, dbFile, storeKindLog)
+			reopened := openStoreOf(ctx, dbFile)
 			defer func() { So(reopened.close(ctx), ShouldBeNil) }()
 
 			soConvertedOutranked(reopened, f, again)
@@ -815,7 +815,7 @@ func TestStoreConvert(t *testing.T) {
 			"its old and new dep groups are bbolt's after it completes again there", func() {
 			fromBoltAgain := map[string][]string{convertOldDepGroup: nil, convertNewDepGroup: {f.keys[len(f.keys)-2]}}
 
-			s := openStoreOf(ctx, dbFile, storeKindLog)
+			s := openStoreOf(ctx, dbFile)
 			defer func() { So(s.close(ctx), ShouldBeNil) }()
 
 			So(redependedCompletedAgain(s, f), ShouldResemble, fromBoltAgain)
@@ -837,7 +837,7 @@ func TestStoreConvert(t *testing.T) {
 				return err
 			})
 
-			s := openStoreOf(ctx, dbFile, storeKindLog)
+			s := openStoreOf(ctx, dbFile)
 			So(s.close(ctx), ShouldBeNil)
 
 			So(atBuilt.State, ShouldEqual, internal.DBUpgradeConvertState)
@@ -852,7 +852,7 @@ func TestStoreConvert(t *testing.T) {
 
 			damaged := sha256Of(dbFile)
 
-			_, _, err := openStore(ctx, convertStoreConfig(dbFile, storeKindLog))
+			_, _, err := openStore(ctx, convertStoreConfig(dbFile))
 			So(err, ShouldWrap, errStoreCorrupt)
 			So(err, ShouldWrap, errBoltPanicked)
 			So(sha256Of(dbFile), ShouldEqual, damaged)
@@ -866,7 +866,7 @@ func TestStoreConvert(t *testing.T) {
 
 			damaged := sha256Of(dbFile)
 
-			_, _, err := openStore(ctx, convertStoreConfig(dbFile, storeKindLog))
+			_, _, err := openStore(ctx, convertStoreConfig(dbFile))
 			So(err, ShouldWrap, errStoreCorrupt)
 			So(err, ShouldWrap, errBoltPanicked)
 			So(sha256Of(dbFile), ShouldEqual, damaged)
@@ -880,7 +880,7 @@ func TestStoreConvert(t *testing.T) {
 
 			damaged := sha256Of(dbFile)
 
-			_, _, err := openStore(ctx, convertStoreConfig(dbFile, storeKindLog))
+			_, _, err := openStore(ctx, convertStoreConfig(dbFile))
 			So(err, ShouldWrap, errStoreCorrupt)
 			So(err, ShouldWrap, errBoltPanicked)
 			So(sha256Of(dbFile), ShouldEqual, damaged)
@@ -893,7 +893,7 @@ func TestStoreConvert(t *testing.T) {
 
 			damaged := sha256Of(dbFile)
 
-			_, _, err := openStore(ctx, convertStoreConfig(dbFile, storeKindLog))
+			_, _, err := openStore(ctx, convertStoreConfig(dbFile))
 			So(err, ShouldWrap, errStoreCorrupt)
 			So(sha256Of(dbFile), ShouldEqual, damaged)
 			So(besideDBFile(dbFile), ShouldResemble, []string{convertDBName, convertLockName})
@@ -906,7 +906,7 @@ func TestStoreConvert(t *testing.T) {
 
 			damaged := sha256Of(dbFile)
 
-			_, _, err := openStore(ctx, convertStoreConfig(dbFile, storeKindLog))
+			_, _, err := openStore(ctx, convertStoreConfig(dbFile))
 			So(err, ShouldWrap, errStoreCorrupt)
 			So(sha256Of(dbFile), ShouldEqual, damaged)
 			So(besideDBFile(dbFile), ShouldResemble, []string{convertDBName, convertLockName})
@@ -917,7 +917,7 @@ func TestStoreConvert(t *testing.T) {
 
 			damaged := sha256Of(dbFile)
 
-			_, _, err := openStore(ctx, convertStoreConfig(dbFile, storeKindLog))
+			_, _, err := openStore(ctx, convertStoreConfig(dbFile))
 			So(err, ShouldWrap, errStoreCorrupt)
 			So(sha256Of(dbFile), ShouldEqual, damaged)
 			So(besideDBFile(dbFile), ShouldResemble, []string{convertDBName, convertLockName})
@@ -948,7 +948,7 @@ func TestStoreConvert(t *testing.T) {
 
 					damaged := sha256Of(dbFile)
 
-					_, _, err := openStore(ctx, convertStoreConfig(dbFile, storeKindLog))
+					_, _, err := openStore(ctx, convertStoreConfig(dbFile))
 					So(err, ShouldWrap, errBoltUnconvertible)
 					So(errors.Is(err, errStoreCorrupt), ShouldBeFalse)
 					So(err.Error(), ShouldContainSubstring, c.says)
@@ -964,7 +964,7 @@ func TestStoreConvert(t *testing.T) {
 				nowhere := filepath.Join(dir, "nowhere")
 				So(os.Symlink(nowhere, pre), ShouldBeNil)
 
-				_, _, err := openStore(ctx, convertStoreConfig(dbFile, storeKindLog))
+				_, _, err := openStore(ctx, convertStoreConfig(dbFile))
 				So(err, ShouldWrap, errBoltPreExists)
 				So(sha256Of(dbFile), ShouldEqual, original)
 
@@ -988,7 +988,7 @@ func TestStoreConvert(t *testing.T) {
 			opened := make(chan error, 1)
 
 			go func() {
-				_, _, err := openStore(ctx, convertStoreConfig(dbFile, storeKindLog))
+				_, _, err := openStore(ctx, convertStoreConfig(dbFile))
 				opened <- err
 			}()
 
@@ -1005,7 +1005,7 @@ func TestStoreConvert(t *testing.T) {
 			So(os.Chmod(dbFile, 0), ShouldBeNil)
 			Reset(func() { So(os.Chmod(dbFile, dbFilePermission), ShouldBeNil) })
 
-			_, _, err := openStore(ctx, convertStoreConfig(dbFile, storeKindLog))
+			_, _, err := openStore(ctx, convertStoreConfig(dbFile))
 			So(err, ShouldWrap, ErrDBUnreadable)
 			So(besideDBFile(dbFile), ShouldResemble, []string{convertDBName, convertLockName})
 		})
@@ -1261,8 +1261,8 @@ func setConvertHook(fn func(at convertPoint) error) {
 
 // convertStoreConfig is the storeConfig of a store of kind at dbFile, with no
 // development wipe.
-func convertStoreConfig(dbFile string, kind storeKind) storeConfig {
-	return storeConfig{dbFile: dbFile, dbBkFile: dbFile + ".bk", deployment: internal.Development, kind: kind}
+func convertStoreConfig(dbFile string) storeConfig {
+	return storeConfig{dbFile: dbFile, dbBkFile: dbFile + ".bk", deployment: internal.Development}
 }
 
 // soResumable asserts that err, a failed start's, is not a corrupt store's,
@@ -1462,8 +1462,8 @@ func convertedSegmentRecords(dir string) [][]byte {
 
 // openStoreOf opens the store of kind at dbFile, with no development wipe, and
 // asserts it opened. The caller closes it.
-func openStoreOf(ctx context.Context, dbFile string, kind storeKind) store {
-	s, _, err := openStore(ctx, convertStoreConfig(dbFile, kind))
+func openStoreOf(ctx context.Context, dbFile string) store {
+	s, _, err := openStore(ctx, convertStoreConfig(dbFile))
 	So(err, ShouldBeNil)
 
 	return s
@@ -1653,7 +1653,7 @@ func copyTestFile(src, dst string) {
 // convertedAnswers opens dbFile as the log store, converting it, and returns
 // convertAnswers of it.
 func convertedAnswers(ctx context.Context, dbFile string, f convertFixture) map[string][32]byte {
-	s := openStoreOf(ctx, dbFile, storeKindLog)
+	s := openStoreOf(ctx, dbFile)
 	defer func() { So(s.close(ctx), ShouldBeNil) }()
 
 	return convertAnswers(ctx, s, f)
@@ -1856,7 +1856,6 @@ func TestServeReportsPostConversionStartupUntilTokenReady(t *testing.T) {
 		ctx := context.Background()
 		_, serverConfig, _, _, _ := jobqueueTestInit(true)
 		serverConfig.dontWipeDevDB = true
-		serverConfig.storeKind = storeKindLog
 
 		writeConvertFixture(serverConfig.DBFile)
 		initialTokenWritten := prepareFIFOBackedToken(t, serverConfig.TokenFile)
@@ -1965,7 +1964,7 @@ func TestStoreConvertSchemas(t *testing.T) {
 				dbFile := filepath.Join(t.TempDir(), convertDBName)
 				writeRawBoltDB(dbFile, stamp, map[string]map[string][]byte{string(bucketJobsComplete): complete})
 
-				s := openStoreOf(ctx, dbFile, storeKindLog)
+				s := openStoreOf(ctx, dbFile)
 				for _, key := range []string{withStd.Key(), without.Key()} {
 					done, err := s.checkIfComplete(key)
 					So(err, ShouldBeNil)
@@ -2012,7 +2011,7 @@ func TestStoreConvertSchemas(t *testing.T) {
 
 		Convey("when converted, jobs depending on d, e and never-seen f resolve, and those groups are seen, "+
 			"as bbolt answered", func() {
-			s := openStoreOf(ctx, dbFile, storeKindLog)
+			s := openStoreOf(ctx, dbFile)
 			So(depGroupAnswers(ctx, s), ShouldResemble, fromBolt)
 			So(fromBolt.Seen, ShouldResemble, map[string]bool{"d": true, "e": true, "f": false, "x": true,
 				"x" + dbDelimiter + "y": false})
@@ -2105,7 +2104,7 @@ func TestStoreConvertKeepsArchivedDependents(t *testing.T) {
 			fromBolt := newMemberPlan{queued: []string{j.d.Cmd, archivedDepsNewMember, j.e.Cmd}, updated: []string{}}
 
 			Convey("once converted, an add of a new member of grow puts back what it does on bbolt", func() {
-				s := openStoreOf(ctx, dbFile, storeKindLog)
+				s := openStoreOf(ctx, dbFile)
 
 				Reset(func() { So(s.close(ctx), ShouldBeNil) })
 
@@ -2142,7 +2141,7 @@ func TestStoreConvertRemovedLiveDependent(t *testing.T) {
 
 		Convey("once converted, removed, added again depending on grox instead and archived, an add of a new "+
 			"member of grow puts back what it does on bbolt", func() {
-			s := openStoreOf(ctx, dbFile, storeKindLog)
+			s := openStoreOf(ctx, dbFile)
 
 			Reset(func() { So(s.close(ctx), ShouldBeNil) })
 
@@ -2176,7 +2175,7 @@ func TestStoreConvertRefusesSchema(t *testing.T) {
 
 			original := sha256Of(dbFile)
 
-			_, _, err := openStore(ctx, convertStoreConfig(dbFile, storeKindLog))
+			_, _, err := openStore(ctx, convertStoreConfig(dbFile))
 			So(err, ShouldWrap, c.want)
 			So(err.Error(), ShouldContainSubstring, c.says)
 			So(sha256Of(dbFile), ShouldEqual, original)
@@ -2222,7 +2221,7 @@ func TestStoreConvertProgress(t *testing.T) {
 			return nil
 		})
 
-		s := openStoreOf(ctx, dbFile, storeKindLog)
+		s := openStoreOf(ctx, dbFile)
 		So(s.upgradedOnOpen(), ShouldBeTrue)
 		So(s.close(ctx), ShouldBeNil)
 
@@ -2252,7 +2251,7 @@ func TestStoreConvertProgress(t *testing.T) {
 			_, _, err := internal.ReadDBUpgradeStatus(dbFile)
 			So(err, ShouldWrap, os.ErrNotExist)
 
-			reopened := openStoreOf(ctx, dbFile, storeKindLog)
+			reopened := openStoreOf(ctx, dbFile)
 			So(reopened.upgradedOnOpen(), ShouldBeFalse)
 			So(reopened.close(ctx), ShouldBeNil)
 		})
@@ -2294,7 +2293,7 @@ func TestStoreConvertShowsStartBeforeCounting(t *testing.T) {
 			return err
 		})
 
-		s := openStoreOf(serverCtx, dbFile, storeKindLog)
+		s := openStoreOf(serverCtx, dbFile)
 		So(s.close(ctx), ShouldBeNil)
 
 		So(counting.State, ShouldEqual, internal.DBUpgradeConvertState)
@@ -2323,7 +2322,7 @@ func TestStoreConvertPanickingSource(t *testing.T) {
 
 		damaged := sha256Of(dbFile)
 
-		_, _, err := openStore(ctx, convertStoreConfig(dbFile, storeKindLog))
+		_, _, err := openStore(ctx, convertStoreConfig(dbFile))
 		So(err, ShouldWrap, errStoreCorrupt)
 		So(err.Error(), ShouldContainSubstring, "assertion failed")
 		So(sha256Of(dbFile), ShouldEqual, damaged)
@@ -2440,7 +2439,7 @@ func openStoreLoggingAsManager(t *testing.T, ctx context.Context, dbFile string)
 
 	logPath, serverCtx := managerLogContext(t, ctx)
 
-	s := openStoreOf(serverCtx, dbFile, storeKindLog)
+	s := openStoreOf(serverCtx, dbFile)
 	So(s.close(ctx), ShouldBeNil)
 
 	return readLogFile(t, logPath)
@@ -2478,7 +2477,7 @@ func TestStoreConvertReportsCountingProgress(t *testing.T) {
 			return nil
 		})
 
-		s := openStoreOf(serverCtx, dbFile, storeKindLog)
+		s := openStoreOf(serverCtx, dbFile)
 		So(s.close(ctx), ShouldBeNil)
 
 		counting := convertLogLines(beforeFirstJob, dbUpgradeStillRunningLogMatch)
@@ -2551,7 +2550,7 @@ func TestStoreConvertSidecarShowsCounting(t *testing.T) {
 			return err
 		})
 
-		s := openStoreOf(ctx, dbFile, storeKindLog)
+		s := openStoreOf(ctx, dbFile)
 		So(s.close(ctx), ShouldBeNil)
 
 		So(counted, ShouldEqual, jobs)
@@ -2784,7 +2783,7 @@ func convertRunStateFixture(ctx context.Context, dbFile string, jobs []*Job,
 
 	writeRawBoltDB(dbFile, schemaStamp(currentDBSchemaVersion), buckets)
 
-	s := openStoreOf(ctx, dbFile, storeKindLog)
+	s := openStoreOf(ctx, dbFile)
 	defer func() { So(s.close(ctx), ShouldBeNil) }()
 
 	got := make(map[string]*Job, len(jobs))
@@ -2838,14 +2837,14 @@ func TestStoreConvertLiveJobWriteError(t *testing.T) {
 				return nil
 			})
 
-			_, _, err := openStore(ctx, convertStoreConfig(dbFile, storeKindLog))
+			_, _, err := openStore(ctx, convertStoreConfig(dbFile))
 			So(err, ShouldWrap, syscall.ENOSPC)
 			So(errors.Is(err, errBoltUnconvertible), ShouldBeFalse)
 			soResumable(dbFile, err)
 
 			logConvertHook.Store(nil)
 
-			s := openStoreOf(ctx, dbFile, storeKindLog)
+			s := openStoreOf(ctx, dbFile)
 			So(s.close(ctx), ShouldBeNil)
 		})
 	})
@@ -2867,7 +2866,7 @@ func TestStoreConvertKeyChangingModify(t *testing.T) {
 		job := testDBJob("echo convert modify lookups", "convert-rgA")
 		job.Dependencies = Dependencies{NewDepGroupDependency("convert-dgA")}
 
-		ls, err := openLogStoreLocked(ctx, convertStoreConfig(dbFile, storeKindLog))
+		ls, err := openLogStoreLocked(ctx, convertStoreConfig(dbFile))
 		So(err, ShouldBeNil)
 
 		moved := modifiedCopy(job, "echo convert modify lookups moved")
@@ -2992,7 +2991,7 @@ func TestStoreConvertPreUpgradeDB(t *testing.T) {
 		slices.SortFunc(fromBolt[4:], slices.Compare)
 
 		Convey("when converted, the child resolves and the key-changing modify works as on bbolt", func() {
-			s := openStoreOf(ctx, dbFile, storeKindLog)
+			s := openStoreOf(ctx, dbFile)
 			defer func() { So(s.close(ctx), ShouldBeNil) }()
 
 			So(s.upgradedOnOpen(), ShouldBeTrue)
@@ -3079,7 +3078,6 @@ func convertedDBCompatConfig(t *testing.T, serverConfig *ServerConfig) {
 	serverConfig.DBFile = copyFixtureToTempDB(t, serverConfig.DBFile)
 	serverConfig.DBFileBackup = serverConfig.DBFile + "_bk"
 	serverConfig.dontWipeDevDB = true
-	serverConfig.storeKind = storeKindLog
 }
 
 // copyFixtureToTempDB copies the committed golden fixture into a fresh file in

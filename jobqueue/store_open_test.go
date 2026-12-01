@@ -293,33 +293,31 @@ func TestStoreOpenLock(t *testing.T) {
 		})
 	})
 
-	forEachStore(t, func(kind storeKind) {
-		Convey(fmt.Sprintf("Given a %s store held open through openStore", storeKindName(kind)), t, func() {
-			withStoreLockOpenTimeout()
+	Convey("Given a log store held open through openStore", t, func() {
+		withStoreLockOpenTimeout()
 
-			dir, cfg := storeLockSeeded(ctx, t, kind)
+		dir, cfg := storeLockSeeded(ctx, t)
 
-			// a log holder's folder would fold what its open recovered into
-			// history.bolt while the second open is tried, so changing a file
-			// that the second open did not touch.
-			pauseLogFolder()
+		// a log holder's folder would fold what its open recovered into
+		// history.bolt while the second open is tried, so changing a file
+		// that the second open did not touch.
+		pauseLogFolder()
 
-			holder := openStoreIn(ctx, kind, dir)
+		holder := openStoreIn(ctx, dir)
 
-			Reset(func() { So(holder.close(ctx), ShouldBeNil) })
+		Reset(func() { So(holder.close(ctx), ShouldBeNil) })
 
-			Convey("a second open that would wipe a development store fails with ErrDBLocked, wiping nothing", func() {
-				before := storeDirIdentity(t, dir)
+		Convey("a second open that would wipe a development store fails with ErrDBLocked, wiping nothing", func() {
+			before := storeDirIdentity(t, dir)
 
-				cfg.wipeDevDB = true
-				result := openStoreBounded(ctx, cfg)
-				closeOpenResult(ctx, result)
+			cfg.wipeDevDB = true
+			result := openStoreBounded(ctx, cfg)
+			closeOpenResult(ctx, result)
 
-				So(result.err, ShouldWrap, ErrDBLocked)
-				So(storeDirIdentity(t, dir), ShouldResemble, before)
+			So(result.err, ShouldWrap, ErrDBLocked)
+			So(storeDirIdentity(t, dir), ShouldResemble, before)
 
-				soStoreStillWorks(ctx, holder)
-			})
+			soStoreStillWorks(ctx, holder)
 		})
 	})
 }
@@ -335,7 +333,6 @@ func logStoreOpenConfig(t *testing.T) (storeConfig, string) {
 		dbFile:     filepath.Join(dir, "queue.db"),
 		dbBkFile:   filepath.Join(dir, testStoreBackupFile),
 		deployment: internal.Development,
-		kind:       storeKindLog,
 	}, dir
 }
 
@@ -364,9 +361,9 @@ func seededLogStore(ctx context.Context, cfg storeConfig) (*logStore, *Job) {
 }
 
 // openLogStoreLocked opens the log store cfg names, under its lock, through
-// openStoreKind, so unwrapped.
+// openStoreUnwrapped.
 func openLogStoreLocked(ctx context.Context, cfg storeConfig) (*logStore, error) {
-	s, _, err := openStoreKind(ctx, cfg)
+	s, _, err := openStoreUnwrapped(ctx, cfg)
 	if err != nil {
 		return nil, err
 	}
@@ -605,7 +602,6 @@ func TestStoreOpenUnreadable(t *testing.T) {
 			dbFile:     dbFile,
 			dbBkFile:   dbFile + "_bk",
 			deployment: internal.Development,
-			kind:       storeKindLog,
 		}
 
 		So(os.Chmod(dbFile, storeOpenUnreadableFileMode), ShouldBeNil)
@@ -1138,7 +1134,7 @@ func newRestoreFixture(ctx context.Context, t *testing.T) restoreFixture {
 	dir := t.TempDir()
 	f := restoreFixture{
 		cfg: storeConfig{
-			dbFile: filepath.Join(dir, "queue.db"), deployment: internal.Development, kind: storeKindLog,
+			dbFile: filepath.Join(dir, "queue.db"), deployment: internal.Development,
 		},
 		dir:       dir,
 		backupDir: filepath.Join(dir, "backup.dir"),

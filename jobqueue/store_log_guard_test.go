@@ -377,7 +377,7 @@ func newDependentReadGate() *dependentReadGate {
 // Convey block ends. Make any sync hold before it, so that the hold is released
 // before the server stops.
 func startGuardServer(ctx context.Context) *guardServer {
-	d, jq, waiter := rdrRunningWaiter(ctx, func(c *ServerConfig) { c.storeKind = storeKindLog })
+	d, jq, waiter := rdrRunningWaiter(ctx)
 	item, job := rdaServerJob(d, waiter.Key())
 
 	g := &guardServer{

@@ -305,9 +305,91 @@
     1337 passed, 25 skipped (37 packages). `/tmp/wr-store-backup-*` stayed
     at 16 and no `wrtest-*-store-backup-*` dir was left after either run.
     Logs in `<scratchpad>/impl-leak/`.
-- [ ] Vestigial single-kind seams: `storeKind`, `ServerConfig.storeKind`,
+- [x] Vestigial single-kind seams: `storeKind`, `ServerConfig.storeKind`,
   `forEachStore`, `WR_TEST_STORE` and the change-ahead seam. Decision:
   remove, keeping A5 recordings replayable (incidentals.md, 2e.1).
+  - Approach: removed `storeKind`/`storeKindLog`, `storeConfig.kind` and
+    `ServerConfig.storeKind` (`openStoreKind` is now `openStoreUnwrapped`);
+    removed `prepareJobChange`, `moveJobChangeAhead`,
+    `discardJobChangeAhead`, `jobChangeAhead` and its `outdate`, and renamed
+    `queueJobChangeAhead(ctx, job, nil, change)` to
+    `queueJobChange(ctx, job, change)`. With them went `Job`'s
+    `changesAhead`/`writeLocks` counting and its `Lock` override (only the
+    change-ahead path used them), `suspendedJob`'s predicted resume state,
+    and the server's `prepareJobChange` wrapper. The test hook it called is
+    now `beforeJobChangeHook`, called at the same points (kick, suspend,
+    resume, abandoned reservation, before the queue call). Behaviour is
+    unchanged: the log store prepared nothing, so every removed call was a
+    no-op returning nil.
+  - A5: committed recordings were not touched. Replay adds the three handle
+    calls to `skippedReplays` (counted in `skipped`, like Phase 1's removed
+    methods) and replays a recorded `queueJobChangeAhead` as
+    `queueJobChange`, still noting bbolt's live record when it carried a
+    handle; `recChange.Ahead` stays for decoding (`recMove` went, as nothing
+    decodes its fields). New recordings record `queueJobChange`. Evidence:
+    every committed bbolt recording replays with no mismatch
+    (`TestStoreRecordReplayLiveDependents` incl. "changed ahead with a
+    handle" and "flipped", `TestStoreRecordReplayAcrossStores` now asserting
+    exactly 5 skipped: 3 prepares, 1 move, 1 discard,
+    `TestHistoryReplaySealedEachWrite` likewise, `TestStoreReplayLearned`,
+    `TestStoreRecordRemovedMethodsInput`); the Phase 0 prodsim recording
+    (`WR_STORE_REPLAY`, 400,863 calls) replays with 604 skipped (1
+    `setBatchTuning` + 603 handle calls) and 0 mismatches
+    (`<scratchpad>/impl-seam/prodsim-replay.log`; 1665s test time against
+    331.7s at 1g.2, on a tree with Phase 2's history, not attributed).
+  - Tests converted: every `forEachStore` loop (in `backup_stream`,
+    `crash_mid_add_guard`, `dup_breakdown`, `readd_queued`,
+    `release_resend_applied`, `running_dependent_archive`,
+    `reliable4_dependency_tx`, `store_addbench`, `store_crash`,
+    `store_compact`, `store_inspect`, `store_jobs`, `store_limit_groups`,
+    `store_lock`, `store_modify_race`, `store_open`, `store_record`,
+    `store_reserve`, `store_stats`, `store_wipe`) is now a plain Convey on
+    the log store with its assertions unchanged; helpers lost their kind
+    parameter (`openTestStore`, `openStoreIn`, `openStoreOf`,
+    `convertStoreConfig`, `openRecordingStoreIn`, `startReserveTestManager`,
+    ...), and `rdrRunningWaiter`/`dgrStartServer` their now unused
+    `configure`. The crash child no longer gets `WR_CRASHTEST_CHILD_KIND`.
+    Removed only assertions on the removed seam: `TestJobChangeAheadOverlapping`
+    (the `Job` counters), `kick_stale_job_test`'s `changesAhead` zero checks,
+    and `TestStoreRecordReplay`'s two handle mutants (a flipped prepare
+    answer, a nil move). `TestStoreReplayChangeHandles` became
+    `TestStoreReplayQueuedChanges`: two changes queued in reverse order
+    replay with 0 skipped, no mismatch and the changes stored, and the same
+    recording rewritten as bbolt recorded it (`asChangesAhead`: a prepare
+    per change, queued as `queueJobChangeAhead` with its handle) replays
+    with 2 skipped, no mismatch and the changes stored. Test list (go test
+    -list, every tag set): -1 (`TestJobChangeAheadOverlapping`), and the
+    rename.
+  - Docs: spec A1 (store interface), A2 and A5 amended 2026-11-30;
+    `DEVELOPERS.md` drops `WR_TEST_STORE` and says how old recordings
+    replay; incidentals entry ticked.
+  - Files: `jobqueue/store.go`, `store_log.go`, `store_record.go`,
+    `server.go`, `serverCLI.go`, `job.go`, `store_compact.go`,
+    `store_open.go`, and the test files above plus `depgranularity_*`,
+    `dbstart_fixture`, `job_test`, `jobqueue_test`, `kick_order`,
+    `kick_stale_job`, `moved_on_runner`, `reliable4_recovery_log`,
+    `reserve_backup_tail_repro`, `resume_order`, `running_dependent_rerun`,
+    `store_backup*`, `store_bench`, `store_convert`, `store_export`,
+    `store_fold`, `store_history`, `store_log_*`, `store_recover`,
+    `store_startup_probe`, `suspend_order`, `suspend_stale_job`.
+  - `make speed` (SPEED_BASE = `git archive` of d1a4b6d7 with the
+    DEVELOPERS.md harness copy and settle stub, 12 rounds): PASS.
+    UpdateJobState -79%, AddJobs -83%, ArchiveJobs -65% (log vs bbolt, as
+    before). Log `<scratchpad>/impl-seam/makespeed.log`, results
+    `<scratchpad>/impl-seam/speed/run-1796073429/`. Against HEAD
+    10a66ac6 (`SPEED_BENCH='UnderReserveLoad|UpdateJobState'`, 12 rounds),
+    the changed paths: PASS, Kick/Resume/Suspend/AddMany UnderReserveLoad
+    and UpdateJobState all `~` (sec/op geomean +0.8%, p>=0.07); every window
+    criterion ok. Results
+    `<scratchpad>/impl-seam/speed-vs-head/run-1796075251/`.
+  - Gates: `go vet` (netgo; netgo,race; netgo,reliability;
+    netgo,reliability_repro; netgo,reliability_repro,reliability) clean;
+    `make lint` 0 issues; `make test` 1336 passed, 26 skipped; `make race`
+    1336 passed, 25 skipped (37 packages): one fewer than item 4, the
+    removed `TestJobChangeAheadOverlapping`. Logs in
+    `<scratchpad>/impl-seam/`. The first `make test` failed
+    `TestHistoryReplaySealedEachWrite` (its bolt workload replay asserted
+    0 skipped, now 5), fixed before the passing run.
 - [ ] `cmd/cloud.go` `setLocalDBAside`/`syncLocalDB` replace a symlinked
   `ManagerDBFile` rather than its target. Decision: keep the behaviour (it
   predates this work and matches bbolt's teardown) and say so in spec E2

@@ -60,7 +60,7 @@ const (
 // buryChange is a job change that buries the job.
 func buryChange(job *Job) { job.State = JobStateBuried }
 
-// TestLogStoreJobChangeAppendedLater proves that queueJobChangeAhead, which the
+// TestLogStoreJobChangeAppendedLater proves that queueJobChange, which the
 // server calls with its queue locked, takes each change's seq there but leaves
 // encoding and appending its state record to the store's change queue, so a
 // reserve waiting on the queue does not wait for that, and that the records
@@ -78,7 +78,7 @@ func TestLogStoreJobChangeAppendedLater(t *testing.T) {
 			seqBefore := s.seq.Load()
 
 			for _, job := range jobs {
-				s.queueJobChangeAhead(ctx, job, nil, buryChange)
+				s.queueJobChange(ctx, job, buryChange)
 			}
 
 			So(s.seq.Load()-seqBefore, ShouldEqual, logChangeTestJobs)
@@ -138,7 +138,7 @@ func TestLogStoreJobChangeAppendPanic(t *testing.T) {
 		})
 
 		for _, job := range jobs {
-			s.queueJobChangeAhead(ctx, job, nil, buryChange)
+			s.queueJobChange(ctx, job, buryChange)
 		}
 
 		release()
@@ -201,7 +201,7 @@ func TestLogStoreJobChangeWritePanic(t *testing.T) {
 
 		Reset(func() { logAppendedHook = nil })
 
-		s.queueJobChangeAhead(ctx, jobs[0], nil, buryChange)
+		s.queueJobChange(ctx, jobs[0], buryChange)
 		release()
 
 		Convey("flush and close return, and no key is left noted as written", func() {
@@ -236,7 +236,7 @@ func TestLogStoreWriteAfterQueuedChange(t *testing.T) {
 			"durable when it returns", func() {
 			changed, written := jobs[0], jobs[1]
 
-			s.queueJobChangeAhead(ctx, changed, nil, buryChange)
+			s.queueJobChange(ctx, changed, buryChange)
 			So(queuedChanges(s), ShouldEqual, 1)
 
 			So(s.updateJobAfterChangeDurable(written), ShouldBeNil)
@@ -272,8 +272,8 @@ func TestLogStoreWriteWaitsForBatchBeingAppended(t *testing.T) {
 			}
 		})
 
-		s.queueJobChangeAhead(ctx, jobs[0], nil, buryChange)
-		s.queueJobChangeAhead(ctx, jobs[1], nil, buryChange)
+		s.queueJobChange(ctx, jobs[0], buryChange)
+		s.queueJobChange(ctx, jobs[1], buryChange)
 		release()
 
 		So(pollUntilFor(reserveTestWait, func() bool { return calls.Load() == 2 }), ShouldBeTrue)
@@ -297,7 +297,7 @@ func TestLogStoreCloseWaitsForQueuedChanges(t *testing.T) {
 		s, dir, release := openDrainHeldLogStore(t, ctx)
 		jobs := storeChangeTestJobs(ctx, s, 1)
 
-		s.queueJobChangeAhead(ctx, jobs[0], nil, buryChange)
+		s.queueJobChange(ctx, jobs[0], buryChange)
 
 		Convey("close does not refuse writes until the drain is released, and the change survives a reopen", func() {
 			closed := make(chan error, 1)
@@ -346,7 +346,7 @@ func TestLogStoreDrainHoldsCloseMu(t *testing.T) {
 		})
 
 		for _, job := range jobs {
-			s.queueJobChangeAhead(ctx, job, nil, buryChange)
+			s.queueJobChange(ctx, job, buryChange)
 		}
 
 		Convey("once released, the drain appends each holding closeMu", func() {
@@ -390,7 +390,7 @@ func TestLogStoreRevivingJobChange(t *testing.T) {
 		So(reviving, ShouldBeTrue)
 
 		Convey("a change of it, made meanwhile, is durable once the put-back has finished", func() {
-			s.queueJobChangeAhead(ctx, again, nil, buryChange)
+			s.queueJobChange(ctx, again, buryChange)
 
 			hold.Release()
 			So(receiveWithin(putBack, logSyncHoldWait), ShouldBeNil)
@@ -562,7 +562,7 @@ func TestLogStoreChangeQueuedDuringBatch(t *testing.T) {
 			}
 		})
 
-		s.queueJobChangeAhead(ctx, jobs[0], nil, buryChange)
+		s.queueJobChange(ctx, jobs[0], buryChange)
 		release()
 
 		select {
@@ -573,7 +573,7 @@ func TestLogStoreChangeQueuedDuringBatch(t *testing.T) {
 
 		Convey("a second change queued meanwhile is appended: flush returns, and it survives close and "+
 			"a reopen", func() {
-			s.queueJobChangeAhead(ctx, jobs[1], nil, buryChange)
+			s.queueJobChange(ctx, jobs[1], buryChange)
 			close(letGo)
 
 			flushed := make(chan error, 1)
@@ -606,7 +606,7 @@ func TestLogStoreChangeAfterClose(t *testing.T) {
 
 		Convey("a change queued now is dropped, leaving no key noted as written and nothing counted as "+
 			"writing", func() {
-			s.queueJobChangeAhead(ctx, jobs[0], nil, buryChange)
+			s.queueJobChange(ctx, jobs[0], buryChange)
 
 			So(pollUntilFor(changeFlushWait, func() bool {
 				return notedStateWrites(s) == 0 && s.writing.Load() == 0
