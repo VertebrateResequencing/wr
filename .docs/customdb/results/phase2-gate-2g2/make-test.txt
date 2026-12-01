@@ -1,0 +1,73 @@
+make test, HEAD b968fcce, no product or test code changes, empty scratch HOME, every OS_* unset
+load before:  12:12:14 up 434 days, 19:52, 20 users,  load average: 3.52, 6.04, 11.74
+load after:   12:18:45 up 434 days, 19:58, 20 users,  load average: 3.30, 4.70, 9.32
+
+make: Entering directory '/nfs/users/nfs_s/sb10/src/go/github.com/VertebrateResequencing/wr'
+  wr test suite · 37 packages
+
+    backoff                    1 passed
+    backoff/mock               1 passed
+    backoff/time               1 passed
+    bsubresource               3 passed
+    client                    25 passed
+    client/testing             5 passed
+    clog                       7 passed
+    cloud                     20 passed    1 skipped
+      - Without our special OS_OS_PREFIX, OS_OS_USERNAME, OS_LOCAL_USERNAME and OS_FLAVOR_REGEX environment variables, we'll skip openstack tests
+    cmd                      120 passed
+    container                 11 passed    9 skipped
+      - Can't really test the docker command line: exec: "docker": executable file not found in $PATH x2
+      - Can't really test the singularity command line: exec: "singularity": executable file not found in $PATH x2
+      - Can't really test docker file ownership: exec: "docker": executable file not found in $PATH x2
+      - Can't really test the docker stale container: exec: "docker": executable file not found in $PATH x2
+      - Can't really test the singularity working directory: exec: "singularity": executable file not found in $PATH
+    container/docker           2 passed    1 skipped
+      - skipping docker tests:  failed to connect to the docker API at unix:///var/run/docker.sock; check if the path is correct and if the daemon is running: dial unix /var/run/docker.sock: connect: no such file or directory
+    developers/prodsim         6 passed
+    developers/soak/dbstart    3 passed
+    developers/speedjudge     20 passed
+    fs                         1 passed
+    fs/dir                     1 passed
+    fs/file                    3 passed
+    fs/filepath                2 passed
+    fs/local                   1 passed
+    fs/mock                    1 passed
+    fs/test                    1 passed
+    internal                  15 passed
+    internal/mangosreq         2 passed
+    internal/mangostlstcp      1 passed
+    internal/publishexit       1 passed
+    internal/testcerts         1 passed
+    internal/testsuite        31 passed    1 skipped
+      - child of TestSuiteTempReaping
+    jobqueue                 911 passed   13 skipped
+      - child of TestStoreCrash
+      - WR_STORE_REPLAY is not set
+      - child of TestTestBinaryTempDirs
+      - skipping speed test
+      - child of TestExecutePeakRAMUnderLargeParent
+      - WR_ADDBENCH_DIR is not set
+      - Can't do this test without ability to sudo
+      - Skipping the OpenStack tests
+      - Without the JOBQUEUE_REMOTES3_PATH environment variable and an ~/.s3cfg file, we'll skip jobqueue S3 tests
+      - child of TestLogBackupInspectorTempDir
+      - child of TestFuseMountReaping
+      - child of TestOwnMemoryMB
+      - Skipping different-group execution because no supplementary group can be resolved by name
+    jobqueue/scheduler        51 passed    1 skipped
+      - Further LSF tests disabled since WR_DISABLE_UNRELIABLE_LSF_TESTS is set
+    jobqueue/wal              37 passed
+    limiter                    9 passed
+    math                       1 passed
+    math/convert               1 passed
+    network/port               2 passed
+    queue                     39 passed
+    retry                      2 passed
+    rp                         1 passed
+  --------------------------------------------
+  1340 passed · 26 skipped · 37 packages · 6m20s
+
+  PASSED
+make: Leaving directory '/nfs/users/nfs_s/sb10/src/go/github.com/VertebrateResequencing/wr'
+elapsed 6:24.94
+exit 0

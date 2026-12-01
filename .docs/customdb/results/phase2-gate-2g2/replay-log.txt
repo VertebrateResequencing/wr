@@ -1,0 +1,49 @@
+TestStoreReplay against the log store (the only store), HEAD b968fcce, no product or test code changes
+recording sha256 checked first: a107a2f33cfa3c40a6e696307ff0d431ff05c5b8f341b5375750ef4cc3c060b2 (6.46s)
+
+## load
+before:  12:08:36 up 434 days, 19:48, 20 users,  load average: 3.27, 8.75, 13.91
+after:   12:12:05 up 434 days, 19:52, 20 users,  load average: 3.97, 6.21, 11.86
+
+## go test -v lines (store log lines dropped)
+=== RUN   TestStoreReplay
+  The recording at /nfs/hgi/wr/sb10-bigdb/customdb/recordings/phase0-prodsim-20261028b.rec replays against a fresh log store with no mismatch
+✔
+    store_record_test.go:556: replayed 400863 calls, 604 skipped, 0 mismatches
+✔✔
+✔
+4 total assertions
+--- PASS: TestStoreReplay (204.84s)
+PASS
+ok  	github.com/VertebrateResequencing/wr/jobqueue	204.868s
+
+## dropped log lines, by message
+      4 msg="db writer" writer=fold
+      4 msg="db writer" writer=log
+      1 msg="recovering: opened database"
+
+## time -v
+	Command being timed: "env WR_STORE_REPLAY=/nfs/hgi/wr/sb10-bigdb/customdb/recordings/phase0-prodsim-20261028b.rec go test -tags netgo -count=1 -timeout 0 -v -run ^TestStoreReplay$ ./jobqueue/"
+	User time (seconds): 138.96
+	System time (seconds): 20.20
+	Percent of CPU this job got: 76%
+	Elapsed (wall clock) time (h:mm:ss or m:ss): 3:28.45
+	Average shared text size (kbytes): 0
+	Average unshared data size (kbytes): 0
+	Average stack size (kbytes): 0
+	Average total size (kbytes): 0
+	Maximum resident set size (kbytes): 550528
+	Average resident set size (kbytes): 0
+	Major (requiring I/O) page faults: 11258
+	Minor (reclaiming a frame) page faults: 1814353
+	Voluntary context switches: 733522
+	Involuntary context switches: 316098
+	Swaps: 0
+	File system inputs: 22192
+	File system outputs: 1097816
+	Socket messages sent: 0
+	Socket messages received: 0
+	Signals delivered: 0
+	Page size (bytes): 4096
+	Exit status: 0
+exit 0

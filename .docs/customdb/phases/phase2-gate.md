@@ -63,8 +63,8 @@ first bbolt replay are in
 [results/phase0-prodsim-recording.md](../results/phase0-prodsim-recording.md))
 against the final store with 0 mismatches, as in item 1g.2.
 
-- [ ] implemented
-- [ ] reviewed
+- [x] implemented
+- [x] reviewed
 
 ### Item 2g.3: Crash soak repeated
 
