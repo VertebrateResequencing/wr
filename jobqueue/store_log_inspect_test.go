@@ -351,19 +351,26 @@ func (s *logStore) forceBackup() error {
 	return s.backupTick()
 }
 
-// flush waits until every write appended, and every job change queued, so far
-// has finished, then folds them and seals the open history segment, so that
-// what the folder writes, such as learned-requirement samples, is there too.
+// flush is foldFlushed, then seals the open history segment, for a test that
+// wants its history sealed.
 func (s *logStore) flush() error {
-	for s.writing.Load() != 0 {
-		time.Sleep(logStoreFlushPoll)
-	}
-
-	if err := s.foldNow(); err != nil {
+	if err := s.foldFlushed(); err != nil {
 		return err
 	}
 
 	return s.sealNow()
+}
+
+// foldFlushed waits until every write appended, and every job change queued,
+// so far has finished, then folds them, so that what the folder writes, such as
+// learned-requirement samples, is there too. It leaves the open history segment
+// to seal when it is due, as the folder does.
+func (s *logStore) foldFlushed() error {
+	for s.writing.Load() != 0 {
+		time.Sleep(logStoreFlushPoll)
+	}
+
+	return s.foldNow()
 }
 
 // archivedDecodeCount returns how many complete jobs s has decoded in full from

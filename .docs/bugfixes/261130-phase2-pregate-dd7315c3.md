@@ -612,12 +612,42 @@
     `queueJobChange`; a bbolt recording carries its own Write flag), so it
     has no `recordedWrites` entry to defend.
   - Files: `jobqueue/store_record_test.go` (test only).
-- [ ] The Phase 0 prodsim A5 replay (400,863 calls) takes about 1,600s on
+- [x] The Phase 0 prodsim A5 replay (400,863 calls) takes about 1,600s on
   10a66ac6 and on item 5's tree under matched load, against 331.7s at
   gate 1g.2: about 4.8x slower. Find the commit that slowed it and fix the
   cause if it is a real store slowdown, not just a replay-harness cost
   (incidental from item 5 review; A/B logs in
   `<scratchpad>/rev-seam/replay-*.log`).
+  - Cause: replay harness only, from `80a45034` (2b.2b). The replay folds
+    the log store before each learned-requirements probe through the test
+    hook `flush`, and that commit made `flush` also `sealNow` the open
+    history segment. So every probe that followed a fold with history
+    sealed a tiny `.hist` segment: 4,180 sealed segments 60s into a
+    replay of the first 300MB of the recording. Every later fold then
+    listed the directory (`walFileNumbers` in `foldRead.readLog`,
+    `os.ReadDir` plus its sort) and history queries read every segment,
+    so the cost grew with the replay. A server seals at
+    `histSegmentBytes` or `histSegmentAge` (1h), never per fold.
+  - Profile (HEAD d97aa118, first 300,000,000 bytes of the recording,
+    76,252 calls): 96.3s; `logStore.flush` 73% of CPU, of which
+    `walFileNumbers` 43% (`getdents` 20%, the sort 15%).
+  - Fix: `learnedFold` gives the replay `foldFlushed` (wait for writes,
+    then `foldNow`), so the open segment seals when due as the folder's
+    does; `flush` is `foldFlushed` then `sealNow` for tests that want
+    sealed history. Sealed-segment replay stays covered by
+    `TestHistoryReplaySealedEachWrite` (spec D3 test 1). Spec A5 notes
+    it. No store code changed.
+  - Test: `TestStoreReplayLearned` gained "replayed against a fresh log
+    store, it folds before each probe without sealing a history segment"
+    (no sealed `.hist` after the replay). Red before the fix:
+    `Expected [1 2] to be empty (but it wasn't)!`
+  - A/B, sequential, local disk, prebuilt binaries: the 300MB prefix
+    96.3s (HEAD) against 41.2s (fixed); the full recording on the fixed
+    tree 212.1s test time (3:32 wall, 141s user, peak RSS 416MB),
+    400,863 calls, 604 skipped, 0 mismatches, against 1,603.9s for HEAD
+    in the review A/B and 331.7s at 1g.2.
+  - Files: `jobqueue/store_log_inspect_test.go`,
+    `jobqueue/store_record_test.go` (test only), `.docs/customdb/spec.md`.
 - [x] `logStore.storeEnv` stores `append([]byte(nil), env...)`, which is nil
   for an empty env, so until a restart `retrieveEnv` returns nil for a
   stored empty env (after reopening it returns non-nil, length 0). bbolt
@@ -694,3 +724,11 @@
     ```
 
   - Files: `jobqueue/store_checkpoint_test.go` (test only).
+- [ ] Every fold (once a second) lists and sorts the whole store directory
+  through `walFileNumbers` in `foldRead.readLog`, so its cost grows with
+  the number of sealed `.hist` segments (about one an hour at low volume,
+  around 8,760 a year: a few milliseconds per fold). In the A5 replay with
+  4,180 segments it took 43% of CPU. Keep the wal file list in memory (or
+  otherwise stop the fold's cost growing with the segment count) and add a
+  test or benchmark showing the fold's directory cost does not grow with
+  segments (incidental from item 10).
