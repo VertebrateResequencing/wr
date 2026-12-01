@@ -1,0 +1,80 @@
+// Command rgcount prints the rep groups of a wr bbolt database with the most
+// jobs, counting complete jobs through repgroupToKey (as develop's history
+// queries do) and live jobs by their decoded RepGroup. Read-only.
+package main
+
+import (
+	"bytes"
+	"fmt"
+	"os"
+	"sort"
+
+	"github.com/ugorji/go/codec"
+	bolt "go.etcd.io/bbolt"
+)
+
+type rgOnly struct{ RepGroup string }
+
+func main() {
+	db, err := bolt.Open(os.Args[1], 0o400, &bolt.Options{ReadOnly: true})
+	if err != nil {
+		panic(err)
+	}
+	defer db.Close()
+
+	complete := map[string]int{}
+	live := map[string]int{}
+	ch := new(codec.BincHandle)
+	delim := []byte("_::_")
+
+	err = db.View(func(tx *bolt.Tx) error {
+		lb := tx.Bucket([]byte("jobslive"))
+		cb := tx.Bucket([]byte("jobscomplete"))
+		if err := lb.ForEach(func(_, v []byte) error {
+			var j rgOnly
+			if err := codec.NewDecoderBytes(v, ch).Decode(&j); err != nil {
+				return err
+			}
+			live[j.RepGroup]++
+			return nil
+		}); err != nil {
+			return err
+		}
+		return tx.Bucket([]byte("repgroupToKey")).ForEach(func(k, _ []byte) error {
+			i := bytes.Index(k, delim)
+			if i < 0 {
+				return nil
+			}
+			key := k[i+len(delim):]
+			if cb.Get(key) != nil && lb.Get(key) == nil {
+				complete[string(k[:i])]++
+			}
+			return nil
+		})
+	})
+	if err != nil {
+		panic(err)
+	}
+
+	all := map[string]bool{}
+	for rg := range complete {
+		all[rg] = true
+	}
+	for rg := range live {
+		all[rg] = true
+	}
+	rgs := make([]string, 0, len(all))
+	for rg := range all {
+		rgs = append(rgs, rg)
+	}
+	sort.Slice(rgs, func(a, b int) bool {
+		return complete[rgs[a]]+live[rgs[a]] > complete[rgs[b]]+live[rgs[b]]
+	})
+	fmt.Printf("total\tcomplete\tlive\trepgroup\n")
+	for i, rg := range rgs {
+		if i == 25 {
+			break
+		}
+		fmt.Printf("%d\t%d\t%d\t%s\n", complete[rg]+live[rg], complete[rg], live[rg], rg)
+	}
+}

@@ -117,8 +117,8 @@ Time `wr status -i` for production's biggest rep group on the converted
 `runstate-gate/fixtures/prod.db` and on develop with the bbolt fixture;
 the new store is no slower. Record both timings in the PR.
 
-- [ ] implemented
-- [ ] reviewed
+- [x] implemented
+- [x] reviewed
 
 ### Item 2g.8: Add and archive speed at production history size
 

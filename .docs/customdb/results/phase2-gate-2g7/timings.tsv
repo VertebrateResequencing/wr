@@ -1,0 +1,161 @@
+side	start	seq	phase	rg	flags	ms	rc	load1
+head	1	1	cold	ip13.bsftools_stats	default	1295	0	2.58
+head	1	2	warm	ip13.bsftools_stats	-z --limit 1	1272	0	2.58
+head	1	3	warm	ip13.bsftools_stats	default	1175	0	2.58
+head	1	4	warm	ip13.bsftools_stats	-z --limit 1	1171	0	2.53
+head	1	5	first	portal_20260724T115039_compress	default	200	0	2.53
+head	1	6	first	portal_20260724T115039_compress	-z --limit 1	184	0	2.53
+head	1	7	warm	portal_20260724T115039_compress	default	173	0	2.53
+head	1	8	warm	portal_20260724T115039_compress	-z --limit 1	183	0	2.53
+head	2	1	cold	ip13.bsftools_stats	default	1347	0	2.49
+head	2	2	warm	ip13.bsftools_stats	-z --limit 1	1092	0	2.49
+head	2	3	warm	ip13.bsftools_stats	default	1264	0	2.49
+head	2	4	warm	ip13.bsftools_stats	-z --limit 1	1170	0	2.61
+head	2	5	first	portal_20260724T115039_compress	default	198	0	2.61
+head	2	6	first	portal_20260724T115039_compress	-z --limit 1	177	0	2.61
+head	2	7	warm	portal_20260724T115039_compress	default	172	0	2.61
+head	2	8	warm	portal_20260724T115039_compress	-z --limit 1	186	0	2.61
+head	3	1	cold	ip13.bsftools_stats	default	1374	0	2.80
+head	3	2	warm	ip13.bsftools_stats	-z --limit 1	1315	0	2.80
+head	3	3	warm	ip13.bsftools_stats	default	1253	0	2.80
+head	3	4	warm	ip13.bsftools_stats	-z --limit 1	1212	0	2.98
+head	3	5	first	portal_20260724T115039_compress	default	247	0	2.98
+head	3	6	first	portal_20260724T115039_compress	-z --limit 1	181	0	2.98
+head	3	7	warm	portal_20260724T115039_compress	default	188	0	2.98
+head	3	8	warm	portal_20260724T115039_compress	-z --limit 1	193	0	2.98
+head	4	1	cold	ip13.bsftools_stats	default	1337	0	3.06
+head	4	2	warm	ip13.bsftools_stats	-z --limit 1	1277	0	3.06
+head	4	3	warm	ip13.bsftools_stats	default	1170	0	3.06
+head	4	4	warm	ip13.bsftools_stats	-z --limit 1	1163	0	3.06
+head	4	5	first	portal_20260724T115039_compress	default	211	0	3.06
+head	4	6	first	portal_20260724T115039_compress	-z --limit 1	187	0	3.06
+head	4	7	warm	portal_20260724T115039_compress	default	183	0	3.06
+head	4	8	warm	portal_20260724T115039_compress	-z --limit 1	177	0	3.06
+head	5	1	cold	ip13.bsftools_stats	default	1346	0	3.53
+head	5	2	warm	ip13.bsftools_stats	-z --limit 1	1117	0	3.53
+head	5	3	warm	ip13.bsftools_stats	default	1091	0	3.53
+head	5	4	warm	ip13.bsftools_stats	-z --limit 1	1160	0	3.57
+head	5	5	first	portal_20260724T115039_compress	default	221	0	3.57
+head	5	6	first	portal_20260724T115039_compress	-z --limit 1	187	0	3.57
+head	5	7	warm	portal_20260724T115039_compress	default	178	0	3.57
+head	5	8	warm	portal_20260724T115039_compress	-z --limit 1	183	0	3.57
+head	6	1	cold	ip13.bsftools_stats	-z --limit 1	1319	0	3.68
+head	6	2	warm	ip13.bsftools_stats	default	1126	0	3.68
+head	6	3	warm	ip13.bsftools_stats	default	1166	0	3.68
+head	6	4	warm	ip13.bsftools_stats	-z --limit 1	1170	0	3.63
+head	6	5	first	portal_20260724T115039_compress	default	203	0	3.63
+head	6	6	first	portal_20260724T115039_compress	-z --limit 1	173	0	3.63
+head	6	7	warm	portal_20260724T115039_compress	default	180	0	3.63
+head	6	8	warm	portal_20260724T115039_compress	-z --limit 1	200	0	3.63
+head	7	1	cold	ip13.bsftools_stats	-z --limit 1	1341	0	3.66
+head	7	2	warm	ip13.bsftools_stats	default	1177	0	3.66
+head	7	3	warm	ip13.bsftools_stats	default	1164	0	3.66
+head	7	4	warm	ip13.bsftools_stats	-z --limit 1	1222	0	3.61
+head	7	5	first	portal_20260724T115039_compress	default	190	0	3.61
+head	7	6	first	portal_20260724T115039_compress	-z --limit 1	198	0	3.61
+head	7	7	warm	portal_20260724T115039_compress	default	184	0	3.61
+head	7	8	warm	portal_20260724T115039_compress	-z --limit 1	182	0	3.61
+head	8	1	cold	ip13.bsftools_stats	-z --limit 1	1289	0	3.56
+head	8	2	warm	ip13.bsftools_stats	default	1126	0	3.56
+head	8	3	warm	ip13.bsftools_stats	default	1244	0	3.56
+head	8	4	warm	ip13.bsftools_stats	-z --limit 1	1208	0	3.59
+head	8	5	first	portal_20260724T115039_compress	default	202	0	3.59
+head	8	6	first	portal_20260724T115039_compress	-z --limit 1	171	0	3.59
+head	8	7	warm	portal_20260724T115039_compress	default	190	0	3.59
+head	8	8	warm	portal_20260724T115039_compress	-z --limit 1	180	0	3.59
+head	9	1	cold	ip13.bsftools_stats	-z --limit 1	1473	0	3.54
+head	9	2	warm	ip13.bsftools_stats	default	1153	0	3.54
+head	9	3	warm	ip13.bsftools_stats	default	1202	0	3.54
+head	9	4	warm	ip13.bsftools_stats	-z --limit 1	1238	0	3.42
+head	9	5	first	portal_20260724T115039_compress	default	195	0	3.42
+head	9	6	first	portal_20260724T115039_compress	-z --limit 1	183	0	3.42
+head	9	7	warm	portal_20260724T115039_compress	default	173	0	3.42
+head	9	8	warm	portal_20260724T115039_compress	-z --limit 1	202	0	3.42
+head	10	1	cold	ip13.bsftools_stats	-z --limit 1	1368	0	3.55
+head	10	2	warm	ip13.bsftools_stats	default	1154	0	3.55
+head	10	3	warm	ip13.bsftools_stats	default	1213	0	3.55
+head	10	4	warm	ip13.bsftools_stats	-z --limit 1	1165	0	3.58
+head	10	5	first	portal_20260724T115039_compress	default	190	0	3.58
+head	10	6	first	portal_20260724T115039_compress	-z --limit 1	185	0	3.58
+head	10	7	warm	portal_20260724T115039_compress	default	167	0	3.58
+head	10	8	warm	portal_20260724T115039_compress	-z --limit 1	172	0	3.58
+develop	1	1	cold	ip13.bsftools_stats	default	30629	0	3.60
+develop	1	2	warm	ip13.bsftools_stats	-z --limit 1	2627	0	4.12
+develop	1	3	warm	ip13.bsftools_stats	default	1873	0	4.12
+develop	1	4	warm	ip13.bsftools_stats	-z --limit 1	1785	0	4.12
+develop	1	5	first	portal_20260724T115039_compress	default	387	0	3.95
+develop	1	6	first	portal_20260724T115039_compress	-z --limit 1	330	0	3.95
+develop	1	7	warm	portal_20260724T115039_compress	default	373	0	3.95
+develop	1	8	warm	portal_20260724T115039_compress	-z --limit 1	363	0	3.95
+develop	2	1	cold	ip13.bsftools_stats	default	46016	0	3.81
+develop	2	2	warm	ip13.bsftools_stats	-z --limit 1	2029	0	3.68
+develop	2	3	warm	ip13.bsftools_stats	default	1906	0	3.79
+develop	2	4	warm	ip13.bsftools_stats	-z --limit 1	2451	0	3.79
+develop	2	5	first	portal_20260724T115039_compress	default	12342	0	3.80
+develop	2	6	first	portal_20260724T115039_compress	-z --limit 1	329	0	3.75
+develop	2	7	warm	portal_20260724T115039_compress	default	322	0	3.75
+develop	2	8	warm	portal_20260724T115039_compress	-z --limit 1	356	0	3.75
+develop	3	1	cold	ip13.bsftools_stats	default	44770	0	3.56
+develop	3	2	warm	ip13.bsftools_stats	-z --limit 1	2067	0	3.42
+develop	3	3	warm	ip13.bsftools_stats	default	1861	0	3.42
+develop	3	4	warm	ip13.bsftools_stats	-z --limit 1	1897	0	3.46
+develop	3	5	first	portal_20260724T115039_compress	default	12531	0	3.46
+develop	3	6	first	portal_20260724T115039_compress	-z --limit 1	338	0	3.59
+develop	3	7	warm	portal_20260724T115039_compress	default	334	0	3.59
+develop	3	8	warm	portal_20260724T115039_compress	-z --limit 1	381	0	3.59
+develop	4	1	cold	ip13.bsftools_stats	default	45545	0	3.73
+develop	4	2	warm	ip13.bsftools_stats	-z --limit 1	1926	0	3.74
+develop	4	3	warm	ip13.bsftools_stats	default	1783	0	3.74
+develop	4	4	warm	ip13.bsftools_stats	-z --limit 1	1810	0	3.60
+develop	4	5	first	portal_20260724T115039_compress	default	12170	0	3.60
+develop	4	6	first	portal_20260724T115039_compress	-z --limit 1	359	0	3.73
+develop	4	7	warm	portal_20260724T115039_compress	default	349	0	3.73
+develop	4	8	warm	portal_20260724T115039_compress	-z --limit 1	327	0	3.92
+develop	5	1	cold	ip13.bsftools_stats	default	45754	0	3.77
+develop	5	2	warm	ip13.bsftools_stats	-z --limit 1	2055	0	3.16
+develop	5	3	warm	ip13.bsftools_stats	default	1774	0	3.16
+develop	5	4	warm	ip13.bsftools_stats	-z --limit 1	1986	0	3.16
+develop	5	5	first	portal_20260724T115039_compress	default	12539	0	3.14
+develop	5	6	first	portal_20260724T115039_compress	-z --limit 1	364	0	3.12
+develop	5	7	warm	portal_20260724T115039_compress	default	322	0	3.12
+develop	5	8	warm	portal_20260724T115039_compress	-z --limit 1	323	0	3.03
+develop	6	1	cold	ip13.bsftools_stats	-z --limit 1	45347	0	2.95
+develop	6	2	warm	ip13.bsftools_stats	default	1950	0	3.21
+develop	6	3	warm	ip13.bsftools_stats	default	1879	0	3.21
+develop	6	4	warm	ip13.bsftools_stats	-z --limit 1	1890	0	3.21
+develop	6	5	first	portal_20260724T115039_compress	default	12342	0	3.12
+develop	6	6	first	portal_20260724T115039_compress	-z --limit 1	345	0	3.02
+develop	6	7	warm	portal_20260724T115039_compress	default	335	0	3.02
+develop	6	8	warm	portal_20260724T115039_compress	-z --limit 1	333	0	3.02
+develop	7	1	cold	ip13.bsftools_stats	-z --limit 1	44873	0	2.86
+develop	7	2	warm	ip13.bsftools_stats	default	1997	0	3.58
+develop	7	3	warm	ip13.bsftools_stats	default	1849	0	3.45
+develop	7	4	warm	ip13.bsftools_stats	-z --limit 1	1955	0	3.45
+develop	7	5	first	portal_20260724T115039_compress	default	12606	0	3.45
+develop	7	6	first	portal_20260724T115039_compress	-z --limit 1	361	0	3.49
+develop	7	7	warm	portal_20260724T115039_compress	default	320	0	3.49
+develop	7	8	warm	portal_20260724T115039_compress	-z --limit 1	312	0	3.49
+develop	8	1	cold	ip13.bsftools_stats	-z --limit 1	45919	0	3.42
+develop	8	2	warm	ip13.bsftools_stats	default	1934	0	3.67
+develop	8	3	warm	ip13.bsftools_stats	default	1799	0	3.67
+develop	8	4	warm	ip13.bsftools_stats	-z --limit 1	2447	0	3.53
+develop	8	5	first	portal_20260724T115039_compress	default	12194	0	3.53
+develop	8	6	first	portal_20260724T115039_compress	-z --limit 1	324	0	3.43
+develop	8	7	warm	portal_20260724T115039_compress	default	317	0	3.43
+develop	8	8	warm	portal_20260724T115039_compress	-z --limit 1	394	0	3.43
+develop	9	1	cold	ip13.bsftools_stats	-z --limit 1	45078	0	3.52
+develop	9	2	warm	ip13.bsftools_stats	default	2189	0	3.46
+develop	9	3	warm	ip13.bsftools_stats	default	1973	0	3.46
+develop	9	4	warm	ip13.bsftools_stats	-z --limit 1	1881	0	3.42
+develop	9	5	first	portal_20260724T115039_compress	default	12036	0	3.42
+develop	9	6	first	portal_20260724T115039_compress	-z --limit 1	308	0	3.52
+develop	9	7	warm	portal_20260724T115039_compress	default	311	0	3.48
+develop	9	8	warm	portal_20260724T115039_compress	-z --limit 1	346	0	3.48
+develop	10	1	cold	ip13.bsftools_stats	-z --limit 1	44428	0	3.56
+develop	10	2	warm	ip13.bsftools_stats	default	2174	0	3.62
+develop	10	3	warm	ip13.bsftools_stats	default	2010	0	3.65
+develop	10	4	warm	ip13.bsftools_stats	-z --limit 1	1890	0	3.65
+develop	10	5	first	portal_20260724T115039_compress	default	12387	0	3.76
+develop	10	6	first	portal_20260724T115039_compress	-z --limit 1	323	0	3.57
+develop	10	7	warm	portal_20260724T115039_compress	default	330	0	3.57
+develop	10	8	warm	portal_20260724T115039_compress	-z --limit 1	329	0	3.57

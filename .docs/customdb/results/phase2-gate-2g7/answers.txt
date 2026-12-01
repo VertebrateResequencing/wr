@@ -1,0 +1,48 @@
+== head s1-q1-cold-ip13.bsftools_stats-.out
+Status: complete
++ 361319 other commands with the same status
+== head s6-q1-cold-ip13.bsftools_stats-zlimit1.out
+Status: complete
++ 361319 other commands with the same status
+== head s1-q5-first-portal_20260724T115039_compress-.out
+Status: buried - you need to fix the problem and then `wr retry`
++ 78681 other commands with the same status and problem
+Status: suspended - use `wr resume` to make it schedulable again
++ 846 other commands with the same status
+Status: suspended - use `wr resume` to make it schedulable again
++ 1 other commands with the same status, exit code and problem
+Status: complete
++ 15875 other commands with the same status
+== head s1-q6-first-portal_20260724T115039_compress-zlimit1.out
+Status: suspended - use `wr resume` to make it schedulable again
++ 846 other commands with the same status
+Status: suspended - use `wr resume` to make it schedulable again
++ 1 other commands with the same status, exit code and problem
+Status: complete
++ 15875 other commands with the same status
+Status: buried - you need to fix the problem and then `wr retry`
++ 78681 other commands with the same status and problem
+== develop s1-q1-cold-ip13.bsftools_stats-.out
+Status: complete
++ 361319 other commands with the same status
+== develop s6-q1-cold-ip13.bsftools_stats-zlimit1.out
+Status: complete
++ 361319 other commands with the same status
+== develop s1-q5-first-portal_20260724T115039_compress-.out
+Status: buried - you need to fix the problem and then `wr retry`
++ 78681 other commands with the same status and problem
+Status: suspended - use `wr resume` to make it schedulable again
++ 846 other commands with the same status
+Status: suspended - use `wr resume` to make it schedulable again
++ 1 other commands with the same status, exit code and problem
+Status: complete
++ 15875 other commands with the same status
+== develop s1-q6-first-portal_20260724T115039_compress-zlimit1.out
+Status: buried - you need to fix the problem and then `wr retry`
++ 78681 other commands with the same status and problem
+Status: suspended - use `wr resume` to make it schedulable again
++ 846 other commands with the same status
+Status: suspended - use `wr resume` to make it schedulable again
++ 1 other commands with the same status, exit code and problem
+Status: complete
++ 15875 other commands with the same status

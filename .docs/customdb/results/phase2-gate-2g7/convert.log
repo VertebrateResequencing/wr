@@ -1,0 +1,22 @@
+t=2026-12-01T16:20:01+0000 lvl=warn msg="database upgrade started" db=<scratch>/impl2g7/mgr-head_production/db caller=clog.go:338
+t=2026-12-01T16:20:01+0000 lvl=warn msg="database upgrade step started" state="convert database" detail="counting the jobs to convert" processed=0 caller=clog.go:338
+t=2026-12-01T16:20:31+0000 lvl=warn msg="database upgrade step still running" state="convert database" detail="counting the jobs to convert (650000 counted)" processed=650000 took=30.392528192s caller=clog.go:338
+t=2026-12-01T16:21:02+0000 lvl=warn msg="database upgrade step still running" state="convert database" detail="counting the jobs to convert (1290000 counted)" processed=1290000 took=1m0.46073667s caller=clog.go:338
+t=2026-12-01T16:21:32+0000 lvl=warn msg="database upgrade step still running" state="convert database" detail="counting the jobs to convert (1920000 counted)" processed=1920000 took=1m30.864921194s caller=clog.go:338
+t=2026-12-01T16:22:02+0000 lvl=warn msg="database upgrade step still running" state="convert database" detail="converting database (370000 of 2273367 jobs processed)" processed=370000 took=2m0.995449906s caller=clog.go:338
+t=2026-12-01T16:22:32+0000 lvl=warn msg="database upgrade step still running" state="convert database" detail="converting database (1230000 of 2273367 jobs processed)" processed=1230000 took=2m31.046246151s caller=clog.go:338
+t=2026-12-01T16:23:02+0000 lvl=warn msg="database upgrade step still running" state="convert database" detail="converting database (2270000 of 2273367 jobs processed)" processed=2270000 took=3m1.201191865s caller=clog.go:338
+t=2026-12-01T16:23:03+0000 lvl=warn msg="database upgrade step complete" state="convert database" detail="converting database (2273367 of 2273367 jobs processed)" processed=2273367 took=3m1.459506071s caller=clog.go:338
+t=2026-12-01T16:23:03+0000 lvl=warn msg="recovering: opened database" db=<scratch>/impl2g7/mgr-head_production/db elapsed=3m2.293s caller=clog.go:338
+t=2026-12-01T16:23:04+0000 lvl=warn msg="recovering: decoded live jobs" jobs=118213 runStates=118213 elapsed=757ms caller=clog.go:338
+t=2026-12-01T16:23:04+0000 lvl=warn msg="recovering: built dependency-group state" memberships=79535 elapsed=252ms caller=clog.go:338
+t=2026-12-01T16:23:04+0000 lvl=warn msg="recovering prior state" total=118213 caller=clog.go:338
+t=2026-12-01T16:23:04+0000 lvl=warn msg="recovering: resolved prior job dependencies" jobs=118213 elapsed=38ms caller=clog.go:338
+t=2026-12-01T16:23:05+0000 lvl=warn msg="recovering: enqueued prior jobs" jobs=118213 elapsed=656ms caller=clog.go:338
+t=2026-12-01T16:23:05+0000 lvl=warn msg="recovering: prior state recovered" restored=118213 total=118213 caller=clog.go:338
+t=2026-12-01T16:23:05+0000 lvl=info msg="wr manager  started on 172.27.71.182:53720, pid 677025"
+ 16:20:00 up 435 days, 0 min, 20 users,  load average: 2.05, 2.80, 3.41
+INFO[12-01|16:23:04] wr manager is starting: building dependency-group state from the prior jobs 
+rc=0 convert+start ms=184594
+ 16:23:09 up 435 days, 3 min, 20 users,  load average: 2.92, 2.98, 3.37
+t=2026-12-01T16:23:04+0000 lvl=warn msg="recovering: built dependency-group state" memberships=79535 elapsed=252ms caller=clog.go:338
