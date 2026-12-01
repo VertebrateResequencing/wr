@@ -396,9 +396,28 @@
   (incidentals.md, 2d.1 review round 3).
 - [ ] Leftover bbolt comment sweep and wording items from the 2e.2 review
   round 2 (incidentals.md, last entry).
+  - Also fold in item 5's review nits: spec A3 (`TestAddLatency1000`) and
+    A5 (`TestStoreReplay`) still mention `WR_TEST_STORE` and the store
+    kind; the item 5 checklist and incidentals entries list only A1, A2
+    and A5 though C3, A3 and F6 were also amended; spec D-section line
+    with two stacked parentheticals ("`queueJobChange` since ..." and
+    "step 1's queue move ..."); `store_record_test.go` doc comments of
+    `replayedFoldErrors` and `replayedWithSlowLoads` ("of the given
+    kind") and the unwrapped 115-column line in `recordWorkload`'s;
+    `store_inspect_test.go` "each store kind's opener" comments.
 - [ ] `flatZoneOf` in `jobqueue/store_flat.go` caches only the last zone it
   decoded, so records whose start and end zones alternate (jobs running
   across a GMT/BST change) build a new `time.FixedZone` per decode:
   `BenchmarkRepGroupStatusDetails` with alternating zones went from 64 to
   3,304 allocs/op at 1,000 jobs. Cache a few zones (incidental from item 1
   cycle 2).
+- [ ] No test asserts that a recorded `queueJobChange` is flagged as a write:
+  removing it from `recordedWrites` in `jobqueue/store_record.go` survives
+  the suite (also at 10a66ac6 for `queueJobChangeAhead`). Add a test
+  that fails without it (incidental from item 5 review, mutant M10).
+- [ ] The Phase 0 prodsim A5 replay (400,863 calls) takes about 1,600s on
+  10a66ac6 and on item 5's tree under matched load, against 331.7s at
+  gate 1g.2: about 4.8x slower. Find the commit that slowed it and fix the
+  cause if it is a real store slowdown, not just a replay-harness cost
+  (incidental from item 5 review; A/B logs in
+  `<scratchpad>/rev-seam/replay-*.log`).
