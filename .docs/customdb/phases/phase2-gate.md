@@ -51,7 +51,7 @@ spec.md section: Implementation Order, Phase 2, Gates; A4
 Repeat item 1g.1 of [phase1-gate.md](phase1-gate.md) against the final
 store.
 
-- [ ] implemented
+- [x] implemented
 - [ ] reviewed
 
 ### Item 2g.2: A5 replay of the Phase 0 recording

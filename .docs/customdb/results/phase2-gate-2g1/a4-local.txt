@@ -1,0 +1,83 @@
+# go test lines of TestStoreCrash (local), with each store log line dropped;
+# then counts of the dropped store log messages.
+2026-12-01T11:10:42+00:00
+9fe14c0e62cdd2a5f4bd2acfce8b66c8cc841d91
+=== RUN   TestStoreCrash
+  Given a child writing transitions to a log store, SIGKILLed at a random moment each round ✔✔✔
+✔✔✔✔    store_crash_test.go:634: log "" round 0: killed after 1.741773859s, 5 waves, 1500 keys acked this round (1312 archived), 1500 in all, 153 calls unacked; recovered 173 live and 1327 complete; 0 missing
+✔✔✔✔    store_crash_test.go:634: log "" round 1: killed after 3.683973858s, 11 waves, 3350 keys acked this round (2881 archived), 4800 in all, 448 calls unacked; recovered 573 live and 4227 complete; 0 missing
+✔✔✔✔    store_crash_test.go:634: log "" round 2: killed after 1.542334441s, 5 waves, 1550 keys acked this round (1175 archived), 6300 in all, 115 calls unacked; recovered 894 live and 5406 complete; 0 missing
+✔✔✔✔    store_crash_test.go:634: log "" round 3: killed after 4.143843178s, 11 waves, 3350 keys acked this round (2882 archived), 9600 in all, 306 calls unacked; recovered 1300 live and 8300 complete; 0 missing
+✔✔✔✔    store_crash_test.go:634: log "" round 4: killed after 2.902473205s, 7 waves, 2150 keys acked this round (1861 archived), 11700 in all, 206 calls unacked; recovered 1528 live and 10172 complete; 0 missing
+✔✔✔✔    store_crash_test.go:634: log "" round 5: killed after 2.511498537s, 6 waves, 1850 keys acked this round (1536 archived), 13500 in all, 164 calls unacked; recovered 1777 live and 11723 complete; 0 missing
+✔✔✔✔    store_crash_test.go:634: log "" round 6: killed after 3.127588826s, 8 waves, 2450 keys acked this round (2100 archived), 15900 in all, 167 calls unacked; recovered 2059 live and 13841 complete; 0 missing
+✔✔✔✔    store_crash_test.go:634: log "" round 7: killed after 2.824840388s, 7 waves, 2150 keys acked this round (1800 archived), 18000 in all, 308 calls unacked; recovered 2337 live and 15663 complete; 0 missing
+✔✔✔✔    store_crash_test.go:634: log "" round 8: killed after 3.11223289s, 8 waves, 2450 keys acked this round (2093 archived), 20400 in all, 207 calls unacked; recovered 2627 live and 17773 complete; 0 missing
+✔✔✔✔    store_crash_test.go:634: log "" round 9: killed after 4.198465728s, 10 waves, 3050 keys acked this round (2833 archived), 23400 in all, 192 calls unacked; recovered 2775 live and 20625 complete; 0 missing
+✔✔✔✔    store_crash_test.go:634: log "" round 10: killed after 3.151686112s, 8 waves, 2450 keys acked this round (2078 archived), 25800 in all, 262 calls unacked; recovered 3090 live and 22710 complete; 0 missing
+✔✔✔✔    store_crash_test.go:634: log "" round 11: killed after 3.047050316s, 7 waves, 2150 keys acked this round (1856 archived), 27900 in all, 49 calls unacked; recovered 3331 live and 24569 complete; 0 missing
+✔✔✔✔    store_crash_test.go:634: log "" round 12: killed after 4.147224941s, 10 waves, 3050 keys acked this round (2766 archived), 30900 in all, 202 calls unacked; recovered 3565 live and 27335 complete; 0 missing
+✔✔✔✔    store_crash_test.go:634: log "" round 13: killed after 3.386508116s, 8 waves, 2450 keys acked this round (2241 archived), 33300 in all, 159 calls unacked; recovered 3711 live and 29589 complete; 0 missing
+✔✔✔✔    store_crash_test.go:634: log "" round 14: killed after 2.437408591s, 7 waves, 2150 keys acked this round (1703 archived), 35400 in all, 216 calls unacked; recovered 4101 live and 31299 complete; 0 missing
+✔✔✔✔    store_crash_test.go:634: log "" round 15: killed after 3.749009318s, 9 waves, 2750 keys acked this round (2524 archived), 38100 in all, 208 calls unacked; recovered 4263 live and 33837 complete; 0 missing
+2464 total assertions
+  Given a child writing transitions to a production log store making periodic backup ticks, which kills itself in a tick each round ✔✔
+✔✔✔✔✔    store_crash_test.go:655: backup round 0: killed inside put 0000005b.wal.0000000000001e7b; 13 waves, 3900 keys acked this round, 3900 in all, 30 ticks completed, 3900 keys guaranteed in the backup, which refused to restore: false; recovered 264 live and 3636 complete; 0 missing
+✔✔✔✔✔    store_crash_test.go:655: backup round 1: killed before put 00000060.wal.000000000007c2e7; 4 waves, 1250 keys acked this round, 5100 in all, 9 ticks completed, 5100 keys guaranteed in the backup, which refused to restore: false; recovered 625 live and 4475 complete; 0 missing
+✔✔✔✔✔    store_crash_test.go:655: backup round 2: killed before put 000000a4.wal.0000000000000000; 9 waves, 2750 keys acked this round, 7800 in all, 19 ticks completed, 7500 keys guaranteed in the backup, which refused to restore: false; recovered 1024 live and 6776 complete; 0 missing
+✔✔✔✔✔    store_crash_test.go:655: backup round 3: killed inside put 000000ac.wal.000000000002443b; 8 waves, 2450 keys acked this round, 10200 in all, 22 ticks completed, 10200 keys guaranteed in the backup, which refused to restore: false; recovered 1312 live and 8888 complete; 0 missing
+✔✔✔✔✔    store_crash_test.go:655: backup round 4: killed inside put 000000f4.wal.0000000000000000; 9 waves, 2750 keys acked this round, 12900 in all, 22 ticks completed, 12600 keys guaranteed in the backup, which refused to restore: false; recovered 1655 live and 11245 complete; 0 missing
+✔✔✔✔✔    store_crash_test.go:655: backup round 5: killed before put 000000fa.wal.000000000014397c; 10 waves, 3050 keys acked this round, 15900 in all, 28 ticks completed, 15600 keys guaranteed in the backup, which refused to restore: false; recovered 2054 live and 13846 complete; 0 missing
+✔✔✔✔✔    store_crash_test.go:655: backup round 6: killed inside put 00000141.wal.0000000000000000; 9 waves, 2750 keys acked this round, 18600 in all, 20 ticks completed, 18300 keys guaranteed in the backup, which refused to restore: false; recovered 2363 live and 16237 complete; 0 missing
+✔✔✔✔✔    store_crash_test.go:655: backup round 7: killed inside put 00000149.wal.00000000000c6d35; 10 waves, 3050 keys acked this round, 21600 in all, 27 ticks completed, 21600 keys guaranteed in the backup, which refused to restore: false; recovered 2676 live and 18924 complete; 0 missing
+✔✔✔✔✔    store_crash_test.go:655: backup round 8: killed before put 0000016a.wal.0000000000000000; 5 waves, 1550 keys acked this round, 23100 in all, 8 ticks completed, 22500 keys guaranteed in the backup, which refused to restore: false; recovered 2986 live and 20114 complete; 0 missing
+✔✔✔✔✔    store_crash_test.go:655: backup round 9: killed after put 00000173.wal.0000000000033435; 5 waves, 1550 keys acked this round, 24600 in all, 13 ticks completed, 24600 keys guaranteed in the backup, which refused to restore: false; recovered 3202 live and 21398 complete; 0 missing
+✔✔✔✔✔    store_crash_test.go:655: backup round 10: killed before put 000001c6.wal.0000000000000000; 10 waves, 3050 keys acked this round, 27600 in all, 23 ticks completed, 27300 keys guaranteed in the backup, which refused to restore: false; recovered 3390 live and 24210 complete; 0 missing
+✔✔✔✔✔    store_crash_test.go:655: backup round 11: killed inside put 000001cb.wal.000000000010cae9; 5 waves, 1550 keys acked this round, 29100 in all, 12 ticks completed, 29100 keys guaranteed in the backup, which refused to restore: false; recovered 3764 live and 25336 complete; 0 missing
+✔✔✔✔✔    store_crash_test.go:655: backup round 12: killed before put 000001f7.wal.0000000000000000; 6 waves, 1850 keys acked this round, 30900 in all, 12 ticks completed, 30600 keys guaranteed in the backup, which refused to restore: false; recovered 4177 live and 26723 complete; 0 missing
+✔✔✔✔✔    store_crash_test.go:655: backup round 13: killed inside put 000001fb.wal.00000000000b3087; 6 waves, 1850 keys acked this round, 32700 in all, 17 ticks completed, 32700 keys guaranteed in the backup, which refused to restore: false; recovered 4347 live and 28353 complete; 0 missing
+✔✔✔✔✔    store_crash_test.go:655: backup round 14: killed inside put 0000024f.wal.0000000000000000; 10 waves, 3050 keys acked this round, 35700 in all, 26 ticks completed, 35700 keys guaranteed in the backup, which refused to restore: false; recovered 4550 live and 31150 complete; 0 missing
+✔✔✔✔✔    store_crash_test.go:655: backup round 15: killed before put 00000252.wal.0000000000090523; 6 waves, 1850 keys acked this round, 37500 in all, 17 ticks completed, 37500 keys guaranteed in the backup, which refused to restore: false; recovered 4700 live and 32800 complete; 0 missing
+2722 total assertions
+  Given a log store wrapped in ackEarlyStore, killed after an ack and before its write ✔✔
+✔✔✔✔    store_crash_test.go:667: log "ackearly" round 0: killed after 3.336165938s, 1 waves, 300 keys acked this round (0 archived), 300 in all, 1 calls unacked; recovered 300 live and 0 complete; 3 missing
+    the round reports missing acked transitions ✔
+2730 total assertions
+  Given a log store wrapped to drop acknowledged releases, killed at a random moment ✔✔
+✔✔✔✔    store_crash_test.go:685: log "droprelease" round 0: killed after 2.938233734s, 9 waves, 2700 keys acked this round (2368 archived), 2700 in all, 134 calls unacked; recovered 315 live and 2385 complete; 149 missing
+    a round reports missing acked transitions ✔
+2737 total assertions
+--- PASS: TestStoreCrash (951.11s)
+PASS
+ok  	github.com/VertebrateResequencing/wr/jobqueue	951.130s
+	Command being timed: "go test -tags netgo -count 1 -timeout 0 -v -run ^TestStoreCrash$ ./jobqueue"
+	User time (seconds): 792.61
+	System time (seconds): 199.79
+	Percent of CPU this job got: 103%
+	Elapsed (wall clock) time (h:mm:ss or m:ss): 15:54.99
+	Average shared text size (kbytes): 0
+	Average unshared data size (kbytes): 0
+	Average stack size (kbytes): 0
+	Average total size (kbytes): 0
+	Maximum resident set size (kbytes): 547212
+	Average resident set size (kbytes): 0
+	Major (requiring I/O) page faults: 11261
+	Minor (reclaiming a frame) page faults: 10413668
+	Voluntary context switches: 5005425
+	Involuntary context switches: 2704478
+	Swaps: 0
+	File system inputs: 2936
+	File system outputs: 30178936
+	Socket messages sent: 0
+	Socket messages received: 0
+	Signals delivered: 0
+	Page size (bytes): 4096
+	Exit status: 0
+exit 0
+2026-12-01T11:26:37+00:00
+# store log messages by lvl and msg:
+    370 lvl=warn msg="recovering: opened database"
+    321 lvl=warn msg="recovery truncated a wal file's damaged tail"
+    264 lvl=warn msg="recovery moved history's folded position back to the log's damaged end"
+     37 lvl=warn msg="db writer"
+# damaged copies opened: 320
