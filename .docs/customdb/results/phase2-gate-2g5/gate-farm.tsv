@@ -1,0 +1,63 @@
+epoch	utc	freeSlotsOkHosts	okHosts	hostStates	ours	load
+1796205622	10:00:22	36	7	closed_Full=81 unavail=4 unreach=2 closed_LIM=1 closed_Busy=1 ok=7 closed_Adm=19 	PEND=652 	2.61
+1796205682	10:01:22	12	2	closed_Full=86 unavail=4 unreach=2 closed_LIM=1 closed_Busy=1 ok=2 closed_Adm=19 	PEND=431 RUN=278 	1.65
+1796205742	10:02:22	16	2	closed_Full=86 unavail=4 unreach=2 closed_LIM=1 closed_Busy=1 ok=2 closed_Adm=19 	PEND=110 RUN=595 	2.01
+1796205802	10:03:22	17	3	closed_Full=85 unavail=4 unreach=2 closed_LIM=1 closed_Busy=1 ok=3 closed_Adm=19 	RUN=701 	1.89
+1796205862	10:04:22	34	4	closed_Full=84 unavail=4 unreach=2 closed_LIM=1 closed_Busy=1 ok=4 closed_Adm=19 	RUN=702 	2.34
+1796205922	10:05:22	47	4	closed_Full=84 unavail=4 unreach=2 closed_LIM=1 closed_Busy=1 ok=4 closed_Adm=19 	RUN=706 	2.63
+1796205983	10:06:23	54	6	closed_Full=82 unavail=4 unreach=2 closed_LIM=1 closed_Busy=1 ok=6 closed_Adm=19 	RUN=701 	1.77
+1796206043	10:07:23	42	3	closed_Full=85 unavail=4 unreach=2 closed_LIM=1 closed_Busy=1 ok=3 closed_Adm=19 	RUN=703 	2.65
+1796206103	10:08:23	46	4	closed_Full=84 unavail=4 unreach=2 closed_LIM=1 closed_Busy=1 ok=4 closed_Adm=19 	RUN=702 	1.83
+1796206163	10:09:23	8	3	closed_Full=85 unavail=4 unreach=2 closed_LIM=1 closed_Busy=1 ok=3 closed_Adm=19 	PEND=7 RUN=702 	2.17
+1796206223	10:10:23	2	2	closed_Full=86 unavail=4 unreach=2 closed_LIM=1 closed_Busy=1 ok=2 closed_Adm=19 	PEND=1204 RUN=701 	1.53
+1796206283	10:11:23	18	5	closed_Full=83 unavail=4 unreach=2 closed_LIM=1 closed_Busy=1 ok=5 closed_Adm=19 	PEND=1 RUN=735 	2.27
+1796206343	10:12:23	10	3	closed_Full=85 unavail=4 unreach=2 closed_LIM=1 closed_Busy=1 ok=3 closed_Adm=19 	PEND=1318 RUN=860 	2.21
+1796206404	10:13:24	9	4	closed_Full=84 unavail=4 unreach=2 closed_LIM=1 closed_Busy=1 ok=4 closed_Adm=19 	PEND=274 RUN=1045 	2.72
+1796206464	10:14:24	3	3	closed_Full=85 unavail=4 unreach=2 closed_LIM=1 closed_Busy=1 ok=3 closed_Adm=19 	PEND=740 RUN=1119 	2.97
+1796206524	10:15:24	3	3	closed_Full=85 unavail=4 unreach=2 closed_LIM=1 closed_Busy=1 ok=3 closed_Adm=19 	PEND=257 RUN=1213 	3.54
+1796206584	10:16:24	1	1	closed_Full=87 unavail=4 unreach=2 closed_LIM=1 closed_Busy=1 ok=1 closed_Adm=19 	PEND=3 RUN=1302 	3.43
+1796206644	10:17:24	0	0	closed_Full=88 unavail=4 unreach=2 closed_LIM=1 closed_Busy=1 closed_Adm=19 	RUN=1306 	3.22
+1796206704	10:18:24	0	0	closed_Full=88 unavail=4 unreach=2 closed_LIM=1 closed_Busy=1 closed_Adm=19 	RUN=1301 	2.10
+1796206764	10:19:24	2	1	closed_Full=87 unavail=4 unreach=2 closed_LIM=1 closed_Busy=1 ok=1 closed_Adm=19 	PEND=2 RUN=1301 	2.37
+1796206825	10:20:25	3	3	closed_Full=85 unavail=4 unreach=2 closed_LIM=1 closed_Busy=1 ok=3 closed_Adm=19 	PEND=899 RUN=1306 	2.35
+1796206885	10:21:25	4	1	closed_Full=87 unavail=4 unreach=2 closed_LIM=1 closed_Busy=1 ok=1 closed_Adm=19 	PEND=5221 RUN=1329 	3.89
+1796206945	10:22:25	13	6	closed_Full=82 unavail=4 unreach=2 closed_LIM=1 closed_Busy=1 ok=6 closed_Adm=19 	PEND=3784 RUN=1448 	4.05
+1796207005	10:23:25	0	0	closed_Full=88 unavail=4 unreach=2 closed_LIM=1 closed_Busy=1 closed_Adm=19 	PEND=2554 RUN=1566 	2.94
+1796207065	10:24:25	6	2	closed_Full=86 unavail=4 unreach=2 closed_LIM=1 closed_Busy=1 ok=2 closed_Adm=19 	PEND=1851 RUN=1582 	3.09
+1796207126	10:25:26	7	4	closed_Full=84 unavail=4 unreach=2 closed_LIM=1 closed_Busy=1 ok=4 closed_Adm=19 	PEND=2940 RUN=1617 	3.23
+1796207186	10:26:26	0	0	closed_Full=88 unavail=4 unreach=2 closed_LIM=1 closed_Busy=1 closed_Adm=19 	PEND=2074 RUN=1690 	3.44
+1796207246	10:27:26	1	1	closed_Full=87 unavail=4 unreach=2 closed_LIM=1 closed_Busy=1 ok=1 closed_Adm=19 	PEND=1226 RUN=1790 	2.99
+1796207306	10:28:26	7	4	closed_Full=84 unavail=4 unreach=2 closed_LIM=1 closed_Busy=1 ok=4 closed_Adm=19 	PEND=2367 RUN=1857 	4.16
+1796207366	10:29:26	1	1	closed_Full=87 unavail=4 unreach=2 closed_LIM=1 closed_Busy=1 ok=1 closed_Adm=19 	PEND=896 RUN=1892 	3.82
+1796207426	10:30:26	17	15	closed_Full=73 unavail=4 unreach=2 closed_LIM=1 closed_Busy=1 ok=15 closed_Adm=19 	PEND=521 RUN=1872 	3.66
+1796207487	10:31:27	1	1	closed_Full=87 unavail=4 unreach=2 closed_LIM=1 closed_Busy=1 ok=1 closed_Adm=19 	PEND=367 RUN=1839 	3.18
+1796207547	10:32:27	1	1	closed_Full=87 unavail=4 unreach=2 closed_LIM=1 closed_Busy=1 ok=1 closed_Adm=19 	PEND=940 RUN=1886 	2.11
+1796207607	10:33:27	0	0	closed_Full=88 unavail=4 unreach=2 closed_LIM=1 closed_Busy=1 closed_Adm=19 	PEND=764 RUN=1950 	2.17
+1796207667	10:34:27	1	1	closed_Full=87 unavail=4 unreach=2 closed_LIM=1 closed_Busy=1 ok=1 closed_Adm=19 	PEND=202 RUN=1998 	2.52
+1796207727	10:35:27	2	2	closed_Full=86 unavail=4 unreach=2 closed_LIM=1 closed_Busy=1 ok=2 closed_Adm=19 	PEND=1044 RUN=2065 	3.75
+1796207787	10:36:27	9	2	closed_Full=86 unavail=4 unreach=2 closed_LIM=1 closed_Busy=1 ok=2 closed_Adm=19 	PEND=994 RUN=2105 	3.12
+1796207848	10:37:28	17	2	closed_Full=86 unavail=4 unreach=2 closed_LIM=1 closed_Busy=1 ok=2 closed_Adm=19 	PEND=993 RUN=2107 	3.96
+1796207908	10:38:28	1	1	closed_Full=87 unavail=4 unreach=2 closed_LIM=1 closed_Busy=1 ok=1 closed_Adm=19 	PEND=2941 RUN=2110 	3.95
+1796207968	10:39:28	0	0	closed_Full=88 unavail=4 unreach=2 closed_LIM=1 closed_Busy=1 closed_Adm=19 	PEND=2930 RUN=2110 	3.34
+1796208028	10:40:28	2	2	closed_Full=86 unavail=4 unreach=2 closed_LIM=1 closed_Busy=1 ok=2 closed_Adm=19 	PEND=994 RUN=2110 	3.61
+1796208088	10:41:28	10	2	closed_Full=86 unavail=4 unreach=2 closed_LIM=1 closed_Busy=1 ok=2 closed_Adm=19 	PEND=2907 RUN=2110 	2.89
+1796208149	10:42:29	14	3	closed_Full=85 unavail=4 unreach=2 closed_LIM=1 closed_Busy=1 ok=3 closed_Adm=19 	PEND=2874 RUN=2119 	2.79
+1796208209	10:43:29	6	5	closed_Full=83 unavail=4 unreach=2 closed_LIM=1 closed_Busy=1 ok=5 closed_Adm=19 	PEND=2783 RUN=2154 	2.89
+1796208269	10:44:29	2	1	closed_Full=87 unavail=4 unreach=2 closed_LIM=1 closed_Busy=1 ok=1 closed_Adm=19 	PEND=919 RUN=2183 	2.72
+1796208329	10:45:29	5	2	closed_Full=86 unavail=4 unreach=2 closed_LIM=1 closed_Busy=1 ok=2 closed_Adm=19 	PEND=2661 RUN=2199 	3.43
+1796208389	10:46:29	10	4	closed_Full=84 unavail=4 unreach=2 closed_LIM=1 closed_Busy=1 ok=4 closed_Adm=19 	PEND=865 RUN=2241 	2.82
+1796208450	10:47:30	4	1	closed_Full=87 unavail=4 unreach=2 closed_LIM=1 closed_Busy=1 ok=1 closed_Adm=19 	PEND=1589 RUN=2303 	2.76
+1796208510	10:48:30	0	0	closed_Full=88 unavail=4 unreach=2 closed_LIM=1 closed_Busy=1 closed_Adm=19 	PEND=1447 RUN=2377 	3.94
+1796208570	10:49:30	8	5	closed_Full=83 unavail=4 unreach=2 closed_LIM=1 closed_Busy=1 ok=5 closed_Adm=19 	PEND=668 RUN=2431 	2.98
+1796208630	10:50:30	4	3	closed_Full=85 unavail=4 unreach=2 closed_LIM=1 closed_Busy=1 ok=3 closed_Adm=19 	PEND=2510 RUN=2466 	2.35
+1796208690	10:51:30	3	3	closed_Full=85 unavail=4 unreach=2 closed_LIM=1 closed_Busy=1 ok=3 closed_Adm=19 	PEND=2756 RUN=2545 	3.26
+1796208751	10:52:31	0	0	closed_Full=88 unavail=4 unreach=2 closed_LIM=1 closed_Busy=1 closed_Adm=19 	PEND=1561 RUN=2580 	4.32
+1796208811	10:53:31	7	3	closed_Full=85 unavail=4 unreach=2 closed_LIM=1 closed_Busy=1 ok=3 closed_Adm=19 	PEND=483 RUN=2616 	6.35
+1796208871	10:54:31	3	2	closed_Full=86 unavail=4 unreach=2 closed_LIM=1 closed_Busy=1 ok=2 closed_Adm=19 	PEND=1352 RUN=2648 	5.36
+1796208931	10:55:31	2	1	closed_Full=87 unavail=4 unreach=2 closed_LIM=1 closed_Busy=1 ok=1 closed_Adm=19 	PEND=388 RUN=2710 	6.82
+1796208992	10:56:32	0	0	closed_Full=88 unavail=4 unreach=2 closed_LIM=1 closed_Busy=1 closed_Adm=19 	PEND=1152 RUN=2718 	4.92
+1796209052	10:57:32	0	0	closed_Full=88 unavail=4 unreach=2 closed_LIM=1 closed_Busy=1 closed_Adm=19 	PEND=750 RUN=2739 	4.84
+1796209112	10:58:32	7	4	closed_Full=84 unavail=4 unreach=2 closed_LIM=1 closed_Busy=1 ok=4 closed_Adm=19 	PEND=1105 RUN=2729 	4.35
+1796209172	10:59:32	56	9	closed_Full=79 unavail=4 unreach=2 closed_LIM=1 closed_Busy=1 ok=9 closed_Adm=19 	PEND=378 RUN=2731 	4.24
+1796209232	11:00:32	25	7	closed_Full=81 unavail=4 unreach=2 closed_LIM=1 closed_Busy=1 ok=7 closed_Adm=19 	PEND=718 RUN=2738 	2.94
+1796209292	11:01:32	725	40	closed_Full=48 unavail=4 unreach=2 closed_LIM=1 closed_Busy=1 ok=40 closed_Adm=19 	RUN=53 	2.30

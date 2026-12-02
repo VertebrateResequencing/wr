@@ -1,0 +1,17 @@
+start 2026-12-02T11:02:29.513Z 1796209349.515 home=/nfs/hgi/wr/sb10-bigdb/customdb/2g5/homes/tmp.71YsFM4b9x dir=/nfs/hgi/wr/sb10-bigdb/customdb/2g5/addbench/run3 test=97f47280b6351d4e load=1.67
+=== RUN   TestAddLatency1000
+.t=2026-12-02T11:02:30+0000 lvl=warn msg="recovering: opened database" db=/nfs/hgi/wr/sb10-bigdb/customdb/2g5/addbench/run3/log/db elapsed=32ms caller=clog.go:338
+t=2026-12-02T11:02:30+0000 lvl=warn msg="recovering: decoded live jobs" jobs=0 runStates=0 elapsed=0s caller=clog.go:338
+t=2026-12-02T11:02:30+0000 lvl=warn msg="recovering: built dependency-group state" memberships=0 elapsed=0s caller=clog.go:338
+t=2026-12-02T11:02:30+0000 lvl=warn msg="recovering prior state" total=0 caller=clog.go:338
+t=2026-12-02T11:02:30+0000 lvl=warn msg="recovering: prior state recovered" restored=0 total=0 caller=clog.go:338
+....t=2026-12-02T11:02:35+0000 lvl=warn msg="add wait" n=110 p50=9.699ms p99=102.76ms max=117.463ms caller=clog.go:338
+t=2026-12-02T11:02:35+0000 lvl=warn msg="db writer" writer=log batches=111 records=600001 bytes=13643688 meanSync=4.477ms maxSync=12.024ms interval=1m0s caller=clog.go:338
+t=2026-12-02T11:02:35+0000 lvl=warn msg="db writer" writer=fold txs=47 items=173000 meanLock=0s maxLock=0s meanHold=13.413ms maxHold=37.35ms maxLag=1.505534s interval=1m0s caller=clog.go:338
+    store_addbench_test.go:124: store=log n=100 p50=24.641535ms p99=63.963135ms
+..
+7 total assertions
+
+--- PASS: TestAddLatency1000 (5.74s)
+PASS
+end 2026-12-02T11:02:35.687Z 1796209355.688 rc=0

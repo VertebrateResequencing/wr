@@ -1,0 +1,122 @@
+t=2026-12-02T10:01:18+0000 lvl=warn msg="db writer" writer=log batches=977 records=44874 bytes=9501065 meanSync=838µs maxSync=9.616ms interval=1m0s caller=clog.go:338
+t=2026-12-02T10:01:18+0000 lvl=warn msg="db writer" writer=fold txs=48 items=14681 meanLock=0s maxLock=0s meanHold=2.567ms maxHold=10.55ms maxLag=1.155135s interval=1m0s caller=clog.go:338
+t=2026-12-02T10:02:18+0000 lvl=warn msg="db writer" writer=log batches=3040 records=6063 bytes=692171 meanSync=768µs maxSync=5.075ms interval=1m0s caller=clog.go:338
+t=2026-12-02T10:02:18+0000 lvl=warn msg="db writer" writer=fold txs=60 items=1525 meanLock=0s maxLock=0s meanHold=1.45ms maxHold=4.345ms maxLag=1.021929s interval=1m0s caller=clog.go:338
+t=2026-12-02T10:03:18+0000 lvl=warn msg="db writer" writer=log batches=4362 records=6921 bytes=942279 meanSync=759µs maxSync=7.101ms interval=1m0s caller=clog.go:338
+t=2026-12-02T10:03:18+0000 lvl=warn msg="db writer" writer=fold txs=59 items=1753 meanLock=0s maxLock=0s meanHold=1.861ms maxHold=5.646ms maxLag=1.029205s interval=1m0s caller=clog.go:338
+t=2026-12-02T10:04:18+0000 lvl=warn msg="db writer" writer=log batches=4653 records=7295 bytes=998413 meanSync=751µs maxSync=5.506ms interval=1m0s caller=clog.go:338
+t=2026-12-02T10:04:18+0000 lvl=warn msg="db writer" writer=fold txs=59 items=1882 meanLock=0s maxLock=0s meanHold=1.859ms maxHold=6.884ms maxLag=1.036751s interval=1m0s caller=clog.go:338
+t=2026-12-02T10:05:18+0000 lvl=warn msg="db writer" writer=log batches=4409 records=6097 bytes=931702 meanSync=769µs maxSync=6.93ms interval=1m0s caller=clog.go:338
+t=2026-12-02T10:05:18+0000 lvl=warn msg="db writer" writer=fold txs=59 items=1513 meanLock=0s maxLock=0s meanHold=1.748ms maxHold=4.142ms maxLag=1.032348s interval=1m0s caller=clog.go:338
+t=2026-12-02T10:06:18+0000 lvl=warn msg="db writer" writer=log batches=4284 records=46137 bytes=10045280 meanSync=759µs maxSync=8.067ms interval=1m0s caller=clog.go:338
+t=2026-12-02T10:06:18+0000 lvl=warn msg="db writer" writer=fold txs=65 items=14867 meanLock=0s maxLock=0s meanHold=2.354ms maxHold=8.922ms maxLag=1.10669s interval=1m0s caller=clog.go:338
+t=2026-12-02T10:07:18+0000 lvl=warn msg="db writer" writer=log batches=4150 records=5691 bytes=867255 meanSync=746µs maxSync=5.514ms interval=1m0s caller=clog.go:338
+t=2026-12-02T10:07:18+0000 lvl=warn msg="db writer" writer=fold txs=59 items=1404 meanLock=0s maxLock=0s meanHold=1.804ms maxHold=5.827ms maxLag=1.02403s interval=1m0s caller=clog.go:338
+t=2026-12-02T10:08:18+0000 lvl=warn msg="db writer" writer=log batches=4101 records=5894 bytes=864496 meanSync=781µs maxSync=5.64ms interval=1m0s caller=clog.go:338
+t=2026-12-02T10:08:18+0000 lvl=warn msg="db writer" writer=fold txs=60 items=1504 meanLock=0s maxLock=0s meanHold=1.743ms maxHold=4.352ms maxLag=1.03434s interval=1m0s caller=clog.go:338
+t=2026-12-02T10:09:18+0000 lvl=warn msg="db writer" writer=log batches=3955 records=6434 bytes=854429 meanSync=786µs maxSync=8.204ms interval=1m0s caller=clog.go:338
+t=2026-12-02T10:09:18+0000 lvl=warn msg="db writer" writer=fold txs=59 items=1676 meanLock=0s maxLock=0s meanHold=1.759ms maxHold=5.856ms maxLag=1.037468s interval=1m0s caller=clog.go:338
+t=2026-12-02T10:10:18+0000 lvl=warn msg="db writer" writer=log batches=4068 records=5581 bytes=848546 meanSync=812µs maxSync=40.046ms interval=1m0s caller=clog.go:338
+t=2026-12-02T10:10:18+0000 lvl=warn msg="db writer" writer=fold txs=59 items=1388 meanLock=0s maxLock=0s meanHold=1.896ms maxHold=6.017ms maxLag=1.033002s interval=1m0s caller=clog.go:338
+t=2026-12-02T10:11:18+0000 lvl=warn msg="db writer" writer=log batches=4217 records=45729 bytes=10008311 meanSync=808µs maxSync=11.545ms interval=1m0s caller=clog.go:338
+t=2026-12-02T10:11:18+0000 lvl=warn msg="db writer" writer=fold txs=66 items=14738 meanLock=0s maxLock=0s meanHold=2.676ms maxHold=22.277ms maxLag=1.198471s interval=1m0s caller=clog.go:338
+t=2026-12-02T10:12:18+0000 lvl=warn msg="db writer" writer=log batches=4555 records=6097 bytes=934824 meanSync=729µs maxSync=7.099ms interval=1m0s caller=clog.go:338
+t=2026-12-02T10:12:18+0000 lvl=warn msg="db writer" writer=fold txs=59 items=1440 meanLock=0s maxLock=0s meanHold=1.694ms maxHold=4.471ms maxLag=1.023734s interval=1m0s caller=clog.go:338
+t=2026-12-02T10:13:18+0000 lvl=warn msg="db writer" writer=log batches=5773 records=7721 bytes=1188571 meanSync=738µs maxSync=7.756ms interval=1m0s caller=clog.go:338
+t=2026-12-02T10:13:18+0000 lvl=warn msg="db writer" writer=fold txs=59 items=1826 meanLock=0s maxLock=0s meanHold=2.004ms maxHold=5.125ms maxLag=1.031594s interval=1m0s caller=clog.go:338
+t=2026-12-02T10:14:18+0000 lvl=warn msg="db writer" writer=log batches=6479 records=12496 bytes=1437592 meanSync=735µs maxSync=9.323ms interval=1m0s caller=clog.go:338
+t=2026-12-02T10:14:18+0000 lvl=warn msg="db writer" writer=fold txs=60 items=3415 meanLock=0s maxLock=0s meanHold=2.342ms maxHold=12.039ms maxLag=1.039905s interval=1m0s caller=clog.go:338
+t=2026-12-02T10:15:18+0000 lvl=warn msg="db writer" writer=log batches=6442 records=9290 bytes=1375821 meanSync=749µs maxSync=12.799ms interval=1m0s caller=clog.go:338
+t=2026-12-02T10:15:18+0000 lvl=warn msg="db writer" writer=fold txs=59 items=2313 meanLock=0s maxLock=0s meanHold=2.365ms maxHold=7.538ms maxLag=1.045884s interval=1m0s caller=clog.go:338
+t=2026-12-02T10:16:18+0000 lvl=warn msg="db writer" writer=log batches=7594 records=92554 bytes=19884262 meanSync=741µs maxSync=11.326ms interval=1m0s caller=clog.go:338
+t=2026-12-02T10:16:18+0000 lvl=warn msg="db writer" writer=fold txs=71 items=29880 meanLock=0s maxLock=0s meanHold=3.917ms maxHold=13.492ms maxLag=1.217184s interval=1m0s caller=clog.go:338
+t=2026-12-02T10:17:18+0000 lvl=warn msg="db writer" writer=log batches=7694 records=13002 bytes=1693922 meanSync=704µs maxSync=5.934ms interval=1m0s caller=clog.go:338
+t=2026-12-02T10:17:18+0000 lvl=warn msg="db writer" writer=fold txs=59 items=3384 meanLock=0s maxLock=0s meanHold=3.031ms maxHold=6.816ms maxLag=1.082847s interval=1m0s caller=clog.go:338
+t=2026-12-02T10:18:18+0000 lvl=warn msg="db writer" writer=log batches=7587 records=10652 bytes=1622742 meanSync=700µs maxSync=17.63ms interval=1m0s caller=clog.go:338
+t=2026-12-02T10:18:18+0000 lvl=warn msg="db writer" writer=fold txs=60 items=2673 meanLock=0s maxLock=0s meanHold=2.759ms maxHold=6.71ms maxLag=1.013358s interval=1m0s caller=clog.go:338
+t=2026-12-02T10:19:18+0000 lvl=warn msg="db writer" writer=log batches=7851 records=10990 bytes=1673763 meanSync=720µs maxSync=6.919ms interval=1m0s caller=clog.go:338
+t=2026-12-02T10:19:18+0000 lvl=warn msg="db writer" writer=fold txs=60 items=2741 meanLock=0s maxLock=0s meanHold=3.098ms maxHold=8.039ms maxLag=1.011725s interval=1m0s caller=clog.go:338
+t=2026-12-02T10:20:18+0000 lvl=warn msg="db writer" writer=log batches=7533 records=10548 bytes=1606037 meanSync=712µs maxSync=12.62ms interval=1m0s caller=clog.go:338
+t=2026-12-02T10:20:18+0000 lvl=warn msg="db writer" writer=fold txs=59 items=2588 meanLock=0s maxLock=0s meanHold=2.85ms maxHold=8.153ms maxLag=1.013037s interval=1m0s caller=clog.go:338
+t=2026-12-02T10:21:18+0000 lvl=warn msg="db writer" writer=log batches=7893 records=90331 bytes=19844593 meanSync=841µs maxSync=14.442ms interval=1m0s caller=clog.go:338
+t=2026-12-02T10:21:18+0000 lvl=warn msg="db writer" writer=fold txs=71 items=29190 meanLock=0s maxLock=0s meanHold=4.657ms maxHold=14.894ms maxLag=1.230688s interval=1m0s caller=clog.go:338
+t=2026-12-02T10:22:18+0000 lvl=warn msg="db writer" writer=log batches=8661 records=12445 bytes=1814522 meanSync=774µs maxSync=11.651ms interval=1m0s caller=clog.go:338
+t=2026-12-02T10:22:18+0000 lvl=warn msg="db writer" writer=fold txs=59 items=3071 meanLock=0s maxLock=0s meanHold=3.725ms maxHold=15.514ms maxLag=1.021991s interval=1m0s caller=clog.go:338
+t=2026-12-02T10:23:18+0000 lvl=warn msg="db writer" writer=log batches=9245 records=12846 bytes=1921463 meanSync=710µs maxSync=10.553ms interval=1m0s caller=clog.go:338
+t=2026-12-02T10:23:18+0000 lvl=warn msg="db writer" writer=fold txs=60 items=3193 meanLock=0s maxLock=0s meanHold=4.232ms maxHold=7.487ms maxLag=1.013162s interval=1m0s caller=clog.go:338
+t=2026-12-02T10:24:18+0000 lvl=warn msg="db writer" writer=log batches=9672 records=13076 bytes=1992736 meanSync=720µs maxSync=9.607ms interval=1m0s caller=clog.go:338
+t=2026-12-02T10:24:18+0000 lvl=warn msg="db writer" writer=fold txs=59 items=3211 meanLock=0s maxLock=0s meanHold=4.418ms maxHold=9.611ms maxLag=1.018334s interval=1m0s caller=clog.go:338
+t=2026-12-02T10:25:18+0000 lvl=warn msg="db writer" writer=log batches=9804 records=13717 bytes=2033222 meanSync=713µs maxSync=29.892ms interval=1m0s caller=clog.go:338
+t=2026-12-02T10:25:18+0000 lvl=warn msg="db writer" writer=fold txs=60 items=3468 meanLock=0s maxLock=0s meanHold=4.612ms maxHold=9.462ms maxLag=1.015955s interval=1m0s caller=clog.go:338
+t=2026-12-02T10:26:18+0000 lvl=warn msg="db writer" writer=log batches=10154 records=153078 bytes=33886598 meanSync=763µs maxSync=27.069ms interval=1m0s caller=clog.go:338
+t=2026-12-02T10:26:18+0000 lvl=warn msg="db writer" writer=fold txs=79 items=49760 meanLock=0s maxLock=0s meanHold=5.953ms maxHold=17.808ms maxLag=1.208333s interval=1m0s caller=clog.go:338
+t=2026-12-02T10:27:18+0000 lvl=warn msg="db writer" writer=log batches=10614 records=14332 bytes=2191095 meanSync=687µs maxSync=16.966ms interval=1m0s caller=clog.go:338
+t=2026-12-02T10:27:18+0000 lvl=warn msg="db writer" writer=fold txs=59 items=3469 meanLock=0s maxLock=0s meanHold=4.747ms maxHold=9.045ms maxLag=1.014075s interval=1m0s caller=clog.go:338
+t=2026-12-02T10:28:18+0000 lvl=warn msg="db writer" writer=log batches=11414 records=15590 bytes=2359584 meanSync=689µs maxSync=6.206ms interval=1m0s caller=clog.go:338
+t=2026-12-02T10:28:18+0000 lvl=warn msg="db writer" writer=fold txs=60 items=3894 meanLock=0s maxLock=0s meanHold=5.101ms maxHold=6.363ms maxLag=1.013613s interval=1m0s caller=clog.go:338
+t=2026-12-02T10:29:18+0000 lvl=warn msg="db writer" writer=log batches=11339 records=15643 bytes=2381718 meanSync=687µs maxSync=8.297ms interval=1m0s caller=clog.go:338
+t=2026-12-02T10:29:18+0000 lvl=warn msg="db writer" writer=fold txs=59 items=3842 meanLock=0s maxLock=0s meanHold=5.287ms maxHold=7.715ms maxLag=1.018282s interval=1m0s caller=clog.go:338
+t=2026-12-02T10:30:18+0000 lvl=warn msg="db writer" writer=log batches=11604 records=16563 bytes=2431382 meanSync=722µs maxSync=15.728ms interval=1m0s caller=clog.go:338
+t=2026-12-02T10:30:18+0000 lvl=warn msg="db writer" writer=fold txs=60 items=4214 meanLock=0s maxLock=0s meanHold=5.556ms maxHold=9.832ms maxLag=1.01667s interval=1m0s caller=clog.go:338
+t=2026-12-02T10:31:18+0000 lvl=warn msg="db writer" writer=log batches=11458 records=155335 bytes=34208103 meanSync=753µs maxSync=11.773ms interval=1m0s caller=clog.go:338
+t=2026-12-02T10:31:18+0000 lvl=warn msg="db writer" writer=fold txs=80 items=50404 meanLock=0s maxLock=0s meanHold=6.597ms maxHold=23.276ms maxLag=1.243817s interval=1m0s caller=clog.go:338
+t=2026-12-02T10:32:18+0000 lvl=warn msg="db writer" writer=log batches=11208 records=18456 bytes=2414331 meanSync=700µs maxSync=27.766ms interval=1m0s caller=clog.go:338
+t=2026-12-02T10:32:18+0000 lvl=warn msg="db writer" writer=fold txs=59 items=4807 meanLock=0s maxLock=0s meanHold=5.174ms maxHold=8.649ms maxLag=1.014424s interval=1m0s caller=clog.go:338
+t=2026-12-02T10:33:18+0000 lvl=warn msg="db writer" writer=log batches=11858 records=16992 bytes=2482798 meanSync=709µs maxSync=7.943ms interval=1m0s caller=clog.go:338
+t=2026-12-02T10:33:18+0000 lvl=warn msg="db writer" writer=fold txs=59 items=4245 meanLock=0s maxLock=0s meanHold=5.404ms maxHold=7.804ms maxLag=1.093381s interval=1m0s caller=clog.go:338
+t=2026-12-02T10:34:18+0000 lvl=warn msg="db writer" writer=log batches=12219 records=16614 bytes=2532844 meanSync=707µs maxSync=18.867ms interval=1m0s caller=clog.go:338
+t=2026-12-02T10:34:18+0000 lvl=warn msg="db writer" writer=fold txs=60 items=4149 meanLock=0s maxLock=0s meanHold=5.421ms maxHold=8.434ms maxLag=1.018478s interval=1m0s caller=clog.go:338
+t=2026-12-02T10:35:18+0000 lvl=warn msg="db writer" writer=log batches=12560 records=17092 bytes=2602302 meanSync=705µs maxSync=9.381ms interval=1m0s caller=clog.go:338
+t=2026-12-02T10:35:18+0000 lvl=warn msg="db writer" writer=fold txs=59 items=4178 meanLock=0s maxLock=0s meanHold=5.732ms maxHold=8.5ms maxLag=1.015998s interval=1m0s caller=clog.go:338
+t=2026-12-02T10:36:18+0000 lvl=warn msg="db writer" writer=log batches=12826 records=157328 bytes=34488692 meanSync=874µs maxSync=68.836ms interval=1m0s caller=clog.go:338
+t=2026-12-02T10:36:18+0000 lvl=warn msg="db writer" writer=fold txs=79 items=50844 meanLock=0s maxLock=0s meanHold=7.884ms maxHold=71.396ms maxLag=1.216987s interval=1m0s caller=clog.go:338
+t=2026-12-02T10:37:18+0000 lvl=warn msg="db writer" writer=log batches=12941 records=17703 bytes=2693144 meanSync=790µs maxSync=34.487ms interval=1m0s caller=clog.go:338
+t=2026-12-02T10:37:18+0000 lvl=warn msg="db writer" writer=fold txs=60 items=4466 meanLock=0s maxLock=0s meanHold=6.133ms maxHold=11.379ms maxLag=1.018039s interval=1m0s caller=clog.go:338
+t=2026-12-02T10:38:18+0000 lvl=warn msg="db writer" writer=log batches=13210 records=18111 bytes=2753498 meanSync=783µs maxSync=34.206ms interval=1m0s caller=clog.go:338
+t=2026-12-02T10:38:18+0000 lvl=warn msg="db writer" writer=fold txs=59 items=4469 meanLock=0s maxLock=0s meanHold=6.116ms maxHold=9.258ms maxLag=1.017691s interval=1m0s caller=clog.go:338
+t=2026-12-02T10:39:18+0000 lvl=warn msg="db writer" writer=log batches=13019 records=18495 bytes=2735488 meanSync=757µs maxSync=27.754ms interval=1m0s caller=clog.go:338
+t=2026-12-02T10:39:18+0000 lvl=warn msg="db writer" writer=fold txs=59 items=4620 meanLock=0s maxLock=0s meanHold=5.683ms maxHold=8.655ms maxLag=1.097058s interval=1m0s caller=clog.go:338
+t=2026-12-02T10:40:18+0000 lvl=warn msg="db writer" writer=log batches=13011 records=18179 bytes=2711734 meanSync=748µs maxSync=30.287ms interval=1m0s caller=clog.go:338
+t=2026-12-02T10:40:18+0000 lvl=warn msg="db writer" writer=fold txs=60 items=4610 meanLock=0s maxLock=0s meanHold=5.91ms maxHold=9.907ms maxLag=1.018827s interval=1m0s caller=clog.go:338
+t=2026-12-02T10:41:18+0000 lvl=warn msg="db writer" writer=log batches=12830 records=217378 bytes=48167830 meanSync=818µs maxSync=12.636ms interval=1m0s caller=clog.go:338
+t=2026-12-02T10:41:18+0000 lvl=warn msg="db writer" writer=fold txs=87 items=70803 meanLock=0s maxLock=0s meanHold=7.253ms maxHold=24.634ms maxLag=1.216724s interval=1m0s caller=clog.go:338
+t=2026-12-02T10:42:18+0000 lvl=warn msg="db writer" writer=log batches=13172 records=17976 bytes=2734492 meanSync=784µs maxSync=37.053ms interval=1m0s caller=clog.go:338
+t=2026-12-02T10:42:18+0000 lvl=warn msg="db writer" writer=fold txs=60 items=4524 meanLock=0s maxLock=0s meanHold=6.084ms maxHold=11.729ms maxLag=1.018782s interval=1m0s caller=clog.go:338
+t=2026-12-02T10:43:18+0000 lvl=warn msg="db writer" writer=log batches=12755 records=18235 bytes=2720320 meanSync=976µs maxSync=20.973ms interval=1m0s caller=clog.go:338
+t=2026-12-02T10:43:18+0000 lvl=warn msg="db writer" writer=fold txs=59 items=4534 meanLock=0s maxLock=0s meanHold=7.015ms maxHold=35.143ms maxLag=1.043042s interval=1m0s caller=clog.go:338
+t=2026-12-02T10:44:18+0000 lvl=warn msg="db writer" writer=log batches=13338 records=18709 bytes=2796108 meanSync=778µs maxSync=22.175ms interval=1m0s caller=clog.go:338
+t=2026-12-02T10:44:18+0000 lvl=warn msg="db writer" writer=fold txs=59 items=4647 meanLock=0s maxLock=0s meanHold=6.015ms maxHold=14.287ms maxLag=1.094967s interval=1m0s caller=clog.go:338
+t=2026-12-02T10:45:18+0000 lvl=warn msg="db writer" writer=log batches=13083 records=19561 bytes=2844489 meanSync=1.168ms maxSync=17.916ms interval=1m0s caller=clog.go:338
+t=2026-12-02T10:45:18+0000 lvl=warn msg="db writer" writer=fold txs=60 items=4989 meanLock=0s maxLock=0s meanHold=7.38ms maxHold=19.626ms maxLag=1.02659s interval=1m0s caller=clog.go:338
+t=2026-12-02T10:46:18+0000 lvl=warn msg="db writer" writer=log batches=13296 records=217629 bytes=48214543 meanSync=1.039ms maxSync=30.631ms interval=1m0s caller=clog.go:338
+t=2026-12-02T10:46:18+0000 lvl=warn msg="db writer" writer=fold txs=87 items=70792 meanLock=0s maxLock=0s meanHold=8.342ms maxHold=32.563ms maxLag=1.235139s interval=1m0s caller=clog.go:338
+t=2026-12-02T10:47:18+0000 lvl=warn msg="db writer" writer=log batches=13512 records=19168 bytes=2902810 meanSync=1.224ms maxSync=22.454ms interval=1m0s caller=clog.go:338
+t=2026-12-02T10:47:18+0000 lvl=warn msg="db writer" writer=fold txs=59 items=4726 meanLock=0s maxLock=0s meanHold=8.04ms maxHold=24.048ms maxLag=1.033205s interval=1m0s caller=clog.go:338
+t=2026-12-02T10:48:18+0000 lvl=warn msg="db writer" writer=log batches=13970 records=19554 bytes=2976889 meanSync=997µs maxSync=35.818ms interval=1m0s caller=clog.go:338
+t=2026-12-02T10:48:18+0000 lvl=warn msg="db writer" writer=fold txs=60 items=4912 meanLock=0s maxLock=0s meanHold=7.931ms maxHold=39.229ms maxLag=1.045303s interval=1m0s caller=clog.go:338
+t=2026-12-02T10:49:18+0000 lvl=warn msg="db writer" writer=log batches=14586 records=20689 bytes=3075572 meanSync=788µs maxSync=8.595ms interval=1m0s caller=clog.go:338
+t=2026-12-02T10:49:18+0000 lvl=warn msg="db writer" writer=fold txs=59 items=5125 meanLock=0s maxLock=0s meanHold=6.3ms maxHold=9.573ms maxLag=1.020608s interval=1m0s caller=clog.go:338
+t=2026-12-02T10:50:18+0000 lvl=warn msg="db writer" writer=log batches=15202 records=21244 bytes=3197312 meanSync=798µs maxSync=8.929ms interval=1m0s caller=clog.go:338
+t=2026-12-02T10:50:18+0000 lvl=warn msg="db writer" writer=fold txs=59 items=5247 meanLock=0s maxLock=0s meanHold=6.455ms maxHold=9.403ms maxLag=1.090513s interval=1m0s caller=clog.go:338
+t=2026-12-02T10:51:18+0000 lvl=warn msg="db writer" writer=log batches=15084 records=220225 bytes=48643727 meanSync=881µs maxSync=27.868ms interval=1m0s caller=clog.go:338
+t=2026-12-02T10:51:18+0000 lvl=warn msg="db writer" writer=fold txs=88 items=71550 meanLock=0s maxLock=0s meanHold=7.855ms maxHold=24.358ms maxLag=1.292274s interval=1m0s caller=clog.go:338
+t=2026-12-02T10:52:18+0000 lvl=warn msg="db writer" writer=log batches=15496 records=23089 bytes=3384034 meanSync=877µs maxSync=28.837ms interval=1m0s caller=clog.go:338
+t=2026-12-02T10:52:18+0000 lvl=warn msg="db writer" writer=fold txs=59 items=5780 meanLock=0s maxLock=0s meanHold=7.372ms maxHold=14.931ms maxLag=1.025494s interval=1m0s caller=clog.go:338
+t=2026-12-02T10:53:18+0000 lvl=warn msg="db writer" writer=log batches=15308 records=22986 bytes=3367909 meanSync=1.024ms maxSync=28.676ms interval=1m0s caller=clog.go:338
+t=2026-12-02T10:53:18+0000 lvl=warn msg="db writer" writer=fold txs=59 items=5757 meanLock=0s maxLock=0s meanHold=7.382ms maxHold=12.707ms maxLag=1.025773s interval=1m0s caller=clog.go:338
+t=2026-12-02T10:54:18+0000 lvl=warn msg="db writer" writer=log batches=16070 records=22685 bytes=3457044 meanSync=887µs maxSync=29.17ms interval=1m0s caller=clog.go:338
+t=2026-12-02T10:54:18+0000 lvl=warn msg="db writer" writer=fold txs=60 items=5703 meanLock=0s maxLock=0s meanHold=7.477ms maxHold=25.377ms maxLag=1.098635s interval=1m0s caller=clog.go:338
+t=2026-12-02T10:55:18+0000 lvl=warn msg="db writer" writer=log batches=16236 records=23084 bytes=3479262 meanSync=909µs maxSync=37.292ms interval=1m0s caller=clog.go:338
+t=2026-12-02T10:55:18+0000 lvl=warn msg="db writer" writer=fold txs=59 items=5710 meanLock=0s maxLock=0s meanHold=6.906ms maxHold=11.513ms maxLag=1.019056s interval=1m0s caller=clog.go:338
+t=2026-12-02T10:56:18+0000 lvl=warn msg="db writer" writer=log batches=16666 records=227839 bytes=49149751 meanSync=845µs maxSync=43.832ms interval=1m0s caller=clog.go:338
+t=2026-12-02T10:56:18+0000 lvl=warn msg="db writer" writer=fold txs=88 items=73791 meanLock=0s maxLock=0s meanHold=7.777ms maxHold=24.551ms maxLag=1.24787s interval=1m0s caller=clog.go:338
+t=2026-12-02T10:57:18+0000 lvl=warn msg="db writer" writer=log batches=16536 records=24931 bytes=3546171 meanSync=785µs maxSync=35.255ms interval=1m0s caller=clog.go:338
+t=2026-12-02T10:57:18+0000 lvl=warn msg="db writer" writer=fold txs=60 items=6411 meanLock=0s maxLock=0s meanHold=6.694ms maxHold=8.833ms maxLag=1.020595s interval=1m0s caller=clog.go:338
+t=2026-12-02T10:58:18+0000 lvl=warn msg="db writer" writer=log batches=16442 records=25014 bytes=3538008 meanSync=802µs maxSync=15.825ms interval=1m0s caller=clog.go:338
+t=2026-12-02T10:58:18+0000 lvl=warn msg="db writer" writer=fold txs=59 items=6400 meanLock=0s maxLock=0s meanHold=7.067ms maxHold=13.65ms maxLag=1.022483s interval=1m0s caller=clog.go:338
+t=2026-12-02T10:59:18+0000 lvl=warn msg="db writer" writer=log batches=16846 records=23543 bytes=3564550 meanSync=787µs maxSync=9.136ms interval=1m0s caller=clog.go:338
+t=2026-12-02T10:59:18+0000 lvl=warn msg="db writer" writer=fold txs=59 items=5826 meanLock=0s maxLock=0s meanHold=7.217ms maxHold=12.086ms maxLag=1.098251s interval=1m0s caller=clog.go:338
+t=2026-12-02T11:00:18+0000 lvl=warn msg="db writer" writer=log batches=16809 records=23987 bytes=3568194 meanSync=812µs maxSync=42.188ms interval=1m0s caller=clog.go:338
+t=2026-12-02T11:00:18+0000 lvl=warn msg="db writer" writer=fold txs=60 items=6087 meanLock=0s maxLock=0s meanHold=6.987ms maxHold=12.603ms maxLag=1.025311s interval=1m0s caller=clog.go:338
+t=2026-12-02T11:01:18+0000 lvl=warn msg="db writer" writer=log batches=13874 records=25715 bytes=3250340 meanSync=825µs maxSync=84.466ms interval=1m0s caller=clog.go:338
+t=2026-12-02T11:01:18+0000 lvl=warn msg="db writer" writer=fold txs=55 items=6712 meanLock=0s maxLock=0s meanHold=6.026ms maxHold=10.78ms maxLag=1.073561s interval=1m0s caller=clog.go:338

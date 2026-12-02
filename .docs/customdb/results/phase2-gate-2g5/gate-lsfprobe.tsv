@@ -1,0 +1,31 @@
+1796205621	PEND=652 	bjobs_ms=46	bqueues_ms=23	pendq_ms=59	pend=[652: New job is waiting for scheduling| ]	load=2.61
+1796205741	PEND=110 RUN=595 	bjobs_ms=41	bqueues_ms=22	pendq_ms=30	pend=[60: Affinity resource requirement cannot be met because there are not enough processor units to satisfy the job affinity request: 3 hosts| 45: Job slot limit reached: 84 hosts| 5: Affinity resource requirement cannot be met because there are not enough processor units to satisfy the job affinity request: 84 hosts| ]	load=2.01
+1796205861	RUN=702 	bjobs_ms=43	bqueues_ms=23	pendq_ms=27	pend=[]	load=2.34
+1796205981	RUN=701 	bjobs_ms=47	bqueues_ms=23	pendq_ms=27	pend=[]	load=1.77
+1796206101	RUN=704 	bjobs_ms=47	bqueues_ms=24	pendq_ms=34	pend=[]	load=1.83
+1796206221	PEND=7 RUN=701 	bjobs_ms=43	bqueues_ms=22	pendq_ms=28	pend=[6: Affinity resource requirement cannot be met because there are not enough processor units to satisfy the job affinity request: 84 hosts| 1: Affinity resource requirement cannot be met because there are not enough processor units to satisfy the job affinity request: 83 hosts| ]	load=1.53
+1796206341	PEND=2699 RUN=840 	bjobs_ms=98	bqueues_ms=25	pendq_ms=62	pend=[2699: New job is waiting for scheduling| ]	load=2.21
+1796206462	PEND=1326 RUN=1108 	bjobs_ms=71	bqueues_ms=24	pendq_ms=49	pend=[1326: New job is waiting for scheduling| ]	load=2.27
+1796206582	PEND=20 RUN=1298 	bjobs_ms=66	bqueues_ms=25	pendq_ms=28	pend=[20: New job is waiting for scheduling| ]	load=3.64
+1796206702	RUN=1301 	bjobs_ms=180	bqueues_ms=23	pendq_ms=28	pend=[]	load=2.02
+1796206822	RUN=1306 	bjobs_ms=62	bqueues_ms=41	pendq_ms=29	pend=[]	load=2.21
+1796206942	PEND=1514 RUN=1448 	bjobs_ms=83	bqueues_ms=25	pendq_ms=70	pend=[2271: New job is waiting for scheduling| ]	load=3.62
+1796207063	PEND=619 RUN=1582 	bjobs_ms=107	bqueues_ms=23	pendq_ms=48	pend=[614: New job is waiting for scheduling| 5: Affinity resource requirement cannot be met because there are not enough processor units to satisfy the job affinity request: 87 hosts| ]	load=3.18
+1796207183	PEND=1556 RUN=1690 	bjobs_ms=92	bqueues_ms=23	pendq_ms=53	pend=[1556: New job is waiting for scheduling| ]	load=3.65
+1796207303	PEND=686 RUN=1857 	bjobs_ms=85	bqueues_ms=23	pendq_ms=43	pend=[686: New job is waiting for scheduling| ]	load=4.17
+1796207423	PEND=393 RUN=1872 	bjobs_ms=86	bqueues_ms=35	pendq_ms=39	pend=[374: New job is waiting for scheduling| 19: Affinity resource requirement cannot be met because there are not enough processor units to satisfy the job affinity request: 87 hosts| ]	load=3.54
+1796207543	PEND=1898 RUN=1884 	bjobs_ms=101	bqueues_ms=22	pendq_ms=49	pend=[1898: New job is waiting for scheduling| ]	load=2.29
+1796207663	PEND=204 RUN=1996 	bjobs_ms=74	bqueues_ms=26	pendq_ms=38	pend=[204: New job is waiting for scheduling| ]	load=2.66
+1796207784	PEND=994 RUN=2105 	bjobs_ms=94	bqueues_ms=24	pendq_ms=53	pend=[990: New job is waiting for scheduling| 4: Affinity resource requirement cannot be met because there are not enough processor units to satisfy the job affinity request: 79 hosts| ]	load=3.13
+1796207904	PEND=1989 RUN=2110 	bjobs_ms=132	bqueues_ms=26	pendq_ms=65	pend=[1956: New job is waiting for scheduling| 33: Affinity resource requirement cannot be met because there are not enough processor units to satisfy the job affinity request: 88 hosts| ]	load=3.33
+1796208024	PEND=998 RUN=2110 	bjobs_ms=147	bqueues_ms=50	pendq_ms=102	pend=[937: New job is waiting for scheduling| 61: Affinity resource requirement cannot be met because there are not enough processor units to satisfy the job affinity request: 88 hosts| ]	load=3.58
+1796208144	PEND=997 RUN=2113 	bjobs_ms=96	bqueues_ms=24	pendq_ms=50	pend=[916: New job is waiting for scheduling| 80: Affinity resource requirement cannot be met because there are not enough processor units to satisfy the job affinity request: 87 hosts| 1: Affinity resource requirement cannot be met because there are not enough processor units to satisfy the job affinity request: 2 hosts| ]	load=2.94
+1796208265	PEND=2714 RUN=2183 	bjobs_ms=115	bqueues_ms=23	pendq_ms=67	pend=[2688: New job is waiting for scheduling| 29: Affinity resource requirement cannot be met because there are not enough processor units to satisfy the job affinity request: 71 hosts| 1: Affinity resource requirement cannot be met because there are not enough processor units to satisfy the job affinity request: 87 hosts| ]	load=2.79
+1796208385	PEND=865 RUN=2241 	bjobs_ms=102	bqueues_ms=22	pendq_ms=47	pend=[856: New job is waiting for scheduling| 9: Affinity resource requirement cannot be met because there are not enough processor units to satisfy the job affinity request: 1 host| ]	load=2.89
+1796208505	PEND=724 RUN=2378 	bjobs_ms=100	bqueues_ms=26	pendq_ms=55	pend=[725: New job is waiting for scheduling| ]	load=3.76
+1796208625	PEND=1273 RUN=2465 	bjobs_ms=107	bqueues_ms=25	pendq_ms=52	pend=[1273: New job is waiting for scheduling| ]	load=2.12
+1796208746	PEND=1568 RUN=2578 	bjobs_ms=149	bqueues_ms=24	pendq_ms=58	pend=[1568: New job is waiting for scheduling| ]	load=4.52
+1796208866	PEND=1352 RUN=2648 	bjobs_ms=102	bqueues_ms=24	pendq_ms=54	pend=[1352: New job is waiting for scheduling| ]	load=5.65
+1796208986	PEND=762 RUN=2718 	bjobs_ms=101	bqueues_ms=22	pendq_ms=46	pend=[759: New job is waiting for scheduling| 3: Affinity resource requirement cannot be met because there are not enough processor units to satisfy the job affinity request: 88 hosts| ]	load=4.74
+1796209106	PEND=1100 RUN=2729 	bjobs_ms=161	bqueues_ms=27	pendq_ms=66	pend=[1084: New job is waiting for scheduling| 16: Affinity resource requirement cannot be met because there are not enough processor units to satisfy the job affinity request: 87 hosts| ]	load=3.95
+1796209227	PEND=358 RUN=2738 	bjobs_ms=101	bqueues_ms=35	pendq_ms=40	pend=[345: New job is waiting for scheduling| 11: Affinity resource requirement cannot be met because there are not enough processor units to satisfy the job affinity request: 88 hosts| 2: Affinity resource requirement cannot be met because there are not enough processor units to satisfy the job affinity request: 87 hosts| ]	load=2.76

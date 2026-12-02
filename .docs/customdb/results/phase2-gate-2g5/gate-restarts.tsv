@@ -1,0 +1,2 @@
+1796205618	start	rc=0	pid=3092478	ms=824	db_mb=0	load=2.61	db=/nfs/hgi/wr/sb10-bigdb/customdb/2g5/soak/gate/dbdir/db
+1796209317	stop	rc=0	pid=3092478	ms=61343	kind=clean	db_mb=253	load=1.90	aliveAtReturn=n	token=deleted	bkMtime=1796209236->1796209296

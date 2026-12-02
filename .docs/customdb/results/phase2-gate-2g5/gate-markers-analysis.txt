@@ -1,0 +1,16 @@
+runs=220070 keys=217984 by kind: {'portal_dedupe': 135733, 'pipeline': 100, 'portal_compress': 80478, 'put': 23, 'fofnput': 2742, 'walk': 24, 'stat': 960, 'tidy': 4, 'combine': 4, 'build': 1, 'publish': 1}
+runs with no end marker (SIGKILLed, lost, or still running at the end): 2141
+  by nearest event: {'stop-clean': 2140, 'none': 1}
+runs ended by a signal: 0 {}
+  by nearest event: {}
+exit codes: {'0': 215764, '3': 2165}
+
+DOUBLE RUNS (non-put key run again after a run that exited 0): 0
+
+true overlaps (a second run began before an earlier one ended): 0
+
+re-runs after a run that did not exit 0 (killed, failed or lost; retries/wr retry are expected): 2073
+    1568  previous run rc3    near none
+     505  previous run rc3    near stop-clean
+
+ctrdep: runs=0 dependency-done-file missing at start=0 started before dependency finished=0

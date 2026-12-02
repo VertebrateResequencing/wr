@@ -1,0 +1,58 @@
+== client calls over 1.0 h (ms; q1 = first quarter of the run, q4 = last)
+(slow = calls, failed or not, that took at least the Go clients' Timeout of 2m0s, as one waiting through a manager outage does; slow_s = seconds spent in them; 0 for ops slow by design, such as submit_and_wait)
+actor/op                                    n  errs  slow  slow_s      p50      p95       max     q1p95     q4p95     meanN
+fofn/add_fofn                              47     0     0       0        6       29        57        14        28       260
+fofn/connect                                1     0     0       0       16       16        16        16        -1         0
+fofn/find_incomplete_prefix               120     0     0       0      119      297       332        31       315      4375
+fofn/getlct_prefix                        120     0     0       0        0        1         5         0         1         7
+fofn/remove_buried                         39     0     0       0        1        6        10         1         6         1
+ibserver/add_put                          600     0     0       0        2        5        23         4         6        10
+ibserver/connect                            1     0     0       0       13       13        13        13        -1         0
+main/connect                                1     0     0       0       17       17        17        17        -1         0
+main/setlimit                               3     0     0       0        1        1         1         1        -1       233
+operator/kill_fofn                          1     1     0       0       -1       -1        -1        -1        -1        54
+operator/limit_list                         2     0     0       0       23       23        34        34        -1        47
+operator/retry_portal                       1     1     0       0       -1       -1        -1        -1        -1        54
+operator/status_plain                       3     0     0       0      143      143       151       108       151     68922
+portal/add_portal_compress                257     0     0       0      139      220       381       165       229       966
+portal/add_portal_dedupe                  257     0     0       0      140      204       327       178       184       966
+portal/connect                              1     0     0       0       15       15        15        15        -1         0
+portal/count_incomplete                    12     0     0       0       27      150       173         8       150     92467
+sampler/connect                             1     0     0       0       11       11        11        11        -1         0
+status/manager_status                     594     0     0       0       29       42       116        38        45       273
+status/status_buried                       29     0     0       0       82      171       195        48       174      4962
+status/status_counts                      304     0     0       0       87      229       262        51       249       108
+status/status_fofn_z                       59     0     0       0       48      103       129        46       116      2737
+status/status_portal_summary               39     0     0       0      255      888       920        84       913      3639
+waiter/connect                              1     0     0       0       12       12        12        12        -1         0
+waiter/submit_and_wait                     20     0     0       0    33623   143322    329393     80742    114522         5
+web*/ws_details_first                     119     0     0       0        1      617      1506         9        54         0
+web*/ws_dial                               52     0     0       0        3        9        12        11         4         0
+web*/ws_seed                               52     0     0       0      164      477       617        36       514        72
+web*/ws_session_deltas                     52     0     0       0        0        0         0         0         0     49782
+wrstat/add_combine                          2     0     0       0        3        3         4         3         4        12
+wrstat/add_tidy                             2     0     0       0        3        3         4         4         3        12
+wrstat/add_walk                             2     0     0       0        3        3         3         3         3        12
+wrstat/connect                              1     0     0       0       14       14        14        14        -1         0
+wrstat/find_dependent_prefix               24     0     0       0        0        1         2         1         0         0
+wrstatui/add_0                              8     8     0       0       -1       -1        -1        -1        -1         0
+wrstatui/add_2                              1     0     0       0        3        3         3        -1        -1         2
+wrstatui/connect                            1     0     0       0       14       14        14        14        -1         0
+
+== last error per op
+operator/kill_fofn                     exit status 1
+operator/retry_portal                  exit status 1
+wrstatui/add_0                         jobqueue add(): bad request (missing arguments?)
+
+== manager health (first / peak / last; slope per hour over the second half)
+rss_mb                   28         9015         8742       +13121.3/h
+hwm_mb                   28         9017         9017       +13140.8/h
+threads                  14           21           21           +0.8/h
+fds                      31         2783         2783        +1938.4/h
+goroutines               65         5555         5540        +3871.9/h
+heap_inuse_mb             6         7779         7498        +8380.4/h
+heap_objects          16004     16124096     16124096    +16496508.3/h
+db_mb                     0          285          285         +362.1/h
+log_mb                    0            0            0           +0.0/h
+ping_ms                   1           12            0           +0.0/h
+load1                     3            7            3           +4.2/h

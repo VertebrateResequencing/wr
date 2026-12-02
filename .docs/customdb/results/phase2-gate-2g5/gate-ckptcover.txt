@@ -1,0 +1,25 @@
+# reservation-wait lines covering each checkpoint's .ckpt.tmp create-to-rename window (from ckptwatch.tsv; a line covers the minute before its timestamp)
+00000002.ckpt 2235442 bytes (2.24MB) write 10:05:18.146-10:05:18.383 (0.24s)
+    t=2026-12-02T10:06:18+0000 lvl=warn msg="reservation wait" n=1448 p50=1.343ms p99=4.129ms max=14.838ms notDurable=0 abandoned=0 caller=clog.go:338
+00000003.ckpt 3917917 bytes (3.92MB) write 10:10:19.251-10:10:19.623 (0.37s)
+    t=2026-12-02T10:11:18+0000 lvl=warn msg="reservation wait" n=1422 p50=770µs p99=5.112ms max=18.016ms notDurable=0 abandoned=0 caller=clog.go:338
+00000004.ckpt 6558406 bytes (6.56MB) write 10:15:20.372-10:15:21.011 (0.64s)
+    t=2026-12-02T10:16:18+0000 lvl=warn msg="reservation wait" n=2596 p50=737µs p99=4.588ms max=29.783ms notDurable=0 abandoned=0 caller=clog.go:338
+00000005.ckpt 10001508 bytes (10.00MB) write 10:20:20.445-10:20:21.403 (0.96s)
+    t=2026-12-02T10:21:18+0000 lvl=warn msg="reservation wait" n=2700 p50=737µs p99=8.651ms max=62.401ms notDurable=0 abandoned=0 caller=clog.go:338
+00000006.ckpt 13759761 bytes (13.76MB) write 10:25:21.697-10:25:23.117 (1.42s)
+    t=2026-12-02T10:26:18+0000 lvl=warn msg="reservation wait" n=3463 p50=737µs p99=12.321ms max=76.516ms notDurable=0 abandoned=0 caller=clog.go:338
+00000007.ckpt 22580419 bytes (22.58MB) write 10:30:22.853-10:30:25.139 (2.29s)
+    t=2026-12-02T10:31:18+0000 lvl=warn msg="reservation wait" n=3891 p50=737µs p99=10.748ms max=48.514ms notDurable=0 abandoned=0 caller=clog.go:338
+00000008.ckpt 29824090 bytes (29.82MB) write 10:35:24.375-10:35:27.400 (3.03s)
+    t=2026-12-02T10:36:18+0000 lvl=warn msg="reservation wait" n=4438 p50=803µs p99=13.894ms max=60.353ms notDurable=0 abandoned=0 caller=clog.go:338
+00000009.ckpt 36067758 bytes (36.07MB) write 10:40:24.466-10:40:28.300 (3.83s)
+    t=2026-12-02T10:41:18+0000 lvl=warn msg="reservation wait" n=4411 p50=770µs p99=12.845ms max=72.968ms notDurable=0 abandoned=0 caller=clog.go:338
+0000000a.ckpt 48324325 bytes (48.32MB) write 10:45:25.905-10:45:31.011 (5.11s)
+    t=2026-12-02T10:46:18+0000 lvl=warn msg="reservation wait" n=4685 p50=901µs p99=15.991ms max=72.47ms notDurable=0 abandoned=0 caller=clog.go:338
+0000000b.ckpt 58748340 bytes (58.75MB) write 10:50:26.516-10:50:32.970 (6.45s)
+    t=2026-12-02T10:51:18+0000 lvl=warn msg="reservation wait" n=5359 p50=868µs p99=15.466ms max=86.546ms notDurable=0 abandoned=0 caller=clog.go:338
+0000000c.ckpt 70249365 bytes (70.25MB) write 10:55:27.986-10:55:34.970 (6.98s)
+    t=2026-12-02T10:56:18+0000 lvl=warn msg="reservation wait" n=5839 p50=836µs p99=9.175ms max=54.874ms notDurable=0 abandoned=0 caller=clog.go:338
+0000000d.ckpt 71699394 bytes (71.70MB) write 11:00:27.760-11:00:35.205 (7.44s)
+    t=2026-12-02T11:00:56+0000 lvl=warn msg="reservation wait" n=3932 p50=836µs p99=6.16ms max=85.396ms notDurable=0 abandoned=0 caller=clog.go:338

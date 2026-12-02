@@ -95,8 +95,8 @@ spec.md section: Implementation Order, Phase 2, Gates
 Measure both daytime NFS runs of item 1g.5 against the final store, under
 the same rules.
 
-- [ ] implemented
-- [ ] reviewed
+- [x] implemented
+- [x] reviewed
 
 ### Item 2g.6: wrdev.sh scenarios
 
