@@ -1,0 +1,204 @@
+== base.add-storm.1.out
+reliable4_addstorm_test.go:254: ADDSTORM: copy took 17s
+reliable4_addstorm_test.go:301: ADDSTORM-SUMMARY lowClients=20 lowRate=10.22 highClients=700 highRate=352.20 concurrencyFactor=35.0 throughputFactor=34.44 lowP50Ms=2 highP50Ms=2 highP99Ms=140 highMaxMs=207 overSlow=0 overFloor=0 timedOut=0 errors=0 adds=43491 txnsPerAdd=0.65 maxBatchParked=0 maxBeginRWTx=0 queueSize=161721 cmdBytes=256 backupCopies=6 backupMb=28308 backupMbPerSec=114.0
+PASS
+## VERDICT: low=20@10.22/s high=700@352.20/s throughputFactor=34.44x (min 10x) lowP50=2ms highP50=2ms (max 5000ms) highP99=140ms highMax=207ms overSlow=0 overClientFloor=0 clientTimedOut=0 adds=43491 addErrors=0 backupMb=28308 goExit=0 txnsPerAdd=0.65 (max 1.00) maxBatchParked=0 maxBeginRWTx=0
+PASS: 700 clients reached 352.20/s against 20 clients' 10.22/s
+== base.add-storm.2.out
+reliable4_addstorm_test.go:254: ADDSTORM: copy took 17s
+reliable4_addstorm_test.go:301: ADDSTORM-SUMMARY lowClients=20 lowRate=10.22 highClients=700 highRate=346.80 concurrencyFactor=35.0 throughputFactor=33.92 lowP50Ms=2 highP50Ms=3 highP99Ms=133 highMaxMs=294 overSlow=0 overFloor=0 timedOut=0 errors=0 adds=42843 txnsPerAdd=0.64 maxBatchParked=0 maxBeginRWTx=1 queueSize=161087 cmdBytes=256 backupCopies=6 backupMb=28296 backupMbPerSec=114.8
+PASS
+## VERDICT: low=20@10.22/s high=700@346.80/s throughputFactor=33.92x (min 10x) lowP50=2ms highP50=3ms (max 5000ms) highP99=133ms highMax=294ms overSlow=0 overClientFloor=0 clientTimedOut=0 adds=42843 addErrors=0 backupMb=28296 goExit=0 txnsPerAdd=0.64 (max 1.00) maxBatchParked=0 maxBeginRWTx=1
+PASS: 700 clients reached 346.80/s against 20 clients' 10.22/s
+== base.add-storm.3.out
+reliable4_addstorm_test.go:254: ADDSTORM: copy took 16s
+reliable4_addstorm_test.go:301: ADDSTORM-SUMMARY lowClients=20 lowRate=10.22 highClients=700 highRate=352.39 concurrencyFactor=35.0 throughputFactor=34.49 lowP50Ms=2 highP50Ms=3 highP99Ms=135 highMaxMs=201 overSlow=0 overFloor=0 timedOut=0 errors=0 adds=43513 txnsPerAdd=0.65 maxBatchParked=0 maxBeginRWTx=0 queueSize=161755 cmdBytes=256 backupCopies=6 backupMb=28244 backupMbPerSec=113.7
+PASS
+## VERDICT: low=20@10.22/s high=700@352.39/s throughputFactor=34.49x (min 10x) lowP50=2ms highP50=3ms (max 5000ms) highP99=135ms highMax=201ms overSlow=0 overClientFloor=0 clientTimedOut=0 adds=43513 addErrors=0 backupMb=28244 goExit=0 txnsPerAdd=0.65 (max 1.00) maxBatchParked=0 maxBeginRWTx=0
+PASS: 700 clients reached 352.39/s against 20 clients' 10.22/s
+== base.add-storm.4.out
+reliable4_addstorm_test.go:254: ADDSTORM: copy took 17s
+reliable4_addstorm_test.go:301: ADDSTORM-SUMMARY lowClients=20 lowRate=10.22 highClients=700 highRate=351.69 concurrencyFactor=35.0 throughputFactor=34.42 lowP50Ms=2 highP50Ms=3 highP99Ms=131 highMaxMs=198 overSlow=0 overFloor=0 timedOut=0 errors=0 adds=43429 txnsPerAdd=0.64 maxBatchParked=0 maxBeginRWTx=1 queueSize=161699 cmdBytes=256 backupCopies=6 backupMb=28637 backupMbPerSec=115.3
+PASS
+## VERDICT: low=20@10.22/s high=700@351.69/s throughputFactor=34.42x (min 10x) lowP50=2ms highP50=3ms (max 5000ms) highP99=131ms highMax=198ms overSlow=0 overClientFloor=0 clientTimedOut=0 adds=43429 addErrors=0 backupMb=28637 goExit=0 txnsPerAdd=0.64 (max 1.00) maxBatchParked=0 maxBeginRWTx=1
+PASS: 700 clients reached 351.69/s against 20 clients' 10.22/s
+== base.archive-capacity.1.out
+reliable4_archive_ceiling_test.go:166: ARCHCEIL: copy took 11s
+reliable4_archive_ceiling_test.go:182: ARCHCEIL-SUMMARY lowArchivers=20 lowRate=94.63 highArchivers=1143 highRate=5051.40 concurrencyFactor=57.1 throughputFactor=53.38 lowMaxMs=181 highMaxMs=331 lowP99Ms=125 highP99Ms=220 overFloor=0 errors=0 archives=308762 cmdBytes=256 backupCopies=3 backupMb=11443 backupMbPerSec=95.2
+PASS
+## VERDICT: low=20@94.63/s high=1143@5051.40/s throughputFactor=53.38x (min 10x) lowMax=181ms highMax=331ms (max 30000ms) overClientFloor=0 archives=308762 archiveErrors=0 backupMb=11443 goExit=0
+PASS: 1143 archivers reached 5051.40/s against 20 archivers' 94.63/s
+== base.archive-capacity.2.out
+reliable4_archive_ceiling_test.go:166: ARCHCEIL: copy took 11s
+reliable4_archive_ceiling_test.go:182: ARCHCEIL-SUMMARY lowArchivers=20 lowRate=94.57 highArchivers=1143 highRate=5012.48 concurrencyFactor=57.1 throughputFactor=53.00 lowMaxMs=207 highMaxMs=323 lowP99Ms=118 highP99Ms=239 overFloor=0 errors=0 archives=306423 cmdBytes=256 backupCopies=3 backupMb=11596 backupMbPerSec=96.5
+PASS
+## VERDICT: low=20@94.57/s high=1143@5012.48/s throughputFactor=53.00x (min 10x) lowMax=207ms highMax=323ms (max 30000ms) overClientFloor=0 archives=306423 archiveErrors=0 backupMb=11596 goExit=0
+PASS: 1143 archivers reached 5012.48/s against 20 archivers' 94.57/s
+== base.archive-capacity.3.out
+reliable4_archive_ceiling_test.go:166: ARCHCEIL: copy took 10s
+reliable4_archive_ceiling_test.go:182: ARCHCEIL-SUMMARY lowArchivers=20 lowRate=94.62 highArchivers=1143 highRate=5026.58 concurrencyFactor=57.1 throughputFactor=53.13 lowMaxMs=161 highMaxMs=340 lowP99Ms=122 highP99Ms=226 overFloor=0 errors=0 archives=307272 cmdBytes=256 backupCopies=3 backupMb=11290 backupMbPerSec=93.9
+PASS
+## VERDICT: low=20@94.62/s high=1143@5026.58/s throughputFactor=53.13x (min 10x) lowMax=161ms highMax=340ms (max 30000ms) overClientFloor=0 archives=307272 archiveErrors=0 backupMb=11290 goExit=0
+PASS: 1143 archivers reached 5026.58/s against 20 archivers' 94.62/s
+== base.archive-capacity.4.out
+reliable4_archive_ceiling_test.go:166: ARCHCEIL: copy took 10s
+reliable4_archive_ceiling_test.go:182: ARCHCEIL-SUMMARY lowArchivers=20 lowRate=94.62 highArchivers=1143 highRate=5011.13 concurrencyFactor=57.1 throughputFactor=52.96 lowMaxMs=192 highMaxMs=318 lowP99Ms=124 highP99Ms=225 overFloor=0 errors=0 archives=306345 cmdBytes=256 backupCopies=3 backupMb=11362 backupMbPerSec=94.5
+PASS
+## VERDICT: low=20@94.62/s high=1143@5011.13/s throughputFactor=52.96x (min 10x) lowMax=192ms highMax=318ms (max 30000ms) overClientFloor=0 archives=306345 archiveErrors=0 backupMb=11362 goExit=0
+PASS: 1143 archivers reached 5011.13/s against 20 archivers' 94.62/s
+== base.archive-ceiling.1.out
+reliable4_archive_ceiling_test.go:166: ARCHCEIL: copy took 11s
+reliable4_archive_ceiling_test.go:182: ARCHCEIL-SUMMARY lowArchivers=20 lowRate=8.72 highArchivers=1143 highRate=494.63 concurrencyFactor=57.1 throughputFactor=56.75 lowMaxMs=149 highMaxMs=202 lowP99Ms=112 highP99Ms=120 overFloor=0 errors=0 archives=90602 cmdBytes=256 backupCopies=10 backupMb=27737 backupMbPerSec=77.0
+PASS
+## VERDICT: low=20@8.72/s high=1143@494.63/s throughputFactor=56.75x (min 10x) lowMax=149ms highMax=202ms (max 30000ms) overClientFloor=0 archives=90602 archiveErrors=0 backupMb=27737 goExit=0
+PASS: 1143 archivers reached 494.63/s against 20 archivers' 8.72/s
+== base.archive-ceiling.2.out
+reliable4_archive_ceiling_test.go:166: ARCHCEIL: copy took 10s
+reliable4_archive_ceiling_test.go:182: ARCHCEIL-SUMMARY lowArchivers=20 lowRate=8.73 highArchivers=1143 highRate=494.59 concurrencyFactor=57.1 throughputFactor=56.67 lowMaxMs=132 highMaxMs=204 lowP99Ms=106 highP99Ms=115 overFloor=0 errors=0 archives=90597 cmdBytes=256 backupCopies=10 backupMb=28399 backupMbPerSec=78.8
+PASS
+## VERDICT: low=20@8.73/s high=1143@494.59/s throughputFactor=56.67x (min 10x) lowMax=132ms highMax=204ms (max 30000ms) overClientFloor=0 archives=90597 archiveErrors=0 backupMb=28399 goExit=0
+PASS: 1143 archivers reached 494.59/s against 20 archivers' 8.73/s
+== base.archive-ceiling.3.out
+reliable4_archive_ceiling_test.go:166: ARCHCEIL: copy took 10s
+reliable4_archive_ceiling_test.go:182: ARCHCEIL-SUMMARY lowArchivers=20 lowRate=8.73 highArchivers=1143 highRate=494.50 concurrencyFactor=57.1 throughputFactor=56.66 lowMaxMs=166 highMaxMs=217 lowP99Ms=106 highP99Ms=122 overFloor=0 errors=0 archives=90581 cmdBytes=256 backupCopies=10 backupMb=28128 backupMbPerSec=78.1
+PASS
+## VERDICT: low=20@8.73/s high=1143@494.50/s throughputFactor=56.66x (min 10x) lowMax=166ms highMax=217ms (max 30000ms) overClientFloor=0 archives=90581 archiveErrors=0 backupMb=28128 goExit=0
+PASS: 1143 archivers reached 494.50/s against 20 archivers' 8.73/s
+== base.archive-ceiling.4.out
+reliable4_archive_ceiling_test.go:166: ARCHCEIL: copy took 10s
+reliable4_archive_ceiling_test.go:182: ARCHCEIL-SUMMARY lowArchivers=20 lowRate=8.73 highArchivers=1143 highRate=494.41 concurrencyFactor=57.1 throughputFactor=56.65 lowMaxMs=130 highMaxMs=211 lowP99Ms=104 highP99Ms=127 overFloor=0 errors=0 archives=90565 cmdBytes=256 backupCopies=10 backupMb=28146 backupMbPerSec=78.1
+PASS
+## VERDICT: low=20@8.73/s high=1143@494.41/s throughputFactor=56.65x (min 10x) lowMax=130ms highMax=211ms (max 30000ms) overClientFloor=0 archives=90565 archiveErrors=0 backupMb=28146 goExit=0
+PASS: 1143 archivers reached 494.41/s against 20 archivers' 8.73/s
+== base.archive-rate.1.out
+reliable4_archive_rate_test.go:156: ARCHRATE-SUMMARY archivers=660 archives=31281 errors=0 rate=173.8/s meanMs=1 p50Ms=1 p99Ms=2 maxMs=23 meanDepth=0 maxDepth=3 overFloor=0
+PASS
+## VERDICT: archives=31281 rate=173.8/s meanLatency=1ms p99=2ms max=23ms queueDepth mean=0 max=3 overClientFloor=0 archiveErrors=0 goExit=0
+PASS: a sustained 660-archiver rate on a 4GB-class fixture stays at 1ms mean / 2ms p99 with the queue never deeper than 3
+== base.archive-rate.2.out
+reliable4_archive_rate_test.go:156: ARCHRATE-SUMMARY archivers=660 archives=31281 errors=0 rate=173.8/s meanMs=1 p50Ms=1 p99Ms=2 maxMs=13 meanDepth=0 maxDepth=2 overFloor=0
+PASS
+## VERDICT: archives=31281 rate=173.8/s meanLatency=1ms p99=2ms max=13ms queueDepth mean=0 max=2 overClientFloor=0 archiveErrors=0 goExit=0
+PASS: a sustained 660-archiver rate on a 4GB-class fixture stays at 1ms mean / 2ms p99 with the queue never deeper than 2
+== base.archive-rate.3.out
+reliable4_archive_rate_test.go:156: ARCHRATE-SUMMARY archivers=660 archives=31284 errors=0 rate=173.8/s meanMs=1 p50Ms=1 p99Ms=2 maxMs=12 meanDepth=0 maxDepth=4 overFloor=0
+PASS
+## VERDICT: archives=31284 rate=173.8/s meanLatency=1ms p99=2ms max=12ms queueDepth mean=0 max=4 overClientFloor=0 archiveErrors=0 goExit=0
+PASS: a sustained 660-archiver rate on a 4GB-class fixture stays at 1ms mean / 2ms p99 with the queue never deeper than 4
+== base.archive-rate.4.out
+reliable4_archive_rate_test.go:156: ARCHRATE-SUMMARY archivers=660 archives=31280 errors=0 rate=173.8/s meanMs=1 p50Ms=1 p99Ms=3 maxMs=22 meanDepth=0 maxDepth=2 overFloor=0
+PASS
+## VERDICT: archives=31280 rate=173.8/s meanLatency=1ms p99=3ms max=22ms queueDepth mean=0 max=2 overClientFloor=0 archiveErrors=0 goExit=0
+PASS: a sustained 660-archiver rate on a 4GB-class fixture stays at 1ms mean / 3ms p99 with the queue never deeper than 2
+== head.add-storm.1.out
+reliable4_addstorm_test.go:323: ADDSTORM: copy took 16s
+reliable4_addstorm_test.go:323: ADDSTORM: converted to a log store of 0.91GiB with 3764 history segments sealed at 499KiB in 1m7s (outside the measured window)
+reliable4_addstorm_test.go:367: ADDSTORM-SUMMARY lowClients=20 lowRate=10.16 highClients=700 highRate=349.56 concurrencyFactor=35.0 throughputFactor=34.41 lowP50Ms=4 highP50Ms=3 highP99Ms=15 highMaxMs=160 highMeanUs=4209 highP50Us=3624 highP99Us=15574 highMaxUs=160059 overSlow=0 overFloor=0 timedOut=0 errors=0 adds=43166 queueSize=161385 cmdBytes=256 backupMb=938 backupMbPerSec=3.8
+PASS
+## VERDICT: low=20@10.16/s high=700@349.56/s throughputFactor=34.41x (min 10x) lowP50=4ms highP50=3ms (max 5000ms) highP99=15ms highMax=160ms overSlow=0 overClientFloor=0 clientTimedOut=0 adds=43166 addErrors=0 backupMb=938 goExit=0 
+PASS: 700 clients reached 349.56/s against 20 clients' 10.16/s
+== head.add-storm.2.out
+reliable4_addstorm_test.go:323: ADDSTORM: copy took 16s
+reliable4_addstorm_test.go:323: ADDSTORM: converted to a log store of 0.91GiB with 3764 history segments sealed at 499KiB in 1m7s (outside the measured window)
+reliable4_addstorm_test.go:367: ADDSTORM-SUMMARY lowClients=20 lowRate=10.16 highClients=700 highRate=348.93 concurrencyFactor=35.0 throughputFactor=34.35 lowP50Ms=4 highP50Ms=3 highP99Ms=25 highMaxMs=264 highMeanUs=5042 highP50Us=3683 highP99Us=25507 highMaxUs=264512 overSlow=0 overFloor=0 timedOut=0 errors=0 adds=43091 queueSize=161309 cmdBytes=256 backupMb=938 backupMbPerSec=3.8
+PASS
+## VERDICT: low=20@10.16/s high=700@348.93/s throughputFactor=34.35x (min 10x) lowP50=4ms highP50=3ms (max 5000ms) highP99=25ms highMax=264ms overSlow=0 overClientFloor=0 clientTimedOut=0 adds=43091 addErrors=0 backupMb=938 goExit=0 
+PASS: 700 clients reached 348.93/s against 20 clients' 10.16/s
+== head.add-storm.3.out
+reliable4_addstorm_test.go:323: ADDSTORM: copy took 16s
+reliable4_addstorm_test.go:323: ADDSTORM: converted to a log store of 0.91GiB with 3764 history segments sealed at 499KiB in 1m7s (outside the measured window)
+reliable4_addstorm_test.go:367: ADDSTORM-SUMMARY lowClients=20 lowRate=10.16 highClients=700 highRate=349.46 concurrencyFactor=35.0 throughputFactor=34.40 lowP50Ms=4 highP50Ms=3 highP99Ms=14 highMaxMs=73 highMeanUs=3992 highP50Us=3455 highP99Us=14414 highMaxUs=73286 overSlow=0 overFloor=0 timedOut=0 errors=0 adds=43154 queueSize=161370 cmdBytes=256 backupMb=938 backupMbPerSec=3.8
+PASS
+## VERDICT: low=20@10.16/s high=700@349.46/s throughputFactor=34.40x (min 10x) lowP50=4ms highP50=3ms (max 5000ms) highP99=14ms highMax=73ms overSlow=0 overClientFloor=0 clientTimedOut=0 adds=43154 addErrors=0 backupMb=938 goExit=0 
+PASS: 700 clients reached 349.46/s against 20 clients' 10.16/s
+== head.add-storm.4.out
+reliable4_addstorm_test.go:323: ADDSTORM: copy took 16s
+reliable4_addstorm_test.go:323: ADDSTORM: converted to a log store of 0.91GiB with 3764 history segments sealed at 499KiB in 1m8s (outside the measured window)
+reliable4_addstorm_test.go:367: ADDSTORM-SUMMARY lowClients=20 lowRate=10.16 highClients=700 highRate=349.41 concurrencyFactor=35.0 throughputFactor=34.40 lowP50Ms=4 highP50Ms=3 highP99Ms=17 highMaxMs=153 highMeanUs=4330 highP50Us=3666 highP99Us=17900 highMaxUs=153867 overSlow=0 overFloor=0 timedOut=0 errors=0 adds=43148 queueSize=161363 cmdBytes=256 backupMb=938 backupMbPerSec=3.8
+PASS
+## VERDICT: low=20@10.16/s high=700@349.41/s throughputFactor=34.40x (min 10x) lowP50=4ms highP50=3ms (max 5000ms) highP99=17ms highMax=153ms overSlow=0 overClientFloor=0 clientTimedOut=0 adds=43148 addErrors=0 backupMb=938 goExit=0 
+PASS: 700 clients reached 349.41/s against 20 clients' 10.16/s
+== head.archive-capacity.1.out
+reliable4_archive_ceiling_test.go:257: ARCHCEIL: copy took 10s
+reliable4_archive_ceiling_test.go:257: ARCHCEIL: converted to a log store of 0.43GiB with 3578 history segments sealed at 297KiB in 36s (outside the measured window)
+reliable4_archive_ceiling_test.go:273: ARCHCEIL-SUMMARY lowArchivers=20 lowRate=99.62 highArchivers=1143 highRate=5672.55 concurrencyFactor=57.1 throughputFactor=56.94 lowMaxMs=5 highMaxMs=19 lowP99Ms=1 highP99Ms=3 highMeanUs=1359 highP50Us=1307 highP99Us=3621 highMaxUs=19858 overFloor=0 errors=0 archives=346330 cmdBytes=256 backupMb=484 backupMbPerSec=4.0
+PASS
+## VERDICT: low=20@99.62/s high=1143@5672.55/s throughputFactor=56.94x (min 10x) lowMax=5ms highMax=19ms (max 30000ms) overClientFloor=0 archives=346330 archiveErrors=0 backupMb=484 goExit=0
+PASS: 1143 archivers reached 5672.55/s against 20 archivers' 99.62/s
+== head.archive-capacity.2.out
+reliable4_archive_ceiling_test.go:257: ARCHCEIL: copy took 10s
+reliable4_archive_ceiling_test.go:257: ARCHCEIL: converted to a log store of 0.43GiB with 3578 history segments sealed at 297KiB in 34s (outside the measured window)
+reliable4_archive_ceiling_test.go:273: ARCHCEIL-SUMMARY lowArchivers=20 lowRate=99.62 highArchivers=1143 highRate=5673.92 concurrencyFactor=57.1 throughputFactor=56.96 lowMaxMs=5 highMaxMs=15 lowP99Ms=1 highP99Ms=3 highMeanUs=1306 highP50Us=1257 highP99Us=3605 highMaxUs=15647 overFloor=0 errors=0 archives=346412 cmdBytes=256 backupMb=484 backupMbPerSec=4.0
+PASS
+## VERDICT: low=20@99.62/s high=1143@5673.92/s throughputFactor=56.96x (min 10x) lowMax=5ms highMax=15ms (max 30000ms) overClientFloor=0 archives=346412 archiveErrors=0 backupMb=484 goExit=0
+PASS: 1143 archivers reached 5673.92/s against 20 archivers' 99.62/s
+== head.archive-capacity.3.out
+reliable4_archive_ceiling_test.go:257: ARCHCEIL: copy took 10s
+reliable4_archive_ceiling_test.go:257: ARCHCEIL: converted to a log store of 0.43GiB with 3578 history segments sealed at 297KiB in 41s (outside the measured window)
+reliable4_archive_ceiling_test.go:273: ARCHCEIL-SUMMARY lowArchivers=20 lowRate=99.40 highArchivers=1143 highRate=5670.93 concurrencyFactor=57.1 throughputFactor=57.05 lowMaxMs=17 highMaxMs=15 lowP99Ms=6 highP99Ms=3 highMeanUs=1380 highP50Us=1318 highP99Us=3865 highMaxUs=15579 overFloor=0 errors=0 archives=346220 cmdBytes=256 backupMb=486 backupMbPerSec=4.0
+PASS
+## VERDICT: low=20@99.40/s high=1143@5670.93/s throughputFactor=57.05x (min 10x) lowMax=17ms highMax=15ms (max 30000ms) overClientFloor=0 archives=346220 archiveErrors=0 backupMb=486 goExit=0
+PASS: 1143 archivers reached 5670.93/s against 20 archivers' 99.40/s
+== head.archive-capacity.4.out
+reliable4_archive_ceiling_test.go:257: ARCHCEIL: copy took 9s
+reliable4_archive_ceiling_test.go:257: ARCHCEIL: converted to a log store of 0.43GiB with 3578 history segments sealed at 297KiB in 35s (outside the measured window)
+reliable4_archive_ceiling_test.go:273: ARCHCEIL-SUMMARY lowArchivers=20 lowRate=99.62 highArchivers=1143 highRate=5672.82 concurrencyFactor=57.1 throughputFactor=56.95 lowMaxMs=12 highMaxMs=13 lowP99Ms=1 highP99Ms=3 highMeanUs=1334 highP50Us=1276 highP99Us=3928 highMaxUs=13621 overFloor=0 errors=0 archives=346346 cmdBytes=256 backupMb=484 backupMbPerSec=4.0
+PASS
+## VERDICT: low=20@99.62/s high=1143@5672.82/s throughputFactor=56.95x (min 10x) lowMax=12ms highMax=13ms (max 30000ms) overClientFloor=0 archives=346346 archiveErrors=0 backupMb=484 goExit=0
+PASS: 1143 archivers reached 5672.82/s against 20 archivers' 99.62/s
+== head.archive-ceiling.1.out
+reliable4_archive_ceiling_test.go:257: ARCHCEIL: copy took 9s
+reliable4_archive_ceiling_test.go:257: ARCHCEIL: converted to a log store of 0.43GiB with 3578 history segments sealed at 297KiB in 35s (outside the measured window)
+reliable4_archive_ceiling_test.go:273: ARCHCEIL-SUMMARY lowArchivers=20 lowRate=8.76 highArchivers=1143 highRate=496.78 concurrencyFactor=57.1 throughputFactor=56.70 lowMaxMs=5 highMaxMs=22 lowP99Ms=2 highP99Ms=1 highMeanUs=929 highP50Us=801 highP99Us=1913 highMaxUs=22307 overFloor=0 errors=0 archives=90998 cmdBytes=256 backupMb=459 backupMbPerSec=1.3
+PASS
+## VERDICT: low=20@8.76/s high=1143@496.78/s throughputFactor=56.70x (min 10x) lowMax=5ms highMax=22ms (max 30000ms) overClientFloor=0 archives=90998 archiveErrors=0 backupMb=459 goExit=0
+PASS: 1143 archivers reached 496.78/s against 20 archivers' 8.76/s
+== head.archive-ceiling.2.out
+reliable4_archive_ceiling_test.go:257: ARCHCEIL: copy took 10s
+reliable4_archive_ceiling_test.go:257: ARCHCEIL: converted to a log store of 0.43GiB with 3578 history segments sealed at 297KiB in 36s (outside the measured window)
+reliable4_archive_ceiling_test.go:273: ARCHCEIL-SUMMARY lowArchivers=20 lowRate=8.76 highArchivers=1143 highRate=496.79 concurrencyFactor=57.1 throughputFactor=56.70 lowMaxMs=6 highMaxMs=13 lowP99Ms=1 highP99Ms=1 highMeanUs=932 highP50Us=809 highP99Us=1935 highMaxUs=13479 overFloor=0 errors=0 archives=91000 cmdBytes=256 backupMb=459 backupMbPerSec=1.3
+PASS
+## VERDICT: low=20@8.76/s high=1143@496.79/s throughputFactor=56.70x (min 10x) lowMax=6ms highMax=13ms (max 30000ms) overClientFloor=0 archives=91000 archiveErrors=0 backupMb=459 goExit=0
+PASS: 1143 archivers reached 496.79/s against 20 archivers' 8.76/s
+== head.archive-ceiling.3.out
+reliable4_archive_ceiling_test.go:257: ARCHCEIL: copy took 10s
+reliable4_archive_ceiling_test.go:257: ARCHCEIL: converted to a log store of 0.43GiB with 3578 history segments sealed at 297KiB in 37s (outside the measured window)
+reliable4_archive_ceiling_test.go:273: ARCHCEIL-SUMMARY lowArchivers=20 lowRate=8.76 highArchivers=1143 highRate=496.81 concurrencyFactor=57.1 throughputFactor=56.71 lowMaxMs=5 highMaxMs=11 lowP99Ms=1 highP99Ms=1 highMeanUs=927 highP50Us=801 highP99Us=1929 highMaxUs=11879 overFloor=0 errors=0 archives=91002 cmdBytes=256 backupMb=459 backupMbPerSec=1.3
+PASS
+## VERDICT: low=20@8.76/s high=1143@496.81/s throughputFactor=56.71x (min 10x) lowMax=5ms highMax=11ms (max 30000ms) overClientFloor=0 archives=91002 archiveErrors=0 backupMb=459 goExit=0
+PASS: 1143 archivers reached 496.81/s against 20 archivers' 8.76/s
+== head.archive-ceiling.4.out
+reliable4_archive_ceiling_test.go:257: ARCHCEIL: copy took 10s
+reliable4_archive_ceiling_test.go:257: ARCHCEIL: converted to a log store of 0.43GiB with 3578 history segments sealed at 297KiB in 35s (outside the measured window)
+reliable4_archive_ceiling_test.go:273: ARCHCEIL-SUMMARY lowArchivers=20 lowRate=8.76 highArchivers=1143 highRate=496.81 concurrencyFactor=57.1 throughputFactor=56.71 lowMaxMs=4 highMaxMs=16 lowP99Ms=1 highP99Ms=1 highMeanUs=937 highP50Us=807 highP99Us=1947 highMaxUs=16317 overFloor=0 errors=0 archives=91003 cmdBytes=256 backupMb=459 backupMbPerSec=1.3
+PASS
+## VERDICT: low=20@8.76/s high=1143@496.81/s throughputFactor=56.71x (min 10x) lowMax=4ms highMax=16ms (max 30000ms) overClientFloor=0 archives=91003 archiveErrors=0 backupMb=459 goExit=0
+PASS: 1143 archivers reached 496.81/s against 20 archivers' 8.76/s
+== head.archive-rate.1.out
+reliable4_archive_rate_test.go:166: ARCHRATE: copy took 15s
+reliable4_archive_rate_test.go:166: ARCHRATE: converted to a log store of 0.62GiB with 4659 history segments sealed at 423KiB in 49s (outside the measured window)
+reliable4_archive_rate_test.go:193: ARCHRATE-SUMMARY archivers=660 archives=31287 errors=0 rate=173.8/s meanMs=0 p50Ms=0 p99Ms=1 maxMs=15 meanUs=896 p50Us=827 p99Us=1775 maxUs=15932 meanDepth=0 maxDepth=3 overFloor=0
+PASS
+## VERDICT: archives=31287 rate=173.8/s meanLatency=0ms p99=1ms max=15ms queueDepth mean=0 max=3 overClientFloor=0 archiveErrors=0 goExit=0
+PASS: a sustained 660-archiver rate on a 4GB-class fixture stays at 0ms mean / 1ms p99 with the queue never deeper than 3
+== head.archive-rate.2.out
+reliable4_archive_rate_test.go:166: ARCHRATE: copy took 14s
+reliable4_archive_rate_test.go:166: ARCHRATE: converted to a log store of 0.62GiB with 4659 history segments sealed at 423KiB in 47s (outside the measured window)
+reliable4_archive_rate_test.go:193: ARCHRATE-SUMMARY archivers=660 archives=31286 errors=0 rate=173.8/s meanMs=0 p50Ms=0 p99Ms=1 maxMs=12 meanUs=895 p50Us=825 p99Us=1809 maxUs=12251 meanDepth=0 maxDepth=4 overFloor=0
+PASS
+## VERDICT: archives=31286 rate=173.8/s meanLatency=0ms p99=1ms max=12ms queueDepth mean=0 max=4 overClientFloor=0 archiveErrors=0 goExit=0
+PASS: a sustained 660-archiver rate on a 4GB-class fixture stays at 0ms mean / 1ms p99 with the queue never deeper than 4
+== head.archive-rate.3.out
+reliable4_archive_rate_test.go:166: ARCHRATE: copy took 14s
+reliable4_archive_rate_test.go:166: ARCHRATE: converted to a log store of 0.62GiB with 4659 history segments sealed at 423KiB in 49s (outside the measured window)
+reliable4_archive_rate_test.go:193: ARCHRATE-SUMMARY archivers=660 archives=31288 errors=0 rate=173.8/s meanMs=0 p50Ms=0 p99Ms=1 maxMs=4 meanUs=909 p50Us=841 p99Us=1859 maxUs=4587 meanDepth=0 maxDepth=3 overFloor=0
+PASS
+## VERDICT: archives=31288 rate=173.8/s meanLatency=0ms p99=1ms max=4ms queueDepth mean=0 max=3 overClientFloor=0 archiveErrors=0 goExit=0
+PASS: a sustained 660-archiver rate on a 4GB-class fixture stays at 0ms mean / 1ms p99 with the queue never deeper than 3
+== head.archive-rate.4.out
+reliable4_archive_rate_test.go:166: ARCHRATE: copy took 14s
+reliable4_archive_rate_test.go:166: ARCHRATE: converted to a log store of 0.62GiB with 4659 history segments sealed at 423KiB in 51s (outside the measured window)
+reliable4_archive_rate_test.go:193: ARCHRATE-SUMMARY archivers=660 archives=31287 errors=0 rate=173.8/s meanMs=0 p50Ms=0 p99Ms=1 maxMs=16 meanUs=931 p50Us=865 p99Us=1830 maxUs=16746 meanDepth=0 maxDepth=3 overFloor=0
+PASS
+## VERDICT: archives=31287 rate=173.8/s meanLatency=0ms p99=1ms max=16ms queueDepth mean=0 max=3 overClientFloor=0 archiveErrors=0 goExit=0
+PASS: a sustained 660-archiver rate on a 4GB-class fixture stays at 0ms mean / 1ms p99 with the queue never deeper than 3

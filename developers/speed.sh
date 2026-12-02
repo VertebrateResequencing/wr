@@ -23,9 +23,13 @@
 #   dep-granularity-check. About 30 minutes with a baseline. Each tree's run
 #   of dep-granularity-check generates its own fixture: a bbolt file in a tree
 #   from before spec F5, a store directory after it.
-# full (make speed-full): the same as quick. Its big-DB scenarios, add-storm,
-#   archive-rate and archive-ceiling, drove bbolt in process and were retired
-#   with it (spec F5).
+# full (make speed-full): quick, plus add-storm, archive-rate,
+#   archive-ceiling and archive-capacity, which time adds and archives against
+#   copies of big production-shaped bbolt fixtures: on bbolt in a tree from
+#   before spec F5, on the log store converted from the copy (outside the timed
+#   window) into thousands of history segments after it. About 70 minutes with
+#   a baseline. Needs SPEED_BIG_DB, or WR_AS_DB / WR_ARCHRATE_DB / WR_AC_DB for
+#   each scenario.
 #
 # Knobs (env or make variables):
 #   SPEED_BASE=<ref>|<dir>|none  baseline; default the merge-base of HEAD and
@@ -79,7 +83,7 @@ SPEED_ALPHA="${SPEED_ALPHA:-0.05}"
 BENCHSTAT_VERSION="${BENCHSTAT_VERSION:-v0.0.0-20260929162123-406019bb8b68}"
 
 QUICK_SCENARIOS="report-storm dep-granularity-check"
-FULL_SCENARIOS="$QUICK_SCENARIOS"
+FULL_SCENARIOS="$QUICK_SCENARIOS add-storm archive-rate archive-ceiling archive-capacity"
 if [ "$MODE" = full ]; then SPEED_SCENARIOS="${SPEED_SCENARIOS:-$FULL_SCENARIOS}"; fi
 SPEED_SCENARIOS="${SPEED_SCENARIOS:-$QUICK_SCENARIOS}"
 [ "$SPEED_SCENARIOS" = none ] && SPEED_SCENARIOS=""
@@ -88,6 +92,14 @@ die() { echo "speed: $*" >&2; exit 1; }
 case "$SPEED_LAYOUTS" in (''|0|*[!0-9]*) die "SPEED_LAYOUTS must be a whole number of at least 1" ;; esac
 for s in $SPEED_SCENARIOS; do
   case " $FULL_SCENARIOS " in (*" $s "*) ;; (*) die "unknown scenario $s (the local ones are: $FULL_SCENARIOS)" ;; esac
+done
+for s in $SPEED_SCENARIOS; do
+  case "$s" in
+    add-storm) [ -n "${WR_AS_DB:-${SPEED_BIG_DB:-}}" ] || die "add-storm needs SPEED_BIG_DB or WR_AS_DB" ;;
+    archive-rate) [ -n "${WR_ARCHRATE_DB:-${SPEED_BIG_DB:-}}" ] || die "archive-rate needs SPEED_BIG_DB or WR_ARCHRATE_DB" ;;
+    archive-ceiling|archive-capacity)
+      [ -n "${WR_AC_DB:-${SPEED_BIG_DB:-}}" ] || die "$s needs SPEED_BIG_DB or WR_AC_DB" ;;
+  esac
 done
 
 # The benchmarks, per package. Top-level names are anchored; sub-benchmarks
@@ -137,6 +149,19 @@ tree_dir() {
   TREE_DIR="$RUN/tree-$label"
   git -C "$REPO" worktree add --detach "$TREE_DIR" "$sha" >/dev/null 2>&1 || die "could not make a worktree of $spec"
   WORKTREES+=("$TREE_DIR")
+  sync_big_db_copies "$TREE_DIR"
+}
+
+# sync_big_db_copies <dir> gives an older tree this tree's copyBigDBSynced, so
+# its big-DB scenarios also write their DB copy to disk before the measured
+# window opens. Without it, writeback of the copy stalls a commit in that
+# tree's window and not in this one's (bugfix 261119 item M).
+sync_big_db_copies() {
+  local jq="$1/jobqueue"
+  [ -e "$jq/bigdb_copy_sync_test.go" ] && return 0
+  grep -qs 'wsfCopyFile(dbFile, work)' "$jq"/reliable4_*_test.go || return 0
+  cp "$REPO/jobqueue/bigdb_copy_sync_test.go" "$jq/"
+  sed -i 's/wsfCopyFile(dbFile, work)/copyBigDBSynced(dbFile, work)/' "$jq"/reliable4_*_test.go
 }
 
 HEAD_DIR="$REPO"
@@ -215,11 +240,30 @@ scenario_args() {
   case "$1" in
     report-storm) echo "${SPEED_RS_ARGS:-20000 500 2000 300}" ;;
     dep-granularity-check) echo "${SPEED_DG_ARGS:-}" ;;
+    add-storm) echo "${SPEED_AS_ARGS:-}" ;;
+    archive-rate) echo "${SPEED_AR_ARGS:-}" ;;
+    archive-ceiling) echo "${SPEED_AC_ARGS:-}" ;;
+    archive-capacity) echo "${SPEED_ACAP_ARGS:-}" ;;
   esac
+}
+
+# us_figures <summary> <key> <unit> ... prints " <value> <unit>" for each
+# key=value the summary holds, and nothing for one it does not (a tree that
+# reports that latency in whole ms only).
+us_figures() {
+  local sum="$1" v
+  shift
+  while [ "$#" -ge 2 ]; do
+    v=$(kv "$sum" "$1") || v=""
+    [ -z "$v" ] || printf ' %s %s' "$v" "$2"
+    shift 2
+  done
 }
 
 # scenario_line <scenario> <output file> prints one benchmark line, or nothing
 # when the output holds no measurement (eg. a tree too old to have the scenario).
+# The big-DB scenarios' latencies come in whole ms, as every tree prints them,
+# and in us where the tree prints that too (see finest_units).
 scenario_line() {
   local s="$1" f="$2" sum
   case "$s" in
@@ -236,8 +280,54 @@ scenario_line() {
       [ -n "$(kv "$sum" peakRssMb)" ] || return 0
       printf 'BenchmarkScenarioDepGranularity 1 %s peak-rss-MB %s recovery-sec %s add-sec\n' \
         "$(kv "$sum" peakRssMb)" "$(kv "$sum" recoverySec)" "$(kv "$sum" addSec)" ;;
+    add-storm)
+      sum=$(grep -aoE 'ADDSTORM-SUMMARY .*' "$f" | tail -1); [ -n "$sum" ] || return 0
+      printf 'BenchmarkScenarioAddStorm 1 %s adds/s %s p50-ms %s p99-ms %s max-ms%s\n' \
+        "$(kv "$sum" highRate)" "$(kv "$sum" highP50Ms)" "$(kv "$sum" highP99Ms)" "$(kv "$sum" highMaxMs)" \
+        "$(us_figures "$sum" highMeanUs mean-us highP50Us p50-us highP99Us p99-us highMaxUs max-us)" ;;
+    archive-rate)
+      sum=$(grep -aoE 'ARCHRATE-SUMMARY .*' "$f" | tail -1); [ -n "$sum" ] || return 0
+      printf 'BenchmarkScenarioArchiveRate 1 %s archives/s %s mean-ms %s p99-ms %s max-ms%s\n' \
+        "$(kv "$sum" rate)" "$(kv "$sum" meanMs)" "$(kv "$sum" p99Ms)" "$(kv "$sum" maxMs)" \
+        "$(us_figures "$sum" meanUs mean-us p50Us p50-us p99Us p99-us maxUs max-us)" ;;
+    archive-ceiling)
+      sum=$(grep -aoE 'ARCHCEIL-SUMMARY .*' "$f" | tail -1); [ -n "$sum" ] || return 0
+      printf 'BenchmarkScenarioArchiveCeiling 1 %s archives/s %s throughput-factor %s p99-ms %s max-ms%s\n' \
+        "$(kv "$sum" highRate)" "$(kv "$sum" throughputFactor)" "$(kv "$sum" highP99Ms)" "$(kv "$sum" highMaxMs)" \
+        "$(us_figures "$sum" highMeanUs mean-us highP50Us p50-us highP99Us p99-us highMaxUs max-us)" ;;
+    archive-capacity)
+      # Only the rate: its latencies are of a store run past what it can keep up with.
+      sum=$(grep -aoE 'ARCHCEIL-SUMMARY .*' "$f" | tail -1); [ -n "$sum" ] || return 0
+      printf 'BenchmarkScenarioArchiveCapacity 1 %s archives/s\n' "$(kv "$sum" highRate)" ;;
   esac
 }
+
+# finest_units <base file> <head file> drops, from both files, each scenario's
+# whole-ms figure whose us figure both files have, so benchstat compares the two
+# trees in the finest unit both print. Whole ms cannot show a sub-ms slowdown,
+# and turns a 1 to 2ms step into +100%, on a store whose archives take 1 to
+# 2ms; a tree that prints whole ms only (a base from before customdb 2g.8) is
+# still compared in whole ms, and its us-only figures are not compared.
+finest_units() {
+  local both f
+  both=$(awk '/^BenchmarkScenario/ { for (i = 4; i <= NF; i += 2) if ($i ~ /-us$/) print FILENAME, $1, $i }' \
+    "$1" "$2" | sort -u | awk '{ n[$2 " " $3]++ } END { for (k in n) if (n[k] == 2) print k }')
+  [ -n "$both" ] || return 0
+  for f in "$1" "$2"; do
+    awk -v both="$both" 'BEGIN {
+        n = split(both, l, "\n")
+        for (i = 1; i <= n; i++) { split(l[i], p, " "); u = p[2]; sub(/-us$/, "-ms", u); drop[p[1] " " u] = 1 }
+      }
+      /^BenchmarkScenario/ {
+        out = $1 " " $2
+        for (i = 3; i < NF; i += 2) if (!(($1 " " $(i + 1)) in drop)) out = out " " $i " " $(i + 1)
+        print out; next
+      }
+      { print }' "$f" >"$f.tmp" && mv "$f.tmp" "$f"
+  done
+}
+
+[ -n "${SPEED_BIG_DB:-}" ] && export WRDEV_PRISTINE_DB="$SPEED_BIG_DB"
 
 FAILED=()
 if [ -n "$SPEED_SCENARIOS" ]; then
@@ -276,6 +366,7 @@ fi
 for l in "${LABELS[@]}"; do
   cat "$RUN/$l.bench" "$RUN/$l.scenarios" 2>/dev/null >"$RUN/$l.txt" || true
 done
+[ -n "$BASE_DIR" ] && finest_units "$RUN/base.txt" "$RUN/head.txt"
 
 # tolerant_counts <bench file> prints it with each count of reserves over a
 # threshold replaced by the count over 1.1 times it (the harness's
@@ -310,7 +401,7 @@ fi
 
 echo
 echo "================ verdict ================"
-echo "results: $RUN (benchstat.txt, judgement.txt, *.txt raw, *.out scenario logs)"
+echo "results: $RUN (benchstat.txt, judgement.txt, *.txt as compared, *.bench and *.scenarios raw, *.out scenario logs)"
 if [ -s "$RUN/judgement.txt" ] && grep -qE '^(WINDOW|NOTE) ' "$RUN/judgement.txt"; then
   echo "window-aware rule (raw reserve tail percentiles are informational):"
   grep -vE '^(REGRESSION |$)' "$RUN/judgement.txt" | sed 's/^/  /'

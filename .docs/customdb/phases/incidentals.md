@@ -3133,7 +3133,7 @@ called ready, or explicitly deferred with the owner.
   discard and replays `queueJobChangeAhead` as `queueJobChange`, so every
   committed bbolt recording and the Phase 0 prodsim recording still replay
   with no mismatch; spec A1, A2, A3, A5, C3 and F6 amended 2026-11-30.
-- [ ] (from 2e.1, 2026-11-30) The speed gate measures less of the store
+- [x] (from 2e.1, 2026-11-30) The speed gate measures less of the store
   than at 1g.4. `db_bench_test.go`'s store-neutral benchmarks keep their
   names on the log store in `store_bench_test.go` (`AddJobs`,
   `UpdateJobState`, `ArchiveJobs`, `ModifyLiveJobsReverseLookup`, and
@@ -3150,6 +3150,15 @@ called ready, or explicitly deferred with the owner.
   remaining gate times adds or archives against a production-sized
   history, and 9fe14c0e showed store-size costs do appear. Routed to the
   new gate item 2g.8 in [phase2-gate.md](phase2-gate.md).
+  Done in 2g.8: add-storm, archive-rate and archive-ceiling are back in
+  `wrdev.sh` and `make speed-full`, with archive-capacity, which offers
+  more archives than production does so its rate can fall. Each converts a
+  copy of its bbolt fixture to a log store aged to thousands of history
+  segments outside the timed window, then times the store as before, in
+  ms and us; a tree from before spec F5 runs its own version on bbolt.
+  Against `d1a4b6d7` over 4 rounds no figure is worse, and a per-archive
+  directory listing that the unaged store hid shows on the aged one
+  ([results/phase2-gate-2g8.md](../results/phase2-gate-2g8.md)).
 - [x] (from 2e.1, 2026-11-30) Two `wrdev.sh` scale gates lost their fixture
   generators with `boltOnlyTests`: dep-granularity-check's
   `TestDepGranularityFixture` and control-rpc-history's

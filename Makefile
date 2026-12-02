@@ -102,9 +102,10 @@ bench:
 # speed scenarios for this tree and for SPEED_BASE (default: the merge-base with
 # origin/develop, built in a temporary worktree; SPEED_BASE=none skips it), and
 # fails on a worsening over SPEED_THRESHOLD% (default 10) at p<0.05 or a
-# scenario over its own thresholds. speed takes ~30 minutes; speed-full is the
-# same now that its big-DB scenarios were retired with bbolt (spec F5). See
-# DEVELOPERS.md "Performance gate".
+# scenario over its own thresholds. speed takes ~30 minutes; speed-full adds
+# the big-DB scenarios add-storm, archive-rate, archive-ceiling and
+# archive-capacity, which need SPEED_BIG_DB or WR_AS_DB/WR_ARCHRATE_DB/WR_AC_DB.
+# See DEVELOPERS.md "Performance gate".
 speed:
 	@developers/speed.sh quick
 

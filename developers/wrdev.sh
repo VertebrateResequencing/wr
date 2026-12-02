@@ -463,6 +463,400 @@ cmd_backup_stall_check() {  # backup-stall-check [N] [limit] [runsec] - reliable
   return "$verdict"
 }
 
+# The big-DB speed scenarios: archive-rate, archive-ceiling (and archive-capacity) and
+# add-storm. Each times the store's archive or add path in process against a
+# production-sized history: a COPY of a bbolt fixture (the read-only ones are in
+# /nfs/hgi/wr/sb10-bigdb/runstate-gate/fixtures/), which this tree converts to a log store
+# before its measured window opens, as a manager's first start converts it, but into an aged
+# history of thousands of segments, as production's gains one an hour (WR_BIGDB_SEGMENT_KIB
+# sets the segment size; see convertBigDB). A tree from before customdb spec F5 runs its own
+# version of the same test, on bbolt, which is how `make speed-full` compares the two
+# (DEVELOPERS.md §5).
+# Each needs room in WRDEV_ROOT (or its WRDEV_*_WORK) for the copy, the store converted from
+# it and its backup.
+cmd_archive_rate() {  # archive-rate [archivers] [seconds] [thinkMs] - reliable4 FINDING 2 SCALE GATE
+  # SCALE GATE for reliable4 FINDING 2 (.docs/reliable4/prod-run-20260817.md): a SUSTAINED
+  # archive rate on a 10GB-class history must not queue up behind the store's writes. It
+  # recreates the measured production regime in-process and SAFELY (no LSF, no manager, no
+  # real job command ever executes): ARCHIVERS concurrent "runners", each doing think-then-
+  # synchronously-archive (the store call the server's archive handler makes) on a store
+  # holding the fixture's history. The think time is JITTERED so the archivers do not run in
+  # lockstep: archives arriving in the same microsecond can share one commit whatever the
+  # write path does, which would make this gate pass vacuously.
+  #
+  # It reports what production reported: archive throughput, mean/p50/p99/max archive
+  # latency and archive queue depth. PROD PRE-FIX NUMBERS TO BEAT (~660 runners): queue ~600
+  # deep, ~12 archives/s, MEAN block 43.0s, tail over the 60s ClientMinRequestTimeout floor
+  # (which is what put successfully exited compress jobs into `delayed`). GATE (the doc's
+  # targets): mean < 5s and p99 < 60s, and zero archives over the client floor.
+  #
+  # A MISSING or INVALID measurement is a FAIL, never a PASS: no ARCHRATE-SUMMARY line, an
+  # unparseable or zero archive count, zero depth samples, a non-zero go test exit and any
+  # archive error all exit 1 (fast-failing archives would otherwise look like low latency).
+  # Needs WR_ARCHRATE_DB (or WRDEV_PRISTINE_DB) = a big bbolt fixture, eg. pristine10.
+  need_repo
+  local archivers="${1:-660}" secs="${2:-180}" thinkms="${3:-3800}"
+  local maxmeanms="${WRDEV_ARCHRATE_MAX_MEAN_MS:-5000}" maxp99ms="${WRDEV_ARCHRATE_MAX_P99_MS:-60000}"
+  local db="${WR_ARCHRATE_DB:-${WRDEV_PRISTINE_DB:-}}" gorc=0
+  { [ -n "$db" ] && [ -f "$db" ]; } \
+    || die "set WR_ARCHRATE_DB (or WRDEV_PRISTINE_DB) to a big bbolt fixture (eg. pristine10)"
+  local out="$WRDEV_ROOT/archive-rate.out" work="$WRDEV_ROOT/archrate_work_db"
+  mkdir -p "$WRDEV_ROOT"
+  echo "reliable4 FINDING 2 archive-rate gate: $archivers archivers, ${thinkms}ms think time, ${secs}s window"
+  echo "  DB $db ($(stat -c %s "$db") bytes; COPIED to $work, never mutated in place)"
+  echo "  prod pre-fix numbers to beat: queue ~600 deep, ~12 archives/s, mean block 43000ms, tail >60000ms"
+  echo "  gate: mean <= ${maxmeanms}ms, p99 <= ${maxp99ms}ms, 0 archives over the 60s client floor"
+  osunset
+  WRDEV_ROOT="$WRDEV_ROOT" WR_ARCHRATE_DB="$db" WR_ARCHRATE_ARCHIVERS="$archivers" \
+    WR_ARCHRATE_SECONDS="$secs" WR_ARCHRATE_THINK_MS="$thinkms" \
+    timeout $((secs + 1800)) go -C "$REPO" test -tags reliability_repro ./jobqueue/ \
+      -run TestReliable4ArchiveRate -count=1 -v -timeout $((secs + 1700))s > "$out" 2>&1 || gorc=$?
+  grep -aE 'ARCHRATE|PASS|FAIL|panic|^ok |^---' "$out" | grep -avE 'no test files'
+
+  local sum archives mean p99 maxms rate meandepth maxdepth overfloor errs
+  sum=$(grep -aoE 'ARCHRATE-SUMMARY .*' "$out" | tail -1)
+  archives=$(bk_num "$sum" archives); mean=$(bk_num "$sum" meanMs); p99=$(bk_num "$sum" p99Ms)
+  maxms=$(bk_num "$sum" maxMs); meandepth=$(bk_num "$sum" meanDepth); maxdepth=$(bk_num "$sum" maxDepth)
+  overfloor=$(bk_num "$sum" overFloor); errs=$(bk_num "$sum" errors)
+  rate=$(echo "$sum" | grep -aoE 'rate=[0-9.]+' | cut -d= -f2)
+  for v in archives mean p99 maxms meandepth maxdepth overfloor errs; do
+    case "${!v}" in (*[!0-9]*|'') eval "$v=-1" ;; esac
+  done
+
+  echo "## VERDICT: archives=$archives rate=${rate:-?}/s meanLatency=${mean}ms p99=${p99}ms max=${maxms}ms" \
+       "queueDepth mean=$meandepth max=$maxdepth overClientFloor=$overfloor archiveErrors=$errs goExit=$gorc"
+  local verdict=0 unmeasured=""
+  [ -n "$sum" ] || unmeasured="the run produced no ARCHRATE-SUMMARY line (test crashed, timed out, skipped, or could not open the DB?)"
+  [ -z "$unmeasured" ] && [ "$archives" -le 0 ] \
+    && unmeasured="no archive completed, so no latency was measured (archives=$archives)"
+  [ -z "$unmeasured" ] && { [ "$mean" -lt 0 ] || [ "$p99" -lt 0 ]; } \
+    && unmeasured="could not read meanMs/p99Ms out of the summary line"
+  [ -z "$unmeasured" ] && [ "$maxdepth" -lt 0 ] \
+    && unmeasured="could not read a queue-depth sample, so the queue was never observed"
+  if [ -n "$unmeasured" ]; then
+    verdict=1
+    echo "FAIL (NOT MEASURED): $unmeasured"
+    echo "  => this gate only reports PASS on a real measurement; inspect $out"
+  elif [ "$gorc" -ne 0 ] || [ "$errs" -ne 0 ]; then
+    verdict=1
+    echo "FAIL (TEST FAILED): the reproducer itself failed (go test exit $gorc, archive errors $errs), so the"
+    echo "  latency numbers above are not a valid measurement of a healthy archive path; inspect $out"
+  elif [ "$mean" -gt "$maxmeanms" ] || [ "$p99" -gt "$maxp99ms" ] || [ "$overfloor" -gt 0 ]; then
+    verdict=1
+    echo "FAIL: the archive path is queueing behind the store's writes again"
+  else
+    echo "PASS: a sustained $archivers-archiver rate on a $(( $(stat -c %s "$db") / 1073741824 ))GB-class fixture" \
+         "stays at ${mean}ms mean / ${p99}ms p99 with the queue never deeper than $maxdepth"
+  fi
+  echo "## CLEANUP"
+  bigdb_cleanup "$work"
+  return "$verdict"
+}
+
+# bigdb_cleanup <work> removes a big-DB scenario's copy and everything its run leaves named
+# after it: the store converted from it (a directory), the bbolt file a conversion keeps at a
+# pre name, the lock and upgrade sidecars, and the backup (a directory on the log store, a
+# file and its .tmp on bbolt). The Go test removes them itself, but only if it lives to run its
+# cleanup, and a timeout-killed run would otherwise leave the whole DB behind.
+bigdb_cleanup() {  # <work>
+  local w="${1:?bigdb_cleanup needs a path}"
+  rm -rf -- "$w" "$w".* "${w}_bk" "${w}_bk".* 2>/dev/null
+  true
+}
+
+cmd_archive_ceiling() {  # archive-ceiling [lowArchivers] [highArchivers] [seconds] [thinkMs] - THROUGHPUT CEILING GATE
+  # SCALE GATE for the production symptom of 2026-08-27 07:58-08:08
+  # (.docs/reliable4/prod-validation-260827.md, "Limit stress test"), reproduced as a SYMPTOM
+  # rather than as any particular mechanism, so that ANY fix which removes it passes and a
+  # "fix" that changes the mechanism without helping does not:
+  #
+  #   1. archive RPC latency walked to the 60s ClientMinRequestTimeout floor and pinned there;
+  #   2. 470 runner-side `failed to update server with cmd's final state` err="receive time out"
+  #      in the single minute 08:06 - completed work whose report was lost;
+  #   3. throughput did not scale: ~8.7 completions/s at ~20 runners, ~14/s at 1,143. 57x the
+  #      concurrency for ~1.6x the throughput.
+  #
+  # Symptom 3 is the primary assertion because a RATIO between two concurrency levels measured
+  # in the same run is far less sensitive to this shared host's load than any absolute latency
+  # is. Symptoms 1 and 2 are asserted as well: no archive may reach the client floor.
+  #
+  # Farm-safe and in-process, like archive-rate: no LSF job, no manager, no real job command
+  # ever runs. LOW then HIGH archiver counts drive think-then-synchronously-archive against
+  # ONE store converted from a copy of a big bbolt fixture, with the think time JITTERED, and
+  # with the store's periodic backups FORCED ON by default (WRDEV_AC_BACKUP=0 turns them off)
+  # and the bytes they write MEASURED. It calls the store's archive directly, so it does not
+  # cover the server's per-completion work; report-storm does.
+  #
+  # Gate: throughputFactor >= WRDEV_AC_MIN_FACTOR (10; prod managed 1.6), no archive over
+  # WRDEV_AC_MAX_LAT_MS (30000, half the client floor) in either phase, and ZERO archives at or
+  # over the floor. A MISSING or NON-DISCRIMINATING measurement is a FAIL, never a PASS: no
+  # summary line, a phase that archived nothing, an unparseable figure, backups asked for but
+  # never seen to write, or a workload whose offered high rate could not have shown the factor
+  # in the first place.
+  # Needs WR_AC_DB (or WRDEV_PRISTINE_DB) = a big bbolt fixture, eg. pristine6. The copy goes in
+  # WRDEV_AC_WORK (default $WRDEV_ROOT); put that on NFS to measure production's filesystem.
+  need_repo
+  local low="${1:-20}" high="${2:-1143}" secs="${3:-180}" thinkms="${4:-2300}"
+  local minfactor="${WRDEV_AC_MIN_FACTOR:-10}" maxlatms="${WRDEV_AC_MAX_LAT_MS:-30000}"
+  local backup="${WRDEV_AC_BACKUP:-1}" work="${WRDEV_AC_WORK:-$WRDEV_ROOT}"
+  local cmdbytes="${WRDEV_AC_CMD_BYTES:-256}"
+  local db="${WR_AC_DB:-${WRDEV_PRISTINE_DB:-}}" gorc=0
+  { [ -n "$db" ] && [ -f "$db" ]; } \
+    || die "set WR_AC_DB (or WRDEV_PRISTINE_DB) to a big bbolt fixture (eg. pristine6)"
+  local out="$WRDEV_ROOT/archive-ceiling.out"
+  mkdir -p "$WRDEV_ROOT" "$work"
+  echo "reliable4 throughput-ceiling gate: ${low} then ${high} archivers, ${thinkms}ms think time,"
+  echo "  ${secs}s per phase, cmdBytes=${cmdbytes}, backups=${backup}, work=$work"
+  echo "  DB $db ($(stat -c %s "$db") bytes; COPIED into $work, never mutated in place)"
+  echo "  prod symptom to reproduce: 20 runners -> 8.7/s, 1143 -> ~14/s (1.6x for 57x), archive"
+  echo "  latency pinned at the 60s client floor, 470 final-state reports lost in one minute."
+  echo "  gate: throughputFactor >= ${minfactor}x, no archive over ${maxlatms}ms, 0 at/over the floor."
+  echo "  A MISSING or NON-DISCRIMINATING measurement is a FAIL, not a PASS."
+  osunset
+  WRDEV_ROOT="$WRDEV_ROOT" WR_AC_DB="$db" WR_AC_WORK="$work" WR_AC_BACKUP="$backup" \
+    WR_AC_LOW="$low" WR_AC_HIGH="$high" WR_AC_SECONDS="$secs" WR_AC_THINK_MS="$thinkms" \
+    WR_AC_CMD_BYTES="$cmdbytes" \
+    timeout $((secs * 2 + 2400)) go -C "$REPO" test -tags reliability_repro ./jobqueue/ \
+      -run TestReliable4ArchiveCeiling -count=1 -v -timeout $((secs * 2 + 2300))s > "$out" 2>&1 || gorc=$?
+  grep -aE 'ARCHCEIL|PASS|FAIL|panic|^ok |^---' "$out" | grep -avE 'no test files'
+
+  local sum lowrate highrate factor lowmax highmax overfloor errs archives backupmb lowarch higharch
+  sum=$(grep -aoE 'ARCHCEIL-SUMMARY .*' "$out" | tail -1)
+  lowrate=$(ac_float "$sum" lowRate); highrate=$(ac_float "$sum" highRate)
+  factor=$(ac_float "$sum" throughputFactor)
+  lowarch=$(bk_num "$sum" lowArchivers); higharch=$(bk_num "$sum" highArchivers)
+  lowmax=$(bk_num "$sum" lowMaxMs); highmax=$(bk_num "$sum" highMaxMs)
+  overfloor=$(bk_num "$sum" overFloor); errs=$(bk_num "$sum" errors)
+  archives=$(bk_num "$sum" archives); backupmb=$(bk_num "$sum" backupMb)
+  for v in lowarch higharch lowmax highmax overfloor errs archives backupmb; do
+    case "${!v}" in (*[!0-9-]*|'') eval "$v=-1" ;; esac
+  done
+
+  echo "## VERDICT: low=${lowarch}@${lowrate:-?}/s high=${higharch}@${highrate:-?}/s" \
+       "throughputFactor=${factor:-?}x (min ${minfactor}x) lowMax=${lowmax}ms highMax=${highmax}ms" \
+       "(max ${maxlatms}ms) overClientFloor=$overfloor archives=$archives archiveErrors=$errs" \
+       "backupMb=$backupmb goExit=$gorc"
+
+  local verdict=0 unmeasured=""
+  [ -n "$sum" ] || unmeasured="the run produced no ARCHCEIL-SUMMARY line (test crashed, timed out, skipped, or could not open the DB?)"
+  [ -z "$unmeasured" ] && { [ -z "$lowrate" ] || [ -z "$highrate" ] || [ -z "$factor" ]; } \
+    && unmeasured="could not read lowRate/highRate/throughputFactor out of the summary line"
+  [ -z "$unmeasured" ] && { [ "$lowmax" -lt 0 ] || [ "$highmax" -lt 0 ] || [ "$overfloor" -lt 0 ] \
+    || [ "$archives" -lt 0 ] || [ "$lowarch" -le 0 ] || [ "$higharch" -le 0 ]; } \
+    && unmeasured="could not read a latency, the over-floor count, the archive total or an archiver count"
+  [ -z "$unmeasured" ] && [ "$archives" -le 0 ] \
+    && unmeasured="no archive completed, so neither phase measured anything (archives=$archives)"
+  [ -z "$unmeasured" ] && [ "$(ac_gt "$lowrate" 0)" != "1" ] \
+    && unmeasured="the low-concurrency phase archived nothing per second, so there is no baseline to scale against"
+  [ -z "$unmeasured" ] && [ "$backup" = "1" ] && [ "$backupmb" -le 0 ] \
+    && unmeasured="backups were forced ON but no backup bytes were seen written, so production's backups were NOT present and this run is not the environment it claims"
+  # a workload that could not have shown the factor even on a perfect system proves nothing: the
+  # OFFERED high rate has to exceed the low phase's achieved rate by at least the threshold.
+  local offeredhigh=""
+  [ -z "$unmeasured" ] && offeredhigh=$(awk -v a="$higharch" -v t="$thinkms" 'BEGIN{printf "%.2f", a/(t/1000)}')
+  [ -z "$unmeasured" ] && [ "$(ac_gt "$offeredhigh" "$(awk -v a="$lowrate" -v f="$minfactor" 'BEGIN{printf "%.4f", a*f}')")" != "1" ] \
+    && unmeasured="the high phase only offered ${offeredhigh}/s against a ${lowrate}/s baseline, which cannot demonstrate a ${minfactor}x factor however well the write path behaves (raise highArchivers or lower thinkMs)"
+
+  if [ -n "$unmeasured" ]; then
+    verdict=1
+    echo "FAIL (NOT MEASURED): $unmeasured"
+    echo "  => this gate only reports PASS on a real, discriminating measurement; inspect $out"
+  elif [ "$gorc" -ne 0 ] || [ "$errs" -ne 0 ]; then
+    verdict=1
+    echo "FAIL (TEST FAILED): the reproducer itself failed (go test exit $gorc, archive errors $errs), so"
+    echo "  the figures above are not a valid measurement of a healthy archive path; inspect $out"
+  elif [ "$overfloor" -gt 0 ]; then
+    verdict=1
+    echo "FAIL: $overfloor archives took at least the 60s ClientMinRequestTimeout floor to complete,"
+    echo "  so their reports would have been LOST exactly as production's 470 were (symptom 2)"
+  elif [ "$lowmax" -gt "$maxlatms" ] || [ "$highmax" -gt "$maxlatms" ]; then
+    verdict=1
+    echo "FAIL: an archive took ${lowmax}ms (low) / ${highmax}ms (high), over the ${maxlatms}ms bound, so"
+    echo "  latency is walking towards the client floor as production's did (symptom 1)"
+  elif [ "$(ac_gt "$factor" "$minfactor")" != "1" ]; then
+    verdict=1
+    echo "FAIL: ${higharch} archivers achieved only ${factor}x the throughput of ${lowarch} (min ${minfactor}x),"
+    echo "  so throughput does not scale with concurrency - production's symptom 3 (1.6x for 57x)"
+    echo "  => the completions are serialising somewhere; find WHERE before choosing a mechanism"
+  else
+    echo "PASS: ${higharch} archivers reached ${highrate}/s against ${lowarch} archivers' ${lowrate}/s"
+    echo "      (${factor}x for $(awk -v a="$higharch" -v b="$lowarch" 'BEGIN{printf "%.1f", a/b}')x the concurrency),"
+    echo "      worst archive ${highmax}ms, none at the client floor, with ${backupmb}MB of backup written"
+  fi
+  echo "## CLEANUP"
+  bigdb_cleanup "$work/archceil_work_db"
+  return "$verdict"
+}
+
+# ac_float extracts a `key=<float>` value from a summary line, printing nothing when the key
+# is absent (so the caller FAILs NOT MEASURED rather than treating it as zero).
+ac_float() {  # <line> <key>
+  printf '%s\n' "$1" | grep -aoE "$2=[0-9]+\.[0-9]+" | tail -1 | cut -d= -f2
+}
+
+# ac_gt prints 1 when the first float argument is >= the second, else 0. Used because the shell's
+# own [ ] cannot compare the fractional rates and factors these gates are built on.
+ac_gt() {  # <a> <b>
+  awk -v a="${1:-0}" -v b="${2:-0}" 'BEGIN{print (a+0 >= b+0) ? 1 : 0}'
+}
+
+cmd_archive_capacity() {  # archive-capacity [lowArchivers] [highArchivers] [seconds] [thinkMs] - ARCHIVE CAPACITY
+  # archive-ceiling with a 200ms think time, so its high phase offers ~5,700 archives/s, more
+  # than ten times production's peak, in two 60s phases. At archive-ceiling's own 2.3s think
+  # time both stores keep up with the ~500/s offered, so its achieved rate cannot fall for a
+  # store that slows but still keeps up; here the achieved rate is the store's capacity once
+  # the store cannot keep up, and the speed gate compares it between trees (higher is
+  # better). Each archiver archives synchronously after its think time, so the rate falls
+  # by about latency/think too: a slowdown of 2ms per archive costs 1%. Same knobs, same
+  # summary line and same pass rules as archive-ceiling, which it runs.
+  cmd_archive_ceiling "$@"
+}
+
+cmd_add_storm() {  # add-storm [lowClients] [highClients] [seconds] [thinkMs] - ADD-PATH LATENCY GATE
+  # SCALE GATE for the production symptom PROFILED on 2026-08-27 16:35-17:16 on
+  # farm22-ibackup01 (/nfs/hgi/wr/sb10-pprof/prof260827/, binary v0.37.2 = 11fb939): 33,585
+  # "slow request" warnings in 40 minutes, 28,815 of them method=add, p50 12.8s / p90 16.8s /
+  # max 40.0s, and 20,524 of those adds carried selector="jobs=1" - a SINGLE job taking over
+  # ten seconds. On bbolt the cause was transaction fragmentation on the add path, with every
+  # transaction paying a commit's fixed cost on a big database (the Go test's header has the
+  # profiles); the log store replaced bbolt, and this times the symptom on it.
+  #
+  # Through the REAL server over the REAL socket with REAL clients (so a slowdown anywhere on
+  # the add path shows up and none is assumed), against a store converted from a COPY of a big
+  # production-shaped bbolt fixture, LOW then HIGH client concurrency, each client looping
+  # think-then-add-ONE-job with a JITTERED think time:
+  #   - the SYMPTOM: client-observed add latency, and how many adds crossed the manager's own
+  #     10s slow-request threshold or the 60s ClientMinRequestTimeout floor;
+  #   - the SCALING: high-phase throughput over low-phase throughput, a ratio measured in one
+  #     run and therefore far less sensitive to this shared host's load than any absolute
+  #     latency.
+  # A tree from before customdb spec F5 also reports bbolt's write transactions per add
+  # (txnsPerAdd) and the goroutines parked in DB.Batch and queued in beginRWTx; when the
+  # summary has them, txnsPerAdd <= WRDEV_AS_MAX_TXNS_PER_ADD (1.00) is a backstop.
+  #
+  # Farm-safe: no LSF job, no bsub, no real command; the scheduler is the mock one and its
+  # "runners" just park, bounded by one limit group. Nothing outside WRDEV_ROOT is written.
+  #
+  # Gate, symptom first: no add may reach the 60s client floor, none may cross the manager's
+  # own 10s slow-request threshold (production crossed it 28,815 times), highP50 <=
+  # WRDEV_AS_MAX_P50_MS (5000), and throughputFactor >= WRDEV_AS_MIN_FACTOR (10). A MISSING or
+  # NON-DISCRIMINATING measurement is a FAIL, never a PASS.
+  #
+  # WR_AS_DB (or WRDEV_PRISTINE_DB) must be a big production-shaped bbolt fixture; the copy of
+  # production's DB at /nfs/hgi/wr/sb10-bigdb/runstate-gate/fixtures/prod.db is the closest. The
+  # copy goes in WRDEV_AS_WORK (default $WRDEV_ROOT); put that on NFS to measure production's
+  # filesystem.
+  need_repo
+  local low="${1:-20}" high="${2:-700}" secs="${3:-120}" thinkms="${4:-2000}"
+  local minfactor="${WRDEV_AS_MIN_FACTOR:-10}" maxp50="${WRDEV_AS_MAX_P50_MS:-5000}"
+  local maxtxns="${WRDEV_AS_MAX_TXNS_PER_ADD:-1.00}"
+  local backup="${WRDEV_AS_BACKUP:-1}" work="${WRDEV_AS_WORK:-$WRDEV_ROOT}"
+  local cmdbytes="${WRDEV_AS_CMD_BYTES:-256}"
+  local db="${WR_AS_DB:-${WRDEV_PRISTINE_DB:-}}" gorc=0
+  { [ -n "$db" ] && [ -f "$db" ]; } \
+    || die "set WR_AS_DB (or WRDEV_PRISTINE_DB) to a big production-shaped bbolt fixture (eg. /nfs/hgi/wr/sb10-bigdb/runstate-gate/fixtures/prod.db)"
+  local out="$WRDEV_ROOT/add-storm.out"
+  mkdir -p "$WRDEV_ROOT" "$work"
+  echo "add-path latency gate: ${low} then ${high} clients each adding ONE job per ${thinkms}ms,"
+  echo "  ${secs}s per phase, cmdBytes=${cmdbytes}, backups=${backup}, work=$work"
+  echo "  DB $db ($(stat -c %s "$db") bytes; COPIED into $work, never mutated in place)"
+  echo "  prod symptom to reproduce: 28,815 slow adds in 23min, p50 12.8s / max 40.0s, 20,524 of"
+  echo "  them adding ONE job."
+  echo "  gate: overSlow == 0, highP50 <= ${maxp50}ms, throughputFactor >= ${minfactor}x"
+  echo "  (and txnsPerAdd <= ${maxtxns} on bbolt). A MISSING or NON-DISCRIMINATING measurement is a FAIL."
+  osunset
+  WRDEV_ROOT="$WRDEV_ROOT" WR_AS_DB="$db" WR_AS_WORK="$work" WR_AS_BACKUP="$backup" \
+    WR_AS_LOW="$low" WR_AS_HIGH="$high" WR_AS_SECONDS="$secs" WR_AS_THINK_MS="$thinkms" \
+    WR_AS_CMD_BYTES="$cmdbytes" \
+    timeout $((secs * 2 + 2400)) go -C "$REPO" test -tags reliability_repro ./jobqueue/ \
+      -run TestReliable4AddStorm -count=1 -v -timeout $((secs * 2 + 2300))s > "$out" 2>&1 || gorc=$?
+  grep -aE 'ADDSTORM|PASS|FAIL|panic|^ok |^---' "$out" | grep -avE 'no test files'
+
+  local sum lowrate highrate factor lowp50 highp50 highp99 highmax overslow overfloor errs
+  local adds txnsperadd maxbatch maxbeginrw backupmb lowcl highcl timedout
+  sum=$(grep -aoE 'ADDSTORM-SUMMARY .*' "$out" | tail -1)
+  lowrate=$(ac_float "$sum" lowRate); highrate=$(ac_float "$sum" highRate)
+  factor=$(ac_float "$sum" throughputFactor); txnsperadd=$(ac_float "$sum" txnsPerAdd)
+  lowcl=$(bk_num "$sum" lowClients); highcl=$(bk_num "$sum" highClients)
+  lowp50=$(bk_num "$sum" lowP50Ms); highp50=$(bk_num "$sum" highP50Ms)
+  highp99=$(bk_num "$sum" highP99Ms); highmax=$(bk_num "$sum" highMaxMs)
+  overslow=$(bk_num "$sum" overSlow); overfloor=$(bk_num "$sum" overFloor)
+  timedout=$(bk_num "$sum" timedOut)
+  errs=$(bk_num "$sum" errors); adds=$(bk_num "$sum" adds)
+  maxbatch=$(bk_num "$sum" maxBatchParked); maxbeginrw=$(bk_num "$sum" maxBeginRWTx)
+  backupmb=$(bk_num "$sum" backupMb)
+  for v in lowcl highcl lowp50 highp50 highp99 highmax overslow overfloor timedout errs adds \
+           maxbatch maxbeginrw backupmb; do
+    case "${!v}" in (*[!0-9-]*|'') eval "$v=-1" ;; esac
+  done
+
+  echo "## VERDICT: low=${lowcl}@${lowrate:-?}/s high=${highcl}@${highrate:-?}/s" \
+       "throughputFactor=${factor:-?}x (min ${minfactor}x) lowP50=${lowp50}ms highP50=${highp50}ms" \
+       "(max ${maxp50}ms) highP99=${highp99}ms highMax=${highmax}ms overSlow=$overslow" \
+       "overClientFloor=$overfloor clientTimedOut=$timedout adds=$adds addErrors=$errs" \
+       "backupMb=$backupmb goExit=$gorc" \
+       "${txnsperadd:+txnsPerAdd=$txnsperadd (max $maxtxns) maxBatchParked=$maxbatch maxBeginRWTx=$maxbeginrw}"
+
+  local verdict=0 unmeasured=""
+  [ -n "$sum" ] || unmeasured="the run produced no ADDSTORM-SUMMARY line (test crashed, timed out, skipped, or could not open the DB?)"
+  [ -z "$unmeasured" ] && { [ -z "$lowrate" ] || [ -z "$highrate" ] || [ -z "$factor" ]; } \
+    && unmeasured="could not read lowRate/highRate/throughputFactor out of the summary line"
+  [ -z "$unmeasured" ] && { [ "$lowp50" -lt 0 ] || [ "$highp50" -lt 0 ] || [ "$overslow" -lt 0 ] \
+    || [ "$adds" -lt 0 ] || [ "$lowcl" -le 0 ] || [ "$highcl" -le 0 ]; } \
+    && unmeasured="could not read a latency, the over-threshold count, the add total or a client count"
+  [ -z "$unmeasured" ] && [ "$adds" -le 0 ] \
+    && unmeasured="no add completed, so neither phase measured anything (adds=$adds)"
+  [ -z "$unmeasured" ] && [ "$(ac_gt "$lowrate" 0)" != "1" ] \
+    && unmeasured="the low-concurrency phase added nothing per second, so there is no baseline to scale against"
+  [ -z "$unmeasured" ] && [ "$backup" = "1" ] && [ "$backupmb" -le 0 ] \
+    && unmeasured="backups were forced ON but no backup bytes were seen written, so production's backups were NOT present and this run is not the environment it claims"
+  # a workload that could not have shown the factor even on a perfect system proves nothing.
+  local offeredhigh=""
+  [ -z "$unmeasured" ] && offeredhigh=$(awk -v c="$highcl" -v t="$thinkms" 'BEGIN{printf "%.2f", c/(t/1000)}')
+  [ -z "$unmeasured" ] && [ "$(ac_gt "$offeredhigh" "$(awk -v a="$lowrate" -v f="$minfactor" 'BEGIN{printf "%.4f", a*f}')")" != "1" ] \
+    && unmeasured="the high phase only offered ${offeredhigh}/s against a ${lowrate}/s baseline, which cannot demonstrate a ${minfactor}x factor however well the add path behaves (raise highClients or lower thinkMs)"
+
+  if [ -n "$unmeasured" ]; then
+    verdict=1
+    echo "FAIL (NOT MEASURED): $unmeasured"
+    echo "  => this gate only reports PASS on a real, discriminating measurement; inspect $out"
+  elif [ "$gorc" -ne 0 ] || [ "$errs" -ne 0 ]; then
+    verdict=1
+    echo "FAIL (TEST FAILED): the reproducer itself failed (go test exit $gorc, and $errs adds failed"
+    echo "  for a reason OTHER than outliving the client's request timeout), so the figures above are"
+    echo "  not a valid measurement of the add path; inspect $out"
+  elif [ "$overfloor" -gt 0 ] || [ "$timedout" -gt 0 ]; then
+    verdict=1
+    echo "FAIL: $overfloor adds reached the 60s ClientMinRequestTimeout floor and $timedout of them"
+    echo "  gave up with 'receive time out' - on a job the manager may well have stored anyway."
+    echo "  That is the worst form of the symptom: the client and the database now disagree"
+  elif [ "$overslow" -gt 0 ]; then
+    verdict=1
+    echo "FAIL: $overslow adds crossed the manager's own 10s slow-request threshold, which is"
+    echo "  production's symptom exactly (28,815 slow adds, 20,524 of them adding ONE job)"
+  elif [ "$highp50" -gt "$maxp50" ]; then
+    verdict=1
+    echo "FAIL: the median add took ${highp50}ms at ${highcl} clients, over the ${maxp50}ms bound, so add"
+    echo "  latency is walking towards the slow-request threshold as production's did"
+  elif [ "$(ac_gt "$factor" "$minfactor")" != "1" ]; then
+    verdict=1
+    echo "FAIL: ${highcl} clients achieved only ${factor}x the add throughput of ${lowcl} (min ${minfactor}x),"
+    echo "  so add throughput does not scale with concurrency - the adds are serialising somewhere"
+  elif [ -n "$txnsperadd" ] && [ "$(ac_gt "$maxtxns" "$txnsperadd")" != "1" ]; then
+    verdict=1
+    echo "FAIL: the add path cost ${txnsperadd} bolt write transactions per job added (max ${maxtxns}), so"
+    echo "  one add is still fragmented across several transactions"
+  else
+    echo "PASS: ${highcl} clients reached ${highrate}/s against ${lowcl} clients' ${lowrate}/s"
+    echo "      (${factor}x for $(awk -v a="$highcl" -v b="$lowcl" 'BEGIN{printf "%.1f", a/b}')x the concurrency),"
+    echo "      median add ${highp50}ms, worst ${highmax}ms, none over the slow-request threshold,"
+    echo "      with ${backupmb}MB of backup written"
+  fi
+  echo "## CLEANUP"
+  bigdb_cleanup "$work/addstorm_work_db"
+  return "$verdict"
+}
+
 cmd_add_storm_fixture() {  # add-storm-fixture [jobs] [selfAddPct] [depGroups] - BUILD the safe incomplete-job fixture add-storm-lsf needs
   # add-storm-lsf needs a database that looks like production's did when the add storm happened:
   # production had 118,213 INCOMPLETE jobs with dependencies, dep groups and limit groups, and
@@ -778,9 +1172,9 @@ cmd_add_storm_lsf() {  # add-storm-lsf [adders] [preKillSec] [postRestartSec] [l
   #     (production's symptom: 28,815 slow adds in 23 minutes, p50 12.8s), while the recovered
   #     population archives and adds jobs of its own.
   #
-  # WHAT IT DOES NOT COVER: throughput scaling (the retired add-storm's job - this runs tens of adders, not
-  # 700, and gates no rate) and write-transaction COUNTS (no txid sampling; that was the retired
-  # add-storm's mechanism measurement). The manager-side slow-add count is reported, not gated, because it
+  # WHAT IT DOES NOT COVER: throughput scaling (add-storm's job - this runs tens of adders, not
+  # 700, and gates no rate) and write-transaction COUNTS (no txid sampling; that was add-storm's
+  # bbolt mechanism measurement). The manager-side slow-add count is reported, not gated, because it
   # cannot be separated from the restart window. inFlightAtKill is the sharpest case - an
   # acknowledgement crossing the kill - and it is reported, not gated, because whether an add is
   # mid-flight at one instant is luck; more adders make it likelier.
@@ -2916,7 +3310,7 @@ cmd_dep_granularity_check() {  # dep-granularity-check [waiters] [members] [grou
   # the generator, an unreadable or zero peakRssMb, a manager that never reached recovery at
   # all, or (in a run that did finish recovering) an unreadable recoverySec/addSec or an add
   # that did not add its one job all exit 1. The DEPGRAN-SUMMARY line itself is printed from
-  # the measurements rather than parsed back out of them, so unlike the retired archive-rate there is no
+  # the measurements rather than parsed back out of them, so unlike archive-rate there is no
   # case where it can go missing while the verdict is still reached. A run whose
   # start line appeared but whose finish line never did is a PLAIN FAIL rather than "not
   # measured": that is the pre-fix outcome this gate exists to catch, and peakRssMb is still
@@ -2994,7 +3388,7 @@ cmd_dep_granularity_check() {  # dep-granularity-check [waiters] [members] [grou
 
 # dep_granularity_run is cmd_dep_granularity_check's body, split out so that the cleanup
 # above cannot swallow the verdict: the exit status is captured and returned, exactly as
-# the retired archive-rate did with its pipeline.
+# an earlier archive-rate did with its pipeline.
 dep_granularity_run() {
   local waiters="$1" members="$2" groups="$3" maxrssmb="$4" maxrecsec="$5" maxaddsec="$6"
   local abortrssmb="$7" waitsec="$8" biggroup="$9" blocker="${10}" supplied="${11}"
@@ -4621,6 +5015,48 @@ wrdev.sh - isolated wr reliability testing (see ../DEVELOPERS.md). NOT part of t
   ttrmiss-check [jobs] [runners] [archiveDelayMs]
                         reliable4 in-process TTR-miss archive-reject churn: a starved/dead runner's
                         late success is rejected + re-run (knobs WR_TTRMISS_TOUCH / _RUNNER_DEAD)
+  archive-rate [archivers] [seconds] [thinkMs]
+                        reliable4 FINDING 2 SCALE GATE (in-process, SAFE - no LSF/manager/commands):
+                        N concurrent "runners" think-then-synchronously-archive into a store
+                        converted from a COPY of a big bbolt fixture (WR_ARCHRATE_DB /
+                        WRDEV_PRISTINE_DB, eg. pristine10), the conversion outside the measured
+                        window (defaults 660 180 3800). Reports archive throughput, mean/p50/p99/max
+                        latency and queue depth. Prod pre-fix: queue ~600 deep, ~12/s, mean block
+                        43000ms, tail over the 60s client floor. PASS = mean <= 5000ms, p99 <= 60000ms
+                        and nothing over the floor (WRDEV_ARCHRATE_MAX_MEAN_MS / _MAX_P99_MS); FAIL =
+                        the archives queue again, OR nothing was measured, OR the reproducer itself
+                        failed (non-zero go test exit / any archive error). make speed-full runs it.
+  archive-ceiling [lowArchivers] [highArchivers] [seconds] [thinkMs]
+                        reliable4 THROUGHPUT-CEILING GATE (in-process, SAFE - no LSF/manager/
+                        commands): LOW then HIGH archiver counts think-then-synchronously-archive
+                        into ONE store converted from a COPY of a big bbolt fixture (WR_AC_DB /
+                        WRDEV_PRISTINE_DB, eg. pristine6), its backups FORCED ON by default
+                        (WRDEV_AC_BACKUP) and the bytes they write MEASURED, the copy in
+                        WRDEV_AC_WORK (default \$WRDEV_ROOT) (defaults 20 1143 180 2300). Prod
+                        symptom: 20 runners -> 8.7/s, 1143 -> ~14/s (1.6x for 57x), archive
+                        latency pinned at the 60s client floor. PASS = throughputFactor >=
+                        WRDEV_AC_MIN_FACTOR (10), no archive over WRDEV_AC_MAX_LAT_MS (30000) in
+                        either phase, and ZERO at or over the floor; a missing or
+                        non-discriminating measurement FAILs. make speed-full runs it.
+  archive-capacity [lowArchivers] [highArchivers] [seconds] [thinkMs]
+                        archive-ceiling at a 200ms think time (defaults 20 1143 60 200): its high
+                        phase offers ~5,700 archives/s, so its achieved rate is the store's
+                        archive capacity once the store cannot keep up. Same knobs and pass
+                        rules as archive-ceiling. make speed-full compares its rate.
+  add-storm [lowClients] [highClients] [seconds] [thinkMs]
+                        ADD-PATH LATENCY GATE for the 2026-08-27 production symptom: 28,815
+                        "slow request" adds in 40min, p50 12.8s / max 40.0s, 20,524 of them adding
+                        ONE job. In-process but END TO END and farm-safe (real server, real
+                        socket, real clients; mock scheduler, no LSF job, no command ever runs):
+                        LOW then HIGH client counts each loop think-then-add-ONE-job with a
+                        JITTERED think time against a store converted from a COPY of a big
+                        production-shaped bbolt fixture (WR_AS_DB / WRDEV_PRISTINE_DB, eg.
+                        runstate-gate/fixtures/prod.db), backups ON (WRDEV_AS_BACKUP), copy in
+                        WRDEV_AS_WORK (default \$WRDEV_ROOT) (defaults 20 700 120 2000). PASS = no
+                        add over the 10s slow-request threshold or the 60s floor, highP50 <=
+                        WRDEV_AS_MAX_P50_MS (5000), throughputFactor >= WRDEV_AS_MIN_FACTOR (10),
+                        and on a bbolt tree txnsPerAdd <= WRDEV_AS_MAX_TXNS_PER_ADD (1.00); a
+                        missing or non-discriminating measurement FAILs. make speed-full runs it.
   add-storm-fixture [jobs] [selfAddPct] [depGroups]
                         BUILDS the fixture add-storm-lsf needs, because a complete-only database
                         removes the condition the add path interacts with: production had 118,213
@@ -4644,7 +5080,7 @@ wrdev.sh - isolated wr reliability testing (see ../DEVELOPERS.md). NOT part of t
                         jobs; needs ~3x the base free under WRDEV_ROOT.
   add-storm-lsf [adders] [preKillSec] [postRestartSec] [limit] [thinkMs]
                         REAL-LSF (Tier B) validation of the add-path coalescing writer that
-                        the retired add-storm gated in-process (DEVELOPERS.md §3: "in-process tests have
+                        add-storm gates in-process (DEVELOPERS.md §3: "in-process tests have
                         repeatedly passed while real LSF failed"). Isolated PROD-mode manager
                         (backups ON, -s lsf) on a COPY of an add-storm-fixture fixture, whose
                         limit group it raises so the recovered incomplete population runs on real
@@ -4835,6 +5271,10 @@ main() {
     exec-impossible-retries) cmd_exec_impossible_retries "${2:-20}" "${3:-120}" "${4:-2}" ;;
     transient-start-retries) cmd_transient_start_retries "${2:-20}" "${3:-300}" "${4:-2}" "${5:-2}" ;;
     ttrmiss-check) cmd_ttrmiss_check "${2:-60}" "${3:-20}" "${4:-1500}" ;;
+    archive-rate) cmd_archive_rate "${2:-660}" "${3:-180}" "${4:-3800}" ;;
+    archive-ceiling) cmd_archive_ceiling "${2:-20}" "${3:-1143}" "${4:-180}" "${5:-2300}" ;;
+    archive-capacity) cmd_archive_capacity "${2:-20}" "${3:-1143}" "${4:-60}" "${5:-200}" ;;
+    add-storm) cmd_add_storm "${2:-20}" "${3:-700}" "${4:-120}" "${5:-2000}" ;;
     add-storm-lsf) cmd_add_storm_lsf "${2:-24}" "${3:-120}" "${4:-120}" "${5:-30}" "${6:-1000}" ;;
     add-storm-fixture) cmd_add_storm_fixture "${2:-20000}" "${3:-5}" "${4:-200}" ;;
     confirm-dead-leak) cmd_confirm_dead_leak "${2:-40}" "${3:-localhost}" ;;

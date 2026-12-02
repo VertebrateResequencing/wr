@@ -1,0 +1,16 @@
+BenchmarkScenarioAddStorm 1 352.20 adds/s 2 p50-ms 140 p99-ms 207 max-ms
+BenchmarkScenarioArchiveRate 1 173.8 archives/s 1 mean-ms 2 p99-ms 23 max-ms
+BenchmarkScenarioArchiveCeiling 1 494.63 archives/s 56.75 throughput-factor 120 p99-ms 202 max-ms
+BenchmarkScenarioArchiveCapacity 1 5051.40 archives/s
+BenchmarkScenarioAddStorm 1 346.80 adds/s 3 p50-ms 133 p99-ms 294 max-ms
+BenchmarkScenarioArchiveRate 1 173.8 archives/s 1 mean-ms 2 p99-ms 13 max-ms
+BenchmarkScenarioArchiveCeiling 1 494.59 archives/s 56.67 throughput-factor 115 p99-ms 204 max-ms
+BenchmarkScenarioArchiveCapacity 1 5012.48 archives/s
+BenchmarkScenarioAddStorm 1 352.39 adds/s 3 p50-ms 135 p99-ms 201 max-ms
+BenchmarkScenarioArchiveRate 1 173.8 archives/s 1 mean-ms 2 p99-ms 12 max-ms
+BenchmarkScenarioArchiveCeiling 1 494.50 archives/s 56.66 throughput-factor 122 p99-ms 217 max-ms
+BenchmarkScenarioArchiveCapacity 1 5026.58 archives/s
+BenchmarkScenarioAddStorm 1 351.69 adds/s 3 p50-ms 131 p99-ms 198 max-ms
+BenchmarkScenarioArchiveRate 1 173.8 archives/s 1 mean-ms 3 p99-ms 22 max-ms
+BenchmarkScenarioArchiveCeiling 1 494.41 archives/s 56.65 throughput-factor 127 p99-ms 211 max-ms
+BenchmarkScenarioArchiveCapacity 1 5011.13 archives/s

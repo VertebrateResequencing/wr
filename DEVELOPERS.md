@@ -423,8 +423,15 @@ cp jobqueue/kick_resume_bench_test.go <dir>/jobqueue/
 cp jobqueue/dep_group_add_bench_test.go <dir>/jobqueue/
 printf 'package jobqueue\n\nimport "testing"\n\nfunc settleStore(testing.TB, *Server) {}\n' \
   >"<dir>/jobqueue/settle_stub_test.go"
-SPEED_BASE=<dir> make speed
+cp jobqueue/bigdb_copy_sync_test.go <dir>/jobqueue/
+sed -i 's/wsfCopyFile(dbFile, work)/copyBigDBSynced(dbFile, work)/' \
+  <dir>/jobqueue/reliable4_*_test.go
+SPEED_BASE=<dir> make speed-full
 ```
+
+The last two commands give a base from before spec F5 the big-DB scenarios'
+synced copy (below). `speed.sh` applies them itself to a tree it builds from
+a ref, but not to a prepared directory.
 
 Two outcomes are stricter than the awk rule `speed.sh` used before
 `speedjudge`. A figure that rises from 0 on base fails (at p < `SPEED_ALPHA`)
@@ -433,13 +440,60 @@ benchstat writes `?` for its change. And a `SPEED_ALPHA` above 0.05 now flags
 a row benchstat marks `~`, as `speedjudge` reads the p-value rather than
 benchstat's verdict at its own alpha of 0.05.
 
-`make speed-full` is now the same as `make speed`. Its in-process big-DB
-scenarios, `add-storm`, `archive-rate` and `archive-ceiling`, drove bbolt and
-were retired with it (customdb spec F5), as was `copyBigDBSynced`
-(`jobqueue/bigdb_copy_sync_test.go`), which wrote their copied databases to
-disk before each window. Whether the log store needs big-DB speed scenarios
-is an open question for the customdb phase-2 gate
-(`.docs/customdb/phases/incidentals.md`).
+`make speed-full` adds the in-process big-DB scenarios `add-storm`,
+`archive-rate`, `archive-ceiling` and `archive-capacity`, which time adds and
+archives against a production-sized history: adds/s and add latency at 700
+clients through a real server, archives/s and archive latency at 660
+archivers, the archive throughput ceiling from 20 to 1,143 archivers with
+backups on, and the same 1,143 archivers at a 200ms think time instead of
+2.3s. They need production-shaped bbolt fixtures (`SPEED_BIG_DB`, or
+`WR_AS_DB`/`WR_ARCHRATE_DB`/`WR_AC_DB` for each one; `archive-capacity` uses
+`archive-ceiling`'s); the speed gates used `prod.db`, `pristine10` and
+`pristine6` from `/nfs/hgi/wr/sb10-bigdb/runstate-gate/fixtures/`. They take
+about 37 minutes per round with a baseline. Run them as well for a change
+to the store's add or archive path.
+
+At their own think times every store keeps up with the load the first three
+offer, so their rates cannot fall for a store that slows but still keeps up;
+`archive-capacity` offers about 5,700 archives/s, so its rate, the only
+figure it reports, falls once the store cannot absorb that.
+
+The log store converts each copy into an aged history: the conversion seals
+each history segment at a ten-thousandth of the fixture's size in records
+(297KiB for `pristine6`), giving thousands of segments as a store some months
+old has (production's gains about one an hour), where production's 256MiB limit
+would give a handful and hide a cost that grows with the number of segments.
+`WR_BIGDB_SEGMENT_KIB` sets another size, 0 for production's. The timed window
+runs at production's limits.
+
+The scenarios print latencies in whole ms, as a base from before customdb
+2g.8 does, and the log store's also in us, as its archives take 1 to 2ms.
+`speed.sh` compares two trees in the finest unit both print: in us between two
+trees that print it, so a sub-ms slowdown shows and a 1 to 2ms step is not
++100%, and in whole ms against an older base.
+
+Each scenario copies its fixture into the run directory. A tree from before
+customdb spec F5 runs its own version of the test on the bbolt copy. A later
+tree converts the copy to a log store first, as a manager's first start does,
+and deletes the bbolt file the conversion keeps, all before the timed window
+opens (customdb phase 2 gate item 2g.8). So the run directory needs room for
+the copy and, on a bbolt base, its backup of the same size: about 10GB for
+`prod.db`. benchstat compares the trees' figures as for any scenario; the
+bbolt-only mechanism figures a base's `add-storm` also prints (write
+transactions per add, goroutines parked in bbolt) are not compared.
+
+Each copy goes through `copyBigDBSynced`
+(`jobqueue/bigdb_copy_sync_test.go`), which writes it and the rest of that
+filesystem's dirty data to disk before the window opens, and a log store
+tree syncs again after converting. Before it did, writeback of the unsynced
+4GB copy, and of the test binary `go test` had just linked into the same
+`/tmp`, stalled one bolt commit for tens to hundreds of ms some seconds into
+the window. `archive-rate`'s max-ms then read higher on the tree with the
+larger test binary, with the archive path unchanged; with both synced, it read
+9 to 35ms on both trees in windows without writeback from other processes on
+the host, and up to 161ms in windows with it (bugfix 261119 item M). A base
+without that file measures the writeback again, so it needs the file and the
+call (the recipe above).
 
 **What `make test` already guards.** Structural cost tests fail `make test`
 outright, whatever the host's speed, for example:

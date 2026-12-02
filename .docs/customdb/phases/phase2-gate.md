@@ -137,5 +137,5 @@ p99, and the archive ceiling, each no more than 10% worse. Keep the
 scenarios in `wrdev.sh` and `make speed-full` so later work keeps
 running them.
 
-- [ ] implemented
-- [ ] reviewed
+- [x] implemented
+- [x] reviewed
