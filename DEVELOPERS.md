@@ -16,7 +16,10 @@ safe-testing rules below so you don't have to remember them.
 
 Gates: `make test`, `make race` and `make lint` run in CI. `make speed` does
 not, but a change to a hot path must pass it before its PR is opened or merged
-(see §5).
+(see §5). `make lint` lints the code behind every build tag the tests use
+(`reliability`, `reliability_repro` and `race` as well as `netgo`), so the
+reliability tests must lint clean though no gate runs them; see its comment in
+the `Makefile`.
 
 Open work: `.docs/delivery-queue.md` lists the branches in delivery and the
 known bugs deferred from earlier work, each with what was found and the next

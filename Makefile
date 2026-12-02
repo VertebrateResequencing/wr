@@ -119,6 +119,11 @@ speed-full:
 # could not tell which rev golangci-lint will use. Formatting is checked over
 # the whole tree first, because new-from-rev hides formatter drift on unchanged
 # lines, such as a new struct field misaligning its untouched neighbours.
+# golangci-lint sees one build tag set a run, so it runs twice to lint every
+# file the tests build: with .golangci.yml's netgo,reliability,reliability_repro
+# (the tags combine), then with race added (--build-tags adds to those) for the
+# one file needing race, whose !race twin the first run lints. Both runs always
+# report, so one fix pass sees every issue.
 LINT_BASE_REV = $(lastword $(shell sed -n 's/^[[:space:]]*new-from-rev:[[:space:]]*//p' .golangci.yml) \
 	$(patsubst --new-from-rev=%,%,$(filter --new-from-rev=%,${GOLANGCI_LINT_ARGS})))
 
@@ -132,7 +137,10 @@ lint:
 	@golangci-lint fmt --diff || { \
 		echo "make lint: the files above are not formatted; run 'golangci-lint fmt' to fix them." >&2; \
 		exit 1; }
-	@golangci-lint run ${GOLANGCI_LINT_ARGS}
+	@status=0; \
+	golangci-lint run ${GOLANGCI_LINT_ARGS} || status=1; \
+	golangci-lint run --build-tags race ${GOLANGCI_LINT_ARGS} || status=1; \
+	exit $$status
 
 # Browser-only status page regression gate. It is intentionally not a
 # prerequisite of test/race because it may install the Playwright npm package

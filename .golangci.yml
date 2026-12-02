@@ -1,7 +1,10 @@
 version: "2"
 run:
+  # make lint lints again with race added; see its comment in the Makefile.
   build-tags:
     - netgo
+    - reliability
+    - reliability_repro
   modules-download-mode: readonly
 linters:
   default: none
@@ -147,10 +150,15 @@ linters:
       # and either a fixed name or suffix (such as VERSION or .tmp) or a uint32
       # file number formatted %08x, none of which can traverse out of it. Its
       # bbolt conversion also uses the kept bbolt file its SOURCE names, which
-      # it refuses if that name holds a path separator.
+      # it refuses if that name holds a path separator; sealing removes the
+      # .tmp entries a read of its own directory lists; compaction sizes the
+      # configured dbFile's tree; and backups download into its own directory
+      # under fixed names. G703 fires on them only when the reliability_repro
+      # tests are linted, as those pass env-given paths (a gosec taint source)
+      # into the store.
       - linters:
           - gosec
-        path: jobqueue/store_(checkpoint|convert|log|open|recover)\.go
+        path: jobqueue/store_(backup|backup_tick|checkpoint|compact|convert|log|open|recover|seal)\.go
         text: "G703"
       - linters:
           - funlen

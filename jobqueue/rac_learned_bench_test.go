@@ -51,10 +51,11 @@ const (
 	// RAMs its ops alternate between.
 	racLearnedUserRAM = 600
 
-	// racLearnedRAMChange and racLearnedOtherChange name the variants of
-	// BenchmarkRACLearnedChange.
+	// racLearnedRAMChange, racLearnedOtherChange and racLearnedNoChange name
+	// the variants of BenchmarkRACLearnedChange.
 	racLearnedRAMChange   = "ram"
 	racLearnedOtherChange = "other"
+	racLearnedNoChange    = "none"
 )
 
 var racLearnedRAMs = [2]int{200, 300} //nolint:gochecknoglobals
@@ -73,7 +74,7 @@ func BenchmarkRACLearnedChange(b *testing.B) {
 	s, q, data := racLearnedFixture(b)
 	ramIndex := 0
 
-	for _, change := range []string{racLearnedRAMChange, racLearnedOtherChange, "none"} {
+	for _, change := range []string{racLearnedRAMChange, racLearnedOtherChange, racLearnedNoChange} {
 		b.Run("change="+change, func(b *testing.B) {
 			b.ReportAllocs()
 

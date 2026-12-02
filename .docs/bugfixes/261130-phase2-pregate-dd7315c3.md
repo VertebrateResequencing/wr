@@ -850,3 +850,66 @@
     `make lint` 0 issues; `make test` 1340 passed, 26 skipped; `make race`
     1340 passed, 25 skipped (37 packages). Logs in
     `<scratchpad>/impl-waldir/gates/`.
+- [x] `make lint` lints only build tag `netgo` (`.golangci.yml`), so test
+  files behind `reliability` or `reliability_repro` are never linted.
+  `golangci-lint run --build-tags netgo,reliability_repro ./jobqueue/...`
+  reports 10 issues with a fresh cache: goconst at
+  `rac_learned_bench_test.go:76` and `store_compact_test.go:111`, and gosec
+  G703 in `store_backup.go`, `store_backup_tick.go`, `store_compact.go` and
+  `store_seal.go`. Found at the 2g.8 reviews (2026-12-01).
+  - Red command (exit 1, 10 issues):
+    `golangci-lint run --build-tags netgo,reliability_repro ./jobqueue/...`
+  - Cause: `make lint` ran golangci-lint once, with `.golangci.yml`'s
+    `run.build-tags` (netgo only). The tests use the tags `reliability`,
+    `reliability_repro` and `race` too (`runnerbinary_race_test.go`; its
+    `!race` twin builds without it), so 21 tagged files were never linted.
+    `new-from-rev` (origin/master) is per-run and unaffected: it keeps
+    hiding old issues in each run alike.
+  - G703 diagnosis: the 8 hits are inter-procedural taint findings in
+    product files that only appear once the `reliability_repro` tests are in
+    the package, as those open stores at `os.Getenv`-given paths (a gosec
+    taint source) and reach the store's backup, compaction and seal paths.
+    No single tagged file is the source: lint with each tagged file removed
+    in turn (scratch clone, `<scratchpad>/impl14/try.sh`) gave 3 or 8 hits,
+    never 0, flipping on files that read no env at all
+    (`deletion_probes_keyblind_test.go`), which is the #584 instability that
+    260906-2 found. The paths are the store's own: `fileSum` hashes backup
+    downloads into the store dir under fixed names, `copyFileTo` ships wal,
+    segment, checkpoint, VERSION and identity files built from `s.dir`,
+    `readBackupIdentity` and the recovery-cuts file use `s.dir` plus a fixed
+    name, `treeBytes` sizes the configured dbFile, and sealing removes
+    `.tmp` entries a ReadDir of its own dir lists. None is untrusted input.
+    A per-line `//nolint:gosec` would be reported unused by nolintlint in any
+    run where the unstable finding does not fire, so it cannot be used.
+  - Approach: `.golangci.yml` `run.build-tags` is now netgo, reliability,
+    reliability_repro (they combine; `go vet` runs them together), and the
+    `lint` target runs golangci-lint a second time with `--build-tags race`
+    (which adds to the config's tags, checked: run 2 also reports the
+    reliability files) for the race-only file. Both runs always run, and
+    the target fails if either does; the baseline check and the whole-tree
+    `golangci-lint fmt --diff` are unchanged. Goconst: a
+    `racLearnedNoChange` constant beside `racLearnedRAMChange` and
+    `racLearnedOtherChange` in `rac_learned_bench_test.go`; the third
+    `"none"` goconst counted is old code in `reliable4_reportstorm_test.go`,
+    and with two left neither hit remains. G703: extended the
+    existing store exclusion rule (G703 + `jobqueue/store_(...)\.go`) to
+    `store_backup`, `store_backup_tick`, `store_compact` and `store_seal`,
+    with its comment saying why. Documented in the Makefile comment above
+    `lint` and in DEVELOPERS.md's Gates paragraph. Not covered (as before):
+    the `!linux` files, which need another GOOS, not a tag.
+  - Files: `Makefile`, `.golangci.yml`, `DEVELOPERS.md`,
+    `jobqueue/rac_learned_bench_test.go`.
+  - Proof (scratch `git clone --shared` copies at HEAD, deleted after;
+    `make lint GOLANGCI_LINT_ARGS=--new-from-rev=7b445f43`): an unused func
+    appended to `reliable4_ttrmiss_test.go` (reliability_repro): HEAD copy
+    `make lint` exit 0, `0 issues.`; fixed copy exit 2, `func
+    reliable14LintProbe is unused (unused)` in both runs. The same probe in
+    `reliable2_scale_test.go` (reliability) and `runnerbinary_race_test.go`
+    (race) is reported in the fixed copy, the latter only by the second
+    run. Logs `<scratchpad>/impl14/proof-*.log`.
+  - Gates: red command exit 0, `0 issues.`; `go vet` (netgo; netgo,race;
+    netgo,reliability; netgo,reliability_repro;
+    netgo,reliability_repro,reliability) clean; `make lint` exit 0, both runs
+    `0 issues.`; `make test` 1340 passed, 26 skipped (37 packages);
+    `make race` 1340 passed, 25 skipped (37 packages). Logs in
+    `<scratchpad>/impl14/`.
