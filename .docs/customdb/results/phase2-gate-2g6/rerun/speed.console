@@ -1,0 +1,22 @@
+2g6r speed: /nfs/users/nfs_s/sb10/src/go/github.com/VertebrateResequencing/wr at 8871c158, wrdev.sh md5 0ce7dfa783ae start Thu  3 Dec 15:22:18 UTC 2026
+=== add-storm on prod.db start 15:22:18 load=1.13 tmpfree=  62G
+=== add-storm rc=0 in 376s load=2.05 tmpfree=  62G
+          median add 2ms, worst 186ms, none over the slow-request threshold,
+          with 1007MB of backup written
+    ## CLEANUP
+=== archive-rate on pristine10 start 15:28:34 load=2.05 tmpfree=  62G
+=== archive-rate rc=0 in 246s load=1.39 tmpfree=  62G
+    ## VERDICT: archives=31284 rate=173.8/s meanLatency=0ms p99=1ms max=11ms queueDepth mean=0 max=2 overClientFloor=0 archiveErrors=0 goExit=0
+    PASS: a sustained 660-archiver rate on a 4GB-class fixture stays at 0ms mean / 1ms p99 with the queue never deeper than 2
+    ## CLEANUP
+=== archive-ceiling on pristine6 start 15:32:40 load=1.39 tmpfree=  62G
+=== archive-ceiling rc=0 in 407s load=1.31 tmpfree=  62G
+          (56.74x for 57.1x the concurrency),
+          worst archive 16ms, none at the client floor, with 485MB of backup written
+    ## CLEANUP
+=== archive-capacity on pristine6 start 15:39:27 load=1.31 tmpfree=  62G
+=== archive-capacity rc=0 in 169s load=2.26 tmpfree=  62G
+          (57.01x for 57.1x the concurrency),
+          worst archive 17ms, none at the client floor, with 512MB of backup written
+    ## CLEANUP
+2g6r speed: end Thu  3 Dec 15:42:16 UTC 2026

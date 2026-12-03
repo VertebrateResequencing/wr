@@ -1,0 +1,18 @@
+starting isolated dev manager (-s local) on :53500 / web :53501
+INFO[12-02|01:49:07] wr manager  started on 172.27.71.182:53500, pid 2025538 
+INFO[12-02|01:49:07] wr's web interface can be reached at https://farm22-wrstat01.internal.sanger.ac.uk:53501/?token=REDACTED 
+pid 2025538   token [REDACTED]
+starting SLOW wsprobe (models a slow browser) then adding 10000 fast echo jobs
+Added 10000 new commands (0 were duplicates) to the queue using default identifier 'echo'
+waiting for CLI to reach complete=10000 and the slow web feed to converge...
+  CLI echo complete: 0 ; web feed still draining
+  CLI echo complete: 3034 ; web feed still draining
+  CLI echo complete: 6134 ; web feed still draining
+  CLI echo complete: 9165 ; web feed still draining
+  CLI echo complete: 10000 ; web feed still draining
+  CLI echo complete: 10000 ; web feed still draining
+  CLI echo complete: 10000 ; web feed still draining
+=== web feed (must show echo complete=10000; pre-fix it froze short) ===
+WEBUI rg="echo" counts=map[complete:10000]
+WEBUI rg="+all+" counts=map[complete:10000]
+WEBUI messages_applied=40002 slowReadMs=3

@@ -2125,7 +2125,7 @@ called ready, or explicitly deferred with the owner.
   `freelistAtOpen=` and `freelist=` fields are gone. A per-file split (wal,
   checkpoints, segments) is not added.
 
-- [ ] (from 1g.6) prodsim's manager RSS stays about 0.9GB above its heap
+- [x] (from 1g.6) prodsim's manager RSS stays about 0.9GB above its heap
   in use after the second of its 40,000-job submission bursts, and is
   not explained. In the 1g.6 sweep's 2h prodsim
   (`s1/root/prodsim-1794625360` under the 1g.6 work directory) RSS
@@ -2145,6 +2145,16 @@ called ready, or explicitly deferred with the owner.
   Not done in 2e.1: settling it needs a 2h prodsim run with the extra
   samples, so it belongs with the phase-2 gate's prodsim and soak runs,
   where `history.bolt`'s mmap, one of the two suspects, is already gone.
+  Measured in 2g.6's 2h prodsim on the final store
+  ([results/phase2-gate-2g6.md](../results/phase2-gate-2g6.md),
+  "prodsim"), which sampled `smaps_rollup` and the runtime's heap
+  figures every 2 minutes: the gap is idle heap, not file-backed pages.
+  File-backed `Pss_File` stayed at 22MB throughout and RSS tracked
+  `Anonymous`; RSS above `HeapInuse` matched `HeapIdle` less
+  `HeapReleased` (for example RSS 1,091MB, in use 548MB, idle 1,420MB,
+  released 969MB), and the runtime returned it over time: RSS was 167MB
+  to 212MB between the two bursts and 302MB at the end, where phase 1
+  stayed flat between bursts. Nothing to fix; closed.
 
 - [x] (from 1g.6) Seven `wrdev.sh` scenarios drive bbolt's `db` directly in
   process (`initDB` on a copied fixture), so they pass without measuring
@@ -3335,3 +3345,96 @@ called ready, or explicitly deferred with the owner.
   word, and tests assert them. DEVELOPERS.md's wal row says the writer
   also rotates at 256MiB (`walSegmentSize`); the CHANGELOG says the S3
   backup object is moved, not copied.
+
+- [ ] (from 2g.6, 2026-12-02) `developers/soak/sweep.sh` no longer runs
+  every `wrdev.sh` scenario: `bc4058ae` (2g.8) put add-storm, archive-rate
+  and archive-ceiling back in `wrdev.sh` and added archive-capacity, but
+  not to the sweep's `MODES` list, from which 2e.1 removed the first three
+  with bbolt. 2g.6 ran them with a separate driver
+  ([results/phase2-gate-2g6.md](../results/phase2-gate-2g6.md)). Fix: add
+  the four to `MODES` with their fixtures (`$B/prod.db`, `$B/pristine10`,
+  `$B/pristine6`) and their work directories under the sweep root, as the
+  bbolt versions had. Owner: the PR review stage.
+
+- [ ] (from 2g.6 review round 1, 2026-12-02) add-storm-lsf's adds pause
+  for seconds when `/nfs/hgi` stalls, and it is not known whether the
+  final store makes such stalls likelier than phase 1 did. In 3 of
+  32 runs on the final store (the sweep's at 01:58 to 02:00, and
+  rev1's runs 1 and 23), every in-flight add was held together for 1s to
+  7.9s. The manager's "db writer" line put the longest wal fdatasync at
+  up to 7.91s and "add wait" at up to 7.88s; in run 23 an independent
+  fsync probe on `/nfs/hgi` took 0.9s to 3s at the same seconds while one
+  on `/nfs/users` and a `/proc` watcher saw nothing, and the manager's
+  goroutine dumps show adds waiting on durability with the wal writer
+  and the folder both in fsync syscalls
+  ([results/phase2-gate-2g6.md](../results/phase2-gate-2g6.md),
+  "add-storm-lsf latency"). The 10s bound held, and adds must wait for
+  durability, so nothing is to be fixed in the add path. Phase 1's seven
+  runs had none over 726ms, too few to compare. Repro plan: run
+  `developers/wrdev.sh add-storm-lsf` with
+  `.docs/customdb/results/phase2-gate-2g6/rev1/aslrun2.sh`'s watchers
+  alternately on this branch, on `8b7ccade` (phase 1) and on `d1a4b6d7`
+  (bbolt), at least 15 runs each, interleaved so all arms see the same
+  NFS, counting runs whose slowest add exceeds 1s alongside the
+  `/nfs/hgi` probe's own stalls; an arm whose stalls outnumber the
+  probe's points at its own I/O. Owner: the PR review stage.
+
+- [x] (from 2g.6 review round 1, 2026-12-02) Returning a rep group's
+  complete jobs fully decoded (`retrieveCompleteJobsByRepGroup`, which
+  the status page's details search and other full-job reads use) is
+  slower on the final store than on develop: medians of six interleaved
+  rounds, 20KB commands, history folded into a segment, 19.9ms against
+  `d1a4b6d7`'s 14.8ms at 1,000 jobs (+34%) and 226ms against 158ms at
+  10,000 (+43%); phase 1's `8b7ccade` took 13.7ms and 116ms. About half
+  the time is zstd decompression of segment blocks. No gate covers this
+  path (2g.4's `BenchmarkRepGroupStatusDetails` times the summary,
+  which is faster), and prodsim's `ws_details_first` p95 rose from 370ms
+  (1g.6) to 985ms. Red command and evidence:
+  `.docs/customdb/results/phase2-gate-2g6/rev1/details-ab-full.sh` with
+  `details-ab-mkbench.py` (results in `rev1/details-ab/`;
+  [results/phase2-gate-2g6.md](../results/phase2-gate-2g6.md), "Latency
+  against 1g.6"). Route through bugfix, adding the benchmark to the speed
+  gate. Blocks 2g.6.
+  Done in bugfix item 15
+  (`.docs/bugfixes/261130-phase2-pregate-dd7315c3.md`, commit `8871c158`).
+  - **Fix:** completions are sorted by rep group at fold, blocks are read
+    in parallel, a 64MiB block cache is added, and history blocks use S2
+    instead of zstd.
+  - **Speed gate:** `BenchmarkRepGroupFullDetails` is now in it. Cold
+    reads are 1.42 and 1.44 times develop's (1.0ms and 2.2ms per 100-job
+    rep group), accepted under the owner's 2026-12-03 fast-enough speed
+    rule. Warm reads are about twice as fast as develop's.
+  - **2g.6 rerun at `8871c158`:** the end-to-end search cost per job is
+    level with phase 1's and below Phase 0's bbolt
+    ([results/phase2-gate-2g6.md](../results/phase2-gate-2g6.md), "Rerun
+    at `8871c158`").
+
+- [ ] (from the 2g.6 rerun, 2026-12-03) The status page's search is far
+  over the about-100ms interactive bar for large matches. A search sends
+  `details` with `Search` set: a rep-group prefix, no state and no limit.
+  `sendJobDetails` (`jobqueue/serverWebI.go`) builds every matching job's
+  status, with std and env, before it writes the first reply.
+  - **Latency:** in prodsim the first reply took about 2.5s at 20,000
+    matching jobs and 5.1s at about 40,000 live jobs. A third `portal`
+    search had no reply within prodsim's 6s window, so prodsim
+    understates the largest searches: its web actor gives up after one
+    simulated minute.
+  - **Not a phase 2 regression:** the end-to-end cost per job is level
+    with or below earlier stores. It was a median 125ms per 1,000 jobs at
+    `8871c158`, against 134ms in 1g.6 and 152ms in Phase 0's bbolt
+    recording run. Phase 1 soaks had `portal` searches of 2.0s to 8.9s.
+  - **Heap spike:** heap in use rose to 2,144MB and RSS to 2,264MB just
+    after the first `portal` search, from about 600MB. That attribution
+    rests on timing, since no heap profile was taken. Phase 1 shows the
+    same pattern: 1g5fix's B1-normal reached 1,223MB heap and 2,563MB
+    RSS, and A1-nohistbk 1,705MB and 2,692MB, after their `portal`
+    searches.
+  - **Evidence:** `.docs/customdb/results/phase2-gate-2g6/rerun/prodsim/`
+    (`calls.tsv.gz`, `events.tsv`, `samples.tsv`, `searchjoin.py`,
+    `searchrate.py`) and [results/phase2-gate-2g6.md](../results/phase2-gate-2g6.md),
+    "`ws_details_first` at `8871c158`".
+  - **Possible fix:** stream the statuses as they are built, or page
+    them, and bound what one search holds in memory.
+
+  Owner: a follow-up branch after the customdb PR, not this PR (routed
+  by the orchestrator, 2026-12-03).

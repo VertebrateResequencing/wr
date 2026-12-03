@@ -1,0 +1,146 @@
+2g6r sweep s1: src /nfs/users/nfs_s/sb10/src/go/github.com/VertebrateResequencing/wr at 8871c158, dirty:  M .docs/customdb/phases/incidentals.md ?? .claude/ ?? .docs/customdb/results/phase2-gate-2g6.md ?? .docs/customdb/results/phase2-gate-2g6/  wrdev.sh md5 0ce7dfa783ae start Thu  3 Dec 13:41:21 UTC 2026
+=== build  () start 13:41:21 load=1.61 free=193G
+=== build rc=0 in 15s; tail:
+    building wr from 8871c158 -> /nfs/hgi/wr/sb10-bigdb/customdb/2g6r/s1/root/wr
+    built wsprobe -> /nfs/hgi/wr/sb10-bigdb/customdb/2g6r/s1/root/wsprobe
+    OK
+=== status  () start 13:41:36 load=1.62 free=193G
+=== status rc=0 in 15s; tail:
+    dev  mgr pid:   (ports 53520/53521)
+    prod mgr pid:  (ports 53522/53523)
+    our wr manager processes:
+      (none)
+=== flicker-check  () start 13:41:51 load=1.55 free=193G
+=== flicker-check rc=0 in 45s; tail:
+    /nfs/users/nfs_s/sb10/src/go/github.com/VertebrateResequencing/wr/.tmp/agent/webui-test/status-webui-count-reconcile.png
+    /nfs/users/nfs_s/sb10/src/go/github.com/VertebrateResequencing/wr/.tmp/agent/webui-test/status-webui-count-reconcile-trace.json
+      status-count-reconcile PASS
+    flicker-check: PASS
+=== status-seed-overlap  () start 13:42:36 load=1.49 free=193G
+=== status-seed-overlap rc=0 in 45s; tail:
+    status-seed-overlap: natural bracket=1/1 seed_walk=7.5ms at 504 starts/s
+    status-seed-overlap: natural overcount=0 (a boundary-blind client on the same recording:
+    status-seed-overlap:   0; a walk that was not a point in time could allow ~3.8)
+    status-seed-overlap: PASS (the seed and the live deltas count every transition once)
+=== overprovision-check  () start 13:43:21 load=2.17 free=193G
+=== overprovision-check rc=0 in 30s; tail:
+    scale: limit=2000 siblings=50 readyPerGroup=5000 (pre-fix code requests ~limit*siblings)
+      Sibling scheduler groups sharing one limit group share its capacity ✔    reliable3_overprovision_test.go:91: over-provision check: limit=2000 siblingGroups=50 readyPerGroup=5000 => summed runner request=2000 (buggy per-group accounting would give ~100000)
+    --- PASS: TestReliable3LimitGroupOverProvision (0.87s)
+    ok  	github.com/VertebrateResequencing/wr/jobqueue	0.909s
+=== overcount-check  () start 13:43:52 load=2.52 free=193G
+=== overcount-check rc=0 in 30s; tail:
+    ok  	github.com/VertebrateResequencing/wr/jobqueue	0.053s
+    ## VERDICT: limit=2000 uncappedCount=3500 finalCount=2000
+    PASS: an arrangement that reaches 3500 uncapped is held at 2000, within the 2000 limit,
+          and still requests runners for the work that fits
+=== limit-stall-check  () start 13:44:22 load=2.84 free=193G
+=== limit-stall-check rc=0 in 15s; tail:
+    ## VERDICT: scheduled=0 skipped=5000/5000; cannotConfirmWarned=true namesHost=true namesPid=true; keyFacetMeasured=yes (warned=true namesPath=true)
+    PASS: 5000 ready jobs behind a fully-held 2000 limit group were all skipped and none
+          scheduled, and the cannot-confirm warning named its host and pid
+          (and the unreadable private key warned, naming its path)
+=== priority-fairness-check  () start 13:44:37 load=2.72 free=193G
+=== priority-fairness-check rc=0 in 15s; tail:
+    ok  	github.com/VertebrateResequencing/wr/jobqueue	0.030s
+    ## VERDICT: limit=2000 low(pri0).count=0 high(pri250).count=2000 high.skipped=500
+    PASS: the priority-250 sibling got the whole 2000-slot budget although the priority-0
+          sibling was scanned first
+=== backlog-rescan-check  () start 13:44:52 load=2.32 free=193G
+=== backlog-rescan-check rc=0 in 15s; tail:
+    scale: limit=2000 backlog=50000 (pre-fix scanWork == backlog; want <= limit+100)
+    ✔✔✔✔✔✔✔✔    reliable4_repro_test.go:172: BACKLOG-RESCAN-REPRO: limit=2000 backlog=50000 scanWork=2000 (want <= 2100); schedulable=2000 limitBlocked=48000
+    --- PASS: TestReliable4BacklogRescan (1.99s)
+    ok  	github.com/VertebrateResequencing/wr/jobqueue	2.043s
+=== bkill-hygiene  () start 13:45:07 load=1.94 free=193G
+=== bkill-hygiene rc=0 in 90s; tail:
+    ##          killedReported=5 goneReported=5  hungBkillElapsedMs=75176 (max 90000)
+    PASS: the excess-runner kill is chunked to <= 1000 ids per bkill, time-bounded, backed off
+          and summarised in 362 bytes with a killed-vs-already-gone split
+    ## CLEANUP
+=== runner-started-timeout-check  () start 13:46:37 load=1.20 free=193G
+=== runner-started-timeout-check rc=0 in 15s; tail:
+    expect (pre-fix) markerWritten=false and 'I killed it due to a jobqueue server error'.
+        reliable4_repro_test.go:279: STARTED-TIMEOUT-REPRO: markerWritten=true startedCalls=2 execErr=""
+    --- PASS: TestReliable4StartedTimeoutKillsHealthyCommand (1.01s)
+    ok  	github.com/VertebrateResequencing/wr/jobqueue	1.018s
+=== ttrmiss-check  () start 13:46:52 load=1.35 free=193G
+=== ttrmiss-check rc=0 in 15s; tail:
+        reliable4_ttrmiss_test.go:358: TTRMISS NO CHURN: all 60 jobs completed; 0 late archives rejected as duplicates (fine as long as each job completed once)
+    --- PASS: TestReliable4TtrMissChurn (5.57s)
+    PASS
+    ok  	github.com/VertebrateResequencing/wr/jobqueue	5.587s
+=== confirm-dead-leak  () start 13:47:07 load=1.61 free=193G
+=== confirm-dead-leak rc=0 in 45s; tail:
+        reliable4_confirmdead_leak_test.go:121: CONFIRMDEAD-LEAK: 40 confirm-dead ssh checks to localhost -> ssh-client goroutines base=0 peak=3 settled=0 leaked=0 (after up to 5s to settle)
+    --- PASS: TestReliable4ConfirmDeadSSHLeak (29.68s)
+    PASS
+    ok  	github.com/VertebrateResequencing/wr/jobqueue/scheduler	29.691s
+=== report-storm  () start 13:47:52 load=1.63 free=193G
+=== report-storm rc=0 in 15s; tail:
+        reliable4_reportstorm_test.go:1038: REPORTSTORM NO CHURN: all 5000 jobs completed; archive rejections=0 timeouts=0 (the manager serviced every report within the client's 1m0s receive floor)
+    --- PASS: TestReliable4ReportStorm (5.46s)
+    PASS
+    ok  	github.com/VertebrateResequencing/wr/jobqueue	5.482s
+=== report-storm-profile  () start 13:48:07 load=1.34 free=193G
+=== report-storm-profile rc=0 in 30s; tail:
+        reliable4_reportstorm_test.go:1038: REPORTSTORM NO CHURN: all 50000 jobs completed; archive rejections=0 timeouts=0 (the manager serviced every report within the client's 1m0s receive floor)
+    --- PASS: TestReliable4ReportStorm (11.87s)
+    PASS
+    ok  	github.com/VertebrateResequencing/wr/jobqueue	11.913s
+=== selfconnect-check  () start 13:48:37 load=2.43 free=193G
+=== selfconnect-check rc=0 in 90s; tail:
+    --- PASS: TestManagerPortSelfConnect (15.34s)
+    --- PASS: TestManagerPortReservationRelease (0.74s)
+    ok  	github.com/VertebrateResequencing/wr/jobqueue	77.387s
+    PASS
+=== idle-backlog-cpu  () start 13:50:07 load=1.23 free=193G
+=== idle-backlog-cpu rc=0 in 60s; tail:
+    ##          schedulerGroupSnapshot=210ms (46.67% of that total)
+    ##          13 rac cycles over 50000 ready jobs => 34ms manager CPU per cycle, 16ms of it in the snapshot
+    PASS: an idle 50000-job limit-blocked backlog costs ~no CPU; the derivation is memoised
+    ## CLEANUP
+=== control-rpc-history  () start 13:51:07 load=1.08 free=193G
+=== control-rpc-history rc=0 in 30s; tail:
+      for all 199999 other commands, and the ungrouped 'wr status -i hsrg -z -o plain' cost
+      233ms and 108MB (refused=1, lines=0)
+    ## CLEANUP
+    killed our manager pid 2409358
+=== dep-granularity-check  () start 13:51:37 load=1.14 free=193G
+=== dep-granularity-check rc=0 in 15s; tail:
+    /nfs/users/nfs_s/sb10/src/go/github.com/VertebrateResequencing/wr/developers/wrdev.sh: line 170: 2413781 Killed                  WR_JOBNAME_TOKEN="$PROD_JOBTOKEN" nohup "$WR" manager start --deployment production -s local -f >> "$mgrout" 2>&1
+    DEPGRAN-SUMMARY waiters=30000 members=3000 peakRssMb=258 recoverySec=0.192 statusInWindow=starting addSec=0.313 errors=-
+    PASS: peakRssMb=258, recovery in 192ms, 'wr manager status' answered 'starting' inside the window, and one more member added in 313ms
+    ## CLEANUP
+=== exec-impossible-retries  () start 13:51:52 load=1.10 free=193G
+=== exec-impossible-retries rc=0 in 15s; tail:
+    ##          counts: rgexecfail[complete: 0 running: 0 ready: 0 dependent: 0 suspended: 0 lost contact: 0 delayed: 0 buried: 20  ]
+    PASS: 20 unrunnable jobs cost exactly 20 exec attempts, all 20 are buried,
+          and all 20 give 'command line too long' as their problem
+    ## CLEANUP
+=== transient-start-retries  () start 13:52:07 load=0.94 free=193G
+=== transient-start-retries rc=0 in 165s; tail:
+    ##          counts: rgtransientstart[complete: 0 running: 0 ready: 0 dependent: 0 suspended: 0 lost contact: 0 delayed: 0 buried: 20  ]
+    PASS: 20 jobs with --retries 2 cost exactly 60 exec attempts (== 60),
+          all 20 are buried, and all 20 give 'command failed to start' as their problem
+    ## CLEANUP
+=== runner-log-bytes  () start 13:54:52 load=1.30 free=193G
+=== runner-log-bytes rc=0 in 15s; tail:
+    PASS: 30 jobs with a ~20480-byte Cmd each cost 1415 runner-log bytes and
+          2322 manager-log bytes per job (<= 4096 / 8192), and no line in either log
+          carried the command line's tail
+    ## CLEANUP
+=== retention-check  () start 13:55:07 load=1.08 free=193G
+=== retention-check rc=0 in 90s; tail:
+      round 5: live=0 complete=1000 heapInuseMB=27
+      round 6: live=0 complete=1000 heapInuseMB=27
+    RETENTION rounds=6 jobsPerRound=1000 cmdKB=20 firstMB=26 lastMB=27 growthMB=1 bound=32
+    PASS: archived jobs are garbage
+=== web-burst  () start 13:56:37 load=4.38 free=193G
+=== web-burst rc=0 in 151s; tail:
+    === web feed (must show echo complete=10000; pre-fix it froze short) ===
+    WEBUI rg="+all+" counts=map[complete:10000]
+    WEBUI rg="echo" counts=map[complete:10000]
+    WEBUI messages_applied=40002 slowReadMs=3
+sweep done 13:59:08
+2g6r sweep s1: rc=0 end Thu  3 Dec 13:59:08 UTC 2026

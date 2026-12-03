@@ -1,0 +1,72 @@
+copying pristine DB /nfs/hgi/wr/sb10-bigdb/runstate-gate/fixtures/pristine10 -> /nfs/hgi/wr/sb10-bigdb/customdb/2g6/s1/root/.wr-prod_production/db (mutated by this run)
+db size: 4337278976 bytes; scheduler=local (limit 0 => 0 LSF jobs)
+starting isolated PROD-mode manager (backups ON, pprof localhost:6062) on the big DB
+INFO[12-02|02:18:24] wr manager  started on 172.27.71.182:53502, pid 2526949 
+INFO[12-02|02:18:24] wr's web interface can be reached at https://farm22-wrstat01.internal.sanger.ac.uk:53503/?token=REDACTED 
+pid 2526949
+adding 100000 sleep-1 jobs in limit group burstlimit:0 (ready-but-blocked; NEVER run) rep_grp rgburst
+Added 100000 new commands (0 were duplicates) to the queue using default identifier 'rgburst'
+STAGING: mass-suspend all 100000 jobs (ready -> suspended), then let the write goroutines settle
+  suspend-stage settled at total goroutines=28
+goroutine classifier pid 2585773 -> /nfs/hgi/wr/sb10-bigdb/customdb/2g6/s1/root/ubprof/signals.tsv (every 3s)
+=== BURST: un-suspend all 100000 jobs at once (the prod trigger) ===
+resume RPC returned in 2974ms (the storm is now in the background write goroutines)
+t+0s ready=100000 suspended=0 status_rpc=120ms
+t+4s ready=100000 suspended=0 status_rpc=111ms
+t+7s ready=100000 suspended=0 status_rpc=111ms
+t+10s ready=100000 suspended=0 status_rpc=112ms
+t+13s ready=100000 suspended=0 status_rpc=110ms
+t+16s ready=100000 suspended=0 status_rpc=114ms
+t+19s ready=100000 suspended=0 status_rpc=119ms
+t+22s ready=100000 suspended=0 status_rpc=125ms
+t+25s ready=100000 suspended=0 status_rpc=124ms
+t+29s ready=100000 suspended=0 status_rpc=135ms
+t+32s ready=100000 suspended=0 status_rpc=111ms
+t+35s ready=100000 suspended=0 status_rpc=113ms
+t+38s ready=100000 suspended=0 status_rpc=112ms
+t+41s ready=100000 suspended=0 status_rpc=118ms
+t+44s ready=100000 suspended=0 status_rpc=112ms
+t+47s ready=100000 suspended=0 status_rpc=120ms
+t+50s ready=100000 suspended=0 status_rpc=115ms
+t+54s ready=100000 suspended=0 status_rpc=115ms
+t+57s ready=100000 suspended=0 status_rpc=113ms
+t+60s ready=100000 suspended=0 status_rpc=118ms
+t+63s ready=100000 suspended=0 status_rpc=110ms
+t+66s ready=100000 suspended=0 status_rpc=112ms
+t+69s ready=100000 suspended=0 status_rpc=115ms
+t+72s ready=100000 suspended=0 status_rpc=123ms
+t+75s ready=100000 suspended=0 status_rpc=115ms
+t+79s ready=100000 suspended=0 status_rpc=111ms
+t+82s ready=100000 suspended=0 status_rpc=120ms
+t+85s ready=100000 suspended=0 status_rpc=111ms
+t+88s ready=100000 suspended=0 status_rpc=118ms
+t+91s ready=100000 suspended=0 status_rpc=116ms
+t+94s ready=100000 suspended=0 status_rpc=115ms
+t+97s ready=100000 suspended=0 status_rpc=112ms
+t+101s ready=100000 suspended=0 status_rpc=118ms
+t+104s ready=100000 suspended=0 status_rpc=111ms
+t+107s ready=100000 suspended=0 status_rpc=119ms
+t+110s ready=100000 suspended=0 status_rpc=110ms
+t+113s ready=100000 suspended=0 status_rpc=111ms
+t+116s ready=100000 suspended=0 status_rpc=135ms
+t+119s ready=100000 suspended=0 status_rpc=117ms
+t+122s ready=100000 suspended=0 status_rpc=129ms
+## VERDICT: maxStatusRPC=135ms failedStatusCalls=0 lastReady=100000/100000 (prod froze control RPCs past the 60000ms client floor)
+## goroutine classifier peak signals:
+  peak total=32  peak bw(Batch-blocked)=0  peak bwmax=0min  peak in_commit=0
+## VERDICT (write-storm): peak bw(Batch-blocked goroutines)=0 peak bwmax=0min maxStatusRPC (see above)
+NO WRITE-STORM: best-effort writes stayed bounded (peak bw=0) - the single-writer fix works.
+## VERDICT (control plane): maxStatusRPC=135ms (bound 60000ms) failedStatusCalls=0 readyAfterBurst=100000/100000
+CONTROL PLANE RESPONSIVE: every status RPC under 60000ms and all 100000 jobs un-suspended
+## manager log freezes (gaps >5s; a gap >60s crosses the client receive floor):
+  GAP 31s ending T02:14:39
+  GAP 30s ending T02:15:09
+  GAP 31s ending T02:15:40
+  GAP 31s ending T02:16:11
+  GAP 31s ending T02:16:42
+  GAP 31s ending T02:17:13
+  GAP 30s ending T02:17:43
+  GAP 30s ending T02:18:13
+  GAP 10s ending T02:18:23
+  GAP 60s ending T02:19:24
+## CLEANUP

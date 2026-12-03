@@ -1,0 +1,10 @@
+reusing running dev manager pid 2610358
+generating 40000 jobs (20000 true + 20000 false) across 100 memory groups
+Added 20000 new commands (0 were duplicates) to the queue using default identifier 'rgtrue'
+Added 20000 new commands (0 were duplicates) to the queue using default identifier 'rgfalse'
+t+10s RUN=300 terminal=400/40000 rgtrue(c=400,b=0) rgfalse(b=0,c=0) badjob=0 notrun=0 status_rpc=115ms
+t+55s RUN=320 terminal=18265/40000 rgtrue(c=13065,b=0) rgfalse(b=5200,c=0) badjob=0 notrun=0 status_rpc=61ms
+t+101s RUN=483 terminal=30634/40000 rgtrue(c=20000,b=0) rgfalse(b=10634,c=0) badjob=0 notrun=0 status_rpc=59ms
+t+146s RUN=562 terminal=38726/40000 rgtrue(c=20000,b=0) rgfalse(b=18726,c=0) badjob=0 notrun=0 status_rpc=43ms
+t+192s RUN=174 terminal=40000/40000 rgtrue(c=20000,b=0) rgfalse(b=20000,c=0) badjob=0 notrun=0 status_rpc=43ms
+FULLY DRAINED

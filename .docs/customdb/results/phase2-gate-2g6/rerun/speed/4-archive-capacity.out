@@ -1,0 +1,31 @@
+reliable4 throughput-ceiling gate: 20 then 1143 archivers, 200ms think time,
+  60s per phase, cmdBytes=256, backups=1, work=/tmp/claude-11346/-nfs-users-nfs-s-sb10-src-go-github-com-VertebrateResequencing-wr/11ff1329-f08a-4839-8d20-e8b51f0456f7/scratchpad/g6r/speed/root
+  DB /nfs/hgi/wr/sb10-bigdb/runstate-gate/fixtures/pristine6 (3046572032 bytes; COPIED into /tmp/claude-11346/-nfs-users-nfs-s-sb10-src-go-github-com-VertebrateResequencing-wr/11ff1329-f08a-4839-8d20-e8b51f0456f7/scratchpad/g6r/speed/root, never mutated in place)
+  prod symptom to reproduce: 20 runners -> 8.7/s, 1143 -> ~14/s (1.6x for 57x), archive
+  latency pinned at the 60s client floor, 470 final-state reports lost in one minute.
+  gate: throughputFactor >= 10x, no archive over 30000ms, 0 at/over the floor.
+  A MISSING or NON-DISCRIMINATING measurement is a FAIL, not a PASS.
+    reliable4_archive_ceiling_test.go:257: ARCHCEIL: copying big DB /nfs/hgi/wr/sb10-bigdb/runstate-gate/fixtures/pristine6 -> /tmp/claude-11346/-nfs-users-nfs-s-sb10-src-go-github-com-VertebrateResequencing-wr/11ff1329-f08a-4839-8d20-e8b51f0456f7/scratchpad/g6r/speed/root/archceil_work_db (mutated by the run)
+    reliable4_archive_ceiling_test.go:257: ARCHCEIL: copy took 10s
+    reliable4_archive_ceiling_test.go:257: ARCHCEIL: converted to a log store of 0.46GiB with 3578 history segments sealed at 297KiB in 34s (outside the measured window)
+    reliable4_archive_ceiling_test.go:257: ARCHCEIL: opened a log store of 0.46GiB backupsEnabled=true
+    reliable4_archive_ceiling_test.go:260: ARCHCEIL: lowArchivers=20 highArchivers=1143 think=200ms window=1m0s cmdBytes=256 backups=true work=/tmp/claude-11346/-nfs-users-nfs-s-sb10-src-go-github-com-VertebrateResequencing-wr/11ff1329-f08a-4839-8d20-e8b51f0456f7/scratchpad/g6r/speed/root/archceil_work_db clientFloor=1m0s (production: 20 runners -> 8.7/s, 1143 runners -> ~14/s with latency pinned at the floor and 470 reports lost in one minute, on ~25KB commands)
+    reliable4_archive_ceiling_test.go:268: ARCHCEIL: low t+15s depth=0 archived=1496 (+1496 in the last 15s)
+    reliable4_archive_ceiling_test.go:268: ARCHCEIL: low t+30s depth=0 archived=2986 (+1490 in the last 15s)
+    reliable4_archive_ceiling_test.go:268: ARCHCEIL: low t+45s depth=0 archived=4482 (+1496 in the last 15s)
+    reliable4_archive_ceiling_test.go:268: ARCHCEIL: low t+60s depth=0 archived=5970 (+1488 in the last 15s)
+    reliable4_archive_ceiling_test.go:268: ARCHCEIL-PHASE phase=low archivers=20 archives=5970 offeredRate=100.00/s achievedRate=99.50/s efficiency=0.995 meanMs=1 p50Ms=1 p99Ms=2 maxMs=7 meanUs=1133 p50Us=1100 p99Us=2168 maxUs=7722 meanDepth=0 maxDepth=1 overFloor=0 errors=0
+    reliable4_archive_ceiling_test.go:269: ARCHCEIL: high t+15s depth=7 archived=85021 (+85021 in the last 15s)
+    reliable4_archive_ceiling_test.go:269: ARCHCEIL: high t+30s depth=5 archived=170059 (+85038 in the last 15s)
+    reliable4_archive_ceiling_test.go:269: ARCHCEIL: high t+45s depth=5 archived=255176 (+85117 in the last 15s)
+    reliable4_archive_ceiling_test.go:269: ARCHCEIL: high t+60s depth=4 archived=340373 (+85197 in the last 15s)
+    reliable4_archive_ceiling_test.go:269: ARCHCEIL-PHASE phase=high archivers=1143 archives=340378 offeredRate=5715.00/s achievedRate=5672.97/s efficiency=0.993 meanMs=1 p50Ms=1 p99Ms=3 maxMs=17 meanUs=1327 p50Us=1284 p99Us=3375 maxUs=17744 meanDepth=7 maxDepth=28 overFloor=0 errors=0
+    reliable4_archive_ceiling_test.go:273: ARCHCEIL-SUMMARY lowArchivers=20 lowRate=99.50 highArchivers=1143 highRate=5672.97 concurrencyFactor=57.1 throughputFactor=57.01 lowMaxMs=7 highMaxMs=17 lowP99Ms=2 highP99Ms=3 highMeanUs=1327 highP50Us=1284 highP99Us=3375 highMaxUs=17744 overFloor=0 errors=0 archives=346348 cmdBytes=256 backupMb=512 backupMbPerSec=4.3
+--- PASS: TestReliable4ArchiveCeiling (164.82s)
+PASS
+ok  	github.com/VertebrateResequencing/wr/jobqueue	164.856s
+## VERDICT: low=20@99.50/s high=1143@5672.97/s throughputFactor=57.01x (min 10x) lowMax=7ms highMax=17ms (max 30000ms) overClientFloor=0 archives=346348 archiveErrors=0 backupMb=512 goExit=0
+PASS: 1143 archivers reached 5672.97/s against 20 archivers' 99.50/s
+      (57.01x for 57.1x the concurrency),
+      worst archive 17ms, none at the client floor, with 512MB of backup written
+## CLEANUP

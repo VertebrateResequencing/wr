@@ -1,0 +1,53 @@
+2g6r sweep s1: src /nfs/users/nfs_s/sb10/src/go/github.com/VertebrateResequencing/wr at 8871c158, dirty:  M .docs/customdb/phases/incidentals.md ?? .claude/ ?? .docs/customdb/results/phase2-gate-2g6.md ?? .docs/customdb/results/phase2-gate-2g6/  wrdev.sh md5 0ce7dfa783ae start Thu  3 Dec 14:29:15 UTC 2026
+=== start lsf () start 14:29:15 load=0.83 free=192G
+=== start rc=0 in 15s; tail:
+    starting isolated dev manager (-s lsf) on :53520 / web :53521
+    [32mINFO[0m[12-03|14:29:20] wr manager  started on 172.27.71.182:53520, pid 3057959 
+    [32mINFO[0m[12-03|14:29:20] wr's web interface can be reached at https://farm22-wrstat01.internal.sanger.ac.uk:53521/?token [REDACTED] 
+    pid 3057959   token [REDACTED]
+=== probe  () start 14:29:30 load=0.80 free=192G
+=== probe rc=0 in 15s; tail:
+    WEBUI messages_applied=0 slowReadMs=0
+    WEBUI (no state messages received)
+=== churn  () start 14:29:45 load=0.69 free=192G
+=== churn rc=0 in 256s; tail:
+    t+143s RUN=231 terminal=34243/40000 rgtrue(c=20000,b=0) rgfalse(b=14243,c=0) badjob=0 notrun=0 status_rpc=51ms
+    t+188s RUN=317 terminal=39550/40000 rgtrue(c=20000,b=0) rgfalse(b=19550,c=0) badjob=0 notrun=0 status_rpc=40ms
+    t+234s RUN=7 terminal=40000/40000 rgtrue(c=20000,b=0) rgfalse(b=20000,c=0) badjob=0 notrun=0 status_rpc=44ms
+    FULLY DRAINED
+=== monitor  () start 14:34:01 load=1.63 free=192G
+=== monitor rc=0 in 15s; tail:
+    t+0s RUN=6 terminal=40000/40000 rgtrue(c=20000,b=0) rgfalse(b=20000,c=0) badjob=0 notrun=0 status_rpc=42ms
+    FULLY DRAINED
+=== stop  () start 14:34:16 load=1.57 free=192G
+=== stop rc=0 in 15s; tail:
+    killed our manager pid 3057959
+sweep done 14:34:31
+2g6r sweep s1: rc=0 end Thu  3 Dec 14:34:31 UTC 2026
+2g6r sweep s1: src /nfs/users/nfs_s/sb10/src/go/github.com/VertebrateResequencing/wr at 8871c158, dirty:  M .docs/customdb/phases/incidentals.md ?? .claude/ ?? .docs/customdb/results/phase2-gate-2g6.md ?? .docs/customdb/results/phase2-gate-2g6/  wrdev.sh md5 0ce7dfa783ae start Thu  3 Dec 14:34:31 UTC 2026
+=== limit-drain  () start 14:34:31 load=1.44 free=192G
+=== limit-drain rc=0 in 1426s; tail:
+    t+1315s complete=56814/60000 running=2000 lost=0 LSF_RUN=2000 buried=0 badjob=0 confirmed_dead=n/a (needs WRDEV_DEBUG=1) archive_reject=0 status_rpc=83ms
+    t+1361s complete=59697/60000 running=303 lost=0 LSF_RUN=558 buried=0 badjob=0 confirmed_dead=n/a (needs WRDEV_DEBUG=1) archive_reject=0 status_rpc=95ms
+    t+1406s complete=60000/60000 running=0 lost=0 LSF_RUN=0 buried=0 badjob=0 confirmed_dead=n/a (needs WRDEV_DEBUG=1) archive_reject=0 status_rpc=85ms
+    FULLY DRAINED (complete=60000 buried=0)
+=== backup-stall-check  (WRDEV_PRISTINE_DB=/nfs/hgi/wr/sb10-bigdb/runstate-gate/fixtures/pristine10) start 14:58:17 load=1.71 free=192G
+=== backup-stall-check rc=0 in 690s; tail:
+    ## VERDICT: maxDelayed=0 badjobDelta=0 maxStatusRPC=128ms
+    NO STALL: jobs drained cleanly despite backups (the fix works)
+    ## CLEANUP
+    if you launched LSF runners, bkill them by the exact jobid you recorded (never 'wrp_*').
+=== report-storm-lsf  (WRDEV_PRISTINE_DB=/nfs/hgi/wr/sb10-bigdb/runstate-gate/fixtures/pristine10) start 15:09:47 load=0.78 free=192G
+=== report-storm-lsf rc=0 in 676s; tail:
+      GAP 60s ending T15:19:00
+      GAP 60s ending T15:20:00
+    ## VERDICT: badjobDelta=0 maxDelayed=0 maxLost=0 maxStatusRPC=149ms
+    ## CLEANUP
+=== crash-recovery  () start 15:21:03 load=2.34 free=192G
+=== crash-recovery rc=0 in 75s; tail:
+      rgCR[complete: 0 running: 1 ready: 0 dependent: 0 suspended: 0 lost contact: 0 delayed: 0 buried: 0  ] marker=1
+      rgCR[complete: 1 running: 0 ready: 0 dependent: 0 suspended: 0 lost contact: 0 delayed: 0 buried: 0  ] marker=1
+    PASS: re-sent archive accepted (complete=1), command ran exactly once
+    killed our manager pid 3602003
+sweep done 15:22:18
+2g6r sweep s1: rc=0 end Thu  3 Dec 15:22:18 UTC 2026

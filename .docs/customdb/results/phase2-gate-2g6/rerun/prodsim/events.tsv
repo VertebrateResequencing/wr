@@ -1,0 +1,129 @@
+t_s	actor	event
+0.0	main	start duration=2h0m0s simminute=6s scale=1.00 actors=ibserver,fofn,wrstat,wrstatui,portal,web,status,operator,sampler,containers
+0.1	fofn	fofn ibackup_fofn_dir001_1796312551 jobs=24
+0.1	wrstat	run 1 unique=u17963125511513 paths=12
+5.9	portal	burst 20261203T154231 jobs=20000 x2 cmdKB=8
+67.5	web1	search portal
+90.1	fofn	fofn ibackup_fofn_dir002_1796312641 jobs=211
+120.2	fofn	fofn ibackup_fofn_dir003_1796312671 jobs=154
+150.2	fofn	fofn ibackup_fofn_dir004_1796312701 jobs=245
+180.2	web0	search portal
+210.2	fofn	fofn ibackup_fofn_dir005_1796312761 jobs=120
+300.3	fofn	fofn ibackup_fofn_dir006_1796312852 jobs=260
+360.4	fofn	fofn ibackup_fofn_dir007_1796312912 jobs=102
+390.4	fofn	fofn ibackup_fofn_dir008_1796312942 jobs=62
+450.5	fofn	fofn ibackup_fofn_dir009_1796313002 jobs=341
+510.5	fofn	fofn ibackup_fofn_dir010_1796313062 jobs=234
+750.8	fofn	fofn ibackup_fofn_dir011_1796313302 jobs=58
+795.0	operator	results_portal limit -> 150
+821.1	web2	search wrstat-tidy-
+879.1	web2	search ibackup
+961.0	fofn	fofn ibackup_fofn_dir012_1796313512 jobs=894
+991.0	fofn	fofn ibackup_fofn_dir013_1796313542 jobs=232
+1021.0	fofn	fofn ibackup_fofn_dir014_1796313572 jobs=77
+1029.3	web1	search wrstat-stat-
+1051.1	fofn	fofn ibackup_fofn_dir015_1796313602 jobs=361
+1081.1	fofn	fofn ibackup_fofn_dir016_1796313632 jobs=12
+1132.7	web2	search ibackup
+1141.2	fofn	fofn ibackup_fofn_dir017_1796313692 jobs=88
+1159.5	web2	search wrstat-combine-
+1231.4	fofn	fofn ibackup_fofn_dir018_1796313783 jobs=135
+1381.6	fofn	fofn ibackup_fofn_dir019_1796313933 jobs=185
+1441.7	fofn	fofn ibackup_fofn_dir020_1796313993 jobs=53
+1471.7	fofn	fofn ibackup_fofn_dir021_1796314023 jobs=134
+1473.2	web1	search wrstat-combine-
+1501.8	fofn	fofn ibackup_fofn_dir022_1796314053 jobs=72
+1592.0	fofn	fofn ibackup_fofn_dir023_1796314143 jobs=311
+1670.8	web0	search ibackup
+1772.3	fofn	fofn ibackup_fofn_dir024_1796314323 jobs=256
+1922.5	fofn	fofn ibackup_fofn_dir025_1796314474 jobs=110
+2051.6	web2	search ibackup
+2159.3	web2	search ibackup
+2194.3	web1	search ibackup
+2274.7	web0	search ibackup
+2283.2	fofn	fofn ibackup_fofn_dir026_1796314834 jobs=678
+2349.5	web2	search ibackup
+2373.4	fofn	fofn ibackup_fofn_dir027_1796314925 jobs=66
+2433.6	fofn	fofn ibackup_fofn_dir028_1796314985 jobs=964
+2439.1	portal	burst 20261203T162305 jobs=20000 x2 cmdKB=8
+2493.7	fofn	fofn ibackup_fofn_dir029_1796315045 jobs=33
+2523.8	fofn	fofn ibackup_fofn_dir030_1796315075 jobs=211
+2553.9	fofn	fofn ibackup_fofn_dir031_1796315105 jobs=28
+2584.0	fofn	fofn ibackup_fofn_dir032_1796315135 jobs=127
+2613.2	wrstat	run 2 unique=u17963151643623 paths=12
+2614.1	fofn	fofn ibackup_fofn_dir033_1796315165 jobs=117
+2704.4	fofn	fofn ibackup_fofn_dir034_1796315256 jobs=245
+2824.9	fofn	fofn ibackup_fofn_dir035_1796315376 jobs=150
+2855.0	fofn	fofn ibackup_fofn_dir036_1796315406 jobs=162
+2945.3	fofn	fofn ibackup_fofn_dir037_1796315497 jobs=34
+2975.4	fofn	fofn ibackup_fofn_dir038_1796315527 jobs=71
+2996.2	web0	search wrstat-tidy-
+3035.6	fofn	fofn ibackup_fofn_dir039_1796315587 jobs=279
+3123.2	web1	search ibackup
+3216.3	fofn	fofn ibackup_fofn_dir000_1796315768 jobs=41
+3235.3	web0	search wrstat-tidy-
+3246.4	fofn	fofn ibackup_fofn_dir001_1796315798 jobs=106
+3282.8	web1	search ibackup
+3366.8	fofn	fofn ibackup_fofn_dir002_1796315918 jobs=239
+3521.7	web1	search ibackup
+3571.4	web1	search ibackup
+3637.7	fofn	fofn ibackup_fofn_dir003_1796316189 jobs=395
+3667.9	fofn	fofn ibackup_fofn_dir004_1796316219 jobs=122
+3792.9	web0	search wrstat-combine-
+3818.4	fofn	fofn ibackup_fofn_dir005_1796316370 jobs=47
+3848.5	fofn	fofn ibackup_fofn_dir006_1796316400 jobs=609
+3965.9	web2	search wrstat-stat-
+4029.2	fofn	fofn ibackup_fofn_dir007_1796316580 jobs=20
+4059.3	fofn	fofn ibackup_fofn_dir008_1796316611 jobs=34
+4119.5	fofn	fofn ibackup_fofn_dir009_1796316671 jobs=121
+4149.8	fofn	fofn ibackup_fofn_dir010_1796316701 jobs=2893
+4227.5	web0	search ibackup
+4270.4	fofn	fofn ibackup_fofn_dir011_1796316822 jobs=91
+4300.6	fofn	fofn ibackup_fofn_dir012_1796316852 jobs=163
+4328.7	web1	search wrstat-stat-
+4406.7	web1	search wrstat-tidy-
+4421.3	fofn	fofn ibackup_fofn_dir013_1796316973 jobs=168
+4467.9	web1	search wrstat-tidy-
+4520.8	web2	search ibackup
+4572.2	fofn	fofn ibackup_fofn_dir014_1796317123 jobs=59
+4632.5	fofn	fofn ibackup_fofn_dir015_1796317184 jobs=122
+4662.7	fofn	fofn ibackup_fofn_dir016_1796317214 jobs=91
+4692.9	fofn	fofn ibackup_fofn_dir017_1796317244 jobs=308
+4767.4	web1	search ibackup
+4783.5	fofn	fofn ibackup_fofn_dir018_1796317335 jobs=166
+4843.8	fofn	fofn ibackup_fofn_dir019_1796317395 jobs=561
+5088.2	web2	search ibackup
+5115.5	fofn	fofn ibackup_fofn_dir020_1796317667 jobs=258
+5295.2	web0	search ibackup
+5364.9	web1	search wrstat-stat-
+5393.3	web0	search wrstat-tidy-
+5613.8	wrstat	run 3 unique=u17963181651985 paths=12
+5658.8	fofn	fofn ibackup_fofn_dir021_1796318210 jobs=91
+5689.0	fofn	fofn ibackup_fofn_dir022_1796318240 jobs=399
+5719.2	fofn	fofn ibackup_fofn_dir023_1796318270 jobs=312
+5749.4	fofn	fofn ibackup_fofn_dir024_1796318301 jobs=37
+5802.2	web1	search ibackup
+5809.8	fofn	fofn ibackup_fofn_dir025_1796318361 jobs=855
+5840.0	fofn	fofn ibackup_fofn_dir026_1796318391 jobs=181
+5843.0	web0	search wrstat-combine-
+5863.1	web0	search wrstat-tidy-
+5883.0	portal	burst 20261203T172028 jobs=20000 x2 cmdKB=8
+5930.7	fofn	fofn ibackup_fofn_dir027_1796318482 jobs=279
+5991.2	fofn	fofn ibackup_fofn_dir028_1796318542 jobs=518
+6172.4	fofn	fofn ibackup_fofn_dir029_1796318724 jobs=244
+6263.2	fofn	fofn ibackup_fofn_dir030_1796318814 jobs=250
+6293.4	fofn	fofn ibackup_fofn_dir031_1796318845 jobs=473
+6344.5	web2	search wrstat-stat-
+6353.9	fofn	fofn ibackup_fofn_dir032_1796318905 jobs=325
+6414.4	fofn	fofn ibackup_fofn_dir033_1796318966 jobs=302
+6701.7	web0	search ibackup
+6717.0	fofn	fofn ibackup_fofn_dir034_1796319268 jobs=262
+6726.6	web2	search ibackup
+6868.3	fofn	fofn ibackup_fofn_dir035_1796319420 jobs=243
+6909.1	web2	search portal
+6959.1	fofn	fofn ibackup_fofn_dir036_1796319510 jobs=184
+6989.3	fofn	fofn ibackup_fofn_dir037_1796319541 jobs=217
+7019.6	fofn	fofn ibackup_fofn_dir038_1796319571 jobs=795
+7033.2	web0	search ibackup
+7110.4	fofn	fofn ibackup_fofn_dir039_1796319662 jobs=748
+7230.1	main	end submitted=153339

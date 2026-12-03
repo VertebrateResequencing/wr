@@ -1,0 +1,28 @@
+copying pristine DB /nfs/hgi/wr/sb10-bigdb/runstate-gate/fixtures/pristine10 -> /nfs/hgi/wr/sb10-bigdb/customdb/2g6r/s1/root/.wr-prod_production/db
+db size: 4337278976 bytes
+starting isolated PROD-mode manager (backups ON) on the big DB
+pid 3366819
+adding 8000 sleep-30 jobs (limit 2000); they CANNOT fail, so delayed/lost/badjob == churn
+Added 8000 new commands (0 were duplicates) to the queue using default identifier 'rgbk'
+t+1s complete=0/8000 running=0 delayed=0 lost=0 LSF_RUN=0 confirmed_dead=n/a (needs WRDEV_DEBUG=1) badjob=0 status_rpc=128ms
+t+31s complete=0/8000 running=406 delayed=0 lost=0 LSF_RUN=378 confirmed_dead=n/a (needs WRDEV_DEBUG=1) badjob=0 status_rpc=36ms
+t+61s complete=406/8000 running=567 delayed=0 lost=0 LSF_RUN=624 confirmed_dead=n/a (needs WRDEV_DEBUG=1) badjob=0 status_rpc=33ms
+t+91s complete=973/8000 running=843 delayed=0 lost=0 LSF_RUN=841 confirmed_dead=n/a (needs WRDEV_DEBUG=1) badjob=0 status_rpc=35ms
+t+121s complete=1817/8000 running=962 delayed=0 lost=0 LSF_RUN=958 confirmed_dead=n/a (needs WRDEV_DEBUG=1) badjob=0 status_rpc=35ms
+t+152s complete=2781/8000 running=1013 delayed=0 lost=0 LSF_RUN=1005 confirmed_dead=n/a (needs WRDEV_DEBUG=1) badjob=0 status_rpc=41ms
+t+182s complete=3800/8000 running=1062 delayed=0 lost=0 LSF_RUN=1061 confirmed_dead=n/a (needs WRDEV_DEBUG=1) badjob=0 status_rpc=34ms
+t+212s complete=4871/8000 running=1075 delayed=0 lost=0 LSF_RUN=1075 confirmed_dead=n/a (needs WRDEV_DEBUG=1) badjob=0 status_rpc=34ms
+t+242s complete=5962/8000 running=1103 delayed=0 lost=0 LSF_RUN=1097 confirmed_dead=n/a (needs WRDEV_DEBUG=1) badjob=0 status_rpc=33ms
+t+272s complete=7066/8000 running=934 delayed=0 lost=0 LSF_RUN=1138 confirmed_dead=n/a (needs WRDEV_DEBUG=1) badjob=0 status_rpc=34ms
+t+303s complete=8000/8000 running=0 delayed=0 lost=0 LSF_RUN=21 confirmed_dead=n/a (needs WRDEV_DEBUG=1) badjob=0 status_rpc=33ms
+## manager log freezes (gaps) during the run:
+  GAP 17s ending T15:04:25
+  GAP 60s ending T15:05:26
+  GAP 60s ending T15:06:26
+  GAP 60s ending T15:07:26
+  GAP 60s ending T15:08:26
+  GAP 60s ending T15:09:26
+## VERDICT: maxDelayed=0 badjobDelta=0 maxStatusRPC=128ms
+NO STALL: jobs drained cleanly despite backups (the fix works)
+## CLEANUP
+if you launched LSF runners, bkill them by the exact jobid you recorded (never 'wrp_*').

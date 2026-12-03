@@ -1,0 +1,41 @@
+File: head-fd.test
+Build ID: 7018f07e75b7f0dc33546fcd235d594a6fe4a156
+Type: cpu
+Time: 2026-12-02 07:08:16 GMT
+Duration: 11.48s, Total samples = 14.93s (130.09%)
+Active filters:
+   focus=retrieveCompleteJobsByRepGroup
+Showing nodes accounting for 1.93s, 12.93% of 14.93s total
+Dropped 62 nodes (cum <= 0.07s)
+Showing top 30 nodes out of 122
+      flat  flat%   sum%        cum   cum%
+         0     0%     0%      3.26s 21.84%  github.com/VertebrateResequencing/wr/jobqueue.(*logStore).retrieveCompleteJobsByRepGroup
+         0     0%     0%      3.26s 21.84%  github.com/VertebrateResequencing/wr/jobqueue.(*logStore).retrieveCompleteJobsByRepGroup.func1
+         0     0%     0%      3.26s 21.84%  github.com/VertebrateResequencing/wr/jobqueue.(*logStore).viewHistory
+         0     0%     0%      3.26s 21.84%  github.com/VertebrateResequencing/wr/jobqueue.BenchmarkFullDetailsAB.func1
+         0     0%     0%      3.26s 21.84%  github.com/VertebrateResequencing/wr/jobqueue.benchFullDetailsAB
+         0     0%     0%      3.26s 21.84%  testing.(*B).run1.func1
+         0     0%     0%      3.26s 21.84%  testing.(*B).runN
+         0     0%     0%      3.22s 21.57%  github.com/VertebrateResequencing/wr/jobqueue.(*historyRead).archivedJobs
+         0     0%     0%      3.11s 20.83%  github.com/VertebrateResequencing/wr/jobqueue.(*histIndex).eachRecord
+         0     0%     0%      3.11s 20.83%  github.com/VertebrateResequencing/wr/jobqueue.(*historyRead).segJobs (inline)
+         0     0%     0%      3.08s 20.63%  github.com/VertebrateResequencing/wr/jobqueue.(*histIndex).eachRecordOf
+         0     0%     0%      3.07s 20.56%  github.com/VertebrateResequencing/wr/jobqueue.(*histIndex).eachBlockRecord
+     0.01s 0.067% 0.067%      3.07s 20.56%  github.com/VertebrateResequencing/wr/jobqueue/wal.ReadFrameInto
+         0     0% 0.067%      2.70s 18.08%  github.com/VertebrateResequencing/wr/jobqueue/wal.giveRecords
+         0     0% 0.067%      1.74s 11.65%  github.com/VertebrateResequencing/wr/jobqueue/wal.decodeBlock
+         0     0% 0.067%      1.50s 10.05%  github.com/VertebrateResequencing/wr/jobqueue/wal.decompress
+         0     0% 0.067%      1.50s 10.05%  github.com/klauspost/compress/zstd.(*Decoder).DecodeAll
+         0     0% 0.067%      1.47s  9.85%  github.com/klauspost/compress/zstd.(*frameDec).runDecoder
+         0     0% 0.067%      1.45s  9.71%  github.com/klauspost/compress/zstd.(*blockDec).decodeBuf
+         0     0% 0.067%      1.45s  9.71%  github.com/klauspost/compress/zstd.(*blockDec).decodeCompressed
+     0.01s 0.067%  0.13%      1.42s  9.51%  github.com/klauspost/compress/zstd.(*sequenceDecs).decodeSync
+         0     0%  0.13%      1.41s  9.44%  github.com/klauspost/compress/zstd.(*sequenceDecs).decodeSyncSimple
+         0     0%  0.13%      1.41s  9.44%  github.com/klauspost/compress/zstd.decodeSyncAsm
+         0     0%  0.13%      0.96s  6.43%  github.com/VertebrateResequencing/wr/jobqueue.(*histIndex).eachBlockRecord.func1
+         0     0%  0.13%      0.96s  6.43%  github.com/VertebrateResequencing/wr/jobqueue.(*historyRead).segJobs.func1
+     0.89s  5.96%  6.10%      0.89s  5.96%  github.com/klauspost/compress/zstd.sequenceDecs_decodeSync_bmi2
+     0.01s 0.067%  6.16%      0.76s  5.09%  slices.Clone[go.shape.[]uint8,go.shape.uint8]
+     0.52s  3.48%  9.65%      0.52s  3.48%  github.com/klauspost/compress/zstd.sequenceDecs_decodeSync_safe_bmi2
+     0.49s  3.28% 12.93%      0.49s  3.28%  runtime.memmove
+         0     0% 12.93%      0.36s  2.41%  github.com/VertebrateResequencing/wr/jobqueue/wal.readFrame

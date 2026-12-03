@@ -1,0 +1,25 @@
+manager pid 2973791 already stopped
+starting ISOLATED prod-mode manager (-s lsf) on :53502 / web :53503
+NOTE: our prod-mode LSF runners are wrpiso53502h733526332_* (WR_JOBNAME_TOKEN=iso53502h733526332);
+      that prefix can NEVER match a real deployment's wrp_*, so it is safe to bkill by pattern.
+INFO[12-02|03:05:25] wr manager  started on 172.27.71.182:53502, pid 3067390 
+INFO[12-02|03:05:25] wr's web interface can be reached at https://farm22-wrstat01.internal.sanger.ac.uk:53503/?token=REDACTED 
+pid 3067390
+Added 1 new commands (0 were duplicates) to the queue using default identifier 'rgCR'
+start wait over at t+6s: manager reports the command running on node-14-10; marker=0 my wrp_ jobid=218510
+--- killing prod manager mid-run (LSF runner 218510 survives), then restarting (DB preserved) ---
+killed our manager pid 3067390
+starting ISOLATED prod-mode manager (-s lsf) on :53502 / web :53503
+NOTE: our prod-mode LSF runners are wrpiso53502h733526332_* (WR_JOBNAME_TOKEN=iso53502h733526332);
+      that prefix can NEVER match a real deployment's wrp_*, so it is safe to bkill by pattern.
+INFO[12-02|03:05:44] wr manager  started on 172.27.71.182:53502, pid 3070647 
+INFO[12-02|03:05:44] wr's web interface can be reached at https://farm22-wrstat01.internal.sanger.ac.uk:53503/?token=REDACTED 
+pid 3070647
+  rgCR[complete: 0 running: 1 ready: 0 dependent: 0 suspended: 0 lost contact: 0 delayed: 0 buried: 0  ] marker=1
+  rgCR[complete: 0 running: 1 ready: 0 dependent: 0 suspended: 0 lost contact: 0 delayed: 0 buried: 0  ] marker=1
+  rgCR[complete: 0 running: 1 ready: 0 dependent: 0 suspended: 0 lost contact: 0 delayed: 0 buried: 0  ] marker=1
+  rgCR[complete: 0 running: 1 ready: 0 dependent: 0 suspended: 0 lost contact: 0 delayed: 0 buried: 0  ] marker=1
+  rgCR[complete: 0 running: 1 ready: 0 dependent: 0 suspended: 0 lost contact: 0 delayed: 0 buried: 0  ] marker=1
+  rgCR[complete: 1 running: 0 ready: 0 dependent: 0 suspended: 0 lost contact: 0 delayed: 0 buried: 0  ] marker=1
+PASS: re-sent archive accepted (complete=1), command ran exactly once
+killed our manager pid 3070647

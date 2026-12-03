@@ -1,0 +1,41 @@
+t=2026-12-02T08:17:13+0000 lvl=warn msg="pprof profiling endpoint enabled" addr=127.0.0.1:6071 env=WR_PPROF_ADDR caller=clog.go:338
+t=2026-12-02T08:17:15+0000 lvl=warn msg="recovering: opened database" db=/nfs/hgi/wr/sb10-bigdb/customdb/2g6fix/root/.wr-prod_production/db elapsed=1.232s caller=clog.go:338
+t=2026-12-02T08:17:15+0000 lvl=warn msg="recovering: decoded live jobs" jobs=20000 runStates=20000 elapsed=133ms caller=clog.go:338
+t=2026-12-02T08:17:15+0000 lvl=warn msg="recovering: built dependency-group state" memberships=20000 elapsed=34ms caller=clog.go:338
+t=2026-12-02T08:17:15+0000 lvl=warn msg="recovering prior state" total=20000 caller=clog.go:338
+t=2026-12-02T08:17:15+0000 lvl=warn msg="recovering: resolved prior job dependencies" jobs=20000 elapsed=12ms caller=clog.go:338
+t=2026-12-02T08:17:15+0000 lvl=warn msg="recovering: enqueued prior jobs" jobs=20000 elapsed=99ms caller=clog.go:338
+t=2026-12-02T08:17:15+0000 lvl=warn msg="recovering: prior state recovered" restored=20000 total=20000 caller=clog.go:338
+t=2026-12-02T08:17:15+0000 lvl=info msg="wr manager  started on 172.27.71.182:53512, pid 1497585"
+t=2026-12-02T08:18:15+0000 lvl=warn msg="db writer" writer=log batches=44777 records=96096 bytes=22136985 meanSync=805µs maxSync=52.904ms interval=1m0s caller=clog.go:338
+t=2026-12-02T08:18:15+0000 lvl=warn msg="db writer" writer=fold txs=56 items=24332 meanLock=0s maxLock=0s meanHold=9.75ms maxHold=15.92ms maxLag=1.066239s interval=1m0s caller=clog.go:338
+t=2026-12-02T08:18:15+0000 lvl=warn msg="add wait" n=2318 p50=1.212ms p99=7.209ms max=16.222ms caller=clog.go:338
+t=2026-12-02T08:18:15+0000 lvl=warn msg="reservation wait" n=22318 p50=1.147ms p99=6.423ms max=48.38ms notDurable=0 abandoned=0 caller=clog.go:338
+t=2026-12-02T08:19:15+0000 lvl=warn msg="db writer" writer=log batches=5478 records=9646 bytes=1905758 meanSync=814µs maxSync=8.025ms interval=1m0s caller=clog.go:338
+t=2026-12-02T08:19:15+0000 lvl=warn msg="db writer" writer=fold txs=60 items=2993 meanLock=0s maxLock=0s meanHold=1.537ms maxHold=6.07ms maxLag=1.014412s interval=1m0s caller=clog.go:338
+t=2026-12-02T08:19:15+0000 lvl=warn msg="add wait" n=1377 p50=836µs p99=4.325ms max=8.663ms caller=clog.go:338
+t=2026-12-02T08:19:15+0000 lvl=warn msg="reservation wait" n=1377 p50=770µs p99=3.342ms max=4.66ms notDurable=0 abandoned=0 caller=clog.go:338
+t=2026-12-02T08:19:35+0000 lvl=warn msg="pprof profiling endpoint enabled" addr=127.0.0.1:6071 env=WR_PPROF_ADDR caller=clog.go:338
+t=2026-12-02T08:19:35+0000 lvl=warn msg="could not reserve the manager port yet, retrying" port=53512 err="bind: address already in use" caller=clog.go:338
+t=2026-12-02T08:19:45+0000 lvl=warn msg="the manager port is still in use; if nothing is listening on it, it is probably held by a connection in TIME_WAIT, which will expire; still retrying" port=53512 waited=10s budget=1m30s caller=clog.go:338
+t=2026-12-02T08:19:55+0000 lvl=warn msg="the manager port is still in use; if nothing is listening on it, it is probably held by a connection in TIME_WAIT, which will expire; still retrying" port=53512 waited=20s budget=1m30s caller=clog.go:338
+t=2026-12-02T08:20:06+0000 lvl=warn msg="the manager port is still in use; if nothing is listening on it, it is probably held by a connection in TIME_WAIT, which will expire; still retrying" port=53512 waited=31s budget=1m30s caller=clog.go:338
+t=2026-12-02T08:20:16+0000 lvl=warn msg="the manager port is still in use; if nothing is listening on it, it is probably held by a connection in TIME_WAIT, which will expire; still retrying" port=53512 waited=41s budget=1m30s caller=clog.go:338
+t=2026-12-02T08:20:26+0000 lvl=warn msg="the manager port is still in use; if nothing is listening on it, it is probably held by a connection in TIME_WAIT, which will expire; still retrying" port=53512 waited=51s budget=1m30s caller=clog.go:338
+t=2026-12-02T08:20:34+0000 lvl=warn msg="stopped waiting for the manager port" port=53512 waited=59s reserved=true caller=clog.go:338
+t=2026-12-02T08:20:35+0000 lvl=warn msg="recovering: opened database" db=/nfs/hgi/wr/sb10-bigdb/customdb/2g6fix/root/.wr-prod_production/db elapsed=1.034s caller=clog.go:338
+t=2026-12-02T08:20:35+0000 lvl=warn msg="recovering: decoded live jobs" jobs=22 runStates=22 elapsed=24ms caller=clog.go:338
+t=2026-12-02T08:20:35+0000 lvl=warn msg="recovering: built dependency-group state" memberships=0 elapsed=0s caller=clog.go:338
+t=2026-12-02T08:20:35+0000 lvl=warn msg="recovering prior state" total=22 caller=clog.go:338
+t=2026-12-02T08:20:35+0000 lvl=warn msg="recovering: resolved prior job dependencies" jobs=22 elapsed=0s caller=clog.go:338
+t=2026-12-02T08:20:35+0000 lvl=warn msg="recovering: enqueued prior jobs" jobs=22 elapsed=0s caller=clog.go:338
+t=2026-12-02T08:20:35+0000 lvl=warn msg="recovering: prior state recovered" restored=22 total=22 caller=clog.go:338
+t=2026-12-02T08:20:35+0000 lvl=info msg="wr manager  started on 172.27.71.182:53512, pid 1591215"
+t=2026-12-02T08:21:35+0000 lvl=warn msg="db writer" writer=log batches=5171 records=9487 bytes=1855335 meanSync=743µs maxSync=5.757ms interval=1m0s caller=clog.go:338
+t=2026-12-02T08:21:35+0000 lvl=warn msg="db writer" writer=fold txs=59 items=2705 meanLock=0s maxLock=0s meanHold=1.386ms maxHold=5.275ms maxLag=1.012046s interval=1m0s caller=clog.go:338
+t=2026-12-02T08:21:35+0000 lvl=warn msg="add wait" n=1361 p50=868µs p99=2.163ms max=4.199ms caller=clog.go:338
+t=2026-12-02T08:21:35+0000 lvl=warn msg="reservation wait" n=1361 p50=770µs p99=2.818ms max=5.839ms notDurable=0 abandoned=0 caller=clog.go:338
+t=2026-12-02T08:22:35+0000 lvl=warn msg="db writer" writer=log batches=5479 records=9632 bytes=1885714 meanSync=774µs maxSync=5.73ms interval=1m0s caller=clog.go:338
+t=2026-12-02T08:22:35+0000 lvl=warn msg="db writer" writer=fold txs=60 items=2762 meanLock=0s maxLock=0s meanHold=1.443ms maxHold=4.361ms maxLag=1.005794s interval=1m0s caller=clog.go:338
+t=2026-12-02T08:22:35+0000 lvl=warn msg="add wait" n=1378 p50=868µs p99=2.949ms max=5.874ms caller=clog.go:338
+t=2026-12-02T08:22:35+0000 lvl=warn msg="reservation wait" n=1378 p50=737µs p99=3.08ms max=9.411ms notDurable=0 abandoned=0 caller=clog.go:338

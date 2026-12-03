@@ -1,0 +1,6 @@
+✔    port_selfconnect_repro_test.go:75: SELFCONNECT-TIMEWAIT port=35515: the manager published after 1m2s
+--- PASS: TestManagerStartsOverSelfConnectTimeWait (62.17s)
+--- PASS: TestManagerPortSelfConnect (15.35s)
+--- PASS: TestManagerPortReservationRelease (0.74s)
+ok  	github.com/VertebrateResequencing/wr/jobqueue	78.298s
+PASS

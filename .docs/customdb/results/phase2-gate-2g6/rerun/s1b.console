@@ -1,0 +1,36 @@
+2g6r sweep s1: src /nfs/users/nfs_s/sb10/src/go/github.com/VertebrateResequencing/wr at 8871c158, dirty:  M .docs/customdb/phases/incidentals.md ?? .claude/ ?? .docs/customdb/results/phase2-gate-2g6.md ?? .docs/customdb/results/phase2-gate-2g6/  wrdev.sh md5 0ce7dfa783ae start Thu  3 Dec 13:59:08 UTC 2026
+=== add-storm-fixture  (WRDEV_PRISTINE_DB=/nfs/hgi/wr/sb10-bigdb/runstate-gate/fixtures/pristine6 WRDEV_ASL_FIXTURE=/nfs/hgi/wr/sb10-bigdb/customdb/2g6r/s1/aslfixture-sweep.db) start 13:59:08 load=3.38 free=193G
+=== add-storm-fixture rc=0 in 330s; tail:
+    PASS: use it with:  WRDEV_ROOT=/nfs/hgi/wr/sb10-bigdb/customdb/2g6r/s1/root WRDEV_PRISTINE_DB=/nfs/hgi/wr/sb10-bigdb/customdb/2g6r/s1/aslfixture-sweep.db /nfs/users/nfs_s/sb10/src/go/github.com/VertebrateResequencing/wr/developers/wrdev.sh add-storm-lsf
+    ## CLEANUP
+      our manager stopped; wrpiso53522h3546396459_* jobs left in LSF: 0
+      kept the generated fixture; working files are in /nfs/hgi/wr/sb10-bigdb/customdb/2g6r/s1/root/aslfixgen-1796306348
+sweep done 14:04:38
+2g6r sweep s1: rc=0 end Thu  3 Dec 14:04:38 UTC 2026
+2g6r sweep s1: src /nfs/users/nfs_s/sb10/src/go/github.com/VertebrateResequencing/wr at 8871c158, dirty:  M .docs/customdb/phases/incidentals.md ?? .claude/ ?? .docs/customdb/results/phase2-gate-2g6.md ?? .docs/customdb/results/phase2-gate-2g6/  wrdev.sh md5 0ce7dfa783ae start Thu  3 Dec 14:04:43 UTC 2026
+=== add-storm-lsf  (WRDEV_PRISTINE_DB=/nfs/hgi/wr/sb10-bigdb/customdb/2g6r/s1/aslfixture-sweep.db ) start 14:04:43 load=3.01 free=192G
+=== add-storm-lsf rc=0 in 300s; tail:
+          max 162ms, none over the manager's 10s slow-request threshold
+    ## CLEANUP
+      our manager stopped; wrpiso53522h3546396459_* jobs left in LSF: 0
+      removed the working DB copy; the per-add logs are kept in /nfs/hgi/wr/sb10-bigdb/customdb/2g6r/s1/root/addstormlsf-1796306683
+sweep done 14:09:43
+2g6r sweep s1: rc=0 end Thu  3 Dec 14:09:43 UTC 2026
+2g6r sweep s1: src /nfs/users/nfs_s/sb10/src/go/github.com/VertebrateResequencing/wr at 8871c158, dirty:  M .docs/customdb/phases/incidentals.md ?? .claude/ ?? .docs/customdb/results/phase2-gate-2g6.md ?? .docs/customdb/results/phase2-gate-2g6/  wrdev.sh md5 0ce7dfa783ae start Thu  3 Dec 14:09:43 UTC 2026
+=== add-storm-lsf-fix120k  (WRDEV_PRISTINE_DB=/nfs/hgi/wr/sb10-bigdb/customdb/2g6r/fix120k/fix120k.db ) start 14:09:44 load=2.48 free=192G
+=== add-storm-lsf-fix120k rc=0 in 645s; tail:
+          max 178ms, none over the manager's 10s slow-request threshold
+    ## CLEANUP
+      our manager stopped; wrpiso53522h3546396459_* jobs left in LSF: 0
+      removed the working DB copy; the per-add logs are kept in /nfs/hgi/wr/sb10-bigdb/customdb/2g6r/s1/root/addstormlsf-1796306984
+sweep done 14:20:29
+2g6r sweep s1: rc=0 end Thu  3 Dec 14:20:29 UTC 2026
+2g6r sweep s1: src /nfs/users/nfs_s/sb10/src/go/github.com/VertebrateResequencing/wr at 8871c158, dirty:  M .docs/customdb/phases/incidentals.md ?? .claude/ ?? .docs/customdb/results/phase2-gate-2g6.md ?? .docs/customdb/results/phase2-gate-2g6/  wrdev.sh md5 0ce7dfa783ae start Thu  3 Dec 14:20:29 UTC 2026
+=== unsuspend-burst  (WRDEV_PRISTINE_DB=/nfs/hgi/wr/sb10-bigdb/runstate-gate/fixtures/pristine10) start 14:20:29 load=3.22 free=192G
+=== unsuspend-burst rc=0 in 526s; tail:
+      GAP 31s ending T14:25:56
+      GAP 29s ending T14:26:25
+      GAP 60s ending T14:27:26
+    ## CLEANUP
+sweep done 14:29:15
+2g6r sweep s1: rc=0 end Thu  3 Dec 14:29:15 UTC 2026

@@ -1,0 +1,426 @@
+08:02:39.207 HB
+08:02:40.317 HB
+08:02:41.426 HB
+08:02:42.446 HB
+08:02:43.456 HB
+08:02:44.456 HB
+08:02:45.459 MANAGERS [] -> [956788, 956805]
+08:02:45.459 HB
+08:02:46.463 HB
+08:02:47.236 MANAGERS [956788, 956805] -> [956805]
+08:02:47.565 HB
+08:02:48.590 HB
+08:02:49.596 HB
+08:02:50.619 HB
+08:02:51.626 HB
+08:02:52.636 HB
+08:02:53.659 HB
+08:02:54.699 HB
+08:02:55.704 HB
+08:02:56.713 HB
+08:02:57.719 HB
+08:02:58.729 HB
+08:02:59.741 HB
+08:03:00.752 HB
+08:03:01.762 HB
+08:03:02.780 HB
+08:03:03.786 HB
+08:03:04.817 HB
+08:03:05.830 HB
+08:03:06.836 HB
+08:03:07.859 HB
+08:03:08.860 HB
+08:03:09.869 HB
+08:03:10.880 HB
+08:03:11.896 HB
+08:03:12.909 HB
+08:03:13.914 HB
+08:03:14.938 HB
+08:03:15.946 HB
+08:03:16.958 HB
+08:03:17.981 HB
+08:03:19.027 HB
+08:03:20.091 HB
+08:03:21.118 HB
+08:03:22.134 HB
+08:03:23.159 HB
+08:03:24.207 HB
+08:03:25.219 HB
+08:03:26.234 HB
+08:03:27.285 HB
+08:03:28.324 HB
+08:03:29.352 HB
+08:03:30.368 HB
+08:03:31.397 HB
+08:03:32.461 HB
+08:03:33.516 HB
+08:03:34.523 HB
+08:03:35.536 HB
+08:03:36.578 HB
+08:03:37.606 HB
+08:03:38.639 HB
+08:03:39.690 HB
+08:03:40.729 HB
+08:03:41.759 HB
+08:03:42.780 HB
+08:03:43.799 HB
+08:03:44.819 HB
+08:03:45.875 HB
+08:03:46.895 HB
+08:03:47.927 HB
+08:03:48.980 HB
+08:03:50.043 HB
+08:03:51.050 HB
+08:03:52.060 HB
+08:03:53.076 HB
+08:03:54.090 HB
+08:03:55.127 HB
+08:03:56.171 HB
+08:03:57.182 HB
+08:03:58.211 HB
+08:03:59.229 HB
+08:04:00.311 HB
+08:04:01.336 HB
+08:04:02.396 HB
+08:04:03.444 HB
+08:04:04.464 HB
+08:04:05.495 HB
+08:04:06.533 HB
+08:04:07.541 HB
+08:04:08.620 HB
+08:04:09.641 HB
+08:04:10.659 HB
+08:04:11.686 HB
+08:04:12.704 HB
+08:04:13.722 HB
+08:04:14.755 HB
+08:04:15.807 HB
+08:04:16.855 HB
+08:04:17.892 HB
+08:04:18.918 HB
+08:04:19.936 HB
+08:04:20.976 HB
+08:04:21.990 HB
+08:04:22.997 HB
+08:04:24.049 HB
+08:04:25.091 HB
+08:04:26.100 HB
+08:04:27.105 HB
+08:04:28.127 HB
+08:04:29.151 HB
+08:04:30.174 HB
+08:04:31.188 HB
+08:04:32.208 HB
+08:04:33.245 HB
+08:04:34.293 HB
+08:04:35.308 HB
+08:04:36.325 HB
+08:04:37.328 HB
+08:04:38.332 HB
+08:04:39.337 HB
+08:04:40.345 HB
+08:04:41.346 HB
+08:04:42.382 HB
+08:04:43.410 HB
+08:04:44.450 HB
+08:04:45.467 HB
+08:04:46.487 HB
+08:04:47.504 HB
+08:04:48.512 HB
+08:04:49.518 HB
+08:04:50.527 HB
+08:04:51.542 HB
+08:04:52.561 HB
+08:04:52.674 MANAGERS [956805] -> []
+08:04:53.120 HELD 2/2 1040020:timeout:0.52s:S:sigsuspend 1040021:wr:0.52s:S:ep_poll
+08:04:53.231 HELD 2/4 1040020:timeout:0.63s:S:sigsuspend 1040021:wr:0.63s:S:futex_wait_queue_me
+08:04:53.344 HELD 2/2 1040020:timeout:0.75s:S:sigsuspend 1040021:wr:0.75s:S:futex_wait_queue_me
+08:04:53.456 HELD 2/2 1040020:timeout:0.86s:S:sigsuspend 1040021:wr:0.86s:S:futex_wait_queue_me
+08:04:53.568 HELD 2/2 1040020:timeout:0.97s:S:sigsuspend 1040021:wr:0.97s:S:futex_wait_queue_me
+08:04:53.568 HB
+08:04:53.679 HELD 2/3 1040020:timeout:1.08s:S:sigsuspend 1040021:wr:1.08s:S:futex_wait_queue_me
+08:04:53.791 HELD 2/4 1040020:timeout:1.19s:S:sigsuspend 1040021:wr:1.19s:S:futex_wait_queue_me
+08:04:53.903 HELD 2/2 1040020:timeout:1.30s:S:sigsuspend 1040021:wr:1.30s:S:futex_wait_queue_me
+08:04:54.015 HELD 2/4 1040020:timeout:1.42s:S:sigsuspend 1040021:wr:1.42s:S:ep_poll
+08:04:54.127 HELD 2/2 1040020:timeout:1.53s:S:sigsuspend 1040021:wr:1.53s:S:futex_wait_queue_me
+08:04:54.239 HELD 2/2 1040020:timeout:1.64s:S:sigsuspend 1040021:wr:1.64s:S:ep_poll
+08:04:54.351 HELD 2/2 1040020:timeout:1.75s:S:sigsuspend 1040021:wr:1.75s:S:ep_poll
+08:04:54.462 HELD 2/2 1040020:timeout:1.86s:S:sigsuspend 1040021:wr:1.86s:S:ep_poll
+08:04:54.573 HELD 2/2 1040020:timeout:1.97s:S:sigsuspend 1040021:wr:1.97s:S:futex_wait_queue_me
+08:04:54.573 HB
+08:04:54.684 HELD 2/5 1040020:timeout:2.09s:S:sigsuspend 1040021:wr:2.09s:S:futex_wait_queue_me
+08:04:54.800 HELD 2/2 1040020:timeout:2.20s:S:sigsuspend 1040021:wr:2.20s:S:futex_wait_queue_me
+08:04:54.914 HELD 2/4 1040020:timeout:2.31s:S:sigsuspend 1040021:wr:2.31s:S:futex_wait_queue_me
+08:04:55.025 HELD 2/4 1040020:timeout:2.43s:S:sigsuspend 1040021:wr:2.43s:S:futex_wait_queue_me
+08:04:55.143 HELD 2/4 1040020:timeout:2.54s:S:sigsuspend 1040021:wr:2.54s:S:futex_wait_queue_me
+08:04:55.253 HELD 2/2 1040020:timeout:2.65s:S:sigsuspend 1040021:wr:2.65s:S:ep_poll
+08:04:55.367 HELD 2/4 1040020:timeout:2.77s:S:sigsuspend 1040021:wr:2.77s:S:futex_wait_queue_me
+08:04:55.481 HELD 2/4 1040020:timeout:2.88s:S:sigsuspend 1040021:wr:2.88s:S:futex_wait_queue_me
+08:04:55.592 HELD 2/2 1040020:timeout:2.99s:S:sigsuspend 1040021:wr:2.99s:S:ep_poll
+08:04:55.592 HB
+08:04:55.704 HELD 2/4 1040020:timeout:3.11s:S:sigsuspend 1040021:wr:3.11s:S:futex_wait_queue_me
+08:04:55.815 HELD 2/2 1040020:timeout:3.22s:S:sigsuspend 1040021:wr:3.22s:S:ep_poll
+08:04:55.927 HELD 2/3 1040020:timeout:3.33s:S:sigsuspend 1040021:wr:3.33s:S:futex_wait_queue_me
+08:04:56.041 HELD 2/4 1040020:timeout:3.44s:S:sigsuspend 1040021:wr:3.44s:S:ep_poll
+08:04:56.155 HELD 2/2 1040020:timeout:3.56s:S:sigsuspend 1040021:wr:3.56s:S:futex_wait_queue_me
+08:04:56.265 HELD 2/2 1040020:timeout:3.67s:S:sigsuspend 1040021:wr:3.67s:S:ep_poll
+08:04:56.376 HELD 2/4 1040020:timeout:3.78s:S:sigsuspend 1040021:wr:3.78s:S:ep_poll
+08:04:56.487 HELD 2/2 1040020:timeout:3.89s:S:sigsuspend 1040021:wr:3.89s:S:ep_poll
+08:04:56.598 HELD 2/6 1040020:timeout:4.00s:S:sigsuspend 1040021:wr:4.00s:S:ep_poll
+08:04:56.598 HB
+08:04:56.709 HELD 2/2 1040020:timeout:4.11s:S:sigsuspend 1040021:wr:4.11s:S:futex_wait_queue_me
+08:04:56.822 HELD 2/2 1040020:timeout:4.22s:S:sigsuspend 1040021:wr:4.22s:S:futex_wait_queue_me
+08:04:56.935 HELD 2/2 1040020:timeout:4.34s:S:sigsuspend 1040021:wr:4.34s:S:futex_wait_queue_me
+08:04:57.044 HELD 2/2 1040020:timeout:4.45s:S:sigsuspend 1040021:wr:4.45s:S:futex_wait_queue_me
+08:04:57.155 HELD 2/2 1040020:timeout:4.56s:S:sigsuspend 1040021:wr:4.56s:S:futex_wait_queue_me
+08:04:57.266 HELD 2/2 1040020:timeout:4.67s:S:sigsuspend 1040021:wr:4.67s:S:futex_wait_queue_me
+08:04:57.376 HELD 2/2 1040020:timeout:4.78s:S:sigsuspend 1040021:wr:4.78s:S:ep_poll
+08:04:57.486 HELD 2/2 1040020:timeout:4.89s:S:sigsuspend 1040021:wr:4.89s:S:ep_poll
+08:04:57.597 HELD 2/2 1040020:timeout:5.00s:S:sigsuspend 1040021:wr:5.00s:S:ep_poll
+08:04:57.707 HELD 2/4 1040020:timeout:5.11s:S:sigsuspend 1040021:wr:5.11s:S:futex_wait_queue_me
+08:04:57.707 HB
+08:04:57.817 HELD 2/2 1040020:timeout:5.22s:S:sigsuspend 1040021:wr:5.22s:S:ep_poll
+08:04:57.927 HELD 2/4 1040020:timeout:5.33s:S:sigsuspend 1040021:wr:5.33s:S:ep_poll
+08:04:58.038 HELD 2/4 1040020:timeout:5.44s:S:sigsuspend 1040021:wr:5.44s:S:ep_poll
+08:04:58.149 HELD 2/2 1040020:timeout:5.55s:S:sigsuspend 1040021:wr:5.55s:S:ep_poll
+08:04:58.259 HELD 2/2 1040020:timeout:5.66s:S:sigsuspend 1040021:wr:5.66s:S:futex_wait_queue_me
+08:04:58.370 HELD 2/4 1040020:timeout:5.77s:S:sigsuspend 1040021:wr:5.77s:S:ep_poll
+08:04:58.481 HELD 2/2 1040020:timeout:5.88s:S:sigsuspend 1040021:wr:5.88s:S:ep_poll
+08:04:58.590 HELD 2/2 1040020:timeout:5.99s:S:sigsuspend 1040021:wr:5.99s:S:futex_wait_queue_me
+08:04:58.701 HELD 2/2 1040020:timeout:6.10s:S:sigsuspend 1040021:wr:6.10s:S:futex_wait_queue_me
+08:04:58.812 HELD 2/3 1040020:timeout:6.21s:S:sigsuspend 1040021:wr:6.21s:S:futex_wait_queue_me
+08:04:58.812 HB
+08:04:58.923 HELD 2/4 1040020:timeout:6.32s:S:sigsuspend 1040021:wr:6.32s:S:futex_wait_queue_me
+08:04:59.033 HELD 2/4 1040020:timeout:6.43s:S:sigsuspend 1040021:wr:6.43s:S:futex_wait_queue_me
+08:04:59.146 HELD 2/2 1040020:timeout:6.55s:S:sigsuspend 1040021:wr:6.55s:S:futex_wait_queue_me
+08:04:59.257 HELD 2/2 1040020:timeout:6.66s:S:sigsuspend 1040021:wr:6.66s:S:futex_wait_queue_me
+08:04:59.368 HELD 2/4 1040020:timeout:6.77s:S:sigsuspend 1040021:wr:6.77s:S:futex_wait_queue_me
+08:04:59.480 HELD 2/4 1040020:timeout:6.88s:S:sigsuspend 1040021:wr:6.88s:S:futex_wait_queue_me
+08:04:59.592 HELD 2/2 1040020:timeout:6.99s:S:sigsuspend 1040021:wr:6.99s:S:futex_wait_queue_me
+08:04:59.702 HELD 2/6 1040020:timeout:7.10s:S:sigsuspend 1040021:wr:7.10s:S:futex_wait_queue_me
+08:04:59.813 HELD 2/2 1040020:timeout:7.21s:S:sigsuspend 1040021:wr:7.21s:S:futex_wait_queue_me
+08:04:59.813 HB
+08:04:59.925 HELD 2/2 1040020:timeout:7.33s:S:sigsuspend 1040021:wr:7.33s:S:futex_wait_queue_me
+08:05:00.035 HELD 2/2 1040020:timeout:7.44s:S:sigsuspend 1040021:wr:7.44s:S:futex_wait_queue_me
+08:05:00.146 HELD 2/2 1040020:timeout:7.55s:S:sigsuspend 1040021:wr:7.55s:S:futex_wait_queue_me
+08:05:00.257 HELD 2/4 1040020:timeout:7.66s:S:sigsuspend 1040021:wr:7.66s:S:futex_wait_queue_me
+08:05:00.368 HELD 2/2 1040020:timeout:7.77s:S:sigsuspend 1040021:wr:7.77s:S:futex_wait_queue_me
+08:05:00.479 HELD 2/4 1040020:timeout:7.88s:S:sigsuspend 1040021:wr:7.88s:S:futex_wait_queue_me
+08:05:00.590 HELD 2/2 1040020:timeout:7.99s:S:sigsuspend 1040021:wr:7.99s:S:futex_wait_queue_me
+08:05:00.701 HELD 2/2 1040020:timeout:8.10s:S:sigsuspend 1040021:wr:8.10s:S:futex_wait_queue_me
+08:05:00.813 HELD 2/4 1040020:timeout:8.21s:S:sigsuspend 1040021:wr:8.21s:S:futex_wait_queue_me
+08:05:00.925 HELD 2/3 1040020:timeout:8.33s:S:sigsuspend 1040021:wr:8.33s:S:futex_wait_queue_me
+08:05:00.925 HB
+08:05:01.036 HELD 2/2 1040020:timeout:8.44s:S:sigsuspend 1040021:wr:8.44s:S:futex_wait_queue_me
+08:05:01.146 HELD 2/4 1040020:timeout:8.55s:S:sigsuspend 1040021:wr:8.55s:S:futex_wait_queue_me
+08:05:01.259 HELD 2/2 1040020:timeout:8.66s:S:sigsuspend 1040021:wr:8.66s:S:futex_wait_queue_me
+08:05:01.372 HELD 2/2 1040020:timeout:8.77s:S:sigsuspend 1040021:wr:8.77s:S:futex_wait_queue_me
+08:05:01.484 HELD 2/2 1040020:timeout:8.88s:S:sigsuspend 1040021:wr:8.88s:S:futex_wait_queue_me
+08:05:01.594 HELD 2/4 1040020:timeout:8.99s:S:sigsuspend 1040021:wr:8.99s:S:futex_wait_queue_me
+08:05:01.706 HELD 2/4 1040020:timeout:9.11s:S:sigsuspend 1040021:wr:9.11s:S:futex_wait_queue_me
+08:05:01.819 HELD 2/2 1040020:timeout:9.22s:S:sigsuspend 1040021:wr:9.22s:S:futex_wait_queue_me
+08:05:01.932 HELD 2/2 1040020:timeout:9.33s:S:sigsuspend 1040021:wr:9.33s:S:futex_wait_queue_me
+08:05:01.932 HB
+08:05:02.049 HELD 2/7 1040020:timeout:9.45s:S:sigsuspend 1040021:wr:9.45s:S:futex_wait_queue_me
+08:05:02.164 HELD 2/3 1040020:timeout:9.57s:S:sigsuspend 1040021:wr:9.57s:S:futex_wait_queue_me
+08:05:02.278 HELD 2/2 1040020:timeout:9.68s:S:sigsuspend 1040021:wr:9.68s:S:futex_wait_queue_me
+08:05:02.393 HELD 2/2 1040020:timeout:9.79s:S:sigsuspend 1040021:wr:9.79s:S:futex_wait_queue_me
+08:05:02.506 HELD 2/2 1040020:timeout:9.91s:S:sigsuspend 1040021:wr:9.91s:S:futex_wait_queue_me
+08:05:02.619 HELD 2/2 1040020:timeout:10.02s:S:sigsuspend 1040021:wr:10.02s:S:futex_wait_queue_me
+08:05:02.731 HELD 2/6 1040020:timeout:10.13s:S:sigsuspend 1040021:wr:10.13s:S:futex_wait_queue_me
+08:05:02.851 HELD 2/2 1040020:timeout:10.25s:S:sigsuspend 1040021:wr:10.25s:S:futex_wait_queue_me
+08:05:02.963 HELD 2/4 1040020:timeout:10.36s:S:sigsuspend 1040021:wr:10.36s:S:futex_wait_queue_me
+08:05:02.963 HB
+08:05:03.075 HELD 2/2 1040020:timeout:10.48s:S:sigsuspend 1040021:wr:10.48s:S:futex_wait_queue_me
+08:05:03.186 HELD 2/4 1040020:timeout:10.59s:S:sigsuspend 1040021:wr:10.59s:S:futex_wait_queue_me
+08:05:03.296 HELD 2/4 1040020:timeout:10.70s:S:sigsuspend 1040021:wr:10.70s:S:futex_wait_queue_me
+08:05:03.411 HELD 2/4 1040020:timeout:10.81s:S:sigsuspend 1040021:wr:10.81s:S:futex_wait_queue_me
+08:05:03.523 HELD 2/2 1040020:timeout:10.92s:S:sigsuspend 1040021:wr:10.92s:S:futex_wait_queue_me
+08:05:03.634 HELD 2/4 1040020:timeout:11.04s:S:sigsuspend 1040021:wr:11.04s:S:futex_wait_queue_me
+08:05:03.750 HELD 2/4 1040020:timeout:11.15s:S:sigsuspend 1040021:wr:11.15s:S:futex_wait_queue_me
+08:05:03.865 HELD 2/6 1040020:timeout:11.27s:S:sigsuspend 1040021:wr:11.27s:S:futex_wait_queue_me
+08:05:03.978 HELD 2/4 1040020:timeout:11.38s:S:sigsuspend 1040021:wr:11.38s:S:futex_wait_queue_me
+08:05:03.978 HB
+08:05:04.091 HELD 2/2 1040020:timeout:11.49s:S:sigsuspend 1040021:wr:11.49s:S:futex_wait_queue_me
+08:05:04.204 HELD 2/4 1040020:timeout:11.60s:S:sigsuspend 1040021:wr:11.60s:S:futex_wait_queue_me
+08:05:04.319 HELD 2/6 1040020:timeout:11.72s:S:sigsuspend 1040021:wr:11.72s:S:futex_wait_queue_me
+08:05:04.453 HELD 2/2 1040020:timeout:11.85s:S:sigsuspend 1040021:wr:11.85s:S:futex_wait_queue_me
+08:05:04.565 HELD 2/4 1040020:timeout:11.97s:S:sigsuspend 1040021:wr:11.97s:S:futex_wait_queue_me
+08:05:04.680 HELD 2/3 1040020:timeout:12.08s:S:sigsuspend 1040021:wr:12.08s:S:futex_wait_queue_me
+08:05:04.802 HELD 2/2 1040020:timeout:12.20s:S:sigsuspend 1040021:wr:12.20s:S:futex_wait_queue_me
+08:05:04.926 HELD 2/2 1040020:timeout:12.33s:S:sigsuspend 1040021:wr:12.33s:S:futex_wait_queue_me
+08:05:05.043 HELD 2/2 1040020:timeout:12.44s:S:sigsuspend 1040021:wr:12.44s:S:futex_wait_queue_me
+08:05:05.043 HB
+08:05:05.157 HELD 2/2 1040020:timeout:12.56s:S:sigsuspend 1040021:wr:12.56s:S:futex_wait_queue_me
+08:05:05.271 HELD 2/4 1040020:timeout:12.67s:S:sigsuspend 1040021:wr:12.67s:S:futex_wait_queue_me
+08:05:05.385 HELD 2/2 1040020:timeout:12.79s:S:sigsuspend 1040021:wr:12.79s:S:futex_wait_queue_me
+08:05:05.500 HELD 2/4 1040020:timeout:12.90s:S:sigsuspend 1040021:wr:12.90s:S:futex_wait_queue_me
+08:05:05.611 HELD 2/4 1040020:timeout:13.01s:S:sigsuspend 1040021:wr:13.01s:S:futex_wait_queue_me
+08:05:05.722 HELD 2/4 1040020:timeout:13.12s:S:sigsuspend 1040021:wr:13.12s:S:futex_wait_queue_me
+08:05:05.835 HELD 2/4 1040020:timeout:13.24s:S:sigsuspend 1040021:wr:13.24s:S:futex_wait_queue_me
+08:05:05.950 HELD 2/2 1040020:timeout:13.35s:S:sigsuspend 1040021:wr:13.35s:S:futex_wait_queue_me
+08:05:06.062 HELD 2/4 1040020:timeout:13.46s:S:sigsuspend 1040021:wr:13.46s:S:futex_wait_queue_me
+08:05:06.062 HB
+08:05:06.176 HELD 2/2 1040020:timeout:13.58s:S:sigsuspend 1040021:wr:13.58s:S:futex_wait_queue_me
+08:05:06.288 HELD 2/5 1040020:timeout:13.69s:S:sigsuspend 1040021:wr:13.69s:S:futex_wait_queue_me
+08:05:06.407 HELD 2/2 1040020:timeout:13.81s:S:sigsuspend 1040021:wr:13.81s:S:futex_wait_queue_me
+08:05:06.519 HELD 2/3 1040020:timeout:13.92s:S:sigsuspend 1040021:wr:13.92s:S:futex_wait_queue_me
+08:05:06.631 HELD 2/2 1040020:timeout:14.03s:S:sigsuspend 1040021:wr:14.03s:S:futex_wait_queue_me
+08:05:06.742 HELD 2/2 1040020:timeout:14.14s:S:sigsuspend 1040021:wr:14.14s:S:futex_wait_queue_me
+08:05:06.854 HELD 2/6 1040020:timeout:14.26s:S:sigsuspend 1040021:wr:14.26s:S:futex_wait_queue_me
+08:05:06.854 MANAGERS [] -> [1049578]
+08:05:06.869 DUMPFAIL <urlopen error [Errno 111] Connection refused>
+08:05:06.970 HELD 2/2 1040020:timeout:14.37s:S:sigsuspend 1040021:wr:14.37s:S:futex_wait_queue_me
+08:05:06.970 MANAGERS [1049578] -> [1049578, 1049644]
+08:05:07.089 HELD 2/2 1040020:timeout:14.49s:S:sigsuspend 1040021:wr:14.49s:S:futex_wait_queue_me
+08:05:07.089 HB
+08:05:07.204 HELD 2/4 1040020:timeout:14.60s:S:sigsuspend 1040021:wr:14.60s:S:futex_wait_queue_me
+08:05:07.325 HELD 2/2 1040020:timeout:14.73s:S:sigsuspend 1040021:wr:14.73s:S:futex_wait_queue_me
+08:05:07.441 HELD 2/2 1040020:timeout:14.84s:S:sigsuspend 1040021:wr:14.84s:S:futex_wait_queue_me
+08:05:07.554 HELD 2/5 1040020:timeout:14.96s:S:sigsuspend 1040021:wr:14.96s:S:futex_wait_queue_me
+08:05:07.669 HELD 2/2 1040020:timeout:15.07s:S:sigsuspend 1040021:wr:15.07s:S:futex_wait_queue_me
+08:05:07.784 HELD 2/3 1040020:timeout:15.19s:S:sigsuspend 1040021:wr:15.19s:S:futex_wait_queue_me
+08:05:07.912 HELD 2/4 1040020:timeout:15.31s:S:sigsuspend 1040021:wr:15.31s:S:futex_wait_queue_me
+08:05:08.028 HELD 2/4 1040020:timeout:15.43s:S:sigsuspend 1040021:wr:15.43s:S:futex_wait_queue_me
+08:05:08.145 HELD 2/2 1040020:timeout:15.55s:S:sigsuspend 1040021:wr:15.55s:S:futex_wait_queue_me
+08:05:08.145 HB
+08:05:08.260 HELD 2/2 1040020:timeout:15.66s:S:sigsuspend 1040021:wr:15.66s:S:futex_wait_queue_me
+08:05:08.383 HELD 2/4 1040020:timeout:15.78s:S:sigsuspend 1040021:wr:15.78s:S:futex_wait_queue_me
+08:05:08.509 MANAGERS [1049578, 1049644] -> [1049644]
+08:05:09.189 HB
+08:05:10.199 HB
+08:05:11.208 HB
+08:05:12.236 HB
+08:05:13.248 HB
+08:05:14.271 HB
+08:05:15.288 HB
+08:05:16.310 HB
+08:05:17.342 HB
+08:05:18.369 HB
+08:05:19.379 HB
+08:05:20.383 HB
+08:05:21.388 HB
+08:05:22.396 HB
+08:05:23.409 HB
+08:05:24.417 HB
+08:05:25.448 HB
+08:05:26.477 HB
+08:05:27.500 HB
+08:05:28.519 HB
+08:05:29.536 HB
+08:05:30.553 HB
+08:05:31.576 HB
+08:05:32.593 HB
+08:05:33.628 HB
+08:05:34.653 HB
+08:05:35.670 HB
+08:05:36.699 HB
+08:05:37.738 HB
+08:05:38.760 HB
+08:05:39.791 HB
+08:05:40.807 HB
+08:05:41.869 HB
+08:05:42.875 HB
+08:05:43.884 HB
+08:05:44.904 HB
+08:05:45.924 HB
+08:05:46.955 HB
+08:05:47.979 HB
+08:05:49.038 HB
+08:05:50.057 HB
+08:05:51.087 HB
+08:05:52.116 HB
+08:05:53.164 HB
+08:05:54.218 HB
+08:05:55.267 HB
+08:05:56.326 HB
+08:05:57.353 HB
+08:05:58.381 HB
+08:05:59.390 HB
+08:06:00.417 HB
+08:06:01.431 HB
+08:06:02.444 HB
+08:06:03.518 HB
+08:06:04.566 HB
+08:06:05.585 HB
+08:06:06.604 HB
+08:06:07.636 HB
+08:06:08.643 HB
+08:06:09.650 HB
+08:06:10.677 HB
+08:06:11.699 HB
+08:06:12.714 HB
+08:06:13.733 HB
+08:06:14.756 HB
+08:06:15.767 HB
+08:06:16.812 HB
+08:06:17.824 HB
+08:06:18.861 HB
+08:06:19.883 HB
+08:06:20.901 HB
+08:06:21.931 HB
+08:06:22.959 HB
+08:06:23.970 HB
+08:06:24.986 HB
+08:06:26.008 HB
+08:06:27.032 HB
+08:06:28.054 HB
+08:06:29.087 HB
+08:06:30.105 HB
+08:06:31.138 HB
+08:06:32.160 HB
+08:06:33.171 HB
+08:06:34.180 HB
+08:06:35.189 HB
+08:06:36.232 HB
+08:06:37.262 HB
+08:06:38.277 HB
+08:06:39.303 HB
+08:06:40.325 HB
+08:06:41.334 HB
+08:06:42.371 HB
+08:06:43.386 HB
+08:06:44.421 HB
+08:06:45.451 HB
+08:06:46.463 HB
+08:06:47.500 HB
+08:06:48.535 HB
+08:06:49.556 HB
+08:06:50.569 HB
+08:06:51.611 HB
+08:06:52.625 HB
+08:06:53.661 HB
+08:06:54.677 HB
+08:06:55.716 HB
+08:06:56.740 HB
+08:06:57.751 HB
+08:06:58.776 HB
+08:06:59.792 HB
+08:07:00.819 HB
+08:07:01.846 HB
+08:07:02.869 HB
+08:07:03.880 HB
+08:07:04.910 HB
+08:07:05.932 HB
+08:07:06.945 HB
+08:07:07.956 HB
+08:07:08.982 HB
+08:07:09.994 HB
+08:07:11.006 HB
+08:07:12.027 HB
+08:07:13.048 HB
+08:07:14.152 HB
+08:07:15.158 HB
+08:07:16.263 HB
+08:07:17.362 HB
+08:07:17.696 MANAGERS [1049644] -> []
+08:07:18.363 HB
+08:07:19.459 HB
+08:07:20.550 HB
+08:07:21.640 HB
+08:07:22.641 HB
+08:07:23.740 HB
+08:07:24.838 HB
+08:07:25.848 HB
+08:07:26.952 HB
+08:07:28.050 HB

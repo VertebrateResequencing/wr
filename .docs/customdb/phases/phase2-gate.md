@@ -106,8 +106,8 @@ Run wrdev `crash-recovery` and every remaining `wrdev.sh` scenario; all
 pass (F5 deleted `freelist-check`, `remap-stall-check` and
 `compact-fixture`).
 
-- [ ] implemented
-- [ ] reviewed
+- [x] implemented
+- [x] reviewed
 
 ### Item 2g.7: wr status -i on the converted production fixture
 

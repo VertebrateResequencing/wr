@@ -1,0 +1,15 @@
+dep-granularity scale gate: 30000 waiters on a 3000-member dep group, 6300 groups in total
+  prod pre-fix: 150,472 live jobs, ~19,000 retained keys each, 97.55% of a 15.65GB heap in
+  recoveredItemDef, 42m56s to recover, five OOM kills at ~180GB.
+  gate: peakRssMb <= 700, recoverySec <= 1, addSec <= 2,
+  statusInWindow must be 'starting' or 'up', never 'nonresponsive' and never '-' twice.
+=== fixture ===
+  DEPGRAN-FIXTURE waiters=30000 members=3000 groups=6300 liveJobs=39299 bigGroupDependents=30000 bytes=2943769 seconds=0.5 db=/nfs/hgi/wr/sb10-bigdb/customdb/2g6r/s1/root/depgran_fixture_db
+=== starting the isolated prod-mode manager on a copy of it ===
+  manager pid 2413781, foreground output /nfs/hgi/wr/sb10-bigdb/customdb/2g6r/s1/root/dep-granularity-manager.out, manager log /nfs/hgi/wr/sb10-bigdb/customdb/2g6r/s1/root/.wr-prod_production/log
+  'wr manager status' was fired inside the window and took 43ms to answer 'starting'
+killed our manager pid 2413781
+/nfs/users/nfs_s/sb10/src/go/github.com/VertebrateResequencing/wr/developers/wrdev.sh: line 170: 2413781 Killed                  WR_JOBNAME_TOKEN="$PROD_JOBTOKEN" nohup "$WR" manager start --deployment production -s local -f >> "$mgrout" 2>&1
+DEPGRAN-SUMMARY waiters=30000 members=3000 peakRssMb=258 recoverySec=0.192 statusInWindow=starting addSec=0.313 errors=-
+PASS: peakRssMb=258, recovery in 192ms, 'wr manager status' answered 'starting' inside the window, and one more member added in 313ms
+## CLEANUP

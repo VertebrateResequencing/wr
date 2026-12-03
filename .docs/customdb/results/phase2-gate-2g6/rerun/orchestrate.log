@@ -1,0 +1,24 @@
+13:41:21 group start: build status flicker-check status-seed-overlap overprovision-check overcount-check limit-stall-check priority-fairness-check backlog-rescan-check bkill-hygiene runner-started-timeout-check ttrmiss-check confirm-dead-leak report-storm report-storm-profile selfconnect-check idle-backlog-cpu control-rpc-history dep-granularity-check exec-impossible-retries transient-start-retries runner-log-bytes retention-check web-burst
+13:59:08 group end rc=0: build status flicker-check status-seed-overlap overprovision-check overcount-check limit-stall-check priority-fairness-check backlog-rescan-check bkill-hygiene runner-started-timeout-check ttrmiss-check confirm-dead-leak report-storm report-storm-profile selfconnect-check idle-backlog-cpu control-rpc-history dep-granularity-check exec-impossible-retries transient-start-retries runner-log-bytes retention-check web-burst
+13:59:08 group start: add-storm-fixture
+14:04:42 group start: add-storm-lsf
+14:09:43 group end rc=0: add-storm-lsf
+14:09:43 group start: add-storm-lsf-fix120k
+14:20:29 group end rc=0: add-storm-lsf-fix120k
+14:20:29 group start: unsuspend-burst
+14:29:15 group end rc=0: unsuspend-burst
+14:29:15 group start: start probe churn monitor stop
+14:34:31 group end rc=0: start probe churn monitor stop
+14:34:31 group start: limit-drain backup-stall-check report-storm-lsf crash-recovery
+15:22:18 group end rc=0: limit-drain backup-stall-check report-storm-lsf crash-recovery
+15:22:18 speed start
+15:42:16 speed end rc=0
+15:42:20 wrdev stop rc=0
+15:42:20 group start: prodsim
+17:43:39 group end rc=0: prodsim
+17:43:39 copied /nfs/hgi/wr/sb10-bigdb/customdb/2g6r/s1/root/prodsim-1796312541/calls.tsv
+17:43:39 group start: prod-start prod-stop dump clean
+17:44:47 group end rc=0: prod-start prod-stop dump clean
+17:44:47 r1 start
+17:50:21 r1 end rc=0
+17:50:21 orchestrate rest done

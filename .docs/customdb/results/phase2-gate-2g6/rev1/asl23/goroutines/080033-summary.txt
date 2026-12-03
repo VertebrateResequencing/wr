@@ -1,0 +1,27 @@
+  29 select                 
+  29 IO wait                internal/mangostlstcp.(*connPipe).Recv
+   6 select                 jobqueue.(*Server).receiveClientMessage <- jobqueue.(*Server).serveClientsReader <- created by jobqueue.(*Server).serveClients in goroutine 92
+   3 chan receive           jobqueue.(*logWrite).wait <- jobqueue.(*logStore).finishAdd <- jobqueue.(*logStore).storeNewJobsGuarded
+   1 running                
+   1 chan receive           jobqueue.(*Server).Block <- cmd.blockManager <- cmd.startJQ
+   1 chan receive           
+   1 IO wait                jobqueue.maybeStartPprofServer.func1 <- created by jobqueue.maybeStartPprofServer in goroutine 1
+   1 syscall                jobqueue/wal.(*Writer).fdatasync.func1 <- jobqueue/wal.(*Writer).sync <- jobqueue/wal.(*Writer).fdatasync
+   1 select                 jobqueue.(*logStore).reportStats <- created by jobqueue.(*logStore).startBackground in goroutine 1
+   1 select                 jobqueue.(*logStore).runFolder <- created by jobqueue.(*logStore).startFolder in goroutine 1
+   1 select                 jobqueue.(*logStore).runCheckpointer <- created by jobqueue.(*logStore).startCheckpointer in goroutine 1
+   1 select                 jobqueue.(*logStore).runBackupTicker <- created by jobqueue.(*logStore).startBackupTicker in goroutine 1
+   1 syscall                
+   1 sync.WaitGroup.Wait    jobqueue.(*Server).serveClients <- created by jobqueue.(*Server).publishServingSurface in goroutine 60
+   1 select                 queue.(*Queue).startTTRProcessing <- created by queue.New in goroutine 1
+   1 select                 queue.(*Queue).startDelayProcessing <- created by queue.New in goroutine 1
+   1 sync.Cond.Wait         internal/mangostlstcp.(*handshaker).Wait <- internal/mangostlstcp.(*listener).Accept
+   1 select                 jobqueue.(*Server).waitStatsReporter <- created by jobqueue.Serve in goroutine 1
+   1 select                 jobqueue.(*Server).handleSignals <- created by jobqueue.Serve in goroutine 1
+   1 IO wait                internal/mangostlstcp.(*listener).accept <- created by internal/mangostlstcp.(*listener).Listen in goroutine 60
+   1 IO wait                jobqueue.(*Server).runHTTPServer <- created by jobqueue.(*Server).serveWebInterface in goroutine 63
+   1 select                 jobqueue.(*Server).waitThenRecheckRAC <- created by jobqueue.(*Server).scheduleRACRecheck in goroutine 159
+   1 IO wait                
+-- syscall goroutines:
+   goroutine 82 [syscall]: jobqueue/wal.(*Writer).fdatasync.func1 <- jobqueue/wal.(*Writer).sync <- jobqueue/wal.(*Writer).fdatasync
+   goroutine 52 [syscall]: 

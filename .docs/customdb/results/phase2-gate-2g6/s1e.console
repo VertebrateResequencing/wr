@@ -1,0 +1,31 @@
+2g6 sweep s1: src /nfs/users/nfs_s/sb10/src/go/github.com/VertebrateResequencing/wr at 4951d06a, dirty: ?? .claude/ ?? .docs/customdb/results/phase2-gate-2g6/  wrdev.sh md5 0ce7dfa783ae start Wed  2 Dec 03:27:36 UTC 2026
+=== prodsim  () start 03:27:36 load=2.91 free=195G
+=== prodsim rc=0 in 7274s; tail:
+    db_mb                     0           67           57          +16.5/h
+    log_mb                    0            0            0           +0.0/h
+    ping_ms                   0            4            0           -0.1/h
+    load1                     3            7            1           -0.7/h
+=== prod-start local () start 05:28:50 load=0.75 free=157G
+=== prod-start rc=0 in 15s; tail:
+          that prefix can NEVER match a real deployment's wrp_*, so it is safe to bkill by pattern.
+    INFO[12-02|05:28:51] wr manager  started on 172.27.71.182:53502, pid 441625 
+    INFO[12-02|05:28:51] wr's web interface can be reached at https://farm22-wrstat01.internal.sanger.ac.uk:53503/?token=REDACTED 
+    pid 441625
+=== prod-stop  () start 05:29:05 load=0.59 free=155G
+=== prod-stop rc=0 in 16s; tail:
+    killed our manager pid 441625
+    if you launched LSF runners, bkill them by the exact jobid you recorded (never 'wrp_*').
+=== dump local () start 05:29:21 load=0.60 free=135G
+=== dump rc=0 in 22s; tail:
+        grep -aE '^goroutine' /nfs/hgi/wr/sb10-bigdb/customdb/2g6/s1/root/fg.out | sed -E 's/.*\[([^]]+)\].*/\1/' | sort | uniq -c | sort -rn
+    Look for many 'sync.RWMutex.RLock' waiters + a 'Lock' waiter (lock cycle), or
+    goroutines in os/exec (bsub/bjobs) holding a lock.
+    goroutines in SIGQUIT dump: 39
+=== clean  () start 05:29:43 load=0.93 free=128G
+=== clean rc=0 in 15s; tail:
+    0
+    active wrdiso53500h733526332_* jobs: 0
+    0
+    (any real --deployment production managers are left untouched)
+sweep done 05:29:58
+2g6 sweep s1: rc=0 end Wed  2 Dec 05:29:58 UTC 2026

@@ -1,0 +1,9 @@
+r1: src 4951d06a dirty:  M .docs/customdb/phases/incidentals.md ?? .claude/ ?? .docs/customdb/results/phase2-gate-2g6.md ?? .docs/customdb/results/phase2-gate-2g6/ 
+r1: wrdev.sh md5 0ce7dfa783ae binary md5 eb88db07e4b1 start Wed  2 Dec 05:30:25 UTC 2026
+01.1 crash-recovery rc=0 in 66s
+01.2 crash-recovery rc=0 in 125s
+01.3 crash-recovery rc=0 in 126s
+02 crash-recovery wait=1 rc=1
+03 add-storm-lsf (s1 fixture) rc=0 in 288s
+r1: wrdev.sh md5 0ce7dfa783ae binary md5 eb88db07e4b1 end Wed  2 Dec 05:40:33 UTC 2026
+left in /nfs/hgi/wr/sb10-bigdb/customdb/2g6/r1/root/.wr-prod_production: ca.pem cert.pem client.token key.pem log manager.addr pid 

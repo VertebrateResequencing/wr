@@ -1,0 +1,4 @@
+starting isolated dev manager (-s lsf) on :53500 / web :53501
+INFO[12-02|02:21:27] wr manager  started on 172.27.71.182:53500, pid 2610358 
+INFO[12-02|02:21:27] wr's web interface can be reached at https://farm22-wrstat01.internal.sanger.ac.uk:53501/?token=REDACTED 
+pid 2610358   token [REDACTED]

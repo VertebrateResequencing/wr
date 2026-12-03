@@ -1,0 +1,74 @@
+2g6 sweep s1: src /nfs/users/nfs_s/sb10/src/go/github.com/VertebrateResequencing/wr at 4951d06a, dirty: ?? .claude/  wrdev.sh md5 0ce7dfa783ae start Wed  2 Dec 01:52:48 UTC 2026
+=== add-storm-fixture  (WRDEV_PRISTINE_DB=/nfs/hgi/wr/sb10-bigdb/runstate-gate/fixtures/pristine6 WRDEV_ASL_FIXTURE=/nfs/hgi/wr/sb10-bigdb/customdb/2g6/s1/aslfixture-sweep.db) start 01:52:49 load=2.17 free=196G
+=== add-storm-fixture rc=0 in 270s; tail:
+    PASS: use it with:  WRDEV_ROOT=/nfs/hgi/wr/sb10-bigdb/customdb/2g6/s1/root WRDEV_PRISTINE_DB=/nfs/hgi/wr/sb10-bigdb/customdb/2g6/s1/aslfixture-sweep.db /nfs/users/nfs_s/sb10/src/go/github.com/VertebrateResequencing/wr/developers/wrdev.sh add-storm-lsf
+    ## CLEANUP
+      our manager stopped; wrpiso53502h733526332_* jobs left in LSF: 0
+      kept the generated fixture; working files are in /nfs/hgi/wr/sb10-bigdb/customdb/2g6/s1/root/aslfixgen-1796176369
+=== add-storm-lsf  (WRDEV_PRISTINE_DB=/nfs/hgi/wr/sb10-bigdb/customdb/2g6/s1/aslfixture-sweep.db ) start 01:57:19 load=1.55 free=196G
+=== add-storm-lsf rc=0 in 302s; tail:
+          max 2783ms, none over the manager's 10s slow-request threshold
+    ## CLEANUP
+      our manager stopped; wrpiso53502h733526332_* jobs left in LSF: 0
+      removed the working DB copy; the per-add logs are kept in /nfs/hgi/wr/sb10-bigdb/customdb/2g6/s1/root/addstormlsf-1796176639
+=== add-storm-lsf-fix120k  (WRDEV_PRISTINE_DB=/nfs/hgi/wr/sb10-bigdb/customdb/2g6/fix120k/fix120k.db ) start 02:02:21 load=3.14 free=195G
+=== add-storm-lsf-fix120k rc=0 in 601s; tail:
+          max 262ms, none over the manager's 10s slow-request threshold
+    ## CLEANUP
+      our manager stopped; wrpiso53502h733526332_* jobs left in LSF: 0
+      removed the working DB copy; the per-add logs are kept in /nfs/hgi/wr/sb10-bigdb/customdb/2g6/s1/root/addstormlsf-1796176941
+=== unsuspend-burst  (WRDEV_PRISTINE_DB=/nfs/hgi/wr/sb10-bigdb/runstate-gate/fixtures/pristine10) start 02:12:22 load=3.77 free=195G
+=== unsuspend-burst rc=0 in 540s; tail:
+      GAP 30s ending T02:18:13
+      GAP 10s ending T02:18:23
+      GAP 60s ending T02:19:24
+    ## CLEANUP
+=== start lsf () start 02:21:22 load=1.33 free=195G
+=== start rc=0 in 15s; tail:
+    starting isolated dev manager (-s lsf) on :53500 / web :53501
+    INFO[12-02|02:21:27] wr manager  started on 172.27.71.182:53500, pid 2610358 
+    INFO[12-02|02:21:27] wr's web interface can be reached at https://farm22-wrstat01.internal.sanger.ac.uk:53501/?token=REDACTED 
+    pid 2610358   token [REDACTED]
+=== probe  () start 02:21:37 load=1.63 free=195G
+=== probe rc=0 in 15s; tail:
+    WEBUI messages_applied=0 slowReadMs=0
+    WEBUI (no state messages received)
+=== churn  () start 02:21:52 load=1.34 free=195G
+=== churn rc=0 in 210s; tail:
+    t+101s RUN=483 terminal=30634/40000 rgtrue(c=20000,b=0) rgfalse(b=10634,c=0) badjob=0 notrun=0 status_rpc=59ms
+    t+146s RUN=562 terminal=38726/40000 rgtrue(c=20000,b=0) rgfalse(b=18726,c=0) badjob=0 notrun=0 status_rpc=43ms
+    t+192s RUN=174 terminal=40000/40000 rgtrue(c=20000,b=0) rgfalse(b=20000,c=0) badjob=0 notrun=0 status_rpc=43ms
+    FULLY DRAINED
+=== monitor  () start 02:25:22 load=4.28 free=195G
+=== monitor rc=0 in 15s; tail:
+    t+1s RUN=0 terminal=40000/40000 rgtrue(c=20000,b=0) rgfalse(b=20000,c=0) badjob=0 notrun=0 status_rpc=114ms
+    FULLY DRAINED
+=== stop  () start 02:25:37 load=4.35 free=195G
+=== stop rc=0 in 15s; tail:
+    killed our manager pid 2610358
+=== limit-drain  () start 02:25:52 load=4.04 free=195G
+=== limit-drain rc=0 in 1156s; tail:
+    t+1043s complete=54917/60000 running=1963 lost=0 LSF_RUN=1963 buried=0 badjob=0 confirmed_dead=n/a (needs WRDEV_DEBUG=1) archive_reject=0 status_rpc=96ms
+    t+1088s complete=57586/60000 running=1964 lost=0 LSF_RUN=1964 buried=0 badjob=0 confirmed_dead=n/a (needs WRDEV_DEBUG=1) archive_reject=0 status_rpc=89ms
+    t+1134s complete=60000/60000 running=0 lost=0 LSF_RUN=135 buried=0 badjob=0 confirmed_dead=n/a (needs WRDEV_DEBUG=1) archive_reject=0 status_rpc=77ms
+    FULLY DRAINED (complete=60000 buried=0)
+=== backup-stall-check  (WRDEV_PRISTINE_DB=/nfs/hgi/wr/sb10-bigdb/runstate-gate/fixtures/pristine10) start 02:45:08 load=2.71 free=195G
+=== backup-stall-check rc=0 in 660s; tail:
+    ## VERDICT: maxDelayed=0 badjobDelta=0 maxStatusRPC=124ms
+    NO STALL: jobs drained cleanly despite backups (the fix works)
+    ## CLEANUP
+    if you launched LSF runners, bkill them by the exact jobid you recorded (never 'wrp_*').
+=== report-storm-lsf  (WRDEV_PRISTINE_DB=/nfs/hgi/wr/sb10-bigdb/runstate-gate/fixtures/pristine10) start 02:56:08 load=2.48 free=195G
+=== report-storm-lsf rc=0 in 556s; tail:
+      GAP 60s ending T03:03:51
+      GAP 60s ending T03:04:51
+    ## VERDICT: badjobDelta=0 maxDelayed=0 maxLost=0 maxStatusRPC=160ms
+    ## CLEANUP
+=== crash-recovery  () start 03:05:24 load=2.02 free=195G
+=== crash-recovery rc=0 in 75s; tail:
+      rgCR[complete: 0 running: 1 ready: 0 dependent: 0 suspended: 0 lost contact: 0 delayed: 0 buried: 0  ] marker=1
+      rgCR[complete: 1 running: 0 ready: 0 dependent: 0 suspended: 0 lost contact: 0 delayed: 0 buried: 0  ] marker=1
+    PASS: re-sent archive accepted (complete=1), command ran exactly once
+    killed our manager pid 3070647
+sweep done 03:06:39
+2g6 sweep s1: rc=0 end Wed  2 Dec 03:06:39 UTC 2026

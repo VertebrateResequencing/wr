@@ -1,0 +1,31 @@
+add-path latency gate: 20 then 700 clients each adding ONE job per 2000ms,
+  120s per phase, cmdBytes=256, backups=1, work=/tmp/claude-11346/-nfs-users-nfs-s-sb10-src-go-github-com-VertebrateResequencing-wr/11ff1329-f08a-4839-8d20-e8b51f0456f7/scratchpad/g6r/speed/root
+  DB /nfs/hgi/wr/sb10-bigdb/runstate-gate/fixtures/prod.db (5111070720 bytes; COPIED into /tmp/claude-11346/-nfs-users-nfs-s-sb10-src-go-github-com-VertebrateResequencing-wr/11ff1329-f08a-4839-8d20-e8b51f0456f7/scratchpad/g6r/speed/root, never mutated in place)
+  prod symptom to reproduce: 28,815 slow adds in 23min, p50 12.8s / max 40.0s, 20,524 of
+  them adding ONE job.
+  gate: overSlow == 0, highP50 <= 5000ms, throughputFactor >= 10x
+  (and txnsPerAdd <= 1.00 on bbolt). A MISSING or NON-DISCRIMINATING measurement is a FAIL.
+    reliable4_addstorm_test.go:324: ADDSTORM: copying big DB /nfs/hgi/wr/sb10-bigdb/runstate-gate/fixtures/prod.db -> /tmp/claude-11346/-nfs-users-nfs-s-sb10-src-go-github-com-VertebrateResequencing-wr/11ff1329-f08a-4839-8d20-e8b51f0456f7/scratchpad/g6r/speed/root/addstorm_work_db (mutated by the run)
+    reliable4_addstorm_test.go:324: ADDSTORM: copy took 45s
+    reliable4_addstorm_test.go:324: ADDSTORM: converted to a log store of 0.98GiB with 3764 history segments sealed at 499KiB in 56s (outside the measured window)
+    reliable4_addstorm_test.go:352: ADDSTORM: lowClients=20 highClients=700 think=2s window=2m0s cmdBytes=256 backups=true slowThreshold=10s clientFloor=1m0s (production 2026-08-27: 28,815 slow adds in 23min, p50 12.8s / max 40.0s, 20,524 of them adding ONE job)
+    reliable4_addstorm_test.go:360: ADDSTORM: low t+30s inFlightAdds=1 added=302 (+302 in the last 30s)
+    reliable4_addstorm_test.go:360: ADDSTORM: low t+60s inFlightAdds=0 added=606 (+304 in the last 30s)
+    reliable4_addstorm_test.go:360: ADDSTORM: low t+90s inFlightAdds=0 added=909 (+303 in the last 30s)
+    reliable4_addstorm_test.go:360: ADDSTORM: low t+120s inFlightAdds=0 added=1219 (+310 in the last 30s)
+    reliable4_addstorm_test.go:360: ADDSTORM-PHASE phase=low clients=20 adds=1219 offeredRate=10.00/s achievedRate=10.16/s efficiency=1.016 meanMs=4 p50Ms=4 p99Ms=7 maxMs=14 meanUs=4456 p50Us=4296 p99Us=7043 maxUs=14045 meanDepth=0 maxDepth=1 overSlow=0 overFloor=0 timedOut=0 errors=0
+    reliable4_addstorm_test.go:364: ADDSTORM: high t+30s inFlightAdds=3 added=10358 (+10358 in the last 30s)
+    reliable4_addstorm_test.go:364: ADDSTORM: high t+60s inFlightAdds=0 added=20867 (+10509 in the last 30s)
+    reliable4_addstorm_test.go:364: ADDSTORM: high t+90s inFlightAdds=1 added=31409 (+10542 in the last 30s)
+    reliable4_addstorm_test.go:364: ADDSTORM: high t+120s inFlightAdds=2 added=41952 (+10543 in the last 30s)
+    reliable4_addstorm_test.go:364: ADDSTORM-PHASE phase=high clients=700 adds=41952 offeredRate=350.00/s achievedRate=349.60/s efficiency=0.999 meanMs=3 p50Ms=2 p99Ms=12 maxMs=186 meanUs=3352 p50Us=2890 p99Us=12722 maxUs=186569 meanDepth=1 maxDepth=5 overSlow=0 overFloor=0 timedOut=0 errors=0
+    reliable4_addstorm_test.go:368: ADDSTORM-SUMMARY lowClients=20 lowRate=10.16 highClients=700 highRate=349.60 concurrencyFactor=35.0 throughputFactor=34.42 lowP50Ms=4 highP50Ms=2 highP99Ms=12 highMaxMs=186 highMeanUs=3352 highP50Us=2890 highP99Us=12722 highMaxUs=186569 overSlow=0 overFloor=0 timedOut=0 errors=0 adds=43171 queueSize=161389 cmdBytes=256 backupMb=1007 backupMbPerSec=4.1
+--- PASS: TestReliable4AddStorm (364.40s)
+PASS
+ok  	github.com/VertebrateResequencing/wr/jobqueue	364.568s
+## VERDICT: low=20@10.16/s high=700@349.60/s throughputFactor=34.42x (min 10x) lowP50=4ms highP50=2ms (max 5000ms) highP99=12ms highMax=186ms overSlow=0 overClientFloor=0 clientTimedOut=0 adds=43171 addErrors=0 backupMb=1007 goExit=0 
+PASS: 700 clients reached 349.60/s against 20 clients' 10.16/s
+      (34.42x for 35.0x the concurrency),
+      median add 2ms, worst 186ms, none over the slow-request threshold,
+      with 1007MB of backup written
+## CLEANUP

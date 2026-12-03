@@ -1,0 +1,41 @@
+no dev manager running; starting one
+starting isolated dev manager (-s lsf) on :53520 / web :53521
+[32mINFO[0m[12-03|14:34:36] wr manager  started on 172.27.71.182:53520, pid 3118834 
+[32mINFO[0m[12-03|14:34:36] wr's web interface can be reached at https://farm22-wrstat01.internal.sanger.ac.uk:53521/?token [REDACTED] 
+pid 3118834   token [REDACTED]
+reliable4 STALL repro: 60000 jobs (sleep 30, cmd pad 0KB) in ONE limit group reprolimit:2000 across 100 mem groups
+manager debug=0 (WRDEV_DEBUG=1 matches production's --debug; change requires a fresh 'start')
+Added 60000 new commands (0 were duplicates) to the queue using default identifier 'rglimit'
+t+1s complete=0/60000 running=0 lost=0 LSF_RUN=0 buried=0 badjob=0 confirmed_dead=n/a (needs WRDEV_DEBUG=1) archive_reject=0 status_rpc=80ms
+t+46s complete=165/60000 running=200 lost=0 LSF_RUN=273 buried=0 badjob=0 confirmed_dead=n/a (needs WRDEV_DEBUG=1) archive_reject=0 status_rpc=105ms
+t+91s complete=530/60000 running=436 lost=0 LSF_RUN=410 buried=0 badjob=0 confirmed_dead=n/a (needs WRDEV_DEBUG=1) archive_reject=0 status_rpc=95ms
+t+137s complete=1209/60000 running=522 lost=0 LSF_RUN=522 buried=0 badjob=0 confirmed_dead=n/a (needs WRDEV_DEBUG=1) archive_reject=0 status_rpc=97ms
+t+182s complete=2027/60000 running=605 lost=0 LSF_RUN=604 buried=0 badjob=0 confirmed_dead=n/a (needs WRDEV_DEBUG=1) archive_reject=0 status_rpc=107ms
+t+227s complete=2973/60000 running=679 lost=0 LSF_RUN=677 buried=0 badjob=0 confirmed_dead=n/a (needs WRDEV_DEBUG=1) archive_reject=0 status_rpc=87ms
+t+273s complete=3991/60000 running=744 lost=0 LSF_RUN=741 buried=0 badjob=0 confirmed_dead=n/a (needs WRDEV_DEBUG=1) archive_reject=0 status_rpc=112ms
+t+318s complete=5166/60000 running=823 lost=0 LSF_RUN=825 buried=0 badjob=0 confirmed_dead=n/a (needs WRDEV_DEBUG=1) archive_reject=0 status_rpc=85ms
+t+363s complete=6379/60000 running=875 lost=0 LSF_RUN=875 buried=0 badjob=0 confirmed_dead=n/a (needs WRDEV_DEBUG=1) archive_reject=0 status_rpc=85ms
+t+409s complete=7718/60000 running=923 lost=0 LSF_RUN=923 buried=0 badjob=0 confirmed_dead=n/a (needs WRDEV_DEBUG=1) archive_reject=0 status_rpc=84ms
+t+454s complete=9098/60000 running=997 lost=0 LSF_RUN=998 buried=0 badjob=0 confirmed_dead=n/a (needs WRDEV_DEBUG=1) archive_reject=0 status_rpc=86ms
+t+499s complete=10635/60000 running=1042 lost=0 LSF_RUN=1041 buried=0 badjob=0 confirmed_dead=n/a (needs WRDEV_DEBUG=1) archive_reject=0 status_rpc=78ms
+t+545s complete=12200/60000 running=1122 lost=0 LSF_RUN=1119 buried=0 badjob=0 confirmed_dead=n/a (needs WRDEV_DEBUG=1) archive_reject=0 status_rpc=93ms
+t+590s complete=13943/60000 running=1213 lost=0 LSF_RUN=1213 buried=0 badjob=0 confirmed_dead=n/a (needs WRDEV_DEBUG=1) archive_reject=0 status_rpc=80ms
+t+635s complete=15748/60000 running=1269 lost=0 LSF_RUN=1265 buried=0 badjob=0 confirmed_dead=n/a (needs WRDEV_DEBUG=1) archive_reject=0 status_rpc=100ms
+t+681s complete=17744/60000 running=1382 lost=0 LSF_RUN=1381 buried=0 badjob=0 confirmed_dead=n/a (needs WRDEV_DEBUG=1) archive_reject=0 status_rpc=98ms
+t+726s complete=19776/60000 running=1453 lost=0 LSF_RUN=1451 buried=0 badjob=0 confirmed_dead=n/a (needs WRDEV_DEBUG=1) archive_reject=0 status_rpc=97ms
+t+771s complete=22046/60000 running=1560 lost=0 LSF_RUN=1552 buried=0 badjob=0 confirmed_dead=n/a (needs WRDEV_DEBUG=1) archive_reject=0 status_rpc=83ms
+t+817s complete=24360/60000 running=1653 lost=0 LSF_RUN=1651 buried=0 badjob=0 confirmed_dead=n/a (needs WRDEV_DEBUG=1) archive_reject=0 status_rpc=79ms
+t+862s complete=26961/60000 running=1804 lost=0 LSF_RUN=1765 buried=0 badjob=0 confirmed_dead=n/a (needs WRDEV_DEBUG=1) archive_reject=0 status_rpc=101ms
+t+907s complete=29627/60000 running=1947 lost=0 LSF_RUN=1939 buried=0 badjob=0 confirmed_dead=n/a (needs WRDEV_DEBUG=1) archive_reject=0 status_rpc=88ms
+t+953s complete=32676/60000 running=1999 lost=0 LSF_RUN=2000 buried=0 badjob=0 confirmed_dead=n/a (needs WRDEV_DEBUG=1) archive_reject=0 status_rpc=82ms
+t+998s complete=35602/60000 running=2000 lost=0 LSF_RUN=2000 buried=0 badjob=0 confirmed_dead=n/a (needs WRDEV_DEBUG=1) archive_reject=0 status_rpc=90ms
+t+1043s complete=38718/60000 running=2000 lost=0 LSF_RUN=2000 buried=0 badjob=0 confirmed_dead=n/a (needs WRDEV_DEBUG=1) archive_reject=0 status_rpc=89ms
+t+1089s complete=41607/60000 running=2000 lost=0 LSF_RUN=2000 buried=0 badjob=0 confirmed_dead=n/a (needs WRDEV_DEBUG=1) archive_reject=0 status_rpc=83ms
+t+1134s complete=44768/60000 running=2000 lost=0 LSF_RUN=2000 buried=0 badjob=0 confirmed_dead=n/a (needs WRDEV_DEBUG=1) archive_reject=0 status_rpc=86ms
+t+1179s complete=47625/60000 running=2000 lost=0 LSF_RUN=2000 buried=0 badjob=0 confirmed_dead=n/a (needs WRDEV_DEBUG=1) archive_reject=0 status_rpc=80ms
+t+1225s complete=50794/60000 running=2000 lost=0 LSF_RUN=2000 buried=0 badjob=0 confirmed_dead=n/a (needs WRDEV_DEBUG=1) archive_reject=0 status_rpc=83ms
+t+1270s complete=53646/60000 running=2000 lost=0 LSF_RUN=2000 buried=0 badjob=0 confirmed_dead=n/a (needs WRDEV_DEBUG=1) archive_reject=0 status_rpc=91ms
+t+1315s complete=56814/60000 running=2000 lost=0 LSF_RUN=2000 buried=0 badjob=0 confirmed_dead=n/a (needs WRDEV_DEBUG=1) archive_reject=0 status_rpc=83ms
+t+1361s complete=59697/60000 running=303 lost=0 LSF_RUN=558 buried=0 badjob=0 confirmed_dead=n/a (needs WRDEV_DEBUG=1) archive_reject=0 status_rpc=95ms
+t+1406s complete=60000/60000 running=0 lost=0 LSF_RUN=0 buried=0 badjob=0 confirmed_dead=n/a (needs WRDEV_DEBUG=1) archive_reject=0 status_rpc=85ms
+FULLY DRAINED (complete=60000 buried=0)

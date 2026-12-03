@@ -1,0 +1,12 @@
+BenchmarkFullDetailsAB/1000-8         	      69	  16475734 ns/op	       999.0 decodes/op	24090683 B/op	   20990 allocs/op
+BenchmarkFullDetailsAB/10000-8        	       7	 156868894 ns/op	      9999 decodes/op	241734276 B/op	  270856 allocs/op
+BenchmarkFullDetailsAB/1000-8         	      79	  14541799 ns/op	       999.0 decodes/op	24113258 B/op	   23833 allocs/op
+BenchmarkFullDetailsAB/10000-8        	       7	 158457641 ns/op	      9999 decodes/op	241734340 B/op	  270856 allocs/op
+BenchmarkFullDetailsAB/1000-8         	      86	  14023491 ns/op	       999.0 decodes/op	24113258 B/op	   23833 allocs/op
+BenchmarkFullDetailsAB/10000-8        	       7	 149069462 ns/op	      9999 decodes/op	241737859 B/op	  271210 allocs/op
+BenchmarkFullDetailsAB/1000-8         	      79	  15287422 ns/op	       999.0 decodes/op	24113259 B/op	   23833 allocs/op
+BenchmarkFullDetailsAB/10000-8        	       8	 217583882 ns/op	      9999 decodes/op	241497045 B/op	  241209 allocs/op
+BenchmarkFullDetailsAB/1000-8         	      78	  15078524 ns/op	       999.0 decodes/op	24113337 B/op	   23833 allocs/op
+BenchmarkFullDetailsAB/10000-8        	       7	 158467581 ns/op	      9999 decodes/op	241734265 B/op	  270856 allocs/op
+BenchmarkFullDetailsAB/1000-8         	      87	  13710226 ns/op	       999.0 decodes/op	24097268 B/op	   23833 allocs/op
+BenchmarkFullDetailsAB/10000-8        	       7	 159237094 ns/op	      9999 decodes/op	241574285 B/op	  270856 allocs/op

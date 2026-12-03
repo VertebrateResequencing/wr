@@ -1,0 +1,6 @@
+starting ISOLATED prod-mode manager (-s local) on :53502 / web :53503
+NOTE: our prod-mode LSF runners are wrpiso53502h733526332_* (WR_JOBNAME_TOKEN=iso53502h733526332);
+      that prefix can NEVER match a real deployment's wrp_*, so it is safe to bkill by pattern.
+INFO[12-02|05:28:51] wr manager  started on 172.27.71.182:53502, pid 441625 
+INFO[12-02|05:28:51] wr's web interface can be reached at https://farm22-wrstat01.internal.sanger.ac.uk:53503/?token=REDACTED 
+pid 441625

@@ -1,0 +1,62 @@
+package jobqueue
+
+import (
+	"context"
+	"path/filepath"
+	"strconv"
+	"testing"
+
+	"github.com/VertebrateResequencing/wr/internal"
+)
+
+func BenchmarkFullDetailsAB(b *testing.B) {
+	for _, n := range []int{1000, 10000} {
+		b.Run(strconv.Itoa(n), func(b *testing.B) {
+			benchFullDetailsAB(b, n, statusSummaryStartZoneMinutes, statusSummaryStartZoneMinutes)
+		})
+	}
+}
+
+func benchFullDetailsAB(b *testing.B, archived, startMinutes, endMinutes int) {
+	b.Helper()
+
+	ctx := context.Background()
+	tmpdir := b.TempDir()
+
+	testDB, _, err := openStore(ctx, storeConfig{dbFile: filepath.Join(tmpdir, "queue.db"),
+		dbBkFile: filepath.Join(tmpdir, "queue.db.bak"), deployment: internal.Development})
+	if err != nil {
+		b.Fatal(err)
+	}
+
+	defer func() {
+		if errc := testDB.close(ctx); errc != nil {
+			b.Fatal(errc)
+		}
+	}()
+
+	if _, err = seedStatusSummaryHistory(ctx, testDB, archived, 20*1024, startMinutes, endMinutes); err != nil {
+		b.Fatal(err)
+	}
+
+	// as TestStatusSummaryWithoutDecodingHistory does, read the history from
+	// a segment, where the folder puts it.
+	ls, ok := testDB.(*logStore)
+	if !ok {
+		b.Fatalf("store is a %T, not a log store", testDB)
+	}
+
+	if err = ls.foldNow(); err != nil {
+		b.Fatal(err)
+	}
+
+	before := ls.archivedDecodeCount()
+
+	for b.Loop() {
+		if _, err = testDB.retrieveCompleteJobsByRepGroup(statusSummaryDecodeRepGroup); err != nil {
+			b.Fatal(err)
+		}
+	}
+
+	b.ReportMetric(float64(ls.archivedDecodeCount()-before)/float64(b.N), "decodes/op")
+}

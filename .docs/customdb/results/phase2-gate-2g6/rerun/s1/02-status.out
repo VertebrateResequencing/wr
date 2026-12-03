@@ -1,0 +1,5 @@
+WRDEV_ROOT=/nfs/hgi/wr/sb10-bigdb/customdb/2g6r/s1/root  binary=present
+dev  mgr pid:   (ports 53520/53521)
+prod mgr pid:  (ports 53522/53523)
+our wr manager processes:
+  (none)

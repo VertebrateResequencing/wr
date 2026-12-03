@@ -1,0 +1,34 @@
+2g6r sweep s1: src /nfs/users/nfs_s/sb10/src/go/github.com/VertebrateResequencing/wr at 8871c158, dirty:  M .docs/customdb/phases/incidentals.md ?? .claude/ ?? .docs/customdb/results/phase2-gate-2g6.md ?? .docs/customdb/results/phase2-gate-2g6/  wrdev.sh md5 0ce7dfa783ae start Thu  3 Dec 15:42:20 UTC 2026
+=== prodsim  () start 15:42:20 load=2.08 free=192G
+=== prodsim rc=0 in 7279s; tail:
+    db_mb                     0          132          124          +56.7/h
+    log_mb                    0            0            0           +0.0/h
+    ping_ms                   2            3            0           -0.1/h
+    load1                     2            4            2           +1.0/h
+sweep done 17:43:39
+2g6r sweep s1: rc=0 end Thu  3 Dec 17:43:39 UTC 2026
+2g6r sweep s1: src /nfs/users/nfs_s/sb10/src/go/github.com/VertebrateResequencing/wr at 8871c158, dirty:  M .docs/customdb/phases/incidentals.md ?? .claude/ ?? .docs/customdb/results/phase2-gate-2g6.md ?? .docs/customdb/results/phase2-gate-2g6/  wrdev.sh md5 0ce7dfa783ae start Thu  3 Dec 17:43:39 UTC 2026
+=== prod-start local () start 17:43:39 load=1.75 free=191G
+=== prod-start rc=0 in 15s; tail:
+          that prefix can NEVER match a real deployment's wrp_*, so it is safe to bkill by pattern.
+    [32mINFO[0m[12-03|17:43:40] wr manager  started on 172.27.71.182:53522, pid 861414 
+    [32mINFO[0m[12-03|17:43:40] wr's web interface can be reached at https://farm22-wrstat01.internal.sanger.ac.uk:53523/?token [REDACTED] 
+    pid 861414
+=== prod-stop  () start 17:43:54 load=1.51 free=191G
+=== prod-stop rc=0 in 15s; tail:
+    killed our manager pid 861414
+    if you launched LSF runners, bkill them by the exact jobid you recorded (never 'wrp_*').
+=== dump local () start 17:44:09 load=1.51 free=191G
+=== dump rc=0 in 23s; tail:
+        grep -aE '^goroutine' /nfs/hgi/wr/sb10-bigdb/customdb/2g6r/s1/root/fg.out | sed -E 's/.*\[([^]]+)\].*/\1/' | sort | uniq -c | sort -rn
+    Look for many 'sync.RWMutex.RLock' waiters + a 'Lock' waiter (lock cycle), or
+    goroutines in os/exec (bsub/bjobs) holding a lock.
+    goroutines in SIGQUIT dump: 39
+=== clean  () start 17:44:32 load=1.66 free=192G
+=== clean rc=0 in 15s; tail:
+    0
+    active wrdiso53520h3546396459_* jobs: 0
+    0
+    (any real --deployment production managers are left untouched)
+sweep done 17:44:47
+2g6r sweep s1: rc=0 end Thu  3 Dec 17:44:47 UTC 2026

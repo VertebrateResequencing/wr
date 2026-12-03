@@ -1,0 +1,7 @@
+r1: src 8871c158 dirty:  M .docs/customdb/phases/incidentals.md ?? .claude/ ?? .docs/customdb/results/phase2-gate-2g6.md ?? .docs/customdb/results/phase2-gate-2g6/ 
+r1: wrdev.sh md5 0ce7dfa783ae binary md5 01b449f4b69d start Thu  3 Dec 17:44:57 UTC 2026
+01.1 crash-recovery rc=0 in 66s
+01.2 crash-recovery rc=0 in 126s
+01.3 crash-recovery rc=0 in 129s
+02 crash-recovery wait=1 rc=1
+r1: wrdev.sh md5 0ce7dfa783ae binary md5 01b449f4b69d end Thu  3 Dec 17:50:21 UTC 2026

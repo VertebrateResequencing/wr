@@ -1,0 +1,29 @@
+copying pristine DB /nfs/hgi/wr/sb10-bigdb/runstate-gate/fixtures/pristine10 -> /nfs/hgi/wr/sb10-bigdb/customdb/2g6/s1/root/.wr-prod_production/db (mutated by this run)
+db size: 4337278976 bytes; LSF jobs will be wrpiso53502h733526332_*
+starting isolated PROD-mode manager (backups ON) on the big DB; debug=0 pprof=off
+INFO[12-02|03:01:52] wr manager  started on 172.27.71.182:53502, pid 2973791 
+INFO[12-02|03:01:52] wr's web interface can be reached at https://farm22-wrstat01.internal.sanger.ac.uk:53503/?token=REDACTED 
+pid 2973791
+adding 100000 sleep-1 jobs (limit reprolimit:2000, pad 0KB) across 100 mem groups
+Added 100000 new commands (0 were duplicates) to the queue using default identifier 'rgrs'
+t+0s complete=0/100000 running=0 delayed=0 lost=0 LSF_RUN=0 badjob=0 confirmed_dead=n/a (needs WRDEV_DEBUG=1) archive_reject=0 status_rpc=152ms
+t+31s complete=6614/100000 running=500 delayed=0 lost=0 LSF_RUN=503 badjob=0 confirmed_dead=n/a (needs WRDEV_DEBUG=1) archive_reject=0 status_rpc=119ms
+t+61s complete=25304/100000 running=768 delayed=0 lost=0 LSF_RUN=771 badjob=0 confirmed_dead=n/a (needs WRDEV_DEBUG=1) archive_reject=0 status_rpc=160ms
+t+92s complete=48443/100000 running=835 delayed=0 lost=0 LSF_RUN=837 badjob=0 confirmed_dead=n/a (needs WRDEV_DEBUG=1) archive_reject=0 status_rpc=135ms
+t+122s complete=73290/100000 running=875 delayed=0 lost=0 LSF_RUN=879 badjob=0 confirmed_dead=n/a (needs WRDEV_DEBUG=1) archive_reject=0 status_rpc=129ms
+t+153s complete=99172/100000 running=829 delayed=0 lost=0 LSF_RUN=915 badjob=0 confirmed_dead=n/a (needs WRDEV_DEBUG=1) archive_reject=0 status_rpc=156ms
+t+183s complete=100000/100000 running=0 delayed=0 lost=0 LSF_RUN=0 badjob=0 confirmed_dead=n/a (needs WRDEV_DEBUG=1) archive_reject=0 status_rpc=103ms
+FULLY DRAINED (complete=100000 buried=0)
+## manager log freezes (gaps >5s) - a gap > 60s crosses the client receive floor:
+  GAP 30s ending T02:58:24
+  GAP 30s ending T02:58:54
+  GAP 30s ending T02:59:24
+  GAP 30s ending T02:59:54
+  GAP 31s ending T03:00:56
+  GAP 30s ending T03:01:26
+  GAP 24s ending T03:01:50
+  GAP 60s ending T03:02:51
+  GAP 60s ending T03:03:51
+  GAP 60s ending T03:04:51
+## VERDICT: badjobDelta=0 maxDelayed=0 maxLost=0 maxStatusRPC=160ms
+## CLEANUP

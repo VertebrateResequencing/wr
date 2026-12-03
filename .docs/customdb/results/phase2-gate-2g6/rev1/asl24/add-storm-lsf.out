@@ -1,0 +1,64 @@
+fixture manifest OK: 20000 incomplete jobs, safe prefix 'echo aslfix', blocked by aslblock,
+  rep groups rgaslfix (+ rgaslfixkid for jobs those jobs add), stamped 2026-12-02T05:53:41+00:00
+self-adding jobs will add via /nfs/hgi/wr/sb10-bigdb/customdb/2g6fix/aslfixture.db.jobcwd/wradd.sh -> /nfs/hgi/wr/sb10-bigdb/customdb/2g6fix/root/wr (WR_CONFIG_DIR=/nfs/hgi/wr/sb10-bigdb/customdb/2g6fix/root/config)
+add-path REAL-LSF gate: 24 concurrent 'wr add' loops, each adding ONE sleep-1
+  job per ~1000ms (jittered) to rep group rgasl behind limit group asllimit:30,
+  while the fixture's 20000 recovered jobs run at aslblock:30 and add jobs of their own;
+  120s storm, kill -9 the manager, 12s down, restart on the SAME DB,
+  120s more storm, then every ACKNOWLEDGED add must still be in the database.
+  work dir /nfs/hgi/wr/sb10-bigdb/customdb/2g6fix/root/addstormlsf-1796198559; LSF jobs wrpiso53512h1344231012_* on queue normal
+copying fixture /nfs/hgi/wr/sb10-bigdb/customdb/2g6fix/aslfixture.db (469292951 bytes) -> /nfs/hgi/wr/sb10-bigdb/customdb/2g6fix/root/.wr-prod_production/db (mutated by this run; the fixture is not)
+  copied in 4s
+starting isolated PROD-mode manager (backups ON, -s lsf, debug=0)
+[32mINFO[0m[12-02|08:02:47] wr manager  started on 172.27.71.182:53512, pid 956805 
+[32mINFO[0m[12-02|08:02:47] wr's web interface can be reached at https://farm22-wrstat01.internal.sanger.ac.uk:53513/?token=REDACTED 
+manager pid 956805 answering status RPCs
+recovered-job audit: 20000/20000 incomplete commands read, all of a form the generator writes
+raised aslblock to 30 (was 0), so the recovered population may now run on real LSF
+launched 24 adder loops -> /nfs/hgi/wr/sb10-bigdb/customdb/2g6fix/root/addstormlsf-1796198559/adder_*.log
+  [storm t+9s] storm: adds=24 complete=0 running=0 buried=0 | recovered: complete=0 running=0 ready=10000 dependent=10000 buried=0 | kids=0/0 | LSF_RUN=0 LSF_PEND=0 status_rpc=83ms
+  [storm t+20s] storm: adds=251 complete=121 running=30 buried=0 | recovered: complete=2007 running=29 ready=7968 dependent=10000 buried=0 | kids=82/0 | LSF_RUN=104 LSF_PEND=1 status_rpc=34ms
+  [storm t+30s] storm: adds=481 complete=416 running=29 buried=0 | recovered: complete=4853 running=27 ready=5120 dependent=10000 buried=0 | kids=194/0 | LSF_RUN=60 LSF_PEND=0 status_rpc=36ms
+  [storm t+40s] storm: adds=722 complete=692 running=24 buried=0 | recovered: complete=7503 running=29 ready=2468 dependent=10000 buried=0 | kids=311/0 | LSF_RUN=60 LSF_PEND=0 status_rpc=45ms
+  [storm t+51s] storm: adds=958 complete=929 running=24 buried=0 | recovered: complete=10209 running=27 ready=569 dependent=9200 buried=0 | kids=524/0 | LSF_RUN=60 LSF_PEND=0 status_rpc=65ms
+  [storm t+61s] storm: adds=1189 complete=1159 running=27 buried=0 | recovered: complete=13019 running=28 ready=1156 dependent=5800 buried=0 | kids=794/0 | LSF_RUN=57 LSF_PEND=0 status_rpc=50ms
+  [storm t+71s] storm: adds=1427 complete=1400 running=22 buried=0 | recovered: complete=15791 running=27 ready=484 dependent=3700 buried=0 | kids=851/0 | LSF_RUN=58 LSF_PEND=0 status_rpc=45ms
+  [storm t+82s] storm: adds=1675 complete=1638 running=28 buried=0 | recovered: complete=18388 running=30 ready=1283 dependent=300 buried=0 | kids=999/0 | LSF_RUN=58 LSF_PEND=0 status_rpc=63ms
+  [storm t+92s] storm: adds=1908 complete=1880 running=26 buried=0 | recovered: complete=20000 running=0 ready=0 dependent=0 buried=0 | kids=1000/1000 | LSF_RUN=58 LSF_PEND=0 status_rpc=41ms
+  [storm t+102s] storm: adds=2140 complete=2111 running=25 buried=0 | recovered: complete=20000 running=0 ready=0 dependent=0 buried=0 | kids=1000/1000 | LSF_RUN=58 LSF_PEND=0 status_rpc=37ms
+  [storm t+113s] storm: adds=2367 complete=2340 running=24 buried=0 | recovered: complete=20000 running=0 ready=0 dependent=0 buried=0 | kids=1000/1000 | LSF_RUN=28 LSF_PEND=0 status_rpc=35ms
+  [storm t+123s] storm: adds=2601 complete=2570 running=24 buried=0 | recovered: complete=20000 running=0 ready=0 dependent=0 buried=0 | kids=1000/1000 | LSF_RUN=27 LSF_PEND=1 status_rpc=47ms
+--- killing manager pid 956805 mid-storm (kill -9; the DB is left in place) ---
+killed our manager pid 956805
+  aliveBeforeKill=1 aliveAfterKill=0 killProven=yes; staying down 12s
+--- restarting on the SAME db (499686128 bytes) ---
+[32mINFO[0m[12-02|08:05:08] wr manager  started on 172.27.71.182:53512, pid 1049644 
+[32mINFO[0m[12-02|08:05:08] wr's web interface can be reached at https://farm22-wrstat01.internal.sanger.ac.uk:53513/?token=REDACTED 
+  restarted manager pid 1049644 answered 15s after the kill
+  [post-restart t+149s] storm: adds=3194 complete=2836 running=4 buried=0 | recovered: complete=20000 running=0 ready=0 dependent=0 buried=0 | kids=1000/1000 | LSF_RUN=29 LSF_PEND=0 status_rpc=43ms
+  [post-restart t+160s] storm: adds=3429 complete=3055 running=21 buried=0 | recovered: complete=20000 running=0 ready=0 dependent=0 buried=0 | kids=1000/1000 | LSF_RUN=29 LSF_PEND=1 status_rpc=58ms
+  [post-restart t+170s] storm: adds=3664 complete=3286 running=28 buried=0 | recovered: complete=20000 running=0 ready=0 dependent=0 buried=0 | kids=1000/1000 | LSF_RUN=28 LSF_PEND=2 status_rpc=43ms
+  [post-restart t+180s] storm: adds=3901 complete=3522 running=24 buried=0 | recovered: complete=20000 running=0 ready=0 dependent=0 buried=0 | kids=1000/1000 | LSF_RUN=30 LSF_PEND=0 status_rpc=38ms
+  [post-restart t+191s] storm: adds=4132 complete=3754 running=21 buried=0 | recovered: complete=20000 running=0 ready=0 dependent=0 buried=0 | kids=1000/1000 | LSF_RUN=26 LSF_PEND=0 status_rpc=53ms
+  [post-restart t+201s] storm: adds=4355 complete=3981 running=21 buried=0 | recovered: complete=20000 running=0 ready=0 dependent=0 buried=0 | kids=1000/1000 | LSF_RUN=28 LSF_PEND=0 status_rpc=53ms
+  [post-restart t+211s] storm: adds=4590 complete=4214 running=24 buried=0 | recovered: complete=20000 running=0 ready=0 dependent=0 buried=0 | kids=1000/1000 | LSF_RUN=29 LSF_PEND=0 status_rpc=41ms
+  [post-restart t+222s] storm: adds=4826 complete=4446 running=25 buried=0 | recovered: complete=20000 running=0 ready=0 dependent=0 buried=0 | kids=1000/1000 | LSF_RUN=29 LSF_PEND=0 status_rpc=44ms
+  [post-restart t+232s] storm: adds=5059 complete=4683 running=24 buried=0 | recovered: complete=20000 running=0 ready=0 dependent=0 buried=0 | kids=1000/1000 | LSF_RUN=29 LSF_PEND=0 status_rpc=42ms
+  [post-restart t+242s] storm: adds=5286 complete=4913 running=23 buried=0 | recovered: complete=20000 running=0 ready=0 dependent=0 buried=0 | kids=1000/1000 | LSF_RUN=28 LSF_PEND=0 status_rpc=45ms
+  [post-restart t+253s] storm: adds=5529 complete=5154 running=24 buried=0 | recovered: complete=20000 running=0 ready=0 dependent=0 buried=0 | kids=1000/1000 | LSF_RUN=28 LSF_PEND=0 status_rpc=53ms
+  [post-restart t+263s] storm: adds=5778 complete=5398 running=24 buried=0 | recovered: complete=20000 running=0 ready=0 dependent=0 buried=0 | kids=1000/1000 | LSF_RUN=30 LSF_PEND=0 status_rpc=54ms
+stopping adders (each finishes its in-flight add first, up to 90s)
+## MEASUREMENT
+  looked up 5656 acknowledged commands by key (status -f exit 0): found 5656, wr itself said 'nothing missing'
+  negative control: a command this run never added was 'found' 0 time(s), which must be 0; of the 347 adds the client was NOT told about, the manager has 0
+## VERDICT: adders=24 adds=6003 acked=5656 ackedPreKill=2836 inFlightAtKill=0 ackedInKillWindow=4 notAcked=347 presentAfterRestart=5656/5656 missingAcked=0 neverAddedFound=0 unackedInDb=0 stormJobsInDb=5656 killProven=yes oldPid=956805 newPid=1049644 outage=15s measuredAdds=5652 p50=46ms p99=101ms max=201ms (max p50 5000ms) overSlow=0 mgrSlowRequests=0 mgrSlowAdds=0 maxLSFRun=104 maxLSFPend=2 stormCompleteAtKill=2570 stormComplete=5656 stormBuried=0 fixIncomplete=20000 fixCompleteAtKill=20000 fixComplete=20000 fixBuried=0 fixReadyNow=0 fixDependentNow=0 kidJobs=1000 kidComplete=1000 maxStatusRPC=83ms
+PASS: all 5656 acknowledged adds (2836 of them before the kill, 0 in flight
+      at it) were still in the database after kill -9 of pid 956805 and a restart as pid
+      1049644, and a command never added was correctly not found; the storm completed 5656
+      jobs and the fixture's recovered population 20000 (of 20000, 0 buried), which
+      themselves added 1000 jobs, all on real LSF runners (peak 104 in RUN);
+      the 5652 adds outside the kill window took p50 46ms / p99 101ms /
+      max 201ms, none over the manager's 10s slow-request threshold
+## CLEANUP
+  our manager stopped; wrpiso53512h1344231012_* jobs left in LSF: 0
+  removed the working DB copy; the per-add logs are kept in /nfs/hgi/wr/sb10-bigdb/customdb/2g6fix/root/addstormlsf-1796198559

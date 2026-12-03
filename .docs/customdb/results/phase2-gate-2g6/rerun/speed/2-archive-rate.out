@@ -1,0 +1,33 @@
+reliable4 FINDING 2 archive-rate gate: 660 archivers, 3800ms think time, 180s window
+  DB /nfs/hgi/wr/sb10-bigdb/runstate-gate/fixtures/pristine10 (4337278976 bytes; COPIED to /tmp/claude-11346/-nfs-users-nfs-s-sb10-src-go-github-com-VertebrateResequencing-wr/11ff1329-f08a-4839-8d20-e8b51f0456f7/scratchpad/g6r/speed/root/archrate_work_db, never mutated in place)
+  prod pre-fix numbers to beat: queue ~600 deep, ~12 archives/s, mean block 43000ms, tail >60000ms
+  gate: mean <= 5000ms, p99 <= 60000ms, 0 archives over the 60s client floor
+    reliable4_archive_rate_test.go:166: ARCHRATE: copying big DB /nfs/hgi/wr/sb10-bigdb/runstate-gate/fixtures/pristine10 -> /tmp/claude-11346/-nfs-users-nfs-s-sb10-src-go-github-com-VertebrateResequencing-wr/11ff1329-f08a-4839-8d20-e8b51f0456f7/scratchpad/g6r/speed/root/archrate_work_db (mutated by the run)
+    reliable4_archive_rate_test.go:166: ARCHRATE: copy took 14s
+    reliable4_archive_rate_test.go:166: ARCHRATE: converted to a log store of 0.66GiB with 4659 history segments sealed at 423KiB in 45s (outside the measured window)
+    reliable4_archive_rate_test.go:169: ARCHRATE: archivers=660 thinkTime=3.8s window=3m0s (production: ~660 runners, ~3.8s jobs, queue ~600 deep, ~12 archives/s, mean block 43.0s of the 1m0s client floor)
+    reliable4_archive_rate_test.go:188: ARCHRATE: t+10s depth=0 archived=1753 (+1753 in the last 10s)
+    reliable4_archive_rate_test.go:188: ARCHRATE: t+20s depth=0 archived=3480 (+1727 in the last 10s)
+    reliable4_archive_rate_test.go:188: ARCHRATE: t+30s depth=0 archived=5203 (+1723 in the last 10s)
+    reliable4_archive_rate_test.go:188: ARCHRATE: t+40s depth=0 archived=6934 (+1731 in the last 10s)
+    reliable4_archive_rate_test.go:188: ARCHRATE: t+50s depth=1 archived=8666 (+1732 in the last 10s)
+    reliable4_archive_rate_test.go:188: ARCHRATE: t+60s depth=0 archived=10382 (+1716 in the last 10s)
+    reliable4_archive_rate_test.go:188: ARCHRATE: t+70s depth=1 archived=12136 (+1754 in the last 10s)
+    reliable4_archive_rate_test.go:188: ARCHRATE: t+80s depth=0 archived=13848 (+1712 in the last 10s)
+    reliable4_archive_rate_test.go:188: ARCHRATE: t+90s depth=0 archived=15589 (+1741 in the last 10s)
+    reliable4_archive_rate_test.go:188: ARCHRATE: t+100s depth=0 archived=17362 (+1773 in the last 10s)
+    reliable4_archive_rate_test.go:188: ARCHRATE: t+110s depth=0 archived=19101 (+1739 in the last 10s)
+    reliable4_archive_rate_test.go:188: ARCHRATE: t+120s depth=0 archived=20834 (+1733 in the last 10s)
+    reliable4_archive_rate_test.go:188: ARCHRATE: t+130s depth=0 archived=22587 (+1753 in the last 10s)
+    reliable4_archive_rate_test.go:188: ARCHRATE: t+140s depth=0 archived=24338 (+1751 in the last 10s)
+    reliable4_archive_rate_test.go:188: ARCHRATE: t+150s depth=0 archived=26103 (+1765 in the last 10s)
+    reliable4_archive_rate_test.go:188: ARCHRATE: t+160s depth=0 archived=27843 (+1740 in the last 10s)
+    reliable4_archive_rate_test.go:188: ARCHRATE: t+170s depth=0 archived=29567 (+1724 in the last 10s)
+    reliable4_archive_rate_test.go:188: ARCHRATE: t+180s depth=0 archived=31284 (+1717 in the last 10s)
+    reliable4_archive_rate_test.go:193: ARCHRATE-SUMMARY archivers=660 archives=31284 errors=0 rate=173.8/s meanMs=0 p50Ms=0 p99Ms=1 maxMs=11 meanUs=958 p50Us=892 p99Us=1882 maxUs=11163 meanDepth=0 maxDepth=2 overFloor=0
+--- PASS: TestReliable4ArchiveRate (240.58s)
+PASS
+ok  	github.com/VertebrateResequencing/wr/jobqueue	240.615s
+## VERDICT: archives=31284 rate=173.8/s meanLatency=0ms p99=1ms max=11ms queueDepth mean=0 max=2 overClientFloor=0 archiveErrors=0 goExit=0
+PASS: a sustained 660-archiver rate on a 4GB-class fixture stays at 0ms mean / 1ms p99 with the queue never deeper than 2
+## CLEANUP
