@@ -33,12 +33,18 @@ import (
 	"strings"
 )
 
-// segmentExt is the extension of a log segment's file name, NNNNNNNN.wal.
-const segmentExt = ".wal"
+const (
+	// SegmentExt is the extension of a log segment's file name, NNNNNNNN.wal.
+	SegmentExt = ".wal"
 
-// segmentPath returns the path of segment n in dir.
-func segmentPath(dir string, n uint32) string {
-	return filepath.Join(dir, fmt.Sprintf("%08x%s", n, segmentExt))
+	// SegmentDigits is how many hex digits a segment's number has in its file
+	// name.
+	SegmentDigits = 8
+)
+
+// SegmentPath returns the path of segment n in dir.
+func SegmentPath(dir string, n uint32) string {
+	return filepath.Join(dir, fmt.Sprintf("%0*x%s", SegmentDigits, n, SegmentExt))
 }
 
 // previousSegment returns the number and size of the highest-numbered segment
@@ -71,7 +77,7 @@ func latestSegmentBelow(entries []os.DirEntry, file uint32) (uint32, os.DirEntry
 	)
 
 	for _, entry := range entries {
-		n, ok := segmentNumber(entry.Name())
+		n, ok := SegmentNumber(entry.Name())
 		if ok && n < file && (found == nil || n > prev) {
 			prev, found = n, entry
 		}
@@ -80,11 +86,11 @@ func latestSegmentBelow(entries []os.DirEntry, file uint32) (uint32, os.DirEntry
 	return prev, found
 }
 
-// segmentNumber returns the number of the segment named name, and whether name
+// SegmentNumber returns the number of the segment named name, and whether name
 // is a segment's.
-func segmentNumber(name string) (uint32, bool) {
-	hex, ok := strings.CutSuffix(name, segmentExt)
-	if !ok || len(hex) != 8 {
+func SegmentNumber(name string) (uint32, bool) {
+	hex, ok := strings.CutSuffix(name, SegmentExt)
+	if !ok || len(hex) != SegmentDigits {
 		return 0, false
 	}
 

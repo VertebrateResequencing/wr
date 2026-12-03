@@ -167,10 +167,8 @@ func cloneRequirements(req *scheduler.Requirements) *scheduler.Requirements {
 	return req.Clone()
 }
 
-// runStateRecovery is what recoverIncompleteJobs did with run-state records.
+// runStateRecovery is what recoverIncompleteJobs reports of the run states it
+// recovered.
 type runStateRecovery struct {
-	applied     int      // matching records overlaid
-	dropped     int      // stale, orphaned or undecodable records deleted
-	undecodable []string // keys of matching records whose body failed to decode
-	dropErr     error    // why dropping the records failed, leaving every record
+	applied int // live jobs recovered, each with its latest state record applied
 }

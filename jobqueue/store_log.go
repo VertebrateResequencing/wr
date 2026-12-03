@@ -674,7 +674,7 @@ func (s *logStore) replayFromCheckpoint(ctx context.Context) (uint32, error) {
 		return next, err
 	}
 
-	if err = os.Remove(walFilePath(s.dir, torn)); err != nil {
+	if err = os.Remove(wal.SegmentPath(s.dir, torn)); err != nil {
 		return 0, err
 	}
 

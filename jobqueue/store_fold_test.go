@@ -2893,7 +2893,7 @@ func TestStoreFoldSkipsAbandonedBatch(t *testing.T) {
 		var armed atomic.Bool
 
 		Reset(wal.SetTestSyncHook(func(path string) error {
-			if strings.HasSuffix(path, walFileExt) && armed.CompareAndSwap(true, false) {
+			if strings.HasSuffix(path, wal.SegmentExt) && armed.CompareAndSwap(true, false) {
 				return syscall.EIO
 			}
 
@@ -3050,7 +3050,7 @@ func TestStoreFoldDamageBeforeDurable(t *testing.T) {
 		file, durEnd := s.w.Durable()
 		So(historyPos{file: file, off: uint64(durEnd)}.after(folded), ShouldBeTrue) //nolint:gosec // an offset
 
-		f, err := os.OpenFile(walFilePath(dir, file), os.O_RDWR, 0)
+		f, err := os.OpenFile(wal.SegmentPath(dir, file), os.O_RDWR, 0)
 		So(err, ShouldBeNil)
 
 		last := make([]byte, 1)

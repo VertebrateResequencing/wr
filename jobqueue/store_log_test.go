@@ -673,7 +673,7 @@ func TestLogStoreFailedWrite(t *testing.T) {
 		var failed bool
 
 		Reset(wal.SetTestSyncHook(func(path string) error {
-			if !failed && strings.HasSuffix(path, walFileExt) {
+			if !failed && strings.HasSuffix(path, wal.SegmentExt) {
 				failed = true
 
 				return syscall.EIO
@@ -1088,7 +1088,7 @@ func TestLogStoreFailedWriteNotReplayed(t *testing.T) {
 		var failed atomic.Bool
 
 		Reset(wal.SetTestSyncHook(func(path string) error {
-			if strings.HasSuffix(path, walFileExt) && failed.CompareAndSwap(false, true) {
+			if strings.HasSuffix(path, wal.SegmentExt) && failed.CompareAndSwap(false, true) {
 				return syscall.EIO
 			}
 
@@ -1384,9 +1384,9 @@ func TestLogStoreFailedWriteNotReplayedAfterSpentFile(t *testing.T) {
 
 		Reset(wal.SetTestSyncHook(func(path string) error {
 			switch {
-			case path == walFilePath(dir, 1) && failing.Load() && !spent.Load():
+			case path == wal.SegmentPath(dir, 1) && failing.Load() && !spent.Load():
 				return syscall.EIO
-			case path == walFilePath(dir, 2) && spent.CompareAndSwap(false, true):
+			case path == wal.SegmentPath(dir, 2) && spent.CompareAndSwap(false, true):
 				// tear the header, and leave something that cannot be removed
 				return errors.Join(syscall.EIO, os.Remove(path), os.Mkdir(path, 0o700),
 					os.WriteFile(filepath.Join(path, "stray"), nil, 0o600))
@@ -1423,7 +1423,7 @@ func TestLogStoreFailedWriteNotReplayedAfterSpentFile(t *testing.T) {
 		So(spent.Load(), ShouldBeTrue)
 
 		Convey("after a crash leaving file 2's header torn, reopening keeps a and does not replay b", func() {
-			spentPath := walFilePath(dir, 2)
+			spentPath := wal.SegmentPath(dir, 2)
 			So(os.RemoveAll(spentPath), ShouldBeNil)
 			writeWALFile(dir, 2, walHeaderFrame(1, 0)[:5])
 
@@ -1501,7 +1501,7 @@ func TestLogStoreRecoveryFileRules(t *testing.T) {
 		}
 
 		file1Size := func() uint64 {
-			info, errs := os.Stat(walFilePath(dir, 1))
+			info, errs := os.Stat(wal.SegmentPath(dir, 1))
 			So(errs, ShouldBeNil)
 
 			return uint64(info.Size()) //nolint:gosec // a file size
@@ -1509,7 +1509,7 @@ func TestLogStoreRecoveryFileRules(t *testing.T) {
 
 		badCRCHeader := func() []byte {
 			header := walHeaderFrame(1, file1Size())
-			header[walLenFlagsLen] ^= 0x01
+			header[wal.LenFlagsLen] ^= 0x01
 
 			return header
 		}
@@ -1520,16 +1520,16 @@ func TestLogStoreRecoveryFileRules(t *testing.T) {
 			writeWALFile(dir, 2, wal.AppendFrame(badCRCHeader(), rec))
 
 			corrupt()
-			So(walFilePath(dir, 2), shouldExist)
+			So(wal.SegmentPath(dir, 2), shouldExist)
 		})
 
 		Convey("a last file 2 whose whole-length header fails its CRC, followed by one non-zero byte and then "+
 			"zeros, is corrupt", func() {
 			damaged := append(badCRCHeader(), 0x01)
-			writeWALFile(dir, 2, append(damaged, make([]byte, walHeaderLen)...))
+			writeWALFile(dir, 2, append(damaged, make([]byte, wal.HeaderLen)...))
 
 			corrupt()
-			So(walFilePath(dir, 2), shouldExist)
+			So(wal.SegmentPath(dir, 2), shouldExist)
 		})
 
 		Convey("a last file 2 whose whole-length header fails its CRC, with nothing after it, holds nothing "+
@@ -1542,7 +1542,7 @@ func TestLogStoreRecoveryFileRules(t *testing.T) {
 
 		Convey("a last file 2 whose whole-length header fails its CRC, with only zeros after it, holds nothing "+
 			"durable: it is removed", func() {
-			torn := append(badCRCHeader(), make([]byte, walHeaderLen)...)
+			torn := append(badCRCHeader(), make([]byte, wal.HeaderLen)...)
 			writeWALFile(dir, 2, torn)
 
 			reopenKeeps()
@@ -1569,13 +1569,13 @@ func TestLogStoreRecoveryFileRules(t *testing.T) {
 				corrupt()
 			}
 
-			So(os.Remove(walFilePath(dir, 3)), ShouldBeNil)
+			So(os.Remove(wal.SegmentPath(dir, 3)), ShouldBeNil)
 			writeWALFile(dir, 4, walHeaderFrame(3, 0))
 			corrupt()
 		})
 
 		Convey("file 1 damaged before the durable end file 2's header gives it is corrupt", func() {
-			path := walFilePath(dir, 1)
+			path := wal.SegmentPath(dir, 1)
 
 			data, errr := os.ReadFile(path)
 			So(errr, ShouldBeNil)
@@ -1588,7 +1588,7 @@ func TestLogStoreRecoveryFileRules(t *testing.T) {
 		})
 
 		Convey("a file 2 whose header names a file other than 1 is corrupt", func() {
-			info, errs := os.Stat(walFilePath(dir, 1))
+			info, errs := os.Stat(wal.SegmentPath(dir, 1))
 			So(errs, ShouldBeNil)
 
 			writeWALFile(dir, 2, walHeaderFrame(9, uint64(info.Size()))) //nolint:gosec // a file size
@@ -1597,7 +1597,7 @@ func TestLogStoreRecoveryFileRules(t *testing.T) {
 
 		Convey("a file 2 whose header is torn, skipped by file 3's header naming file 1, was spent: file 1 is "+
 			"valid up to the end file 3 gives it, and file 2 holds nothing", func() {
-			path := walFilePath(dir, 1)
+			path := wal.SegmentPath(dir, 1)
 
 			info, errs := os.Stat(path)
 			So(errs, ShouldBeNil)
@@ -1619,7 +1619,7 @@ func TestLogStoreRecoveryFileRules(t *testing.T) {
 			So(files, ShouldResemble, []uint32{1, 2, 3, 4})
 
 			for n, size := range map[uint32]int64{1: info.Size(), 2: 0} {
-				got, errn := os.Stat(walFilePath(dir, n))
+				got, errn := os.Stat(wal.SegmentPath(dir, n))
 				So(errn, ShouldBeNil)
 				So(got.Size(), ShouldEqual, size)
 			}
@@ -1627,7 +1627,7 @@ func TestLogStoreRecoveryFileRules(t *testing.T) {
 
 		Convey("a file 2 holding only zeros, as a header torn before any of its bytes reached the disk, is "+
 			"spent like any torn header when file 3's header names file 1", func() {
-			info, errs := os.Stat(walFilePath(dir, 1))
+			info, errs := os.Stat(wal.SegmentPath(dir, 1))
 			So(errs, ShouldBeNil)
 
 			writeWALFile(dir, 2, make([]byte, len(walHeaderFrame(1, 0))))
@@ -1635,7 +1635,7 @@ func TestLogStoreRecoveryFileRules(t *testing.T) {
 
 			reopenKeeps()
 
-			got, errn := os.Stat(walFilePath(dir, 2))
+			got, errn := os.Stat(wal.SegmentPath(dir, 2))
 			So(errn, ShouldBeNil)
 			So(got.Size(), ShouldEqual, 0)
 		})
@@ -1655,7 +1655,7 @@ func TestLogStoreRecoveryFileRules(t *testing.T) {
 
 		Convey("a file 2 that starts with a record, as long as a header or longer, followed by a file 3 whose "+
 			"header names file 1, is corrupt, and file 2 is left as it was", func() {
-			info, errs := os.Stat(walFilePath(dir, 1))
+			info, errs := os.Stat(wal.SegmentPath(dir, 1))
 			So(errs, ShouldBeNil)
 
 			writeWALFile(dir, 3, walHeaderFrame(1, uint64(info.Size()))) //nolint:gosec // a file size
@@ -1665,7 +1665,7 @@ func TestLogStoreRecoveryFileRules(t *testing.T) {
 				writeWALFile(dir, 2, record)
 				corrupt()
 
-				data, errr := os.ReadFile(walFilePath(dir, 2))
+				data, errr := os.ReadFile(wal.SegmentPath(dir, 2))
 				So(errr, ShouldBeNil)
 				So(data, ShouldResemble, record)
 			}
@@ -1673,7 +1673,7 @@ func TestLogStoreRecoveryFileRules(t *testing.T) {
 
 		Convey("a file 2 that starts with a torn record shorter than a header, followed by a file 3 whose "+
 			"header names file 1, is corrupt, and file 2 is left as it was", func() {
-			info, errs := os.Stat(walFilePath(dir, 1))
+			info, errs := os.Stat(wal.SegmentPath(dir, 1))
 			So(errs, ShouldBeNil)
 
 			writeWALFile(dir, 3, walHeaderFrame(1, uint64(info.Size()))) //nolint:gosec // a file size
@@ -1683,7 +1683,7 @@ func TestLogStoreRecoveryFileRules(t *testing.T) {
 			writeWALFile(dir, 2, torn)
 			corrupt()
 
-			data, errr := os.ReadFile(walFilePath(dir, 2))
+			data, errr := os.ReadFile(wal.SegmentPath(dir, 2))
 			So(errr, ShouldBeNil)
 			So(data, ShouldResemble, torn)
 		})
@@ -1694,7 +1694,7 @@ func TestLogStoreRecoveryFileRules(t *testing.T) {
 		})
 
 		Convey("a first file whose records follow no header, bounded by file 2's header, is corrupt", func() {
-			data, errr := os.ReadFile(walFilePath(dir, 1))
+			data, errr := os.ReadFile(wal.SegmentPath(dir, 1))
 			So(errr, ShouldBeNil)
 
 			records := data[len(walHeaderFrame(0, 0)):]
@@ -1704,7 +1704,7 @@ func TestLogStoreRecoveryFileRules(t *testing.T) {
 		})
 
 		Convey("a spent first file holding records but no header is corrupt, not truncated", func() {
-			data, errr := os.ReadFile(walFilePath(dir, 1))
+			data, errr := os.ReadFile(wal.SegmentPath(dir, 1))
 			So(errr, ShouldBeNil)
 
 			records := data[len(walHeaderFrame(0, 0)):]
@@ -1712,7 +1712,7 @@ func TestLogStoreRecoveryFileRules(t *testing.T) {
 			writeWALFile(dir, 2, walHeaderFrame(0, 0))
 			corrupt()
 
-			got, errg := os.ReadFile(walFilePath(dir, 1))
+			got, errg := os.ReadFile(wal.SegmentPath(dir, 1))
 			So(errg, ShouldBeNil)
 			So(got, ShouldResemble, records)
 		})
@@ -1720,7 +1720,7 @@ func TestLogStoreRecoveryFileRules(t *testing.T) {
 		Convey("a last file whose first frame is torn but is not a header is corrupt, not a torn header, "+
 			"and is left as it was", func() {
 			short := wal.AppendFrame(nil, []byte("short"))
-			flipped, errr := os.ReadFile(walFilePath(dir, 1))
+			flipped, errr := os.ReadFile(wal.SegmentPath(dir, 1))
 			So(errr, ShouldBeNil)
 
 			flipped[1] ^= 0x01
@@ -1733,7 +1733,7 @@ func TestLogStoreRecoveryFileRules(t *testing.T) {
 				writeWALFile(dir, 1, data)
 				corrupt()
 
-				got, errg := os.ReadFile(walFilePath(dir, 1))
+				got, errg := os.ReadFile(wal.SegmentPath(dir, 1))
 				So(errg, ShouldBeNil)
 				So(got, ShouldResemble, data)
 			}
@@ -1743,7 +1743,7 @@ func TestLogStoreRecoveryFileRules(t *testing.T) {
 
 // writeWALFile writes data as wal file n of dir.
 func writeWALFile(dir string, n uint32, data []byte) {
-	So(os.WriteFile(walFilePath(dir, n), data, 0o600), ShouldBeNil)
+	So(os.WriteFile(wal.SegmentPath(dir, n), data, 0o600), ShouldBeNil)
 }
 
 // walHeaderFrame returns a wal file's header frame naming prevFile and

@@ -553,7 +553,7 @@ type logSyncFailHold struct {
 
 func (h *logSyncFailHold) hook(path string) error {
 	h.mu.Lock()
-	held := h.armed && strings.HasSuffix(path, walFileExt)
+	held := h.armed && strings.HasSuffix(path, wal.SegmentExt)
 
 	if held {
 		h.armed = false

@@ -295,7 +295,7 @@ func checkpointNumbers(dir string) ([]uint32, error) {
 // whether name is a checkpoint's.
 func checkpointNumber(name string) (uint32, bool) {
 	hex, ok := strings.CutSuffix(name, checkpointFileExt)
-	if !ok || len(hex) != walFileDigits {
+	if !ok || len(hex) != wal.SegmentDigits {
 		return 0, false
 	}
 
@@ -531,7 +531,7 @@ func (m *checkpointMerge) eachInWAL(n uint32, limit int64, fn func(ref wal.Ref, 
 		return nil
 	}
 
-	f, err := os.Open(walFilePath(m.s.dir, n))
+	f, err := os.Open(wal.SegmentPath(m.s.dir, n))
 	if err != nil {
 		return err
 	}
@@ -779,7 +779,7 @@ func presentWALFiles(dir string, files []uint32) ([]uint32, error) {
 	var errs []error
 
 	present := slices.DeleteFunc(files, func(n uint32) bool {
-		_, err := os.Stat(walFilePath(dir, n))
+		_, err := os.Stat(wal.SegmentPath(dir, n))
 		if errors.Is(err, fs.ErrNotExist) {
 			return true
 		}
@@ -998,13 +998,13 @@ func recordFilePath(dir string, file uint32) string {
 		return checkpointPath(dir, file&^checkpointRefFlag)
 	}
 
-	return walFilePath(dir, file)
+	return wal.SegmentPath(dir, file)
 }
 
 // checkpointPath returns the path of checkpoint n, the one whose walFrom is n,
 // in dir.
 func checkpointPath(dir string, n uint32) string {
-	return filepath.Join(dir, fmt.Sprintf("%0*x%s", walFileDigits, n, checkpointFileExt))
+	return filepath.Join(dir, fmt.Sprintf("%0*x%s", wal.SegmentDigits, n, checkpointFileExt))
 }
 
 // refBelow reports whether ref is a record's Ref in a file a checkpoint cut at

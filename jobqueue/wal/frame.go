@@ -41,8 +41,11 @@ import (
 )
 
 const (
+	// LenFlagsLen is the size of a frame's lenFlags, its first field.
+	LenFlagsLen = 4
+
 	// FrameHeader is the size of a frame's header: its lenFlags and its CRC.
-	FrameHeader = 8
+	FrameHeader = LenFlagsLen + 4
 
 	// MaxFrameLen is the longest payload a frame may have: a longer record
 	// cannot be framed.

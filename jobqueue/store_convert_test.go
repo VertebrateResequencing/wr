@@ -1062,7 +1062,7 @@ func soConvertedToSegments(boltFile, dbFile string) {
 		ext := filepath.Ext(name)
 
 		return name == storeVersionFile || name == storeIdentityFile || ext == checkpointFileExt ||
-			ext == walFileExt || ext == histFileExt
+			ext == wal.SegmentExt || ext == histFileExt
 	})
 	So(others, ShouldBeEmpty)
 

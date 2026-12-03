@@ -45,6 +45,7 @@ import (
 
 	"github.com/VertebrateResequencing/muxfys/v5"
 	"github.com/VertebrateResequencing/wr/internal"
+	"github.com/VertebrateResequencing/wr/jobqueue/wal"
 )
 
 // logBackupWALHook, a test seam nil outside tests, is called by every backup
@@ -968,7 +969,7 @@ func (s *logStore) tarWALFiles(tw *tar.Writer, from uint32) error {
 			continue
 		}
 
-		if err = tarFile(tw, walFilePath(s.dir, n)); err != nil {
+		if err = tarFile(tw, wal.SegmentPath(s.dir, n)); err != nil {
 			return err
 		}
 	}

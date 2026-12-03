@@ -52,6 +52,7 @@ import (
 
 	"github.com/VertebrateResequencing/wr/clog"
 	"github.com/VertebrateResequencing/wr/internal"
+	"github.com/VertebrateResequencing/wr/jobqueue/wal"
 )
 
 const (
@@ -474,7 +475,7 @@ func walPartsIn(dir string) (map[uint32][]backupPart, error) {
 // not, then removes every part but the whole file. Parts holding nothing from
 // offset 0 make no file.
 func assembleWALFile(dir string, n uint32, parts []backupPart) error {
-	whole := filepath.Base(walFilePath(dir, n))
+	whole := filepath.Base(wal.SegmentPath(dir, n))
 
 	var end int64
 
@@ -496,7 +497,7 @@ func assembleWALFile(dir string, n uint32, parts []backupPart) error {
 
 	var err error
 	if tiled > 0 {
-		err = appendParts(dir, walFilePath(dir, n), parts[:tiled])
+		err = appendParts(dir, wal.SegmentPath(dir, n), parts[:tiled])
 	}
 
 	for _, p := range parts {

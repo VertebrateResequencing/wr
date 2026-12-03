@@ -597,7 +597,7 @@ func removeOtherHistTmps(dir string, n uint32) error {
 		return err
 	}
 
-	keep := fmt.Sprintf("%0*x%s%s", walFileDigits, n, histFileExt, storeTmpExt)
+	keep := fmt.Sprintf("%0*x%s%s", wal.SegmentDigits, n, histFileExt, storeTmpExt)
 
 	var errs []error
 

@@ -116,7 +116,7 @@ func failArmedWALSyncs() *atomic.Bool {
 	var armed atomic.Bool
 
 	Reset(wal.SetTestSyncHook(func(path string) error {
-		if armed.Load() && strings.HasSuffix(path, walFileExt) {
+		if armed.Load() && strings.HasSuffix(path, wal.SegmentExt) {
 			return syscall.EIO
 		}
 

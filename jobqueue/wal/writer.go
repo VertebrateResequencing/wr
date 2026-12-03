@@ -42,13 +42,15 @@ const (
 	// headerMagic starts every segment's header record.
 	headerMagic = "WRWALHDR"
 
-	// headerLen is the length of a header record: its magic, the previous
-	// file's number (u32) and that file's durable end (u64).
-	headerLen = len(headerMagic) + 4 + 8
+	// HeaderLen is the length of a header record, the first record of every
+	// segment: its magic (len(headerMagic)), the previous file's number (u32)
+	// and that file's durable end (u64). It is untyped, so callers can compare
+	// it with a length or offset of any integer type.
+	HeaderLen = 8 + 4 + 8
 
 	// headerEnd is the offset of a segment's first record, just after its
 	// header frame.
-	headerEnd = int64(FrameHeader + headerLen)
+	headerEnd = int64(FrameHeader + HeaderLen)
 
 	// walRetryBase is the backoff after the second consecutive failed batch;
 	// it doubles per further one, up to walRetryCap.
@@ -105,7 +107,7 @@ func SetTestRetryCap(d time.Duration) (restore func()) {
 // segment's header record, and whether rec is one. Every segment's first record
 // is its header.
 func ParseHeader(rec []byte) (prevFile uint32, prevEnd uint64, ok bool) {
-	if len(rec) != headerLen || string(rec[:len(headerMagic)]) != headerMagic {
+	if len(rec) != HeaderLen || string(rec[:len(headerMagic)]) != headerMagic {
 		return 0, 0, false
 	}
 
@@ -349,8 +351,11 @@ func checkBlock(block []byte) {
 // holding them alone may exceed the segment size), so they join one batch and
 // share its write and sync: a failed batch fails all of them. It returns their
 // Refs and the Commit of the last, which is done once all are. After Close,
-// each done is called with ErrClosed before it returns.
+// each done is called with ErrClosed before it returns. It panics, queueing
+// nothing, given no blocks, an ns or dones whose length is not blocks', or a
+// block that is not one (see AppendBlock).
 func (w *Writer) AppendBlocks(blocks [][]byte, ns []int, dones []func(error)) ([]Ref, Commit) {
+	checkBlocksArgs(len(blocks), len(ns), len(dones))
 	size := checkBlocks(blocks)
 	refs := make([]Ref, len(blocks))
 
@@ -380,6 +385,20 @@ func (w *Writer) AppendBlocks(blocks [][]byte, ns []int, dones []func(error)) ([
 	w.signal()
 
 	return refs, c
+}
+
+// checkBlocksArgs panics unless AppendBlocks has at least one block and as many
+// record counts and done funcs as blocks: with none, its Commit would have no
+// batch to wait on.
+func checkBlocksArgs(blocks, ns, dones int) {
+	if blocks == 0 {
+		panic("wal: AppendBlocks needs at least one block")
+	}
+
+	if ns != blocks || dones != blocks {
+		panic(fmt.Sprintf("wal: AppendBlocks has %d blocks but %d record counts and %d done funcs",
+			blocks, ns, dones))
+	}
 }
 
 // checkBlocks is checkBlock for each of blocks, returning their total size.
@@ -770,7 +789,7 @@ func (w *Writer) openSegment(n uint32) error {
 		defer old.Close()
 	}
 
-	path := segmentPath(w.dir, n)
+	path := SegmentPath(w.dir, n)
 
 	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, segmentPerm)
 	if err != nil {

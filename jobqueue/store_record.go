@@ -104,6 +104,16 @@ var recordedWrites = map[string]bool{ //nolint:gochecknoglobals // a constant se
 
 var _ store = (*recordingStore)(nil)
 
+// The recorded method names of the change-ahead seam's calls, which only a
+// bbolt recording holds. replay skips the handle calls and replays
+// legacyQueueJobChange as queueJobChange.
+const (
+	legacyPrepareJobChange      = "prepareJobChange"
+	legacyMoveJobChangeAhead    = "moveJobChangeAhead"
+	legacyDiscardJobChangeAhead = "discardJobChangeAhead"
+	legacyQueueJobChange        = "queueJobChangeAhead"
+)
+
 // skippedReplays are the removed methods whose recorded calls have nothing
 // left to replay: logReserveNotDurable and setBatchTuning, removed in Phase 1,
 // and the change-ahead handle calls, removed with the change-ahead seam once
@@ -118,16 +128,6 @@ var skippedReplays = map[string]bool{
 	legacyMoveJobChangeAhead:    true,
 	legacyDiscardJobChangeAhead: true,
 }
-
-// The recorded method names of the change-ahead seam's calls, which only a
-// bbolt recording holds. replay skips the handle calls and replays
-// legacyQueueJobChange as queueJobChange.
-const (
-	legacyPrepareJobChange      = "prepareJobChange"
-	legacyMoveJobChangeAhead    = "moveJobChangeAhead"
-	legacyDiscardJobChangeAhead = "discardJobChangeAhead"
-	legacyQueueJobChange        = "queueJobChangeAhead"
-)
 
 // replayFunc replays one recorded call from its Binc arguments, returning the
 // digest of its results.
@@ -1783,7 +1783,7 @@ func canonicalStoreResult(result any) any {
 	case *RepGroupStatus:
 		return canonicalRepGroupStatus(r)
 	case runStateRecovery:
-		return []any{r.applied, r.dropped, sortedStrings(r.undecodable), canonicalResult(r.dropErr)}
+		return canonicalRunStateRecovery(r)
 	case *limiter.GroupData:
 		return []any{r.IsValid(), r.IsCount(), r.LimitForDisplay()}
 	default:
@@ -1867,6 +1867,22 @@ func canonicalResult(result any) any {
 	default:
 		return canonicalStoreResult(result)
 	}
+}
+
+// canonicalRunStateRecovery is r in the shape bbolt's recovery report had:
+// applied, then the count of dropped records, the keys of undecodable ones and
+// why dropping failed. The log store drops nothing, so those are always zero,
+// but recordings made by bbolt (the Phase 0 A5 recording and the bolt
+// fixtures) hold digests of that shape, which a replay must still match.
+func canonicalRunStateRecovery(r runStateRecovery) []any {
+	const dropped = 0
+
+	var (
+		undecodable []string
+		dropErr     any
+	)
+
+	return []any{r.applied, dropped, undecodable, dropErr}
 }
 
 // recordJobLocked is recordJob for a caller that holds job's lock.

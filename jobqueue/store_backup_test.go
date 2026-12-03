@@ -46,6 +46,7 @@ import (
 	"time"
 
 	jqs "github.com/VertebrateResequencing/wr/jobqueue/scheduler"
+	"github.com/VertebrateResequencing/wr/jobqueue/wal"
 	. "github.com/smartystreets/goconvey/convey"
 )
 
@@ -425,13 +426,13 @@ func TestLogStoreSelfContainedBackup(t *testing.T) {
 			members := backupMemberKinds(data)
 			So(members[storeVersionFile], ShouldEqual, 1)
 			So(members[checkpointFileExt], ShouldEqual, 1)
-			So(members[walFileExt], ShouldBeGreaterThan, 1)
+			So(members[wal.SegmentExt], ShouldBeGreaterThan, 1)
 			openSegments := slices.DeleteFunc(slices.Collect(maps.Keys(members)), func(kind string) bool {
 				return !isOpenSegmentMember(kind)
 			})
 			So(len(openSegments), ShouldBeLessThanOrEqualTo, 1)
 			So(slices.DeleteFunc(slices.Sorted(maps.Keys(members)), isHistoryMemberKind), ShouldResemble,
-				[]string{checkpointFileExt, walFileExt, storeVersionFile})
+				[]string{checkpointFileExt, wal.SegmentExt, storeVersionFile})
 
 			// opened as spec E2 opens it: restored as a missing db file's
 			// backup.
@@ -602,7 +603,7 @@ func backupMemberKinds(data []byte) map[string]int {
 		switch ext := filepath.Ext(hdr.Name); {
 		case hdr.Typeflag != tar.TypeReg || strings.Contains(hdr.Name, "/"):
 			kind = "!" + hdr.Name
-		case ext == checkpointFileExt || ext == walFileExt || ext == histFileExt:
+		case ext == checkpointFileExt || ext == wal.SegmentExt || ext == histFileExt:
 			kind = ext
 		}
 

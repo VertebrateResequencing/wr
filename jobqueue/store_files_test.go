@@ -39,6 +39,7 @@ import (
 	"testing"
 
 	"github.com/VertebrateResequencing/wr/internal"
+	"github.com/VertebrateResequencing/wr/jobqueue/wal"
 	. "github.com/smartystreets/goconvey/convey"
 )
 
@@ -82,7 +83,7 @@ func TestLogStoreDirectoryReadCost(t *testing.T) {
 
 			So(reads.Load(), ShouldEqual, 0)
 			So(s.checkpointFrom(), ShouldBeGreaterThan, 1)
-			So(walFilePath(s.dir, 1), shouldNotExist)
+			So(wal.SegmentPath(s.dir, 1), shouldNotExist)
 			So(completeWithCmd(s, jobs), ShouldResemble, jobKeys(jobs))
 			So(completeWithCmd(restoredBackup(cfg.dbBkFile), jobs), ShouldResemble, jobKeys(jobs))
 		})
@@ -148,7 +149,7 @@ func TestLogStoreRecordFileLists(t *testing.T) {
 				jobs, archived = append(jobs, added[10:]...), append(archived, added[:10]...)
 			}
 
-			So(walFilePath(s.dir, 1), shouldNotExist)
+			So(wal.SegmentPath(s.dir, 1), shouldNotExist)
 
 			reopened := reopenIncBackupStore(ctx, s, cfg)
 			soListsMatchDir(reopened)
@@ -166,7 +167,7 @@ func TestLogStoreRecordFileLists(t *testing.T) {
 		So(err, ShouldBeNil)
 
 		first, _ := s.w.Durable()
-		path := walFilePath(dir, first)
+		path := wal.SegmentPath(dir, first)
 
 		// Once the checkpoint has merged the file, a non-empty directory in
 		// its place makes its delete fail.

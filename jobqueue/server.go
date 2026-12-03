@@ -2347,20 +2347,8 @@ func (s *Server) decodePriorJobs(ctx context.Context, db store) ([]*Job, error) 
 		return nil, err
 	}
 
-	if rsr.dropErr != nil {
-		clog.Warn(ctx, "recovering: failed to drop stale job run-state records", "err", rsr.dropErr)
-	}
-
-	for _, key := range rsr.undecodable {
-		clog.Warn(ctx, "recovering: undecodable job run-state record", "key", key)
-	}
-
 	clog.Warn(ctx, "recovering: decoded live jobs", "jobs", len(priorJobs), "runStates", rsr.applied,
 		"elapsed", time.Since(started).Round(time.Millisecond))
-
-	if rsr.dropped > 0 {
-		clog.Warn(ctx, "recovering: dropped stale job run-state records", "count", rsr.dropped)
-	}
 
 	return priorJobs, nil
 }

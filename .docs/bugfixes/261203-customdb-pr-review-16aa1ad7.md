@@ -83,18 +83,50 @@
     queueJobChange hot path is unchanged.
   - Gates after the pass 2 follow-ups (farmgate runs/bf1c): test, race,
     lint and vet PASS.
-- [ ] `runStateRecovery`'s `dropped`, `undecodable` and `dropErr`
+- [x] `runStateRecovery`'s `dropped`, `undecodable` and `dropErr`
   (jobqueue/store_runstate.go) are reportedly never set, so the
   server.go branches reading them (~2350-2362) are dead, yet
   store_record.go (~1785) records them in the A5 digest. Verify; remove
   or wire up.
   - Source: PR review pass 1, store-core reviewer (unverified).
-- [ ] jobqueue/store_recover.go duplicates jobqueue/wal's file naming and
+  - Verified: the only producer, logStore.recoverIncompleteJobs
+    (jobqueue/store_log.go), sets only `applied`; nothing assigns
+    `dropped`, `undecodable` or `dropErr` (bbolt-era fields).
+  - Approach: runStateRecovery is reduced to `applied`, whose comment now
+    says it counts the live jobs recovered, each with its latest state
+    record applied. decodePriorJobs drops its three dead warning
+    branches. The A5 digest keeps its shape: canonicalRunStateRecovery
+    gives `[applied, 0, nil []string, nil]`, as bbolt's report digested
+    when it dropped nothing, because the Phase 0 recording (item 2g.2)
+    and the bolt fixtures in jobqueue/testdata/store_record hold
+    recoverIncompleteJobs digests of that shape. A mutant digesting only
+    `[applied]` fails TestStoreRecordReplayAcrossStores.
+  - No new test: no supported behaviour changes (the removed warnings
+    could never fire); the record/replay tests cover the digest.
+  - Files: jobqueue/store_runstate.go, jobqueue/server.go,
+    jobqueue/store_record.go.
+- [x] jobqueue/store_recover.go duplicates jobqueue/wal's file naming and
   header length (`walFileExt`, `walFileDigits`, `walHeaderLen`,
   `walFilePath`, `walFileNumbers`); drift would make recovery treat
   every wal file as corrupt. Export them from wal and reuse.
   - Source: PR review pass 1, two reviewers independently.
-- [ ] `wal.Writer.AppendBlocks` with no blocks (open or closed writer)
+  - Approach: wal exports `SegmentExt`, `SegmentDigits`, `SegmentPath`,
+    `SegmentNumber`, `HeaderLen` (untyped, as jobqueue's copy was) and
+    `LenFlagsLen` (FrameHeader is now LenFlagsLen + 4). jobqueue deletes
+    `walFileExt`, `walFileDigits`, `walHeaderLen`, `walLenFlagsLen` and
+    `walFilePath`, and uses wal's names everywhere, including the
+    checkpoint, hist and backup-part names that share the segment
+    number's digits. `walFileNumbers` stays, as it lists a directory
+    through readStoreDir's test hook, but parses names with
+    wal.SegmentNumber. Behaviour is unchanged; existing tests pin the
+    header length (TestParseHeader, and TestWriterSyncHold's first
+    record offset of `headerEnd`), so no new test.
+  - Files: jobqueue/wal/files.go, jobqueue/wal/frame.go,
+    jobqueue/wal/writer.go, jobqueue/store_recover.go and the jobqueue
+    files using the deleted names (store_backup.go, store_backup_tick.go,
+    store_checkpoint.go, store_log.go, store_open.go, store_seal.go,
+    store_segment.go and 17 test files).
+- [x] `wal.Writer.AppendBlocks` with no blocks (open or closed writer)
   returns a `Commit` with a nil batch, and `Wait`/`WaitWithin` on it
   panic with a nil pointer dereference (jobqueue/wal/writer.go:359-376,
   174-178). Latent: the only caller (store_log.go ~963) discards the
@@ -104,3 +136,26 @@
   - Source: PR review pass 1, wal/recovery area reviewer; red test
     TestPRRAppendBlocksEmptyOpen / TestPRRAppendBlocksClosedNoDones
     (scratch, deleted): both panic.
+  - Verified: the only caller, writeFramesCounted (store_log.go), calls
+    AppendBlocks only for more than one op, with blocks, ns and dones
+    all sized from f.chunks, which always returns at least one chunk.
+  - Approach: AppendBlocks first calls checkBlocksArgs, which panics with
+    a clear message given no blocks or an ns or dones whose length is not
+    blocks', before taking the lock or queueing anything (a mismatched
+    ns used to panic on an index with w.mu held, hanging Close). The
+    cost is two length compares per call.
+  - Regression test: TestWriterAppendBlocks, Convey "AppendBlocks panics,
+    before queueing anything, given" (no blocks, open and closed; too few
+    ns; too many dones; too few dones after Close), checking that the
+    writer then closes with no records. Red before the fix: no panic for
+    no blocks, and a test timeout (Close hung) for too few ns.
+  - Files: jobqueue/wal/writer.go, jobqueue/wal/writer_test.go.
+- Gates for items 2-4 together (farmgate runs/bf234): test, race, lint
+  and vet PASS. Speed not run: none touches a hot path; item 4 adds two
+  length compares per AppendBlocks call.
+- [ ] Small follow-ups from the items 2-4 review: tie `wal.HeaderLen`
+  to `len(headerMagic)` with a compile-time assertion (wal/writer.go:49);
+  use `wal.SegmentExt` for `crashWalSuffix` (store_crash_test.go:128);
+  make the item 4 Convey's Close fail fast with a bounded wait instead of
+  hanging to the binary timeout (wal/writer_test.go ~851).
+  - Source: items 2-4 reviewer, incidental.

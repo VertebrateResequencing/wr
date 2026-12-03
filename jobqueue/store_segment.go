@@ -1418,7 +1418,7 @@ func (w *histSegmentWriter) seal(folded historyPos) error {
 
 // histSegmentPath returns the path of sealed segment n in dir.
 func histSegmentPath(dir string, n uint32) string {
-	return filepath.Join(dir, fmt.Sprintf("%0*x%s", walFileDigits, n, histFileExt))
+	return filepath.Join(dir, fmt.Sprintf("%0*x%s", wal.SegmentDigits, n, histFileExt))
 }
 
 // writeTail writes the rep group postings and facets frames, the footer and
@@ -1486,7 +1486,7 @@ func parseHistJobRecord(rec []byte) (histJobRecord, error) {
 // NNNNNNNN.hist, and whether name is one.
 func histSegmentNumber(name string) (uint32, bool) {
 	hex, ok := strings.CutSuffix(name, histFileExt)
-	if !ok || len(hex) != walFileDigits {
+	if !ok || len(hex) != wal.SegmentDigits {
 		return 0, false
 	}
 

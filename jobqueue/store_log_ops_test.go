@@ -39,6 +39,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/VertebrateResequencing/wr/jobqueue/wal"
 	"github.com/gofrs/uuid/v5"
 	. "github.com/smartystreets/goconvey/convey"
 )
@@ -581,7 +582,7 @@ func truncateLastWALByte(dir string) {
 	So(err, ShouldBeNil)
 	So(files, ShouldNotBeEmpty)
 
-	path := walFilePath(dir, files[len(files)-1])
+	path := wal.SegmentPath(dir, files[len(files)-1])
 
 	info, err := os.Stat(path)
 	So(err, ShouldBeNil)

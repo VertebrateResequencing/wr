@@ -295,7 +295,7 @@ func (s *logStore) shipPart(n uint32, end int64) error {
 
 	name := backupPartName(n, from)
 
-	if err := b.target.put(name, copyFileTo(walFilePath(s.dir, n), from, end-from)); err != nil {
+	if err := b.target.put(name, copyFileTo(wal.SegmentPath(s.dir, n), from, end-from)); err != nil {
 		return err
 	}
 
@@ -307,7 +307,7 @@ func (s *logStore) shipPart(n uint32, end int64) error {
 
 // backupPartName returns the name of the part of wal file n starting at off.
 func backupPartName(n uint32, off int64) string {
-	return fmt.Sprintf("%0*x%s.%0*x", walFileDigits, n, walFileExt, backupPartOffDigits, off)
+	return fmt.Sprintf("%0*x%s.%0*x", wal.SegmentDigits, n, wal.SegmentExt, backupPartOffDigits, off)
 }
 
 // copyFileTo returns a func that writes size bytes of the local file at path
@@ -389,10 +389,10 @@ func (s *logStore) replaceTornParts(files []uint32, n uint32) error {
 		return err
 	}
 
-	end = min(end, int64(wal.FrameHeader+walHeaderLen))
+	end = min(end, int64(wal.FrameHeader+wal.HeaderLen))
 	first := backupPart{name: parts[0].name, size: end}
 
-	if err = b.target.put(first.name, copyFileTo(walFilePath(s.dir, n), 0, end)); err != nil {
+	if err = b.target.put(first.name, copyFileTo(wal.SegmentPath(s.dir, n), 0, end)); err != nil {
 		return err
 	}
 
@@ -714,8 +714,8 @@ func (b *incBackup) noteEntry(entry backupEntry) {
 // named name, NNNNNNNN.wal.OOOOOOOOOOOOOOOO, or of the whole wal file
 // NNNNNNNN.wal, at offset 0, and whether name is either.
 func parseBackupPart(name string) (uint32, int64, bool) {
-	hex, rest, found := strings.Cut(name, walFileExt)
-	if !found || len(hex) != walFileDigits {
+	hex, rest, found := strings.Cut(name, wal.SegmentExt)
+	if !found || len(hex) != wal.SegmentDigits {
 		return 0, 0, false
 	}
 
@@ -1511,7 +1511,7 @@ func (s *logStore) noteRecoveryCut(n uint32, end int64) error {
 	var content []byte
 
 	for _, file := range slices.Sorted(maps.Keys(s.recoveryCuts)) {
-		content = fmt.Appendf(content, "%0*x %d\n", walFileDigits, file, s.recoveryCuts[file])
+		content = fmt.Appendf(content, "%0*x %d\n", wal.SegmentDigits, file, s.recoveryCuts[file])
 	}
 
 	return writeFileDurably(filepath.Join(s.dir, recoveryCutsFile), content)
@@ -1534,7 +1534,7 @@ func (s *logStore) reshipSpanning(n uint32, end int64) error {
 		return nil
 	}
 
-	if err := b.target.put(last.name, copyFileTo(walFilePath(s.dir, n), last.off, end-last.off)); err != nil {
+	if err := b.target.put(last.name, copyFileTo(wal.SegmentPath(s.dir, n), last.off, end-last.off)); err != nil {
 		return err
 	}
 

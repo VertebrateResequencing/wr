@@ -684,7 +684,7 @@ func TestStoreCompactDirectory(t *testing.T) {
 			ckpts, err := checkpointNumbers(dbFile)
 			So(err, ShouldBeNil)
 			So(ckpts, ShouldResemble, walFiles)
-			So(walRecordCount(walFilePath(dbFile, walFiles[0])), ShouldEqual, 1)
+			So(walRecordCount(wal.SegmentPath(dbFile, walFiles[0])), ShouldEqual, 1)
 
 			So(compactedAnswers(ctx, dbFile, f), ShouldResemble, want)
 		})

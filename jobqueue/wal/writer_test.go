@@ -847,6 +847,47 @@ func TestWriterAppendBlocks(t *testing.T) {
 			So(segmentFiles(dir), ShouldResemble, []uint32{1, 2, 3})
 		})
 	})
+
+	Convey("AppendBlocks panics, before queueing anything, given", t, func() {
+		dir := t.TempDir()
+		w := newTestWriter(dir, testSegmentSize, nil)
+
+		a, b := mustBlock("a"), mustBlock("b")
+
+		appendsPanic := func(blocks [][]byte, ns []int, dones []func(error)) {
+			So(func() { w.AppendBlocks(blocks, ns, dones) }, ShouldPanic)
+		}
+
+		appendsNothing := func() {
+			So(w.Close(), ShouldBeNil)
+			So(w.Stats().Records, ShouldEqual, 0)
+		}
+
+		Convey("no blocks", func() {
+			appendsPanic(nil, nil, nil)
+			appendsNothing()
+		})
+
+		Convey("no blocks after Close", func() {
+			So(w.Close(), ShouldBeNil)
+			appendsPanic([][]byte{}, []int{}, []func(error){})
+		})
+
+		Convey("fewer record counts than blocks", func() {
+			appendsPanic([][]byte{a, b}, []int{1}, []func(error){nil, nil})
+			appendsNothing()
+		})
+
+		Convey("more done funcs than blocks", func() {
+			appendsPanic([][]byte{a}, []int{1}, []func(error){nil, nil})
+			appendsNothing()
+		})
+
+		Convey("fewer done funcs than blocks, after Close", func() {
+			So(w.Close(), ShouldBeNil)
+			appendsPanic([][]byte{a, b}, []int{1, 1}, []func(error){nil})
+		})
+	})
 }
 
 // syncRecorder is a sync hook that records the paths synced.

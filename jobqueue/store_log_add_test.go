@@ -77,7 +77,7 @@ func newLogSyncHold() *logSyncHold {
 }
 
 func (h *logSyncHold) hook(path string) error {
-	if strings.HasSuffix(path, walFileExt) && h.armed.CompareAndSwap(true, false) {
+	if strings.HasSuffix(path, wal.SegmentExt) && h.armed.CompareAndSwap(true, false) {
 		close(h.entered)
 		<-h.release
 	}
@@ -576,7 +576,7 @@ func walFrames(dir string) []walFrame {
 	var frames []walFrame
 
 	for _, n := range files {
-		data, errr := os.ReadFile(walFilePath(dir, n))
+		data, errr := os.ReadFile(wal.SegmentPath(dir, n))
 		So(errr, ShouldBeNil)
 
 		header := true
@@ -924,7 +924,7 @@ func TestLogStoreSplitAdd(t *testing.T) {
 			for i, frame := range added {
 				copyDir := filepath.Join(t.TempDir(), "torn")
 				So(copyCrashStore(dir, copyDir), ShouldBeNil)
-				So(os.Truncate(walFilePath(copyDir, files[0]), int64(frame.off)), ShouldBeNil) //nolint:gosec // an offset
+				So(os.Truncate(wal.SegmentPath(copyDir, files[0]), int64(frame.off)), ShouldBeNil) //nolint:gosec // an offset
 
 				specs := 0
 				for _, kept := range added[:i] {

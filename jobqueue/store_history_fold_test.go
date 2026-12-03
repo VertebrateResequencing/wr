@@ -696,7 +696,7 @@ func TestLogStoreHistoryFolded(t *testing.T) {
 
 			for _, n := range files {
 				if n <= sealed {
-					So(os.Remove(walFilePath(dir, n)), ShouldBeNil)
+					So(os.Remove(wal.SegmentPath(dir, n)), ShouldBeNil)
 				}
 			}
 

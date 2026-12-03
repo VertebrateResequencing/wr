@@ -40,9 +40,7 @@ import (
 	"maps"
 	"math"
 	"os"
-	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 
 	"github.com/VertebrateResequencing/wr/clog"
@@ -51,12 +49,6 @@ import (
 )
 
 const (
-	// walFileExt is the extension of a wal file's name, NNNNNNNN.wal.
-	walFileExt = ".wal"
-
-	// walFileDigits is how many hex digits a wal file's number has.
-	walFileDigits = 8
-
 	// walTailTruncatedLogMsg is logged at warn for each wal file whose damaged
 	// or abandoned tail recovery truncates.
 	walTailTruncatedLogMsg = "recovery truncated a wal file's damaged tail"
@@ -89,12 +81,6 @@ var (
 	// the checkpoint's walFrom wal file is not there.
 	errWALFromMissing = fmt.Errorf("%w: the checkpoint's walFrom wal file is missing", errStoreCorrupt)
 )
-
-// walHeaderLen is the length of a wal file's header record.
-const walHeaderLen = 8 + 4 + 8
-
-// walLenFlagsLen is the length of a frame's lenFlags, its first field.
-const walLenFlagsLen = 4
 
 // logReplayer parses records into the ops that apply them, reusing a Job to
 // decode spec records into.
@@ -207,7 +193,7 @@ func (r *walFileReplay) record(ref wal.Ref, rec []byte) error {
 // the end it leaves (0 for torn) durably (see noteRecoveryCut), so the first
 // incremental backup tick makes the backup's copy of it match (spec E4).
 func (s *logStore) replayFile(ctx context.Context, n uint32, limit int64, last bool) (bool, int64, error) {
-	f, err := os.OpenFile(walFilePath(s.dir, n), os.O_RDWR, 0)
+	f, err := os.OpenFile(wal.SegmentPath(s.dir, n), os.O_RDWR, 0)
 	if err != nil {
 		return false, 0, err
 	}
@@ -230,11 +216,6 @@ func (s *logStore) replayFile(ctx context.Context, n uint32, limit int64, last b
 		func(at int64) error { return s.noteRecoveryCut(n, at) })
 
 	return torn, end, err
-}
-
-// walFilePath returns the path of wal file n in dir.
-func walFilePath(dir string, n uint32) string {
-	return filepath.Join(dir, fmt.Sprintf("%0*x%s", walFileDigits, n, walFileExt))
 }
 
 // settleWALEnd deals with what follows the valid end of wal file f, of size
@@ -288,7 +269,7 @@ func walEndCorrupt(name string, end, limit int64, last bool) error {
 // followed by nothing, or by zeros a crash left; a header failing its CRC
 // followed by a non-zero byte is damage, not a header that was never durable.
 func checkTornHeader(f *os.File, size int64) error {
-	const headerSize = wal.FrameHeader + walHeaderLen
+	const headerSize = wal.FrameHeader + wal.HeaderLen
 
 	if size <= headerSize {
 		return nil
@@ -359,14 +340,8 @@ func walFileNumbers(dir string) ([]uint32, error) {
 	var numbers []uint32
 
 	for _, entry := range entries {
-		hex, ok := strings.CutSuffix(entry.Name(), walFileExt)
-		if !ok || len(hex) != walFileDigits {
-			continue
-		}
-
-		n, errp := strconv.ParseUint(hex, 16, 32)
-		if errp == nil {
-			numbers = append(numbers, uint32(n))
+		if n, ok := wal.SegmentNumber(entry.Name()); ok {
+			numbers = append(numbers, n)
 		}
 	}
 
@@ -419,13 +394,13 @@ func readWALPrefix(path string, n int) ([]byte, error) {
 // length field of a first frame that is not a header: one neither a header's
 // length nor zero, as a torn header's is.
 func walLengthNotHeader(prefix []byte) bool {
-	if len(prefix) < walLenFlagsLen {
+	if len(prefix) < wal.LenFlagsLen {
 		return false
 	}
 
 	lenFlags := binary.LittleEndian.Uint32(prefix)
 
-	return lenFlags != 0 && lenFlags != walHeaderLen
+	return lenFlags != 0 && lenFlags != wal.HeaderLen
 }
 
 // refFrames returns the offset of each frame holding one of refs' records, by
@@ -483,7 +458,7 @@ func (s *logStore) walValidEnd(files []uint32, i int) (int64, error) {
 // length field is a header's or zero, so any other length means a record that
 // is not a header.
 func (s *logStore) walHeader(n uint32) (uint32, int64, bool, error) {
-	prefix, err := readWALPrefix(walFilePath(s.dir, n), wal.FrameHeader+walHeaderLen)
+	prefix, err := readWALPrefix(wal.SegmentPath(s.dir, n), wal.FrameHeader+wal.HeaderLen)
 	if err != nil {
 		return 0, 0, false, err
 	}
@@ -669,7 +644,7 @@ func (s *logStore) jobsOf(keys []logKey, refs [][2]wal.Ref, found map[wal.Ref][]
 func (s *logStore) replay(ctx context.Context, from uint32) (uint32, historyPos, uint32, error) {
 	files, err := walFilesFrom(s.dir, from)
 	if s.walFromAbsent(err, files, from) {
-		clog.Warn(ctx, walFromAbsentLogMsg, "file", walFilePath(s.dir, from))
+		clog.Warn(ctx, walFromAbsentLogMsg, "file", wal.SegmentPath(s.dir, from))
 
 		return from, historyPos{file: from}, 0, nil
 	}

@@ -128,7 +128,7 @@ func TestLogStoreTornTail(t *testing.T) {
 		files, err := walFileNumbers(dir)
 		So(err, ShouldBeNil)
 
-		last := walFilePath(dir, files[len(files)-1])
+		last := wal.SegmentPath(dir, files[len(files)-1])
 		info, err := os.Stat(last)
 		So(err, ShouldBeNil)
 
@@ -181,7 +181,7 @@ func TestLogStoreRecoverAbandonedTail(t *testing.T) {
 		var failing atomic.Bool
 
 		Reset(wal.SetTestSyncHook(func(path string) error {
-			if strings.HasSuffix(path, walFileExt) && failing.CompareAndSwap(true, false) {
+			if strings.HasSuffix(path, wal.SegmentExt) && failing.CompareAndSwap(true, false) {
 				return syscall.EIO
 			}
 
@@ -196,7 +196,7 @@ func TestLogStoreRecoverAbandonedTail(t *testing.T) {
 		_, err := s.storeNewJobsGuarded(ctx, []*Job{a}, false, nil)
 		So(err, ShouldBeNil)
 
-		file1 := walFilePath(dir, 1)
+		file1 := wal.SegmentPath(dir, 1)
 		info, err := os.Stat(file1)
 		So(err, ShouldBeNil)
 
@@ -322,7 +322,7 @@ func TestLogStoreRecoverFailedBatch(t *testing.T) {
 		Reset(func() { logAppendedHook = nil })
 
 		Reset(wal.SetTestSyncHook(func(path string) error {
-			if !strings.HasSuffix(path, walFileExt) || !armed.CompareAndSwap(true, false) {
+			if !strings.HasSuffix(path, wal.SegmentExt) || !armed.CompareAndSwap(true, false) {
 				return nil
 			}
 
@@ -468,7 +468,7 @@ func TestLogStoreWALFromCutMidFileThenMissing(t *testing.T) {
 		So(err, ShouldBeNil)
 		So(files[len(files)-1], ShouldEqual, walFrom)
 
-		path := walFilePath(dir, walFrom)
+		path := wal.SegmentPath(dir, walFrom)
 		info, err := os.Stat(path)
 		So(err, ShouldBeNil)
 		So(os.Truncate(path, info.Size()-3), ShouldBeNil)
@@ -489,7 +489,7 @@ func TestLogStoreWALFromCutMidFileThenMissing(t *testing.T) {
 
 			cut, errs := os.Stat(path)
 			So(errs, ShouldBeNil)
-			So(cut.Size(), ShouldBeBetween, int64(wal.FrameHeader+walHeaderLen), info.Size()-3)
+			So(cut.Size(), ShouldBeBetween, int64(wal.FrameHeader+wal.HeaderLen), info.Size()-3)
 
 			files, err = walFileNumbers(dir)
 			So(err, ShouldBeNil)
@@ -672,10 +672,10 @@ func TestLogStoreRecoverWALCutBeforeFolded(t *testing.T) {
 				folded := s.state.folded
 				s.mu.RUnlock()
 
-				So(folded.off, ShouldBeGreaterThan, wal.FrameHeader+walHeaderLen)
+				So(folded.off, ShouldBeGreaterThan, wal.FrameHeader+wal.HeaderLen)
 				So(s.close(ctx), ShouldBeNil)
 
-				path := walFilePath(dir, folded.file)
+				path := wal.SegmentPath(dir, folded.file)
 
 				soFoldedComplete := func(reopened *logStore, job *Job) {
 					_, live, errl := reopened.liveJob(job.Key())
@@ -689,7 +689,7 @@ func TestLogStoreRecoverWALCutBeforeFolded(t *testing.T) {
 
 				Convey("with its wal cut after the header of the folded position's file, it reopens with that job "+
 					"complete and not live, moving the folded position back to the cut", func() {
-					So(os.Truncate(path, wal.FrameHeader+walHeaderLen), ShouldBeNil)
+					So(os.Truncate(path, wal.FrameHeader+wal.HeaderLen), ShouldBeNil)
 
 					reopened := openLogStoreIn(logCtx, dir)
 
@@ -701,7 +701,7 @@ func TestLogStoreRecoverWALCutBeforeFolded(t *testing.T) {
 					rewound := reopened.state.folded
 					reopened.mu.RUnlock()
 
-					So(rewound, ShouldResemble, historyPos{file: folded.file, off: wal.FrameHeader + walHeaderLen})
+					So(rewound, ShouldResemble, historyPos{file: folded.file, off: wal.FrameHeader + wal.HeaderLen})
 					So(logLinesContaining(readLogFile(t, logPath), walFoldedRewoundLogMsg), ShouldHaveLength, 1)
 
 					Convey("and the checkpoints after it no longer hold that job's live entry, which the reopen "+
@@ -747,7 +747,7 @@ func TestLogStoreRecoverWALCutBeforeFolded(t *testing.T) {
 
 				Convey("with the folded position's file cut inside its header, so removed as torn, it reopens with that "+
 					"job complete and not live", func() {
-					So(os.Truncate(path, walLenFlagsLen), ShouldBeNil)
+					So(os.Truncate(path, wal.LenFlagsLen), ShouldBeNil)
 
 					reopened := openLogStoreIn(logCtx, dir)
 					soFoldedComplete(reopened, jobs[which])
@@ -798,7 +798,7 @@ func TestLogStoreRecoverWALCutBeforeFolded(t *testing.T) {
 			s.mu.RUnlock()
 
 			So(s.close(ctx), ShouldBeNil)
-			So(os.Truncate(walFilePath(dir, folded.file), wal.FrameHeader+walHeaderLen), ShouldBeNil)
+			So(os.Truncate(wal.SegmentPath(dir, folded.file), wal.FrameHeader+wal.HeaderLen), ShouldBeNil)
 
 			reopened := openLogStoreIn(ctx, dir)
 
@@ -860,7 +860,7 @@ func TestLogStoreRecoverTornWalFromHeader(t *testing.T) {
 
 		Convey("with that file cut inside its header, it reopens with the completion and the live jobs kept, "+
 			"again with no writes between, and a job completed after it is complete after another reopen", func() {
-			So(os.Truncate(walFilePath(dir, walFrom), walLenFlagsLen), ShouldBeNil)
+			So(os.Truncate(wal.SegmentPath(dir, walFrom), wal.LenFlagsLen), ShouldBeNil)
 
 			reopened, err := openLogStore(ctx, dir)
 			So(err, ShouldBeNil)
@@ -942,11 +942,11 @@ func TestLogStoreRecoverTornWalFromHeader(t *testing.T) {
 			So(err, ShouldBeNil)
 			So(files[len(files)-1], ShouldEqual, walFrom)
 			So(folded.file, ShouldEqual, walFrom)
-			So(folded.off, ShouldBeGreaterThan, wal.FrameHeader+walHeaderLen)
+			So(folded.off, ShouldBeGreaterThan, wal.FrameHeader+wal.HeaderLen)
 
 			Convey("with that file cut inside its header, a job completed after a reopen, in a file of that "+
 				"number again, is complete after another reopen", func() {
-				So(os.Truncate(walFilePath(dir, walFrom), walLenFlagsLen), ShouldBeNil)
+				So(os.Truncate(wal.SegmentPath(dir, walFrom), wal.LenFlagsLen), ShouldBeNil)
 
 				reopened := openLogStoreIn(ctx, dir)
 
@@ -1022,7 +1022,7 @@ func TestLogStoreTornWALFromReopen(t *testing.T) {
 
 			Convey("cut inside its header, an open that dies as soon as recovery has removed it leaves a store "+
 				"the next open opens, with the jobs live", func() {
-				So(os.Truncate(walFilePath(dir, walFrom), int64(walLenFlagsLen+1)), ShouldBeNil)
+				So(os.Truncate(wal.SegmentPath(dir, walFrom), int64(wal.LenFlagsLen+1)), ShouldBeNil)
 
 				died := func() error { return errRecoverRun }
 				logTornRemovedHook.Store(&died)
@@ -1030,7 +1030,7 @@ func TestLogStoreTornWALFromReopen(t *testing.T) {
 
 				_, err = openLogStore(logCtx, dir)
 				So(err, ShouldWrap, errRecoverRun)
-				So(walFilePath(dir, walFrom), shouldNotExist)
+				So(wal.SegmentPath(dir, walFrom), shouldNotExist)
 
 				logTornRemovedHook.Store(nil)
 
@@ -1040,12 +1040,12 @@ func TestLogStoreTornWALFromReopen(t *testing.T) {
 
 				So(inspectedCount(reopened, kindLive), ShouldEqual, len(jobs))
 				So(logLinesContaining(readLogFile(t, logPath), walFromAbsentLogMsg), ShouldHaveLength, 1)
-				So(walFilePath(dir, walFrom), shouldExist)
+				So(wal.SegmentPath(dir, walFrom), shouldExist)
 			})
 
 			Convey("cut inside its header and reused by a reopen, then missing while a later wal file exists, "+
 				"the next open is errStoreCorrupt", func() {
-				So(os.Truncate(walFilePath(dir, walFrom), int64(walLenFlagsLen+1)), ShouldBeNil)
+				So(os.Truncate(wal.SegmentPath(dir, walFrom), int64(wal.LenFlagsLen+1)), ShouldBeNil)
 
 				pauseLogFolder()
 
@@ -1065,7 +1065,7 @@ func TestLogStoreTornWALFromReopen(t *testing.T) {
 				files, err = walFileNumbers(dir)
 				So(err, ShouldBeNil)
 				So(files, ShouldContain, walFrom+1)
-				So(os.Remove(walFilePath(dir, walFrom)), ShouldBeNil)
+				So(os.Remove(wal.SegmentPath(dir, walFrom)), ShouldBeNil)
 
 				broken, err := openLogStore(logCtx, dir)
 				if broken != nil {
@@ -1525,12 +1525,12 @@ func TestLogStoreRecoverDamage(t *testing.T) {
 
 		Convey("with a byte flipped in file 1, the store lock is released and open's error wraps "+
 			"errStoreCorrupt", func() {
-			path := walFilePath(dir, 1)
+			path := wal.SegmentPath(dir, 1)
 
 			data, errr := os.ReadFile(path)
 			So(errr, ShouldBeNil)
 
-			off := wal.FrameHeader + walHeaderLen + (len(data)-wal.FrameHeader-walHeaderLen)/2
+			off := wal.FrameHeader + wal.HeaderLen + (len(data)-wal.FrameHeader-wal.HeaderLen)/2
 			data[off] ^= 0x01
 			So(os.WriteFile(path, data, 0o600), ShouldBeNil)
 
@@ -1549,7 +1549,7 @@ func TestLogStoreRecoverDamage(t *testing.T) {
 			rec := make([]byte, logRecordHeader)
 			rec[0] = 99
 
-			f, erro := os.OpenFile(walFilePath(dir, 3), os.O_WRONLY|os.O_APPEND, 0)
+			f, erro := os.OpenFile(wal.SegmentPath(dir, 3), os.O_WRONLY|os.O_APPEND, 0)
 			So(erro, ShouldBeNil)
 
 			_, errw := f.Write(wal.AppendFrame(nil, rec))
@@ -1561,7 +1561,7 @@ func TestLogStoreRecoverDamage(t *testing.T) {
 		})
 
 		Convey("with file 2 deleted, open's error wraps errStoreCorrupt", func() {
-			So(os.Remove(walFilePath(dir, 2)), ShouldBeNil)
+			So(os.Remove(wal.SegmentPath(dir, 2)), ShouldBeNil)
 
 			_, erro := openLogStore(ctx, dir)
 			So(erro, ShouldWrap, errStoreCorrupt)
@@ -1596,12 +1596,12 @@ func TestLogStoreRecoverDamage(t *testing.T) {
 
 		Convey("with a byte flipped in file 1, open restores the backup, saying the db file was corrupt, "+
 			"with every job live", func() {
-			path := walFilePath(cfg.dbFile, 1)
+			path := wal.SegmentPath(cfg.dbFile, 1)
 
 			info, errs := os.Stat(path)
 			So(errs, ShouldBeNil)
 
-			flipByteAt(path, wal.FrameHeader+walHeaderLen+(info.Size()-wal.FrameHeader-walHeaderLen)/2)
+			flipByteAt(path, wal.FrameHeader+wal.HeaderLen+(info.Size()-wal.FrameHeader-wal.HeaderLen)/2)
 
 			result := openStoreBounded(ctx, cfg)
 

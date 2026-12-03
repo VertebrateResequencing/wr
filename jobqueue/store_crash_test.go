@@ -847,7 +847,7 @@ func damageCrashFile(path string, truncate bool) error {
 		return os.Truncate(path, rand.Int64N(info.Size())) //nolint:gosec // a damage offset, not a secret
 	}
 
-	const headerFrame = wal.FrameHeader + walHeaderLen
+	const headerFrame = wal.FrameHeader + wal.HeaderLen
 
 	if info.Size() <= headerFrame {
 		return nil

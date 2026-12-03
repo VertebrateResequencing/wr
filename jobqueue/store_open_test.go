@@ -48,6 +48,7 @@ import (
 
 	"github.com/VertebrateResequencing/wr/clog"
 	"github.com/VertebrateResequencing/wr/internal"
+	"github.com/VertebrateResequencing/wr/jobqueue/wal"
 	"github.com/minio/minio-go/v7"
 	. "github.com/smartystreets/goconvey/convey"
 )
@@ -416,7 +417,7 @@ func TestStoreOpenVersion(t *testing.T) {
 			So(err, ShouldBeNil)
 			So(files, ShouldNotBeEmpty)
 
-			wal, err := os.OpenFile(walFilePath(cfg.dbFile, files[len(files)-1]), os.O_WRONLY|os.O_APPEND, 0)
+			wal, err := os.OpenFile(wal.SegmentPath(cfg.dbFile, files[len(files)-1]), os.O_WRONLY|os.O_APPEND, 0)
 			So(err, ShouldBeNil)
 
 			_, err = wal.Write([]byte{0xff, 0xff, 0xff})

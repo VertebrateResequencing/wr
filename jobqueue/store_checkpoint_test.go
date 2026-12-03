@@ -110,14 +110,14 @@ func TestLogStoreRecoverMissingWAL(t *testing.T) {
 			So(files, ShouldHaveLength, 2)
 
 			Convey("deleting wal file 1 makes recovering the live jobs fail with errStoreCorrupt", func() {
-				So(os.Remove(walFilePath(dir, files[0])), ShouldBeNil)
+				So(os.Remove(wal.SegmentPath(dir, files[0])), ShouldBeNil)
 
 				_, _, errr := s.recoverIncompleteJobs()
 				So(errr, ShouldWrap, errStoreCorrupt)
 			})
 
 			Convey("deleting wal file 1 makes reading the job's std fail", func() {
-				So(os.Remove(walFilePath(dir, files[0])), ShouldBeNil)
+				So(os.Remove(wal.SegmentPath(dir, files[0])), ShouldBeNil)
 
 				k, errk := parseLogKey(jobs[0].Key())
 				So(errk, ShouldBeNil)
@@ -269,7 +269,7 @@ func TestLogStoreCheckpointWaitsForAppends(t *testing.T) {
 				}
 			}
 
-			_, errs := os.Stat(walFilePath(dir, first[0]))
+			_, errs := os.Stat(wal.SegmentPath(dir, first[0]))
 			So(errs, ShouldWrap, os.ErrNotExist)
 
 			eachReopen(ctx, &s, func(st *logStore) {
@@ -426,7 +426,7 @@ func TestLogStoreCheckpointSwapsBeforeNewHolds(t *testing.T) {
 
 				So(reading.Load(), ShouldBeTrue)
 
-				_, errs := os.Stat(walFilePath(dir, first[0]))
+				_, errs := os.Stat(wal.SegmentPath(dir, first[0]))
 				So(errs, ShouldWrap, os.ErrNotExist)
 
 				releaseReader()
@@ -1439,7 +1439,7 @@ func TestLogStoreCheckpointWaitsForFoldReads(t *testing.T) {
 			case <-time.After(ckptTestWait):
 			}
 
-			_, errs := os.Stat(walFilePath(dir, first[0]))
+			_, errs := os.Stat(wal.SegmentPath(dir, first[0]))
 			So(errs, ShouldBeNil)
 
 			releaseFold()
@@ -1876,7 +1876,7 @@ func TestLogStoreRecoverCheckpointChoice(t *testing.T) {
 		})
 
 		Convey("a reopen fails with errStoreCorrupt if wal file walFrom of the newest checkpoint is missing", func() {
-			So(os.Remove(walFilePath(crashed, second)), ShouldBeNil)
+			So(os.Remove(wal.SegmentPath(crashed, second)), ShouldBeNil)
 
 			_, erro := openLogStore(ctx, crashed)
 			So(erro, ShouldWrap, errStoreCorrupt)
@@ -1918,14 +1918,14 @@ func TestLogStoreCheckpointMergeDamage(t *testing.T) {
 
 		Convey("a checkpoint fails with errStoreCorrupt, deleting nothing, if the previous checkpoint's wal file "+
 			"walFrom is missing", func() {
-			So(os.Remove(walFilePath(dir, first)), ShouldBeNil)
+			So(os.Remove(wal.SegmentPath(dir, first)), ShouldBeNil)
 
 			soCorruptKeeping(files[1:])
 		})
 
 		Convey("a checkpoint fails with errStoreCorrupt, deleting nothing, if a wal file it merges is damaged "+
 			"before its durable end", func() {
-			path := walFilePath(dir, files[1])
+			path := wal.SegmentPath(dir, files[1])
 
 			b, errr := os.ReadFile(path)
 			So(errr, ShouldBeNil)
@@ -2350,7 +2350,7 @@ func TestLogStoreCheckpointWaitsForReaders(t *testing.T) {
 				case <-time.After(ckptTestWait):
 				}
 
-				_, errs := os.Stat(walFilePath(dir, first[0]))
+				_, errs := os.Stat(wal.SegmentPath(dir, first[0]))
 				So(errs, ShouldBeNil)
 
 				releaseReader()

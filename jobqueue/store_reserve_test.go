@@ -333,7 +333,7 @@ func durableLogCopy(t *testing.T, s *logStore) string {
 
 	isWal := make(map[string]uint32, len(walFiles))
 	for _, n := range walFiles {
-		isWal[filepath.Base(walFilePath(s.dir, n))] = n
+		isWal[filepath.Base(wal.SegmentPath(s.dir, n))] = n
 	}
 
 	entries, err := os.ReadDir(s.dir)
@@ -520,7 +520,7 @@ func stateRecordsOf(dir, key string) []logRecord {
 	var records []logRecord
 
 	for _, n := range walFiles {
-		data, errr := os.ReadFile(walFilePath(dir, n))
+		data, errr := os.ReadFile(wal.SegmentPath(dir, n))
 		So(errr, ShouldBeNil)
 
 		header := true

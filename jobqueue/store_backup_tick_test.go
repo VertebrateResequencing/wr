@@ -553,7 +553,7 @@ func TestLogStoreIncrementalBackup(t *testing.T) {
 			addIncTestJobs(ctx, s, "inc dev redundant more", 10)
 			So(s.checkpoint(), ShouldBeNil)
 			So(s.checkpointFrom(), ShouldBeGreaterThan, w)
-			So(walFilePath(s.dir, w), shouldNotExist)
+			So(wal.SegmentPath(s.dir, w), shouldNotExist)
 		})
 	})
 
@@ -572,10 +572,10 @@ func TestLogStoreIncrementalBackup(t *testing.T) {
 
 			Convey("a checkpoint sealing wal file w before the next forced tick shipped its last 10 adds keeps "+
 				"w until that tick, which deletes it, and restoring the backup yields the 10 live", func() {
-				So(walFilePath(s.dir, w), shouldExist)
+				So(wal.SegmentPath(s.dir, w), shouldExist)
 
 				So(s.forceBackup(), ShouldBeNil)
-				So(walFilePath(s.dir, w), shouldNotExist)
+				So(wal.SegmentPath(s.dir, w), shouldNotExist)
 				So(liveIn(restoredBackup(cfg.dbBkFile), ten), ShouldResemble, jobKeys(ten))
 			})
 		})
@@ -673,7 +673,7 @@ func TestLogStoreIncrementalBackup(t *testing.T) {
 				whole = append(whole, data...)
 			}
 
-			So(os.WriteFile(walFilePath(cfg.dbBkFile, 1), whole, dbFilePermission), ShouldBeNil)
+			So(os.WriteFile(wal.SegmentPath(cfg.dbBkFile, 1), whole, dbFilePermission), ShouldBeNil)
 
 			So(liveIn(restoredBackup(cfg.dbBkFile), added), ShouldResemble, jobKeys(added))
 
@@ -1011,10 +1011,10 @@ func TestLogStoreIncrementalBackup(t *testing.T) {
 
 		Convey("w is kept until the next tick, which deletes it, and restoring the backup yields the 10 live",
 			func() {
-				So(walFilePath(s.dir, w), shouldExist)
+				So(wal.SegmentPath(s.dir, w), shouldExist)
 
 				So(s.backupTick(), ShouldBeNil)
-				So(walFilePath(s.dir, w), shouldNotExist)
+				So(wal.SegmentPath(s.dir, w), shouldNotExist)
 				So(liveIn(restoredBackup(cfg.dbBkFile), ten), ShouldResemble, jobKeys(ten))
 			})
 	})
@@ -1040,10 +1040,10 @@ func TestLogStoreIncrementalBackup(t *testing.T) {
 		Convey("w is still there once it reopens, until its first tick deletes it, and restoring the backup "+
 			"yields the 10 live", func() {
 			reopened := openIncBackupStore(ctx, cfg)
-			So(walFilePath(cfg.dbFile, w), shouldExist)
+			So(wal.SegmentPath(cfg.dbFile, w), shouldExist)
 
 			So(reopened.backupTick(), ShouldBeNil)
-			So(walFilePath(cfg.dbFile, w), shouldNotExist)
+			So(wal.SegmentPath(cfg.dbFile, w), shouldNotExist)
 			So(liveIn(restoredBackup(cfg.dbBkFile), ten), ShouldResemble, jobKeys(ten))
 		})
 	})
@@ -1151,7 +1151,7 @@ func walFileSizes(dir string) map[uint32]int64 {
 	sizes := make(map[uint32]int64, len(files))
 
 	for _, n := range files {
-		info, errs := os.Stat(walFilePath(dir, n))
+		info, errs := os.Stat(wal.SegmentPath(dir, n))
 		So(errs, ShouldBeNil)
 
 		sizes[n] = info.Size()
@@ -1323,7 +1323,7 @@ func partFilesIn(dir string) []string {
 	var parts []string
 
 	for _, name := range backupNames(dir) {
-		if isPart(name) && !strings.HasSuffix(name, walFileExt) {
+		if isPart(name) && !strings.HasSuffix(name, wal.SegmentExt) {
 			parts = append(parts, name)
 		}
 	}
@@ -1674,11 +1674,11 @@ func TestLogStoreIncrementalBackupAfterRecoveryCut(t *testing.T) {
 
 			Convey("with its header damaged and the rest zeroed, so recovery removes it and reuses n, a tick "+
 				"makes the backup restore to what the store holds", func() {
-				tornWALFile(walFilePath(cfg.dbFile, n))
+				tornWALFile(wal.SegmentPath(cfg.dbFile, n))
 
 				reopened := reopenAndShip()
 
-				So(walFilePath(cfg.dbFile, n), shouldExist)
+				So(wal.SegmentPath(cfg.dbFile, n), shouldExist)
 				So(tiledEnd(backupParts(cfg.dbBkFile, n)), ShouldEqual, walFileSizes(cfg.dbFile)[n])
 				So(snapshotOfRepGroup(restoredBackup(cfg.dbBkFile)), ShouldResemble, snapshotOfRepGroup(reopened))
 			})
@@ -1686,7 +1686,7 @@ func TestLogStoreIncrementalBackupAfterRecoveryCut(t *testing.T) {
 			Convey("with a record damaged, so recovery truncates it, a tick makes the backup restore to what "+
 				"the store holds", func() {
 				size := walFileSizes(cfg.dbFile)[n]
-				flipByteAt(walFilePath(cfg.dbFile, n), size/2)
+				flipByteAt(wal.SegmentPath(cfg.dbFile, n), size/2)
 
 				reopened := reopenAndShip()
 
@@ -1697,7 +1697,7 @@ func TestLogStoreIncrementalBackupAfterRecoveryCut(t *testing.T) {
 			Convey("with its header damaged and the rest zeroed, and the run that removes and reuses n ending "+
 				"as a crash would before its first tick, the next run's tick makes the backup restore to what the "+
 				"store holds", func() {
-				tornWALFile(walFilePath(cfg.dbFile, n))
+				tornWALFile(wal.SegmentPath(cfg.dbFile, n))
 
 				crashed, err := openLogStoreLocked(ctx, cfg)
 				So(err, ShouldBeNil)
@@ -1714,7 +1714,7 @@ func TestLogStoreIncrementalBackupAfterRecoveryCut(t *testing.T) {
 				"as a crash would before its first tick, then a record of the reused n damaged, so the next "+
 				"recovery truncates it, the next run's tick makes the backup restore to what the store holds",
 				func() {
-					tornWALFile(walFilePath(cfg.dbFile, n))
+					tornWALFile(wal.SegmentPath(cfg.dbFile, n))
 
 					crashed, err := openLogStoreLocked(ctx, cfg)
 					So(err, ShouldBeNil)
@@ -1726,7 +1726,7 @@ func TestLogStoreIncrementalBackupAfterRecoveryCut(t *testing.T) {
 					closeAsCrashed(ctx, crashed)
 
 					size := walFileSizes(cfg.dbFile)[n]
-					flipByteAt(walFilePath(cfg.dbFile, n), size-10)
+					flipByteAt(wal.SegmentPath(cfg.dbFile, n), size-10)
 
 					reopened := reopenAndShip()
 
@@ -1737,7 +1737,7 @@ func TestLogStoreIncrementalBackupAfterRecoveryCut(t *testing.T) {
 
 			Convey("with its header damaged and the rest zeroed, the first tick after deletes backup-cuts, and "+
 				"a later run's first tick deletes no part from the backup", func() {
-				tornWALFile(walFilePath(cfg.dbFile, n))
+				tornWALFile(wal.SegmentPath(cfg.dbFile, n))
 
 				r2, err := openLogStoreLocked(ctx, cfg)
 				So(err, ShouldBeNil)
@@ -1759,7 +1759,7 @@ func TestLogStoreIncrementalBackupAfterRecoveryCut(t *testing.T) {
 			Convey("with a record damaged, so recovery truncates it, a first tick that fails syncing the "+
 				"backup after deleting the parts past the cut leaves backup-cuts in place", func() {
 				size := walFileSizes(cfg.dbFile)[n]
-				flipByteAt(walFilePath(cfg.dbFile, n), size/2)
+				flipByteAt(wal.SegmentPath(cfg.dbFile, n), size/2)
 
 				reopened := openIncBackupStore(ctx, cfg)
 				rec := recordBackupOps(reopened)
@@ -1772,7 +1772,7 @@ func TestLogStoreIncrementalBackupAfterRecoveryCut(t *testing.T) {
 			Convey("with its header damaged and the rest zeroed, so recovery removes it and reuses n, a first "+
 				"tick whose fsync of the store directory fails after it deleted backup-cuts fails, and the next "+
 				"tick of the same run succeeds and makes the backup restore to what the store holds", func() {
-				tornWALFile(walFilePath(cfg.dbFile, n))
+				tornWALFile(wal.SegmentPath(cfg.dbFile, n))
 
 				reopened := openIncBackupStore(ctx, cfg)
 				addIncTestJobs(ctx, reopened, "inc cut after", 5)
@@ -1805,7 +1805,7 @@ func TestLogStoreIncrementalBackupAfterRecoveryCut(t *testing.T) {
 				"it and deletes it, a later run's ticks succeed and make the backup restore to what the store "+
 				"holds", func() {
 				size := walFileSizes(cfg.dbFile)[n]
-				flipByteAt(walFilePath(cfg.dbFile, n), size*3/4)
+				flipByteAt(wal.SegmentPath(cfg.dbFile, n), size*3/4)
 
 				unbacked := cfg
 				unbacked.dbBkFile = ""
@@ -1819,7 +1819,7 @@ func TestLogStoreIncrementalBackupAfterRecoveryCut(t *testing.T) {
 				durFile, _ := r2.w.Durable()
 				addUntilFoldedPast(ctx, r2, durFile)
 				So(r2.checkpoint(), ShouldBeNil)
-				So(walFilePath(cfg.dbFile, n), shouldNotExist)
+				So(wal.SegmentPath(cfg.dbFile, n), shouldNotExist)
 				So(r2.close(ctx), ShouldBeNil)
 
 				r3 := openIncBackupStore(ctx, cfg)
@@ -1857,7 +1857,7 @@ func TestLogStoreIncrementalBackupAfterRecoveryCut(t *testing.T) {
 		Convey("with a record damaged, so recovery truncates n at a, by an open that dies before its first "+
 			"tick, then a record before a damaged, so the next recovery truncates n earlier, that run's tick "+
 			"succeeds and makes the backup restore to what the store holds", func() {
-			flipByteAt(walFilePath(cfg.dbFile, n), size*3/4)
+			flipByteAt(wal.SegmentPath(cfg.dbFile, n), size*3/4)
 
 			died := func() error { return errRecoverRun }
 			logWALTruncatedHook.Store(&died)
@@ -1870,7 +1870,7 @@ func TestLogStoreIncrementalBackupAfterRecoveryCut(t *testing.T) {
 
 			a := walFileSizes(cfg.dbFile)[n]
 			So(a, ShouldBeLessThan, size)
-			flipByteAt(walFilePath(cfg.dbFile, n), a/2)
+			flipByteAt(wal.SegmentPath(cfg.dbFile, n), a/2)
 
 			reopened := openIncBackupStore(ctx, cfg)
 			So(walFileSizes(cfg.dbFile)[n], ShouldBeLessThan, a)
@@ -1908,9 +1908,9 @@ func TestLogStoreIncrementalBackupAfterRecoveryCut(t *testing.T) {
 
 		parts := backupParts(cfg.dbBkFile, walFrom)
 		So(len(parts), ShouldBeGreaterThan, 2)
-		So(parts[1].off, ShouldEqual, wal.FrameHeader+walHeaderLen)
+		So(parts[1].off, ShouldEqual, wal.FrameHeader+wal.HeaderLen)
 
-		tornWALFile(walFilePath(cfg.dbFile, walFrom))
+		tornWALFile(wal.SegmentPath(cfg.dbFile, walFrom))
 
 		Convey("with that file torn, a crash at any point in the first tick after recovery removes and reuses "+
 			"it leaves a backup that restores every job its checkpoint holds live, and the tick that completes "+
@@ -1991,12 +1991,12 @@ func TestLogStoreIncrementalBackupAfterRecoveryCut(t *testing.T) {
 		n := files[len(files)-1]
 		folded := backupHistFolded(t, cfg.dbBkFile)
 		So(folded.file, ShouldEqual, n)
-		So(folded.off, ShouldBeGreaterThan, wal.FrameHeader+walHeaderLen)
+		So(folded.off, ShouldBeGreaterThan, wal.FrameHeader+wal.HeaderLen)
 
 		Convey("with n torn, a crash at any point in the first tick of a run that archives 30 of the 2000 and "+
 			"adds and archives 60 more leaves a backup holding each of the 2000 live or complete, the 50 "+
 			"complete, and all or none of the 60", func() {
-			tornWALFile(walFilePath(cfg.dbFile, n))
+			tornWALFile(wal.SegmentPath(cfg.dbFile, n))
 
 			var after []*Job
 
@@ -2049,7 +2049,7 @@ func TestLogStoreIncrementalBackupAfterRecoveryCut(t *testing.T) {
 		Convey("with the record at a damaged, an open that dies once recovery has truncated n there leaves "+
 			"backup-cuts holding that cut, and a crash at any point in the next run's first tick leaves a "+
 			"backup holding each of the 40 live or complete", func() {
-			flipByteAt(walFilePath(cfg.dbFile, n), a+wal.FrameHeader+1)
+			flipByteAt(wal.SegmentPath(cfg.dbFile, n), a+wal.FrameHeader+1)
 
 			died := func() error { return errRecoverRun }
 			logWALTruncatedHook.Store(&died)
@@ -2064,7 +2064,7 @@ func TestLogStoreIncrementalBackupAfterRecoveryCut(t *testing.T) {
 
 			cuts, err := os.ReadFile(filepath.Join(cfg.dbFile, recoveryCutsFile))
 			So(err, ShouldBeNil)
-			So(string(cuts), ShouldEqual, fmt.Sprintf("%0*x %d\n", walFileDigits, n, a))
+			So(string(cuts), ShouldEqual, fmt.Sprintf("%0*x %d\n", wal.SegmentDigits, n, a))
 
 			crashes := crashAtEachFirstTickOp(ctx, t, cfg, func(reopened *logStore) {
 				more := addIncTestJobs(ctx, reopened, "inc truncated more", 60)
@@ -2119,7 +2119,7 @@ func TestLogStoreIncrementalBackupAfterRecoveryCut(t *testing.T) {
 			durFile, _ := r2.w.Durable()
 			addUntilFoldedPast(ctx, r2, durFile)
 			So(r2.checkpoint(), ShouldBeNil)
-			So(walFilePath(cfg.dbFile, n), shouldNotExist)
+			So(wal.SegmentPath(cfg.dbFile, n), shouldNotExist)
 			So(r2.close(ctx), ShouldBeNil)
 		}
 
@@ -2127,7 +2127,7 @@ func TestLogStoreIncrementalBackupAfterRecoveryCut(t *testing.T) {
 			"n there, folds past n, checkpoints and deletes n, a crash at any op of the next run's first tick "+
 			"leaves a backup that either refuses to restore, saying to move it aside, or holds every job it "+
 			"held, live or complete, and every history entry complete", func() {
-			flipByteAt(walFilePath(cfg.dbFile, n), a+wal.FrameHeader+1)
+			flipByteAt(wal.SegmentPath(cfg.dbFile, n), a+wal.FrameHeader+1)
 			runUnbackedPastN()
 
 			crashEachOpHoldsOrRefuses(ctx, t, cfg, held)
@@ -2142,7 +2142,7 @@ func TestLogStoreIncrementalBackupAfterRecoveryCut(t *testing.T) {
 			ckpts, errc := checkpointNumbers(cfg.dbFile)
 			So(errc, ShouldBeNil)
 			So(ckpts, ShouldHaveLength, 1)
-			So(os.Truncate(walFilePath(cfg.dbFile, ckpts[0]), int64(walLenFlagsLen+1)), ShouldBeNil)
+			So(os.Truncate(wal.SegmentPath(cfg.dbFile, ckpts[0]), int64(wal.LenFlagsLen+1)), ShouldBeNil)
 
 			crashEachOpHoldsOrRefuses(ctx, t, cfg, held)
 		})
@@ -2177,11 +2177,11 @@ func TestLogStoreIncrementalBackupAfterRecoveryCut(t *testing.T) {
 			So(errw, ShouldBeNil)
 
 			first := files[0]
-			local, errr := os.ReadFile(walFilePath(cfg.dbFile, first))
+			local, errr := os.ReadFile(wal.SegmentPath(cfg.dbFile, first))
 			So(errr, ShouldBeNil)
 			So(os.WriteFile(filepath.Join(cfg.dbBkFile, backupPartName(first, 0)), local, 0o600), ShouldBeNil)
 			So(os.WriteFile(filepath.Join(cfg.dbFile, recoveryCutsFile),
-				fmt.Appendf(nil, "%0*x %d\n", walFileDigits, first, len(local)/2), 0o600), ShouldBeNil)
+				fmt.Appendf(nil, "%0*x %d\n", wal.SegmentDigits, first, len(local)/2), 0o600), ShouldBeNil)
 
 			reopened := openIncBackupStore(ctx, cfg)
 			rec := recordBackupOps(reopened)
@@ -2236,7 +2236,7 @@ func TestLogStoreIncrementalBackupAfterRecoveryCut(t *testing.T) {
 			So(errh, ShouldBeNil)
 			So(r2.close(ctx), ShouldBeNil)
 
-			So(walFilePath(cfg.dbFile, n), shouldNotExist)
+			So(wal.SegmentPath(cfg.dbFile, n), shouldNotExist)
 			So(whole, ShouldBeTrue)
 			So(prevFile, ShouldEqual, n)
 			So(prevEnd, ShouldBeGreaterThan, shipped)
@@ -2331,7 +2331,7 @@ func TestLogStoreIncrementalBackupAfterRecoveryCut(t *testing.T) {
 
 		Convey("cut inside its header, an open that dies once recovery has removed it, then a reopen, leave "+
 			"a tick that makes the backup restore to what the store holds", func() {
-			So(os.Truncate(walFilePath(cfg.dbFile, walFrom), int64(walLenFlagsLen+1)), ShouldBeNil)
+			So(os.Truncate(wal.SegmentPath(cfg.dbFile, walFrom), int64(wal.LenFlagsLen+1)), ShouldBeNil)
 
 			died := func() error { return errRecoverRun }
 			logTornRemovedHook.Store(&died)
@@ -2372,7 +2372,7 @@ func TestLogStoreIncrementalBackupAfterRecoveryCut(t *testing.T) {
 		So(b.close(ctx), ShouldBeNil)
 
 		size := walFileSizes(cfgB.dbFile)[1]
-		flipByteAt(walFilePath(cfgB.dbFile, 1), size/2)
+		flipByteAt(wal.SegmentPath(cfgB.dbFile, 1), size/2)
 
 		So(os.WriteFile(filepath.Join(cfgA.dbBkFile, "x"+storeTmpExt), []byte("left over"), dbFilePermission),
 			ShouldBeNil)
@@ -2474,8 +2474,8 @@ func tornWALFile(path string) {
 	data, err := os.ReadFile(path)
 	So(err, ShouldBeNil)
 
-	data[walLenFlagsLen] ^= 0x01
-	clear(data[wal.FrameHeader+walHeaderLen:])
+	data[wal.LenFlagsLen] ^= 0x01
+	clear(data[wal.FrameHeader+wal.HeaderLen:])
 
 	So(os.WriteFile(path, data, dbFilePermission), ShouldBeNil)
 }
@@ -2678,7 +2678,7 @@ func TestLogStoreIncrementalBackupShipsWhatItLacks(t *testing.T) {
 		Convey("a later checkpoint keeps w, whose last part the backup still lacks", func() {
 			addIncTestJobs(ctx, s, "inc sealed later", 10)
 			So(s.checkpoint(), ShouldBeNil)
-			So(walFilePath(s.dir, w), shouldExist)
+			So(wal.SegmentPath(s.dir, w), shouldExist)
 		})
 	})
 }
@@ -3280,7 +3280,7 @@ func TestLogStoreIncrementalBackupKeepsCheckpoint(t *testing.T) {
 			So(first.close(ctx), ShouldBeNil)
 
 			So(os.RemoveAll(cfg.dbBkFile), ShouldBeNil)
-			So(os.Truncate(walFilePath(cfg.dbFile, walFrom), int64(walLenFlagsLen+1)), ShouldBeNil)
+			So(os.Truncate(wal.SegmentPath(cfg.dbFile, walFrom), int64(wal.LenFlagsLen+1)), ShouldBeNil)
 
 			s := openIncBackupStore(logCtx, cfg)
 
@@ -3370,7 +3370,7 @@ func TestLogStoreIncrementalBackupAfterUnswappedCheckpoint(t *testing.T) {
 				s.mu.Unlock()
 
 				So(s.checkpoint(), ShouldBeNil)
-				So(walFilePath(s.dir, first), shouldNotExist)
+				So(wal.SegmentPath(s.dir, first), shouldNotExist)
 			})
 		})
 	})
@@ -3529,7 +3529,7 @@ func TestLogStoreIncrementalBackupOfSpentWALFile(t *testing.T) {
 			So(s.checkpoint(), ShouldBeNil)
 			So(s.checkpointFrom(), ShouldBeGreaterThan, spent)
 			So(s.backupTick(), ShouldBeNil)
-			So(walFilePath(cfg.dbFile, spent), shouldNotExist)
+			So(wal.SegmentPath(cfg.dbFile, spent), shouldNotExist)
 
 			So(s.close(ctx), ShouldBeNil)
 		})
@@ -3634,7 +3634,7 @@ func spendNextWALFile(s *logStore, content []byte) uint32 {
 	durFile, _ := s.w.Durable()
 	spent := durFile + 1
 
-	So(os.WriteFile(walFilePath(s.dir, spent), content, dbFilePermission), ShouldBeNil)
+	So(os.WriteFile(wal.SegmentPath(s.dir, spent), content, dbFilePermission), ShouldBeNil)
 	So(s.checkpoint(), ShouldNotBeNil)
 
 	return spent
