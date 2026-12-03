@@ -136,6 +136,10 @@ var (
 	// appends its records.
 	logTransitionSeqsHook func() //nolint:gochecknoglobals // a test seam
 
+	// logRevivingPushHook is called by queueRevivingChange once it has taken
+	// its record's seq, before it pushes the record to the change queue.
+	logRevivingPushHook func() //nolint:gochecknoglobals // a test seam
+
 	// logChangeDrainHook is called with the store by each drain of its change
 	// queue (see logChangeQueue) as it starts, before it takes any record.
 	logChangeDrainHook atomic.Pointer[func(*logStore)] //nolint:gochecknoglobals // a test seam
@@ -305,13 +309,34 @@ func (s *logStore) queueJobChange(ctx context.Context, job *Job, change func(*Jo
 	}
 
 	if s.lockIfNotReviving(job, k) != nil {
-		go (&logStateCommit{appended: make(chan struct{})}).append(s, job, k, s.stateFrames)
+		s.changes.startReviving()
+
+		go s.queueRevivingChange(job, k)
 
 		return
 	}
 
 	c := logQueuedChange{k: k}
 	c.rs, c.seq, c.finished = s.takeStateLocked(job, k)
+
+	s.changes.push(s, c)
+}
+
+// queueRevivingChange is queueJobChange of job, as k, for a key a write in
+// flight is making live: once no write is, it takes the record's seq and run
+// state, as queueJobChange does, and pushes it to the change queue, before the
+// change stops counting in the queue's reviving, so close waits for it.
+func (s *logStore) queueRevivingChange(job *Job, k logKey) {
+	defer s.changes.endReviving()
+
+	s.lockUnlessReviving(job, k)
+
+	c := logQueuedChange{k: k}
+	c.rs, c.seq, c.finished = s.takeStateLocked(job, k)
+
+	if logRevivingPushHook != nil {
+		logRevivingPushHook()
+	}
 
 	s.changes.push(s, c)
 }
@@ -495,7 +520,8 @@ func jobOfFlat(spec, state []byte, ch codec.Handle) (*Job, error) {
 // the records queued before it first (see write), so it is durable no earlier
 // than they are. Each pushed record counts in the store's writing until it has
 // been appended, so flush waits for it, and close waits for the queue to be
-// drained before it closes the writer.
+// drained, and for the changes queueJobChange queues from goroutines of their
+// own (see queueRevivingChange), before it closes the writer.
 type logChangeQueue struct {
 	mu      sync.Mutex
 	pending []logQueuedChange
@@ -508,6 +534,11 @@ type logChangeQueue struct {
 
 	// queued counts the records pushed and not yet appended (or failed).
 	queued atomic.Int64
+
+	// reviving counts the changes queueRevivingChange has yet to push;
+	// revived is closed once it falls to zero, and nil while it is.
+	reviving int
+	revived  chan struct{}
 }
 
 // push queues c, starting a drain of s's queue if none is running.
@@ -554,8 +585,43 @@ func (q *logChangeQueue) endDrainIfEmpty() bool {
 	return true
 }
 
-// wait returns once no drain is running.
+// startReviving counts a change queueRevivingChange will push.
+func (q *logChangeQueue) startReviving() {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+
+	if q.reviving == 0 {
+		q.revived = make(chan struct{})
+	}
+
+	q.reviving++
+}
+
+// endReviving uncounts a change queueRevivingChange has pushed.
+func (q *logChangeQueue) endReviving() {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+
+	q.reviving--
+
+	if q.reviving == 0 {
+		close(q.revived)
+		q.revived = nil
+	}
+}
+
+// wait returns once the count of reviving changes, if not zero when called,
+// next falls to zero, which can include changes counted after the call, and
+// then the drain running, if any, has stopped.
 func (q *logChangeQueue) wait() {
+	q.mu.Lock()
+	revived := q.revived
+	q.mu.Unlock()
+
+	if revived != nil {
+		<-revived
+	}
+
 	q.mu.Lock()
 	drained := q.drained
 	q.mu.Unlock()
@@ -881,17 +947,24 @@ func (s *logStore) appendQueuedChanges() {
 }
 
 // failQueuedChanges drops the records queued in s's change queue, as an append
-// after close fails, finishing each.
+// after close fails, finishing each, and logs how many it dropped: one line,
+// not one per record, as one drain can drop many.
 func (s *logStore) failQueuedChanges() {
 	q := &s.changes
 
 	q.appendMu.Lock()
 	defer q.appendMu.Unlock()
 
-	for _, c := range q.take() {
+	pending := q.take()
+	for _, c := range pending {
 		c.finished()
 		s.writing.Add(-1)
 		q.queued.Add(-1)
+	}
+
+	if len(pending) != 0 {
+		clog.Error(s.ctx, "Database operation updateJobAfterChange failed",
+			"err", errDBClosed, "changes", len(pending))
 	}
 }
 

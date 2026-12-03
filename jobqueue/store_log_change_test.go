@@ -28,10 +28,13 @@ package jobqueue
 import (
 	"context"
 	"fmt"
+	"runtime"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/VertebrateResequencing/wr/clog"
 	. "github.com/smartystreets/goconvey/convey"
 )
 
@@ -53,9 +56,55 @@ const (
 	changeFlushWait = 3 * time.Second
 
 	// changeAppendHoldFor is how long TestLogStoreWriteWaitsForBatchBeingAppended
-	// holds the append of its second queued change before letting it go on.
+	// holds the append of its second queued change before letting it go on, and
+	// how long TestLogStoreRevivingJobChange gives close to return wrongly
+	// while a change it must wait for is held.
 	changeAppendHoldFor = 500 * time.Millisecond
 )
+
+// TestLogChangeQueueWaitsOverlappingRevivals proves that wait, called while
+// one change is counted as reviving, returns once that change and one counted
+// after the call have both been pushed.
+func TestLogChangeQueueWaitsOverlappingRevivals(t *testing.T) {
+	Convey("Given a change queue waited on with one reviving change counted", t, func() {
+		procs := runtime.GOMAXPROCS(1)
+
+		Reset(func() { runtime.GOMAXPROCS(procs) })
+
+		var q logChangeQueue
+
+		q.startReviving()
+
+		done := make(chan error, 1)
+
+		go func() {
+			q.wait()
+
+			done <- nil
+		}()
+
+		// with one P, yielding lets wait take its snapshot first
+		runtime.Gosched()
+
+		Convey("wait returns only once it and a change counted later have ended", func() {
+			q.startReviving()
+			q.endReviving()
+
+			// with one P, yielding lets wait return if it is going to
+			runtime.Gosched()
+
+			select {
+			case <-done:
+				So("wait returned with a reviving change still counted", ShouldBeEmpty)
+			default:
+			}
+
+			q.endReviving()
+
+			So(receiveWithin(done, reserveTestWait), ShouldBeNil)
+		})
+	})
+}
 
 // buryChange is a job change that buries the job.
 func buryChange(job *Job) { job.State = JobStateBuried }
@@ -366,7 +415,7 @@ func TestLogStoreRevivingJobChange(t *testing.T) {
 
 	Convey("Given an archived job being put back live by a write held once it has appended", t, func() {
 		hold := newAppendedHold()
-		s, _ := openTestLogStore(t, ctx)
+		s, dir := openTestLogStore(t, ctx)
 
 		x := testDBJob("echo change reviving", "rg-change-reviving")
 		archiveNew(ctx, s, x)
@@ -402,6 +451,225 @@ func TestLogStoreRevivingJobChange(t *testing.T) {
 			}), ShouldBeTrue)
 
 			eachReopen(ctx, &s, func(st *logStore) { soLiveState(st, x.Key(), JobStateBuried) })
+		})
+
+		Convey("a change of it, made before close, is durable after close", func() {
+			// with one P, yielding runs the close started last before any
+			// goroutine queueJobChange started, so close waits for the change
+			// only if it was counted before queueJobChange returned
+			procs := runtime.GOMAXPROCS(1)
+
+			Reset(func() { runtime.GOMAXPROCS(procs) })
+
+			s.queueJobChange(ctx, again, buryChange)
+
+			closed := make(chan error, 1)
+
+			go func() { closed <- s.close(ctx) }()
+
+			runtime.Gosched()
+			hold.Release()
+			So(receiveWithin(putBack, logSyncHoldWait), ShouldBeNil)
+			So(receiveWithin(closed, reserveTestWait), ShouldBeNil)
+
+			reopened := openLogStoreIn(ctx, dir)
+			defer func() { So(reopened.close(ctx), ShouldBeNil) }()
+
+			soLiveState(reopened, x.Key(), JobStateBuried)
+		})
+
+		Convey("close waits for a change of it, made before close, until it has been pushed", func() {
+			entered, release := make(chan error, 1), make(chan struct{})
+			releaseOnce := sync.OnceFunc(func() { close(release) })
+
+			logRevivingPushHook = func() {
+				entered <- nil
+
+				<-release
+			}
+
+			Reset(func() {
+				releaseOnce()
+
+				logRevivingPushHook = nil
+			})
+
+			s.queueJobChange(ctx, again, buryChange)
+
+			closed := make(chan error, 1)
+
+			go func() { closed <- s.close(ctx) }()
+
+			hold.Release()
+			So(receiveWithin(putBack, logSyncHoldWait), ShouldBeNil)
+			So(receiveWithin(entered, logSyncHoldWait), ShouldBeNil)
+
+			select {
+			case <-closed:
+				So("close returned before the change was pushed", ShouldBeEmpty)
+			case <-time.After(changeAppendHoldFor):
+			}
+
+			releaseOnce()
+			So(receiveWithin(closed, reserveTestWait), ShouldBeNil)
+
+			reopened := openLogStoreIn(ctx, dir)
+			defer func() { So(reopened.close(ctx), ShouldBeNil) }()
+
+			soLiveState(reopened, x.Key(), JobStateBuried)
+		})
+
+		Convey("a change of it, made once close is waiting for the put-back, is refused and the refusal logged", func() {
+			Reset(clog.ToDefault)
+
+			buff := clog.ToBufferAtLevel("error")
+
+			closed := make(chan error, 1)
+
+			go func() { closed <- s.close(ctx) }()
+
+			// close is past waiting for queued changes once it is waiting for
+			// closeMu, behind the held put-back's read lock
+			So(pollUntilFor(logSyncHoldWait, func() bool {
+				if s.closeMu.TryRLock() {
+					s.closeMu.RUnlock()
+
+					return false
+				}
+
+				return true
+			}), ShouldBeTrue)
+
+			s.queueJobChange(ctx, again, buryChange)
+
+			hold.Release()
+			So(receiveWithin(putBack, logSyncHoldWait), ShouldBeNil)
+			So(receiveWithin(closed, reserveTestWait), ShouldBeNil)
+
+			s.changes.wait()
+
+			So(buff.String(), ShouldContainSubstring, "updateJobAfterChange failed")
+			So(buff.String(), ShouldContainSubstring, errDBClosed.Error())
+		})
+	})
+}
+
+// TestLogStoreRevivingJobChangeBeforeSeqs proves that a change of a key a
+// put-back is making live, made before the put-back has taken its seqs, takes
+// its own after them, so recovery sees the change rather than the put-back's
+// state.
+func TestLogStoreRevivingJobChangeBeforeSeqs(t *testing.T) {
+	ctx := context.Background()
+
+	Convey("Given an archived job noted as being put back live by a write that has not taken its seqs", t, func() {
+		s, _ := openTestLogStore(t, ctx)
+
+		x := testDBJob("echo change reviving seqs", "rg-change-reviving-seqs")
+		archiveNew(ctx, s, x)
+
+		// the put-back takes again's read lock to take its seqs, so holding
+		// its write lock holds the put-back there, after it noted the key
+		again := testDBJob(x.Cmd, x.RepGroup)
+		changed := testDBJob(x.Cmd, x.RepGroup)
+
+		again.Lock()
+
+		unlock := sync.OnceFunc(again.Unlock)
+		Reset(unlock)
+
+		k, err := parseLogKey(x.Key())
+		So(err, ShouldBeNil)
+
+		putBack := make(chan error, 1)
+
+		go func() { putBack <- s.storeLiveForRerun([]*Job{again}) }()
+
+		So(pollUntilFor(logSyncHoldWait, func() bool {
+			s.stateMu.Lock()
+			defer s.stateMu.Unlock()
+
+			return s.reviving[k] != nil
+		}), ShouldBeTrue)
+
+		Convey("a change of it made then is recovered over the put-back's state", func() {
+			// the change either waits for the put-back or takes its seq
+			acted := make(chan error, 1)
+			signal := func() {
+				select {
+				case acted <- nil:
+				default:
+				}
+			}
+
+			logStoreWaitHook, logTransitionSeqsHook = signal, signal
+
+			Reset(func() { logStoreWaitHook, logTransitionSeqsHook = nil, nil })
+
+			s.queueJobChange(ctx, changed, buryChange)
+			So(receiveWithin(acted, logSyncHoldWait), ShouldBeNil)
+
+			unlock()
+			So(receiveWithin(putBack, logSyncHoldWait), ShouldBeNil)
+
+			s.changes.wait()
+			So(s.flush(), ShouldBeNil)
+
+			eachReopen(ctx, &s, func(st *logStore) { soLiveState(st, x.Key(), JobStateBuried) })
+		})
+	})
+}
+
+// TestLogStoreRevivingJobChangePanic proves that a change of a key being made
+// live whose append panics loses only that change: close still returns, and a
+// later change is durable.
+func TestLogStoreRevivingJobChangePanic(t *testing.T) {
+	ctx := context.Background()
+
+	Convey("Given an archived job being put back live by a write held once it has appended", t, func() {
+		hold := newAppendedHold()
+		s, _ := openTestLogStore(t, ctx)
+
+		x := testDBJob("echo change reviving panic", "rg-change-reviving-panic")
+		archiveNew(ctx, s, x)
+
+		again := testDBJob(x.Cmd, x.RepGroup)
+		putBack := make(chan error, 1)
+
+		hold.arm()
+
+		go func() { putBack <- s.storeLiveForRerun([]*Job{again}) }()
+
+		hold.awaitEntered()
+
+		Convey("a change of it whose append panics is lost alone", func() {
+			var panicked atomic.Bool
+
+			setChangeAppendHook(s, func() {
+				if panicked.CompareAndSwap(false, true) {
+					panic("test panic appending a reviving job change")
+				}
+			})
+
+			s.queueJobChange(ctx, again, buryChange)
+
+			hold.Release()
+			So(receiveWithin(putBack, logSyncHoldWait), ShouldBeNil)
+
+			flushed := make(chan error, 1)
+
+			go func() {
+				s.changes.wait()
+
+				flushed <- s.flush()
+			}()
+
+			So(receiveWithin(flushed, reserveTestWait), ShouldBeNil)
+			So(panicked.Load(), ShouldBeTrue)
+
+			s.queueJobChange(ctx, again, func(job *Job) { job.State = JobStateLost })
+			So(s.flush(), ShouldBeNil)
+
+			eachReopen(ctx, &s, func(st *logStore) { soLiveState(st, x.Key(), JobStateLost) })
 		})
 	})
 }
