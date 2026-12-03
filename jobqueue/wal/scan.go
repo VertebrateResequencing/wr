@@ -61,24 +61,41 @@ func (b *FrameBuffers) Size() int {
 	return cap(b.payload) + cap(b.plain)
 }
 
+// ReadRecords returns the records of the frame at off in f, a log file, as a
+// sequence of whole, undamaged plain frames for EachRecord: a block's
+// decompressed bytes, or a plain frame. They are new storage, the caller's to
+// keep; bufs is storage to read the frame's payload into, which the caller must
+// not use for anything else until it returns. It returns ErrBadRef if there is
+// no undamaged frame at off, and the error of reading f otherwise.
+func ReadRecords(f io.ReaderAt, off uint64, bufs *FrameBuffers) ([]byte, error) {
+	isBlock, err := readFrameAt(f, off, bufs)
+	if err != nil {
+		return nil, err
+	}
+
+	if !isBlock {
+		return AppendFrame(make([]byte, 0, FrameHeader+len(bufs.payload)), bufs.payload), nil
+	}
+
+	frames, ok := decodeBlock(nil, bufs.payload)
+	if !ok {
+		return nil, fmt.Errorf("%w: offset %d", ErrBadRef, off)
+	}
+
+	return frames, nil
+}
+
 // ReadFrameInto is ReadFrame reading into bufs, which the caller must not use
 // for anything else until it returns. rec is only valid until fn returns, and
 // only while bufs is not reused.
 func ReadFrameInto(f io.ReaderAt, off uint64, bufs *FrameBuffers, fn func(ref Ref, rec []byte) error) error {
-	if off > math.MaxInt64-FrameHeader-MaxFrameLen {
-		return fmt.Errorf("%w: offset %d", ErrBadRef, off)
-	}
-
-	payload, isBlock, ok, err := readFrame(io.NewSectionReader(f, int64(off), FrameHeader+MaxFrameLen), bufs.payload)
-	bufs.payload = payload
-
+	isBlock, err := readFrameAt(f, off, bufs)
 	if err != nil {
-		return fmt.Errorf("wal: read frame at %d: %w", off, err)
+		return err
 	}
 
-	if ok {
-		bufs.plain, ok, err = giveRecords(payload, isBlock, bufs.plain, Ref{Off: off}, fn)
-	}
+	plain, ok, err := giveRecords(bufs.payload, isBlock, bufs.plain, Ref{Off: off}, fn)
+	bufs.plain = plain
 
 	if err != nil {
 		return err
@@ -89,6 +106,45 @@ func ReadFrameInto(f io.ReaderAt, off uint64, bufs *FrameBuffers, fn func(ref Re
 	}
 
 	return nil
+}
+
+// EachRecord calls fn with each record of frames, which ReadRecords
+// returned, and its Ref: ref, the Ref of the frame they are the records of,
+// with the record's index in it, until fn returns an error, which it returns.
+// rec aliases frames.
+func EachRecord(frames []byte, ref Ref, fn func(ref Ref, rec []byte) error) error {
+	for b := frames; len(b) > 0; ref.Idx++ {
+		n := FrameHeader + int(binary.LittleEndian.Uint32(b))
+		if err := fn(ref, b[FrameHeader:n]); err != nil {
+			return err
+		}
+
+		b = b[n:]
+	}
+
+	return nil
+}
+
+// readFrameAt reads the frame at off in f into bufs' payload, returning
+// whether it is a block. It returns ErrBadRef if there is no whole, undamaged
+// frame at off, and the error of reading f otherwise.
+func readFrameAt(f io.ReaderAt, off uint64, bufs *FrameBuffers) (bool, error) {
+	if off > math.MaxInt64-FrameHeader-MaxFrameLen {
+		return false, fmt.Errorf("%w: offset %d", ErrBadRef, off)
+	}
+
+	payload, isBlock, ok, err := readFrame(io.NewSectionReader(f, int64(off), FrameHeader+MaxFrameLen), bufs.payload)
+	bufs.payload = payload
+
+	if err != nil {
+		return false, fmt.Errorf("wal: read frame at %d: %w", off, err)
+	}
+
+	if !ok {
+		return false, fmt.Errorf("%w: offset %d", ErrBadRef, off)
+	}
+
+	return isBlock, nil
 }
 
 // Scan reads frames from r, calling fn with each record and its Ref, until the
@@ -301,16 +357,7 @@ func giveRecords(payload []byte, isBlock bool, plain []byte, ref Ref,
 		return plain, false, nil
 	}
 
-	for b := plain; len(b) > 0; ref.Idx++ {
-		n := FrameHeader + int(binary.LittleEndian.Uint32(b))
-		if err := fn(ref, b[FrameHeader:n]); err != nil {
-			return plain, false, err
-		}
-
-		b = b[n:]
-	}
-
-	return plain, true, nil
+	return plain, true, EachRecord(plain, ref, fn)
 }
 
 // decodeBlock decompresses a block's payload into plain's storage, returning

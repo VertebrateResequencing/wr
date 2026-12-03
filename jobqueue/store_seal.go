@@ -865,9 +865,24 @@ func (s *logStore) openSegmentFor() (*histSegmentWriter, error) {
 // it until it has applied (spec "Write path"), so a key's complete records
 // reach the log in seq order, and Phase 1's fold recorded the samples of
 // each.
+//
+// It sorts complete by rep group, keeping log order within each, so that a
+// rep group's records in the fold share blocks with few others': a query of
+// its full details decompresses each block it reads whole, and in log order
+// the records of rep groups completing together would be interleaved, every
+// block of the fold holding some of each (as a conversion writes rep group by
+// rep group, spec E1). Each fold ends its block, so this helps only a fold
+// whose completions span more than one block; of a fold that fits in one, a
+// query reads the whole block either way. The footer notes the same whatever
+// the order: a key's record of the highest seq is the one it indexes, and
+// every record's rep group end time stands (histFooterBuilder.complete).
 func (s *logStore) appendCompletions(w *histSegmentWriter, complete []historyFolded) ([]histSample, error) {
 	segs := s.segs()
 	maxSeq := segs.highestSeq()
+
+	slices.SortStableFunc(complete, func(a, b historyFolded) int {
+		return strings.Compare(a.job.RepGroup, b.job.RepGroup)
+	})
 
 	var samples []histSample
 

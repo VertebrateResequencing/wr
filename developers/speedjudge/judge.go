@@ -134,7 +134,7 @@ type criterion struct {
 
 //nolint:gochecknoglobals // A fixed table.
 var windowCriteria = slices.Concat([]criterion{
-	{"(a)", "operation duration", "sec/op", false},
+	{"(a)", "operation duration", unitSecPerOp, false},
 	{"(b)", "slow reserves per op", slowReservesUnit, false},
 	{"(c)", "longest queue-lock hold", "max-qlock-us", false},
 	{slowWaitID, "total slow-reserve wait", "slow-reserve-wait-us/op", false},
@@ -252,15 +252,14 @@ func describeChange(f figure) string {
 }
 
 // judge returns the judgement of figures: a REGRESSION line per failure, then
-// a WINDOW block per benchmark under the window-aware rule and a NOTE per
-// under-load benchmark that is not. The rule judges (d)'s counts on
+// an ACCEPTED line per figure that failed the raw rule within its limit
+// (limits.go), a WINDOW block per benchmark under the window-aware rule and a
+// NOTE per under-load benchmark that is not. The rule judges (d)'s counts on
 // tolerant, the figures of the tolerant CSV.
 func judge(figures, tolerant []figure, threshold, alpha float64) string {
 	benches := groupBenchmarks(figures)
 	tolerantBenches := groupBenchmarks(tolerant)
-	regressions := rawRegressions(figures, benches, threshold, alpha)
-
-	var details []string
+	regressions, details := rawRegressions(figures, benches, threshold, alpha)
 
 	for _, key := range benchmarkOrder(figures) {
 		b := benches[key]
@@ -317,22 +316,31 @@ func groupBenchmarks(figures []figure) map[string]benchmark {
 }
 
 // rawRegressions returns a REGRESSION line for each figure that fails the raw
-// rule, leaving out the figures the window-aware rule judges.
-func rawRegressions(figures []figure, benches map[string]benchmark, threshold, alpha float64) []string {
-	var regressions []string
+// rule, leaving out the figures the window-aware rule judges, and an ACCEPTED
+// line for each that fails it but is within its limit (limits.go).
+func rawRegressions(figures []figure, benches map[string]benchmark, threshold, alpha float64) ([]string, []string) {
+	var regressions, accepted []string
 
 	for _, f := range figures {
 		if benches[f.key()].windowed() && isWindowUnit(f.unit) {
 			continue
 		}
 
-		if regresses(f, threshold, alpha) {
-			regressions = append(regressions,
-				fmt.Sprintf("REGRESSION %s %s: %s (p=%s)", f.bench, f.unit, describeChange(f), f.pText))
+		if !regresses(f, threshold, alpha) {
+			continue
 		}
+
+		if l, ok := limitFor(f); ok && l.within(f) {
+			accepted = append(accepted, l.accepted(f))
+
+			continue
+		}
+
+		regressions = append(regressions,
+			fmt.Sprintf("REGRESSION %s %s: %s (p=%s)", f.bench, f.unit, describeChange(f), f.pText))
 	}
 
-	return regressions
+	return regressions, accepted
 }
 
 // regresses says if f got worse by more than threshold percent at p < alpha.

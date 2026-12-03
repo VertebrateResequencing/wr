@@ -66,31 +66,17 @@ var (
 var zstdCodec = sync.OnceValues(newZstd) //nolint:gochecknoglobals // shared, stateless use
 
 // decompress returns src, compressed with codec, decompressed into dst's
-// storage. It refuses to expand beyond MaxFrameLen.
+// storage. It refuses to expand beyond MaxFrameLen. On an error it returns no
+// bytes, still in dst's storage (or storage grown from it), so that bytes of
+// an earlier use of that storage can never pass as this block's.
 func decompress(dst []byte, codec byte, src []byte) ([]byte, error) {
 	switch codec {
 	case CodecS2:
-		n, err := s2.DecodedLen(src)
-		if err != nil {
-			return dst, err
-		}
-
-		// The boundary at exactly MaxFrameLen is untested: proving it needs a
-		// 1GiB decoded block, too much memory for the test suite.
-		if n > MaxFrameLen {
-			return dst, errDecodedTooLarge
-		}
-
-		return s2.Decode(slices.Grow(dst[:0], n)[:n], src)
+		return decompressS2(dst, src)
 	case CodecZstd:
-		z, err := zstdCodec()
-		if err != nil {
-			return dst, err
-		}
-
-		return z.dec.DecodeAll(src, dst[:0])
+		return decompressZstd(dst, src)
 	default:
-		return dst, fmt.Errorf("%w: %d", ErrUnknownCodec, codec)
+		return dst[:0], fmt.Errorf("%w: %d", ErrUnknownCodec, codec)
 	}
 }
 
@@ -115,6 +101,44 @@ func newZstd() (zstdPair, error) {
 	}
 
 	return zstdPair{enc: enc, dec: dec}, nil
+}
+
+// decompressS2 is decompress of an s2 block.
+func decompressS2(dst, src []byte) ([]byte, error) {
+	n, err := s2.DecodedLen(src)
+	if err != nil {
+		return dst[:0], err
+	}
+
+	// The boundary at exactly MaxFrameLen is untested: proving it needs a
+	// 1GiB decoded block, too much memory for the test suite.
+	if n > MaxFrameLen {
+		return dst[:0], errDecodedTooLarge
+	}
+
+	buf := slices.Grow(dst[:0], n)[:n]
+
+	plain, err := s2.Decode(buf, src)
+	if err != nil {
+		return buf[:0], err
+	}
+
+	return plain, nil
+}
+
+// decompressZstd is decompress of a zstd block.
+func decompressZstd(dst, src []byte) ([]byte, error) {
+	z, err := zstdCodec()
+	if err != nil {
+		return dst[:0], err
+	}
+
+	plain, err := z.dec.DecodeAll(src, dst[:0])
+	if err != nil {
+		return plain[:0], err
+	}
+
+	return plain, nil
 }
 
 // compress appends src compressed with codec to dst.

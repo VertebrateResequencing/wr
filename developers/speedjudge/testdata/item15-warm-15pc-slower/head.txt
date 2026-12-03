@@ -1,0 +1,52 @@
+goos: linux
+goarch: amd64
+pkg: github.com/VertebrateResequencing/wr/jobqueue
+cpu: Intel Xeon Processor (Skylake, IBRS)
+BenchmarkRepGroupFullDetails/1400/cold-8                    	    1069	1041915 ns/op	980268 B/op	1232 allocs/op
+BenchmarkRepGroupFullDetails/1400/warm-8                    	    3716	878545.95 ns/op	320903 B/op	461 allocs/op
+BenchmarkRepGroupFullDetails/20480/cold-8                   	     450	2598082 ns/op	7754144 B/op	1285 allocs/op
+BenchmarkRepGroupFullDetails/20480/warm-8                   	    1706	1983653.4 ns/op	2343316 B/op	461 allocs/op
+BenchmarkRepGroupFullDetails/1400/cold-8                    	    1184	974894 ns/op	979906 B/op	1232 allocs/op
+BenchmarkRepGroupFullDetails/1400/warm-8                    	    3531	816345.9 ns/op	320903 B/op	461 allocs/op
+BenchmarkRepGroupFullDetails/20480/cold-8                   	     470	2186995 ns/op	7752715 B/op	1285 allocs/op
+BenchmarkRepGroupFullDetails/20480/warm-8                   	    1719	1816689.5 ns/op	2343316 B/op	461 allocs/op
+BenchmarkRepGroupFullDetails/1400/cold-8                    	    1123	1113352 ns/op	980751 B/op	1232 allocs/op
+BenchmarkRepGroupFullDetails/1400/warm-8                    	    3547	836292.65 ns/op	320902 B/op	461 allocs/op
+BenchmarkRepGroupFullDetails/20480/cold-8                   	     406	2774261 ns/op	7753345 B/op	1285 allocs/op
+BenchmarkRepGroupFullDetails/20480/warm-8                   	    1522	2110110.85 ns/op	2343311 B/op	461 allocs/op
+BenchmarkRepGroupFullDetails/1400/cold-8                    	    1242	944848 ns/op	979885 B/op	1232 allocs/op
+BenchmarkRepGroupFullDetails/1400/warm-8                    	    4148	801058.95 ns/op	320905 B/op	461 allocs/op
+BenchmarkRepGroupFullDetails/20480/cold-8                   	     591	2262748 ns/op	7753898 B/op	1285 allocs/op
+BenchmarkRepGroupFullDetails/20480/warm-8                   	    1850	1718980.9 ns/op	2343314 B/op	461 allocs/op
+BenchmarkRepGroupFullDetails/1400/cold-8                    	    1202	1066279 ns/op	980134 B/op	1232 allocs/op
+BenchmarkRepGroupFullDetails/1400/warm-8                    	    3316	814332.25 ns/op	320902 B/op	461 allocs/op
+BenchmarkRepGroupFullDetails/20480/cold-8                   	     472	2370265 ns/op	7744244 B/op	1285 allocs/op
+BenchmarkRepGroupFullDetails/20480/warm-8                   	    1736	1956329.4 ns/op	2343314 B/op	461 allocs/op
+BenchmarkRepGroupFullDetails/1400/cold-8                    	    1176	971004 ns/op	980002 B/op	1232 allocs/op
+BenchmarkRepGroupFullDetails/1400/warm-8                    	    4465	818574.6 ns/op	320904 B/op	461 allocs/op
+BenchmarkRepGroupFullDetails/20480/cold-8                   	     495	2181243 ns/op	7754207 B/op	1285 allocs/op
+BenchmarkRepGroupFullDetails/20480/warm-8                   	    1771	1924833.2 ns/op	2343315 B/op	461 allocs/op
+BenchmarkRepGroupFullDetails/1400/cold-8                    	    1126	1033310 ns/op	980533 B/op	1232 allocs/op
+BenchmarkRepGroupFullDetails/1400/warm-8                    	    3824	923706.45 ns/op	320901 B/op	461 allocs/op
+BenchmarkRepGroupFullDetails/20480/cold-8                   	     523	2063973 ns/op	7745390 B/op	1285 allocs/op
+BenchmarkRepGroupFullDetails/20480/warm-8                   	    1779	1848234 ns/op	2343318 B/op	461 allocs/op
+BenchmarkRepGroupFullDetails/1400/cold-8                    	    1134	1081911 ns/op	980297 B/op	1232 allocs/op
+BenchmarkRepGroupFullDetails/1400/warm-8                    	    3790	821572.65 ns/op	320904 B/op	461 allocs/op
+BenchmarkRepGroupFullDetails/20480/cold-8                   	     468	2361181 ns/op	7759008 B/op	1285 allocs/op
+BenchmarkRepGroupFullDetails/20480/warm-8                   	    1680	2000768.85 ns/op	2343314 B/op	461 allocs/op
+BenchmarkRepGroupFullDetails/1400/cold-8                    	    1099	1073222 ns/op	980568 B/op	1232 allocs/op
+BenchmarkRepGroupFullDetails/1400/warm-8                    	    3799	817474.05 ns/op	320902 B/op	461 allocs/op
+BenchmarkRepGroupFullDetails/20480/cold-8                   	     447	2288903 ns/op	7756639 B/op	1285 allocs/op
+BenchmarkRepGroupFullDetails/20480/warm-8                   	    1782	1887948.1 ns/op	2343314 B/op	461 allocs/op
+BenchmarkRepGroupFullDetails/1400/cold-8                    	     927	1208070 ns/op	980799 B/op	1232 allocs/op
+BenchmarkRepGroupFullDetails/1400/warm-8                    	    2796	852518 ns/op	320892 B/op	461 allocs/op
+BenchmarkRepGroupFullDetails/20480/cold-8                   	     519	2277151 ns/op	7744152 B/op	1285 allocs/op
+BenchmarkRepGroupFullDetails/20480/warm-8                   	    1543	1882285.5 ns/op	2343316 B/op	461 allocs/op
+BenchmarkRepGroupFullDetails/1400/cold-8                    	     993	1167881 ns/op	979381 B/op	1231 allocs/op
+BenchmarkRepGroupFullDetails/1400/warm-8                    	    3438	794686.8 ns/op	320893 B/op	461 allocs/op
+BenchmarkRepGroupFullDetails/20480/cold-8                   	     336	3572591 ns/op	7759518 B/op	1284 allocs/op
+BenchmarkRepGroupFullDetails/20480/warm-8                   	    1538	1903574.3 ns/op	2343307 B/op	461 allocs/op
+BenchmarkRepGroupFullDetails/1400/cold-8                    	     835	1371297 ns/op	980627 B/op	1231 allocs/op
+BenchmarkRepGroupFullDetails/1400/warm-8                    	    3620	897309.35 ns/op	320886 B/op	461 allocs/op
+BenchmarkRepGroupFullDetails/20480/cold-8                   	     319	3758486 ns/op	7755998 B/op	1284 allocs/op
+BenchmarkRepGroupFullDetails/20480/warm-8                   	    1426	2093571.55 ns/op	2343311 B/op	461 allocs/op

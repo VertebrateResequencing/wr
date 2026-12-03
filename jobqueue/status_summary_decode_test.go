@@ -36,6 +36,7 @@ import (
 	"context"
 	"fmt"
 	"math"
+	"math/rand/v2"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -55,9 +56,26 @@ const (
 	statusSummaryDecodeLiveKey  = 3
 	statusSummaryDecodeCmdBytes = 32768
 
+	// statusSummaryFullCmdBytes is the padding of the Cmds of the jobs whose
+	// full details are read: 20KB, as prodsim's portal jobs had, so that 3
+	// records fill a 64KiB segment block.
+	statusSummaryFullCmdBytes = 20 * 1024
+
 	// statusSummaryStartZoneMinutes is how many minutes ahead of UTC the zone
 	// archived jobs start in is.
 	statusSummaryStartZoneMinutes = 60
+
+	// fullDetailsSmallCmdBytes is the length of the smaller Cmds of
+	// BenchmarkRepGroupFullDetails' jobs, about production's.
+	fullDetailsSmallCmdBytes = 1400
+
+	// fullDetailsJobs jobs of fullDetailsRepGroups RepGroups make
+	// BenchmarkRepGroupFullDetails' history, folded fullDetailsFoldEvery
+	// completions at a time; it reads fullDetailsRepGroup's.
+	fullDetailsJobs      = 1000
+	fullDetailsRepGroups = 10
+	fullDetailsFoldEvery = 5
+	fullDetailsRepGroup  = "full-details-0"
 
 	// statusSummaryEndZoneMinutes is how many minutes behind UTC the zone some
 	// archived jobs end in is, unlike the one they started in.
@@ -331,6 +349,107 @@ func TestStatusSummaryDetailsMatchFullDecode(t *testing.T) {
 	})
 }
 
+// TestRepGroupFullDetailsFromSegments pins that a RepGroup's fully decoded
+// archived jobs (the status web page's search, `wr status` showing every job)
+// read from history segments are the jobs read before they were folded, and
+// that of two RepGroups whose jobs completed interleaved, reading each reads
+// only blocks holding its own records, but where the two meet: a query
+// decompresses every block it reads whole, so a block shared with another
+// RepGroup's records costs it their decompression too. It also pins that this
+// holds only of a fold whose completions span blocks: each fold ends its
+// block, so of folds small enough to fit in one, every RepGroup completing in
+// them reads every block.
+func TestRepGroupFullDetailsFromSegments(t *testing.T) {
+	ctx := context.Background()
+
+	Convey("Given two RepGroups' interleaved archived histories of 20KB Cmds, not yet folded", t, func() {
+		pauseLogFolder()
+
+		s, _ := openTestLogStore(t, ctx)
+
+		_, err := seedStatusSummaryHistory(ctx, s, statusSummaryDecodeArchived, statusSummaryFullCmdBytes,
+			statusSummaryStartZoneMinutes, -statusSummaryEndZoneMinutes)
+		So(err, ShouldBeNil)
+
+		read := func(rg string) ([]*Job, int64) {
+			blocks := s.segs().blockReads.Load()
+
+			jobs, errr := s.retrieveCompleteJobsByRepGroup(rg)
+			So(errr, ShouldBeNil)
+
+			return jobs, s.segs().blockReads.Load() - blocks
+		}
+
+		want, _ := read(statusSummaryDecodeRepGroup)
+		wantOther, _ := read(statusSummaryDecodeOther)
+
+		So(want, ShouldHaveLength, statusSummaryDecodeArchived-1)
+		So(wantOther, ShouldHaveLength, statusSummaryDecodeArchived)
+		So(distinctPaddedCmds(statusSummaryFullCmdBytes, want, wantOther), ShouldEqual,
+			2*statusSummaryDecodeArchived-1)
+
+		Convey("folded into the open segment in one fold, then sealed, each reads the same jobs, and the two "+
+			"read no block twice but the one where their records meet", func() {
+			So(s.foldNow(), ShouldBeNil)
+
+			for range 2 {
+				got, reads := read(statusSummaryDecodeRepGroup)
+				So(got, ShouldResemble, want)
+
+				gotOther, readsOther := read(statusSummaryDecodeOther)
+				So(gotOther, ShouldResemble, wantOther)
+
+				So(reads, ShouldBeGreaterThan, 1)
+				So(readsOther, ShouldBeGreaterThan, 1)
+				So(reads+readsOther, ShouldBeLessThanOrEqualTo, histBlockCount(s)+1)
+
+				So(s.sealNow(), ShouldBeNil)
+			}
+		})
+	})
+
+	Convey("Given two RepGroups' jobs of 20KB Cmds completing in turn, one of each folded at a time", t, func() {
+		pauseLogFolder()
+
+		s, _ := openTestLogStore(t, ctx)
+
+		const folds = 12
+
+		base := time.Date(2026, 9, 28, 10, 0, 0, 0, time.UTC)
+		padding := strings.Repeat("x", statusSummaryFullCmdBytes)
+
+		pairs := make([][]*Job, folds)
+		for i := range pairs {
+			pairs[i] = []*Job{statusSummaryArchivedJob(statusSummaryDecodeRepGroup, i, base, padding),
+				statusSummaryArchivedJob(statusSummaryDecodeOther, i, base, padding)}
+
+			_, err := s.storeNewJobsGuarded(ctx, pairs[i], false, nil)
+			So(err, ShouldBeNil)
+		}
+
+		for _, pair := range pairs {
+			So(archiveJobsInStore(s, pair), ShouldBeNil)
+			So(s.foldNow(), ShouldBeNil)
+		}
+
+		So(s.sealNow(), ShouldBeNil)
+
+		Convey("each fold ends its block, which holds both RepGroups' records whatever their order, so reading "+
+			"each RepGroup's full details reads every block", func() {
+			So(histBlockCount(s), ShouldEqual, folds)
+
+			for _, rg := range []string{statusSummaryDecodeRepGroup, statusSummaryDecodeOther} {
+				blocks := s.segs().blockReads.Load()
+
+				jobs, err := s.retrieveCompleteJobsByRepGroup(rg)
+				So(err, ShouldBeNil)
+				So(jobs, ShouldHaveLength, folds)
+				So(s.segs().blockReads.Load()-blocks, ShouldEqual, folds)
+			}
+		})
+	})
+}
+
 // seedStatusSummaryHistory adds and archives count jobs of the test RepGroup,
 // each with a cmdBytes-long Cmd and its own usage figures, interleaved with
 // another RepGroup's. One of them is then added again (to be re-run), so is live
@@ -387,6 +506,42 @@ func seedStatusSummaryHistory(ctx context.Context, testDB store, count, cmdBytes
 	}
 
 	return archivedKeys, nil
+}
+
+// distinctPaddedCmds returns how many distinct Cmds jobs have of the form
+// seedStatusSummaryHistory gives them, ending in padding of cmdBytes.
+func distinctPaddedCmds(cmdBytes int, jobs ...[]*Job) int {
+	padding := " " + strings.Repeat("x", cmdBytes)
+	cmds := make(map[string]bool)
+
+	for _, js := range jobs {
+		for _, job := range js {
+			if strings.HasSuffix(job.Cmd, padding) {
+				cmds[job.Cmd] = true
+			}
+		}
+	}
+
+	return len(cmds)
+}
+
+// histBlockCount returns how many record blocks s's history segments, sealed
+// and open, hold.
+func histBlockCount(s *logStore) int64 {
+	x := s.segs()
+
+	n := 0
+	for _, seg := range x.segs {
+		n += len(seg.blocks)
+	}
+
+	if x.open != nil {
+		x.open.mu.RLock()
+		n += len(x.open.blocks)
+		x.open.mu.RUnlock()
+	}
+
+	return int64(n)
 }
 
 // statusSummaryArchivedJob returns the i'th archived job of repGroup. Its usage
@@ -634,4 +789,165 @@ func benchRepGroupStatusDetails(b *testing.B, archived, startMinutes, endMinutes
 	}
 
 	b.ReportMetric(float64(ls.archivedDecodeCount()-before)/float64(b.N), "decodes/op")
+}
+
+// BenchmarkRepGroupFullDetails measures reading every archived job of one
+// RepGroup fully decoded, as the status web page's search and `wr status`
+// showing every job do, from history built as a manager builds it (see
+// seedVariedHistory), of Cmds of about 1.4KB and of 20KB: cold, with none of
+// its blocks in the store's cache of decompressed blocks, as the first query
+// of a RepGroup reads them, and warm, as a repeated query does (spec D3).
+func BenchmarkRepGroupFullDetails(b *testing.B) {
+	for _, cmdBytes := range []int{fullDetailsSmallCmdBytes, statusSummaryFullCmdBytes} {
+		b.Run(strconv.Itoa(cmdBytes), func(b *testing.B) {
+			ctx := context.Background()
+			tmpdir := b.TempDir()
+
+			pauseFolder := func() bool { return false }
+			logFoldHook.Store(&pauseFolder)
+
+			defer logFoldHook.CompareAndSwap(&pauseFolder, nil)
+
+			s, err := openLogStore(ctx, filepath.Join(tmpdir, "store"))
+			if err != nil {
+				b.Fatal(err)
+			}
+
+			defer func() {
+				if errc := s.close(ctx); errc != nil {
+					b.Fatal(errc)
+				}
+			}()
+
+			if err = seedVariedHistory(ctx, s, fullDetailsJobs, fullDetailsRepGroups, cmdBytes, s.foldNow); err != nil {
+				b.Fatal(err)
+			}
+
+			if err = s.sealNow(); err != nil {
+				b.Fatal(err)
+			}
+
+			for _, cold := range []bool{true, false} {
+				b.Run(map[bool]string{true: "cold", false: "warm"}[cold], func(b *testing.B) {
+					for b.Loop() {
+						if cold {
+							b.StopTimer()
+							dropHistBlocks(s)
+							b.StartTimer()
+						}
+
+						if _, errr := s.retrieveCompleteJobsByRepGroup(fullDetailsRepGroup); errr != nil {
+							b.Fatal(errr)
+						}
+					}
+				})
+			}
+		})
+	}
+}
+
+// seedVariedHistory adds count jobs, of groups RepGroups full-details-0
+// (fullDetailsRepGroup) to full-details-<groups-1>, with Cmds of cmdBytes of
+// path-like text from a vocabulary of 300 words, as real Cmds are more varied
+// than padding but share much, then archives them in a seeded random
+// interleaving of the RepGroups, calling fold after every
+// fullDetailsFoldEvery, as the folder folds a manager's completions about
+// once a second.
+func seedVariedHistory(ctx context.Context, st store, count, groups, cmdBytes int, fold func() error) error {
+	rng := rand.New(rand.NewPCG(1, 2)) //nolint:gosec // a reproducible test history
+	text := variedCmdText(rng, 4*cmdBytes)
+	per := count / groups
+	base := time.Date(2026, 9, 28, 10, 0, 0, 0, time.UTC)
+	byGroup := make([][]*Job, groups)
+	all := make([]*Job, 0, count)
+
+	for g := range byGroup {
+		for i := range per {
+			off := rng.IntN(len(text) - cmdBytes)
+			job := testDBJob(fmt.Sprintf("echo %d %d %s", g, i, text[off:off+cmdBytes]),
+				fmt.Sprintf("full-details-%d", g))
+			job.State = JobStateComplete
+			job.Exited = true
+			job.PeakRAM = i % 977
+			job.StartTime = base.Add(time.Duration(len(all)) * time.Second)
+			job.EndTime = job.StartTime.Add(time.Minute)
+			byGroup[g] = append(byGroup[g], job)
+			all = append(all, job)
+		}
+	}
+
+	if _, err := st.storeNewJobsGuarded(ctx, all, false, nil); err != nil {
+		return err
+	}
+
+	next := make([]int, groups)
+
+	for archived := 0; archived < len(all); {
+		g := rng.IntN(groups)
+		if next[g] == per {
+			continue
+		}
+
+		job := byGroup[g][next[g]]
+		next[g]++
+
+		if _, err := st.archiveCompletion(job.Key(), job); err != nil {
+			return err
+		}
+
+		if archived++; archived%fullDetailsFoldEvery == 0 {
+			if err := fold(); err != nil {
+				return err
+			}
+		}
+	}
+
+	return nil
+}
+
+// variedCmdText returns at least n bytes of path-like text: words of a
+// vocabulary of 300, some followed by a number, joined by separators.
+func variedCmdText(rng *rand.Rand, n int) string {
+	const (
+		vocabulary = 300
+		alphabet   = "abcdefghijklmnopqrstuvwxyz"
+	)
+
+	words := make([]string, vocabulary)
+	for i := range words {
+		w := make([]byte, 3+rng.IntN(10))
+		for j := range w {
+			w[j] = alphabet[rng.IntN(len(alphabet))]
+		}
+
+		words[i] = string(w)
+	}
+
+	seps := []string{"/", " --", "_", ".", " ", "/", "="}
+
+	var sb strings.Builder
+
+	for sb.Len() < n {
+		sb.WriteString(words[rng.IntN(vocabulary)])
+
+		if rng.IntN(4) == 0 {
+			sb.WriteString(strconv.Itoa(rng.IntN(100000)))
+		}
+
+		sb.WriteString(seps[rng.IntN(len(seps))])
+	}
+
+	return sb.String()
+}
+
+// dropHistBlocks empties s's cache of decompressed history blocks.
+func dropHistBlocks(s *logStore) {
+	c := s.segs().blocks
+
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	c.order.Init()
+	clear(c.byN)
+	c.size = 0
 }

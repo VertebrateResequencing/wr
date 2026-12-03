@@ -26,21 +26,22 @@
 package jobqueue
 
 // This file holds the log store's sealed history segments (spec "Folder and
-// history", Phase 2, and D2): immutable NNNNNNNN.hist files of zstd blocks of
-// at most checkpointBlockBytes (64KiB) uncompressed, each holding completed-job
-// and rglookup records, then a plain frame of each rep group's rglookups and
-// of the facets of each histFacetBlocks blocks' records (see store_facets.go),
-// then a footer frame of the segment's block offsets, the folded position it
-// covers, its highest complete seq, those frames' offsets and sorted sections
-// equivalent to the bbolt store's history buckets for the jobs in it, then a
-// fixed-size trailer: the footer's offset, a CRC of it and the magic
-// WRHIST01. A segment is written as NNNNNNNN.hist.tmp, each commit of the
-// folder's ending its block and adding a fold frame, a plain frame of the
+// history", Phase 2, and D2): immutable NNNNNNNN.hist files of blocks of at
+// most checkpointBlockBytes (64KiB) uncompressed (s2, or zstd in segments
+// written before 2026-12-03; each block names its codec), each holding
+// completed-job and rglookup records, then a plain frame of each rep group's
+// rglookups and of the facets of each histFacetBlocks blocks' records (see
+// store_facets.go), then a footer frame of the segment's block offsets, the
+// folded position it covers, its highest complete seq, those frames' offsets
+// and sorted sections equivalent to the bbolt store's history buckets for the
+// jobs in it, then a fixed-size trailer: the footer's offset, a CRC of it and
+// the magic WRHIST01. A segment is written as NNNNNNNN.hist.tmp, each commit of
+// the folder's ending its block and adding a fold frame, a plain frame of the
 // footer changes the commit makes, before it syncs, so that recovery keeps the
 // .tmp to its last fold frame (see store_seal.go); it is sealed (footer,
-// trailer, fsync, rename), so a whole .hist file is never torn: damage
-// anywhere in one is corruption. Readers of a sealed segment go by its
-// footer's block offsets, passing over its fold frames.
+// trailer, fsync, rename), so a whole .hist file is never torn: damage anywhere
+// in one is corruption. Readers of a sealed segment go by its footer's block
+// offsets, passing over its fold frames.
 
 import (
 	"bufio"
@@ -126,6 +127,19 @@ var (
 	// footer a segment writer writes.
 	errHistFooterMalformed = errors.New("malformed history segment footer")
 )
+
+// histBlockCodec is the codec of the record blocks a history segment's writer
+// writes: s2 (its default encoder), which decompresses blocks of path-like
+// Cmds of 1.4KB to 20KB 2 to 3.7 times as fast as zstd, for segments 13 to 36%
+// larger. A query of every job of a rep group decompresses each block holding
+// one of its records whole (spec D3), so zstd made that query's first, cold,
+// read up to twice as slow as bbolt's (item 15 of
+// .docs/bugfixes/261130-phase2-pregate-dd7315c3.md). s2's better and best
+// encoders made segments 3 to 12% smaller for no faster query, encoding about
+// 1.8 and 23 times as slowly. Each block names its codec, so the zstd blocks
+// of segments, and of an open segment's commits, written before 2026-12-03
+// read as before. A var so tests can write such a segment.
+var histBlockCodec = wal.CodecS2 //nolint:gochecknoglobals // varied by tests
 
 // histSampleKind is which learned requirement a sample is of, as Phase 1's
 // history.bolt's jobRAM, jobDisk and jobSecs buckets.
@@ -521,7 +535,7 @@ func newHistSegmentCW(f *os.File, n uint32, end int64, offsets []uint64) *checkp
 
 	off := uint64(end) //nolint:gosec // an offset
 
-	return &checkpointWriter{w: bufio.NewWriter(paced), refFile: n, off: off, offsets: offsets}
+	return &checkpointWriter{w: bufio.NewWriter(paced), codec: histBlockCodec, refFile: n, off: off, offsets: offsets}
 }
 
 // writeSections writes a frame of each of footer's rep group postings, and of
@@ -1180,18 +1194,22 @@ func newHistFooterBuilder() histFooterBuilder {
 }
 
 // complete notes j's record: the dep groups its job depends on, with its seq,
-// and, unless the segment holds a record of its key of the same or a higher
-// seq, which Phase 1's history.bolt's putComplete skipped as already folded,
-// its rep group end time and its key's entry.
+// its rep group end time, and, unless the segment holds a record of its key of
+// the same or a higher seq, its key's entry. Each is noted whatever order a
+// key's records come in, as a fold writes its completions grouped by rep group
+// (see logStore.appendCompletions), so a key's newer record, under a rep group
+// sorting first, may come before its older: the older's rep group end time
+// stands, as it did when Phase 1's history.bolt folded the two in log order.
+// A record history held already, which Phase 1's putComplete skipped as
+// folded, never reaches the segment.
 func (b *histFooterBuilder) complete(j *histFoldJob) {
 	b.maxSeq = max(b.maxSeq, j.seq)
 	b.noteRevDeps(j.key, j.seq, j.deps)
+	b.noteGroupEnd(j.repGroup, j.endSec)
 
 	if prev, ok := b.job(j.key); ok && prev.seq >= j.seq {
 		return
 	}
-
-	b.noteGroupEnd(j.repGroup, j.endSec)
 
 	b.jobs[j.key] = histBuiltJob{seq: j.seq, block: j.block, idx: j.idx, end: j.endNano, start: j.startNano,
 		class: b.jobClass(j), startZone: j.startZone, endZone: j.endZone, usage: j.usage}
@@ -1260,7 +1278,7 @@ func (b *histFooterBuilder) footer(blocks []uint64, folded historyPos) *histFoot
 }
 
 // histSegmentWriter writes one history segment, NNNNNNNN.hist.tmp, until seal
-// makes it NNNNNNNN.hist. Its records go into zstd blocks of at most
+// makes it NNNNNNNN.hist. Its records go into histBlockCodec blocks of at most
 // checkpointBlockBytes (64KiB) uncompressed, as a checkpoint's do (a record
 // bigger than that alone in its block), written through a backupCopyWriter
 // that paces their writeback, as a checkpoint's is paced. What is added is

@@ -350,11 +350,12 @@ func checkpointHistFromOf(dir string, n uint32) (historyPos, error) {
 	return header.histFrom, f.Close()
 }
 
-// checkpointWriter writes a checkpoint's records into zstd blocks of at most
-// checkpointBlockBytes uncompressed, noting the new Ref of each record it
-// copies.
+// checkpointWriter writes a checkpoint's records into blocks of at most
+// checkpointBlockBytes uncompressed, compressed with codec (zstd, but s2 for a
+// history segment's), noting the new Ref of each record it copies.
 type checkpointWriter struct {
 	w       *bufio.Writer
+	codec   byte
 	refFile uint32
 	off     uint64
 	frames  []byte
@@ -394,7 +395,7 @@ func (w *checkpointWriter) flush() error {
 		return nil
 	}
 
-	block, err := wal.AppendBlock(w.block[:0], wal.CodecZstd, w.frames)
+	block, err := wal.AppendBlock(w.block[:0], w.codec, w.frames)
 	if err != nil {
 		return err
 	}
@@ -648,7 +649,7 @@ func (m *checkpointMerge) wanted() map[wal.Ref]bool {
 func (m *checkpointMerge) write(f *os.File) (map[wal.Ref]wal.Ref, error) {
 	want, unreferenced := m.wanted(), m.unreferenced()
 	paced := &backupCopyWriter{f: f, syncEvery: backupCopySyncBytes, keepCached: true}
-	cw := &checkpointWriter{w: bufio.NewWriter(paced), refFile: m.walFrom | checkpointRefFlag,
+	cw := &checkpointWriter{w: bufio.NewWriter(paced), codec: wal.CodecZstd, refFile: m.walFrom | checkpointRefFlag,
 		swap: make(map[wal.Ref]wal.Ref, len(want))}
 
 	header := checkpointHeader{walFrom: m.walFrom, histFrom: m.histFrom, maxSeq: m.state.maxSeq,

@@ -1119,7 +1119,7 @@ func newStoreBuild(ctx context.Context, dir string, upgrade *dbUpgradeReporter) 
 	}
 
 	b.ckpt = ckpt
-	b.cw = &checkpointWriter{w: bufio.NewWriter(b.ckpt), refFile: convertWalFrom | checkpointRefFlag}
+	b.cw = &checkpointWriter{w: bufio.NewWriter(b.ckpt), codec: wal.CodecZstd, refFile: convertWalFrom | checkpointRefFlag}
 
 	if err = b.cw.frame(b.header.append(nil)); err != nil {
 		return nil, errors.Join(err, b.close())

@@ -819,6 +819,42 @@ func TestLogStoreHistoryFolded(t *testing.T) {
 			So(last(), ShouldEqual, end.Add(2*time.Second).UTC())
 		})
 
+		Convey("a job completed under one rep group, then added again under one sorting before it and completed "+
+			"again, keeps both rep groups' history and last completion times once the two completions are folded "+
+			"in one fold, sealed and reopened", func() {
+			first := newHistoryJob("regrouped", "zzb")
+			_, err = s.storeNewJobsGuarded(ctx, []*Job{first}, false, nil)
+			So(err, ShouldBeNil)
+			archiveTestJob(s, first, end, end.Add(time.Second))
+
+			again := newHistoryJob("regrouped", "aaa")
+			So(again.Key(), ShouldEqual, first.Key())
+			_, err = s.storeNewJobsGuarded(ctx, []*Job{again}, false, nil)
+			So(err, ShouldBeNil)
+			archiveTestJob(s, again, end, end.Add(time.Hour))
+
+			want := map[string]time.Time{"zzb": end.Add(time.Second).UTC(), "aaa": end.Add(time.Hour).UTC()}
+
+			check := func(st *logStore) {
+				So(st.repGroupHasHistory("zzb"), ShouldBeTrue)
+				So(st.repGroupHasHistory("aaa"), ShouldBeTrue)
+
+				times, errt := st.retrieveLastCompletionTimeByRepGroup([]string{"zzb", "aaa"})
+				So(errt, ShouldBeNil)
+				So(times, ShouldResemble, want)
+			}
+
+			check(s)
+
+			So(s.foldNow(), ShouldBeNil)
+			So(overlayEmpty(s), ShouldBeTrue)
+			check(s)
+
+			So(s.sealNow(), ShouldBeNil)
+			check(s)
+			check(reopenLogStore(ctx, s))
+		})
+
 		Convey("a completion right after the folded position is not taken as folded on reopen", func() {
 			next := newHistoryJob("after fold", historyTestRepGroup)
 			_, err = s.storeNewJobsGuarded(ctx, []*Job{next}, false, nil)

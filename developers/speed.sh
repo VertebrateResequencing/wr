@@ -13,7 +13,8 @@
 # same set of placements on both trees. benchstat compares them; a change worse
 # than SPEED_THRESHOLD percent at p < SPEED_ALPHA fails the gate, as does any
 # scenario that fails its own absolute thresholds on HEAD. developers/speedjudge
-# applies that rule, and judges jobqueue's *UnderReserveLoad benchmarks by its
+# applies that rule, lets the few rows with their own limit (limits.go) pass
+# within it, and judges jobqueue's *UnderReserveLoad benchmarks by its
 # window-aware rule instead of their raw reserve tail percentiles
 # (DEVELOPERS.md).
 #
@@ -106,7 +107,7 @@ done
 # all run.
 BENCH_PKGS=(jobqueue queue limiter)
 declare -A BENCH_RE=(
-  [jobqueue]='^Benchmark(AddJobs|UpdateJobState|ArchiveJobs|ReadyBacklogSnapshot|BuildSchedulerGroupsBacklog|RACCycleCounted|RepGroupStatusDetails|JobKey|ModifyLiveJobsReverseLookup|JobCleanup|JobCleanupDepth1|JobCleanupDepth8|AddDepGroupMember)$'
+  [jobqueue]='^Benchmark(AddJobs|UpdateJobState|ArchiveJobs|ReadyBacklogSnapshot|BuildSchedulerGroupsBacklog|RACCycleCounted|RepGroupStatusDetails|RepGroupFullDetails|JobKey|ModifyLiveJobsReverseLookup|JobCleanup|JobCleanupDepth1|JobCleanupDepth8|AddDepGroupMember)$'
   [queue]='^BenchmarkQueueLifecycle$'
   [limiter]='^BenchmarkLimiter'
 )
@@ -402,13 +403,17 @@ fi
 echo
 echo "================ verdict ================"
 echo "results: $RUN (benchstat.txt, judgement.txt, *.txt as compared, *.bench and *.scenarios raw, *.out scenario logs)"
+if [ -s "$RUN/judgement.txt" ] && grep -q '^ACCEPTED ' "$RUN/judgement.txt"; then
+  echo "worse than ${SPEED_THRESHOLD}% but within the row's own limit (DEVELOPERS.md, developers/speedjudge/limits.go):"
+  grep '^ACCEPTED ' "$RUN/judgement.txt" | sed 's/^/  /'
+fi
 if [ -s "$RUN/judgement.txt" ] && grep -qE '^(WINDOW|NOTE) ' "$RUN/judgement.txt"; then
   echo "window-aware rule (raw reserve tail percentiles are informational):"
-  grep -vE '^(REGRESSION |$)' "$RUN/judgement.txt" | sed 's/^/  /'
+  grep -vE '^(REGRESSION |ACCEPTED |$)' "$RUN/judgement.txt" | sed 's/^/  /'
 fi
 if [ "${#FAILED[@]}" -gt 0 ]; then
   printf '  %s\n' "${FAILED[@]}"
   echo "FAIL: make speed found ${#FAILED[@]} problem(s) (threshold ${SPEED_THRESHOLD}% at p<${SPEED_ALPHA})"
   exit 1
 fi
-echo "PASS: no benchmark or scenario worsened by more than ${SPEED_THRESHOLD}% at p<${SPEED_ALPHA}, and every scenario met its thresholds"
+echo "PASS: no benchmark or scenario worsened by more than ${SPEED_THRESHOLD}% at p<${SPEED_ALPHA} beyond its own limit, and every scenario met its thresholds"

@@ -1,0 +1,4 @@
+REGRESSION RepGroupFullDetails/1400/cold-8 sec/op: +47.02% (p=0.000)
+REGRESSION RepGroupFullDetails/20480/cold-8 sec/op: +40.01% (p=0.000)
+REGRESSION RepGroupFullDetails/1400/cold-8 B/op: +162.03% (p=0.000)
+REGRESSION RepGroupFullDetails/20480/cold-8 B/op: +223.45% (p=0.000)

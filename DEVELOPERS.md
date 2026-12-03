@@ -231,23 +231,58 @@ any regression the change accepts.
   - `jobqueue`: `BenchmarkAddJobs`, `BenchmarkUpdateJobState`,
     `BenchmarkArchiveJobs`, `BenchmarkReadyBacklogSnapshot`,
     `BenchmarkBuildSchedulerGroupsBacklog`, `BenchmarkRACCycleCounted`,
-    `BenchmarkRepGroupStatusDetails`, `BenchmarkJobKey`,
-    `BenchmarkModifyLiveJobsReverseLookup`, `BenchmarkJobCleanup*` and
-    `BenchmarkAddDepGroupMember` (a tree without a benchmark, such as an
-    older release, just reports nothing for it)
+    `BenchmarkRepGroupStatusDetails`, `BenchmarkRepGroupFullDetails`,
+    `BenchmarkJobKey`, `BenchmarkModifyLiveJobsReverseLookup`,
+    `BenchmarkJobCleanup*` and `BenchmarkAddDepGroupMember` (a tree
+    without a benchmark, such as an older release, just reports nothing
+    for it)
   - `queue`: `BenchmarkQueueLifecycle`
   - `limiter`: its benchmarks
 - the local, farm-safe `wrdev.sh` scenarios `report-storm` and
   `dep-granularity-check`, recorded as benchmark lines.
 
 benchstat compares the two trees. The gate fails when any time, allocation or
-scenario figure gets more than 10% worse at p < 0.05. It also fails when a
+scenario figure gets more than 10% worse at p < 0.05, unless the row has its
+own limit (below) and stays within it. It also fails when a
 scenario misses its own thresholds on the tree under test. With about 30
 comparisons per run, a lone benchmark can cross the line by chance: confirm a
 failure with a re-run of just that one
 (`SPEED_BENCH='^BenchmarkName$' SPEED_COUNT=18 make speed`) before acting on it.
 The baseline defaults to the merge-base with `origin/develop`,
 built in a temporary worktree.
+
+**Rows with their own limit.** Speed only has to be fast enough (the
+owner's rule, 2026-12-03): a CLI response under about 100ms is not
+noticeable to a human, and job-execution paths must not stall or error at
+scale. Between internal rounds, though, the code must not regress on its own
+past speeds. So a row whose slowdown against an old base was accepted on
+purpose gets a limit in `developers/speedjudge/limits.go`. It passes if it
+passes the 10% rule, or if it stays within that limit. The judge prints an
+`ACCEPTED` line for each such row, with its ratio to base and its median,
+and `speed.sh` lists them in the verdict. Name them in the PR body like any
+changed row. Every other row, and every other figure of these rows, keeps
+the 10% rule. There is one limit, for `BenchmarkRepGroupFullDetails`' `cold`
+rows (bugfix 261130 item 15):
+
+- `sec/op` passes if it is at most 1.75 times base's and its median is at
+  most 5ms per query. Round 4 measured 1.47 and 1.40 times `d1a4b6d7`'s
+  (1.07ms against 0.73ms, and 2.33ms against 1.66ms, per 100 jobs). So a
+  further slowdown of up to 19% (the 1,400-byte row) or 25% (the 20KB row)
+  over round 4 still passes; one past that fails.
+- `B/op` passes if it is at most 3.5 times base's. Round 4 measured 2.62
+  and 3.23 times. B/op is what one read allocates, mostly the blocks it
+  decompresses, so it grows with the number of blocks a read touches. The
+  64MiB history block cache bounds only what is kept after a read, not what
+  a read allocates; this 3.5 times limit is what bounds B/op.
+
+A cold read decompresses every history block holding one of the rep group's
+records, most of them other groups' records. bbolt read its mmap without
+decompressing. That costs 0.34 to 0.66ms more per 100 jobs, far below
+perception, while warm reads are 53 to 55% faster than bbolt's and keep the
+10% rule. The judge's tests replay round 4's run (`testdata/item15-r4`,
+which now passes) and derived cases that must fail: cold reads 30% and 100%
+slower than round 4's, warm reads 15% slower than base's, cold B/op 40%
+higher, and a cold median over 5ms (`testdata/coldreads.py` writes them).
 
 **Code layouts.** A benchmark's speed can depend on where the linker places
 the test binary's code. `BenchmarkReadyBacklogSnapshot` read 7 to 11% slower
@@ -301,7 +336,7 @@ results, `benchstat.txt` and the verdict's `judgement.txt` under
 `$SPEED_DIR/run-<epoch>/`. `developers/speedjudge` reads benchstat's two
 CSVs (below) and makes the verdict; its tests (part of `make test`) replay
 recorded runs, 1g.4's among them, and the synthetic cases
-`testdata/synthetic.py` writes.
+`testdata/synthetic.py` and `testdata/coldreads.py` write.
 
 **Benchmarks under reserve load.** jobqueue's `BenchmarkKickUnderReserveLoad`,
 `BenchmarkResumeUnderReserveLoad`, `BenchmarkSuspendUnderReserveLoad` and
@@ -528,9 +563,10 @@ result for double runs.
 The manager's database (the "store") is the design in
 `.docs/customdb/spec.md`: an append-only, group-committed log of small typed
 records for live jobs, the live state in memory, periodic checkpoints, and
-completed jobs folded in the background into immutable, zstd-compressed
-history segments. It replaced bbolt; only the one-way converter
-(`jobqueue/store_convert.go`) still reads a bbolt file.
+completed jobs folded in the background into immutable, s2-compressed
+history segments (zstd before 2026-12-03, still read). It replaced bbolt;
+only the one-way converter (`jobqueue/store_convert.go`) still reads a bbolt
+file.
 
 **Code.** `jobqueue/wal/` frames, scans and group-commits the log and knows
 nothing of jobs. In `jobqueue/`, `store.go` is the `store` interface the

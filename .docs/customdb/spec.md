@@ -5,7 +5,7 @@
 Replace the manager's bbolt database with a purpose-built store: one
 append-only, group-committed log of small typed records for live jobs, the live
 state in memory as today, periodic checkpoints, and completed jobs folded in the
-background into immutable, zstd-compressed history segments with purpose-built
+background into immutable, compressed history segments with purpose-built
 indexes. The owner accepted this design (design D2 in README.md, distinct from
 story D2 below) on 2026-10-27; measurements and rationale are in
 [README.md](README.md), [requirements.md](requirements.md),
@@ -1006,15 +1006,18 @@ with `failures`; it never stops the manager.
   them into `history.bolt`: rglookups and modifies (the footer's drops) in
   log order, completions but those a segment, sealed or open, holds a
   record of the same key of as high a seq (as `completeSeq` skips one),
-  with the samples of those the segment indexes, exitstat samples and
-  removed deps postings. It then commits them, as Phase 1's transaction
-  did: it ends the block it is writing, appends a fold frame (a plain frame
-  holding the footer changes the fold makes, the position it reaches, the
-  time the segment was started and the bytes of its records so far) and
-  fsyncs the file. Only then does it add those changes to what the store
-  holds in memory of the open segment's footer (its key index entries,
-  postings, drops, end times and samples, under a lock of its own, D2),
-  which queries read as they read a sealed segment's (D2, D3),
+  grouped by rep group and in log order within each (D3; the footer notes
+  every such record's rep group end time, and indexes a key's record of
+  the highest seq, whatever their order), with the samples of those the
+  segment indexes, exitstat samples and removed deps postings. It then
+  commits them, as Phase 1's transaction did: it ends the block it is
+  writing, appends a fold frame (a plain frame holding the footer changes
+  the fold makes, the position it reaches, the time the segment was
+  started and the bytes of its records so far) and fsyncs the file. Only
+  then does it add those changes to what the store holds in memory of the
+  open segment's footer (its key index entries, postings, drops, end times
+  and samples, under a lock of its own, D2), which queries read as they
+  read a sealed segment's (D2, D3),
   and move F to the fold's position, so the folded position durable across
   a crash is the open segment's last commit (the last sealed segment's, else
   `history.bolt`'s, while it has none), and drop from memory, in batches
@@ -2454,8 +2457,9 @@ test asks for sealed history.
 As an operator, I want completed jobs in immutable compressed segments, so
 that history never rewrites pages and backup copies only new files.
 
-Segment layout: zstd blocks of at most 64KiB uncompressed (a record bigger
-than that alone in a block of its own, as in a checkpoint), each holding
+Segment layout: s2 blocks (zstd before 2026-12-03, below) of at most 64KiB
+uncompressed (a record bigger than that alone in a block of its own, as in
+a checkpoint), each holding
 completed-job records (key, `complete` seq, flat spec, flat final state)
 and rglookup entries; then a plain frame for each rep group holding the keys
 of its rglookups (as `repgroupToKey`), and a facets frame for each 16 blocks
@@ -2498,10 +2502,16 @@ not every rep group's (amended 2026-11-28, item 2b.3: with every rep group's
 rglookups in one footer section, a `--limit 1` query of a rep group in every
 segment of 2 million completions read every segment's whole footer on every
 call once their rglookups outgrew the cache, 790-980ms against 230-345ms on
-`history.bolt`). Each record's facets also hold its usage, which a
-detailed status summary adds (D3): PeakRAM, PeakDisk, CPUtime and the zones
-its StartTime and EndTime have in its flat record, so the summary reads no
-record block (amended 2026-11-30,
+`history.bolt`). Decompressed record blocks are kept in a second 64MiB LRU
+(D3), so a store's caches of history hold up to 128MiB. Outside the caches,
+a running query also holds the blocks it has read ahead: up to
+`histReadAhead` (32) decompressed blocks loading or waiting, plus the one
+whose records it is giving, which has already freed its slot: 33 per running
+query, about 2MiB of 64KiB blocks, more if one record exceeds a block.
+Each record's facets also hold its usage, which a detailed status summary
+adds (D3): PeakRAM, PeakDisk, CPUtime and the zones its StartTime and
+EndTime have in its flat record, so the summary reads no record block
+(amended 2026-11-30,
 `.docs/bugfixes/261130-phase2-pregate-dd7315c3.md` item 1: reading every
 record's block for its run state made the detailed RepGroup status 3.7-4.6x
 slower than on bbolt, which skipped the Cmd bytes on its mmap; the footer
@@ -2518,6 +2528,21 @@ sealed segment of 100,000 completions, each in its own dep group and one
 shared one, from 30.9MB to 18.4MB, its index from 12.7MB to 3.2MB of heap
 and the open segment's builder from 35.3MB to 26.9MB; the footer format
 went to version 4.
+Amended 2026-12-03 (`.docs/bugfixes/261130-phase2-pregate-dd7315c3.md`
+item 15): record blocks are s2 (its default encoder), not zstd. Each
+block's codec byte names its codec (Log format), so a segment written
+before then, or an open segment's commits written before then and
+continued as s2 after a restart, reads as before; nothing else in the
+format changes, and the footer version stays 4. A compaction rewrites the
+segments it merges as s2. Fold frames, rglookups and facets frames and the
+footer are plain frames, uncompressed, as before. On history of path-like
+Cmds folded 5 to 130 at a time, s2 blocks decompress 2 to 3.7 times as
+fast as zstd's (`SpeedFastest`), and segments are 13 to 22% larger for
+1.4KB Cmds and 36% for 20KB (5,000 jobs: 2.3 to 5.3MB against 2.0 to
+4.4MB, and 45.5 to 49.0MB against 33.4 to 36.1MB; bbolt's file held the
+same jobs in 34.8MB and 131MB). s2's better and best encoders made
+segments 3 to 12% smaller but no query faster, and encode about 1.8 and 23
+times as slowly. Checkpoints keep zstd: no status query reads them.
 A posting is valid only while the key index maps its key
 to that segment's record, so a superseded record drops out without rewriting
 segments; but an rglookup posting
@@ -2535,7 +2560,8 @@ per query as listed under "Folder and history".
 
 **Package:** `jobqueue/`
 **File:** `jobqueue/store_segment.go`, `jobqueue/store_history.go`
-**Test file:** `jobqueue/store_segment_test.go`
+**Test file:** `jobqueue/store_segment_test.go`,
+`jobqueue/store_history_blocks_test.go`
 
 **Acceptance tests:**
 
@@ -2560,6 +2586,18 @@ per query as listed under "Folder and history".
    (the job key's 16 bytes, as every key the store holds is 32 hex digits,
    and its Ref; a lookup confirms the key against the record) per sealed
    segment, plus a small map for keys folded since the last seal.
+6. Given history folded as zstd blocks, as written before 2026-12-03, into
+   a sealed segment and an open one left by a close, then, reopened,
+   folded as s2 blocks into that open segment, sealed, and into a new open
+   segment, when each rep group's jobs and every key's job are read, from
+   disk and from the block cache, after a reopen, and after a compaction
+   into one segment, then they equal what was read before they were
+   folded, the first segment's blocks are zstd, the second's zstd then s2,
+   the rest s2, and the compacted segment's all s2; and a block of either
+   codec whose compressed bytes are damaged under a matching frame CRC, so
+   that they do not decompress, or decompress to records failing their
+   CRCs, fails the read as corrupt and is not cached. Added 2026-12-03
+   (`TestHistoryMixedCodecs` in `jobqueue/store_history_blocks_test.go`).
 
 ### D3: History queries on segments (Phase 2)
 
@@ -2597,10 +2635,50 @@ facets, each once. Amended 2026-11-30
 record's block for its run state, decompressing each whole spec, 147ms
 against bbolt's 40ms for 10,000 jobs of 20KB Cmds.
 
+`retrieveCompleteJobsByRepGroup` (the status web page's search and `wr
+status` showing every job, fully decoded) reads each segment block holding
+an entry of the rep group once, decompressing it whole. Each fold writes
+its completions grouped by rep group (Folder and history), as a conversion
+writes rep group by rep group (E1), so that of a fold whose completions
+span several blocks a query of one rep group does not decompress the
+others' records too. Each fold ends its block, though, and a fold of a
+store's ordinary completion rate fits in one block or a few, so a query
+still reads about a block per fold holding its records, which every rep
+group completing in that fold shares. Decompressing those blocks is most
+of the query's time, so it reads and decompresses up to 32 of a segment's
+blocks at once, ahead of the one whose records it is decoding, and keeps
+the decompressed blocks in a 64MiB LRU of its own (D2), by segment number
+and block offset, which it reads a block from instead while it holds it.
+Nothing is invalidated: a running store never writes other bytes at a
+segment number and offset a query can read (a block a commit wrote stays
+at its offset when its segment seals, a failed commit's blocks are in no
+index, and a merge, which numbers its segment as its run's last, runs only
+with the store closed, whose caches go with it). Amended 2026-12-02
+(`.docs/bugfixes/261130-phase2-pregate-dd7315c3.md` item 15): of 10,000
+jobs of 20KB Cmds of two rep groups completing interleaved in one fold, in
+log order a query of one took 226ms against bbolt's 158ms and grouped it
+is level. History built at ordinary rates (a fold every 5 to 30
+completions, of 10 to 50 rep groups, Cmds of varied text) read 1.3 to 8
+times slower than bbolt, from zstd decompressing at about 500MB/s on the
+test host what bbolt's mmap reads without decompressing; no zstd decoder
+or encoder setting decompresses it much faster (item 15). Reading ahead
+brings a query of blocks the cache does not hold to 0.8 to 2.6 times
+bbolt's time on an 8-CPU host, and a query of blocks it holds is 2 to 4
+times faster than bbolt's. Amended 2026-12-03 (item 15): segments are
+written as s2 blocks (D2), which decompress 2 to 3.7 times as fast, so a
+query of blocks the cache does not hold takes about 20% less time than
+on zstd blocks (0.7 to 2.6 times bbolt's), still behind bbolt where its
+blocks are mostly other rep groups' records; one of blocks the cache holds
+is unchanged. `BenchmarkRepGroupFullDetails` (`make speed`) times both on
+such history.
+
 **Package:** `jobqueue/`
 **File:** `jobqueue/store_history.go`, `jobqueue/store_facets.go`
 **Test file:** `jobqueue/store_history_test.go`,
-`jobqueue/store_history_limit_test.go`
+`jobqueue/store_history_limit_test.go`,
+`jobqueue/status_summary_decode_test.go`,
+`jobqueue/store_history_fold_test.go`,
+`jobqueue/store_history_blocks_test.go`
 
 **Acceptance tests:**
 
@@ -2641,6 +2719,38 @@ against bbolt's 40ms for 10,000 jobs of 20KB Cmds.
    details, then it equals the summary of the fully decoded jobs and reads
    no record block from either. Added 2026-11-30
    (`TestStatusSummaryWithoutDecodingHistory`).
+9. Given two rep groups of 300 archived jobs with 20KB Cmds, archived
+   interleaved and folded in one fold, when each's jobs are read fully
+   decoded from the open segment and then a sealed one, then they equal
+   what was read before the fold, and the two reads together read no more
+   blocks than the segment holds plus one. Added 2026-12-02
+   (`TestRepGroupFullDetailsFromSegments`).
+10. Given two rep groups' jobs of 20KB Cmds completing in turn, one of each
+    folded at a time, when each's jobs are read fully decoded from the
+    sealed segment, then each reads every block: each fold ends its block,
+    which holds both rep groups' records whatever their order. Added
+    2026-12-02 (`TestRepGroupFullDetailsFromSegments`).
+11. Given a job completed under rep group zzb, then added again under rep
+    group aaa and completed again, both completions folded in one fold, when
+    the history is read before the fold, after it, once sealed and after a
+    reopen, then both rep groups have history and their last completion
+    times are each's completion's EndTime: grouping the fold's completions
+    by rep group writes the newer record first, and the older's end time
+    still stands. Added 2026-12-02 (`TestLogStoreHistoryFolded`).
+12. Given a rep group's jobs of varied Cmds completing among 3 others', 5
+    folded at a time, the first folds sealed and the rest in the open
+    segment, when its jobs are read fully decoded reading blocks ahead and
+    reading one block at a time, then the jobs, and the order of their
+    records, are the same, each block is read from disk once, a second
+    read reads no block from disk, nor does one once the open segment has
+    sealed; a block cache smaller than the blocks read holds no more than
+    its size and a second read reads again what it dropped; and a damaged
+    block fails the read as corrupt and is not cached. Added 2026-12-02
+    (`TestHistoryBlockReads`, `TestEachInOrder`).
+13. Given that history in 3 sealed segments, read, then the store closed
+    and compacted into one segment numbered as the last, at some of the
+    same offsets, when the reopened store reads the rep group, then it
+    gives the jobs read before. Added 2026-12-02 (`TestHistoryBlockReads`).
 
 ## E: Lifecycle (Phase 1, history parts Phase 2)
 
@@ -3618,9 +3728,9 @@ passing. Work and measurements on NFS go under
   replay keeps the highest per key. The reservation release wins because
   it is snapshotted later and so has the higher seq.
 - **Compression placement.** s2 per add block in the handler, none on state
-  records, zstd per 64KiB block for checkpoints and history
-  (phase34-compression.md "At saturation" and "Conclusions"). No
-  dictionaries.
+  records, zstd per 64KiB block for checkpoints, s2 per 64KiB block for
+  history segments (zstd until 2026-12-03, D2) (phase34-compression.md "At
+  saturation" and "Conclusions"). No dictionaries.
 - **History independent of live state.** Today a key can be in
   `jobscomplete` and `jobslive` at once (keep-live archive, put-backs), and
   some queries filter live keys while `checkIfComplete` and add dedup do

@@ -1,0 +1,27 @@
+goos: linux
+goarch: amd64
+pkg: github.com/VertebrateResequencing/wr/jobqueue
+"cpu: Intel Xeon Processor (Skylake, IBRS)"
+,base,,head,,,
+,sec/op,CI,sec/op,CI,vs base,P
+RepGroupFullDetails/1400/cold-8,0.000727602,6%,0.0021395010000000002,9%,+194.05%,p=0.000 n=12
+RepGroupFullDetails/1400/warm-8,0.0007131075000000001,7%,0.00033529100000000004,10%,-52.98%,p=0.000 n=12
+RepGroupFullDetails/20480/cold-8,0.001660599,4%,0.0046500840000000005,19%,+180.02%,p=0.000 n=12
+RepGroupFullDetails/20480/warm-8,0.001664525,5%,0.000745485,10%,-55.21%,p=0.000 n=12
+geomean,0.001094336779550556,,0.0012557654333957768,,+14.75%,
+
+,base,,head,,,
+,B/op,CI,B/op,CI,vs base,P
+RepGroupFullDetails/1400/cold-8,374108,0%,980282.5,0%,+162.03%,p=0.000 n=12
+RepGroupFullDetails/1400/warm-8,374108.5,0%,320902,0%,-14.22%,p=0.000 n=12
+RepGroupFullDetails/20480/cold-8,2.3972905e+06,0%,7.754021e+06,0%,+223.45%,p=0.000 n=12
+RepGroupFullDetails/20480/warm-8,2.397293e+06,0%,2.343314e+06,0%,-2.25%,p=0.000 n=12
+geomean,947019.8632191493,,1.546216428735222e+06,,+63.27%,
+
+,base,,head,,,
+,allocs/op,CI,allocs/op,CI,vs base,P
+RepGroupFullDetails/1400/cold-8,2026,2%,1232,0%,-39.19%,p=0.000 n=12
+RepGroupFullDetails/1400/warm-8,2026,2%,461,0%,-77.25%,p=0.000 n=12
+RepGroupFullDetails/20480/cold-8,2122,2%,1285,0%,-39.44%,p=0.000 n=12
+RepGroupFullDetails/20480/warm-8,2122,2%,461,0%,-78.28%,p=0.000 n=12
+geomean,2073.4444771924814,,761.6034830917854,,-63.27%,

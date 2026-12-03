@@ -26,7 +26,11 @@
 package wal
 
 import (
+	"bytes"
+	"encoding/binary"
 	"fmt"
+	"math/rand/v2"
+	"slices"
 	"strings"
 	"testing"
 
@@ -37,6 +41,54 @@ import (
 
 // commandLen is the length of the command in repeatedCommand's records.
 const commandLen = 1024
+
+func TestDecompressError(t *testing.T) {
+	Convey("decompress into storage holding an earlier block's bytes returns no bytes with each error", t, func() {
+		earlier := appendFrames("first", "block")
+
+		for _, c := range []struct {
+			codec      byte
+			compressed []byte
+		}{
+			{9, s2.Encode(nil, earlier)},
+			{CodecS2, bytes.Repeat([]byte{0xff}, 8)},
+			{CodecS2, binary.AppendUvarint(nil, MaxFrameLen+1)},
+			{CodecS2, append(binary.AppendUvarint(nil, 64), bytes.Repeat([]byte{0xff}, 8)...)},
+			{CodecZstd, []byte("not a zstd frame")},
+			{CodecZstd, truncatedZstd(randomLetters(256 << 10))},
+		} {
+			plain, err := decompress(slices.Clone(earlier), c.codec, c.compressed)
+			So(err, ShouldNotBeNil)
+			So(plain, ShouldBeEmpty)
+		}
+	})
+}
+
+// truncatedZstd returns plain compressed as a zstd block's payload, less its
+// last 100 bytes. Given plain of more than one zstd block (128KiB), the
+// decoder decodes the leading blocks before it meets the cut, so it has partial
+// output to return alongside its error.
+func truncatedZstd(plain []byte) []byte {
+	z, err := zstdCodec()
+	So(err, ShouldBeNil)
+
+	compressed := z.enc.EncodeAll(plain, nil)
+
+	return compressed[:len(compressed)-100]
+}
+
+// randomLetters returns n pseudo-random lower-case letters, the same each
+// call.
+func randomLetters(n int) []byte {
+	r := rand.New(rand.NewPCG(1, 2)) //nolint:gosec // a fixed test input, not a secret
+
+	letters := make([]byte, n)
+	for i := range letters {
+		letters[i] = byte('a' + r.IntN(26)) //nolint:gosec // IntN(26) fits a byte
+	}
+
+	return letters
+}
 
 func TestBlockCodecs(t *testing.T) {
 	recs := repeatedCommand(64)

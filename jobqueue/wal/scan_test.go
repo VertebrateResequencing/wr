@@ -33,6 +33,7 @@ import (
 	"fmt"
 	"hash/crc32"
 	"io"
+	"math"
 	"runtime"
 	"slices"
 	"syscall"
@@ -621,6 +622,79 @@ func bigRecord(n int) []byte {
 	return rec
 }
 
+func TestDamagedBlockAfterGoodBlock(t *testing.T) {
+	Convey("Given a good s2 block of records first and block, then a block that fails to decompress under a "+
+		"matching CRC", t, func() {
+		good, err := AppendBlock(nil, CodecS2, appendFrames("first", "block"))
+		So(err, ShouldBeNil)
+
+		goodS2 := good[FrameHeader+1:]
+
+		for _, damage := range []struct {
+			name       string
+			codec      byte
+			compressed []byte
+		}{
+			{"an unknown codec", 9, goodS2},
+			{"a bad s2 length header", CodecS2, append(bytes.Repeat([]byte{0xff}, 5), goodS2[5:]...)},
+			{"an s2 length over the frame limit", CodecS2, binary.AppendUvarint(nil, MaxFrameLen+1)},
+			{"a bad s2 body", CodecS2, append(binary.AppendUvarint(nil, 64), bytes.Repeat([]byte{0xff}, 8)...)},
+			{"bytes that are not zstd", CodecZstd, []byte("not a zstd frame")},
+			{"zstd cut short after blocks it decodes", CodecZstd, truncatedZstd(appendFrames(letterRecords(256)...))},
+		} {
+			log := appendRawBlock(slices.Clone(good), damage.codec, damage.compressed)
+			badOff := uint64(len(good))
+
+			Convey("with "+damage.name+", reading it into the FrameBuffers the good block was read into is "+
+				"ErrBadRef, giving no records", func() {
+				f := bytes.NewReader(log)
+				bufs := new(FrameBuffers)
+
+				var recs []string
+
+				give := func(_ Ref, rec []byte) error {
+					recs = append(recs, string(rec))
+
+					return nil
+				}
+
+				So(ReadFrameInto(f, 0, bufs, give), ShouldBeNil)
+				So(recs, ShouldResemble, []string{"first", "block"})
+
+				recs = nil
+
+				So(ReadFrameInto(f, badOff, bufs, give), ShouldWrap, ErrBadRef)
+				So(recs, ShouldBeEmpty)
+			})
+
+			Convey("with "+damage.name+", a scan gives the good block's records once and ends before the "+
+				"damaged one", func() {
+				s := scanAll(log)
+				So(s.err, ShouldBeNil)
+				So(s.recs, ShouldResemble, []string{"first", "block"})
+				So(s.end, ShouldEqual, len(good))
+			})
+		}
+	})
+}
+
+// letterRecords returns n records of pseudo-random letters, the same each
+// call, each framed in exactly 1KiB, so that a zstd block of their frames
+// (128KiB) ends on a frame boundary and a decoder's partial output is whole
+// frames.
+func letterRecords(n int) []string {
+	const recLen = 1024 - FrameHeader
+
+	letters := randomLetters(n * recLen)
+	recs := make([]string, n)
+
+	for i := range recs {
+		recs[i] = string(letters[i*recLen : (i+1)*recLen])
+	}
+
+	return recs
+}
+
 // zeroReader reads endless zero bytes.
 type zeroReader struct{}
 
@@ -921,6 +995,101 @@ func TestReadFrameInto(t *testing.T) {
 
 			read()
 			So(bufs.Size(), ShouldEqual, size)
+		})
+	})
+}
+
+func TestReadRecords(t *testing.T) {
+	Convey("Given a log of a small s2 block, a plain frame and a larger zstd block", t, func() {
+		log, err := AppendBlock(nil, CodecS2, appendFrames("b", "cc"))
+		So(err, ShouldBeNil)
+
+		plainOff := uint64(len(log))
+		log = AppendFrame(log, []byte("plain"))
+
+		bigOff := uint64(len(log))
+		big := []string{string(bytes.Repeat([]byte("x"), 10000)), string(bytes.Repeat([]byte("y"), 20000))}
+
+		log, err = AppendBlock(log, CodecZstd, appendFrames(big...))
+		So(err, ShouldBeNil)
+
+		f := bytes.NewReader(log)
+		bufs := new(FrameBuffers)
+
+		records := func(frames []byte, off uint64) []string {
+			var recs []string
+
+			So(EachRecord(frames, Ref{Off: off}, func(ref Ref, rec []byte) error {
+				So(ref, ShouldResemble, Ref{Off: off, Idx: uint32(len(recs))}) //nolint:gosec // a few
+
+				recs = append(recs, string(rec))
+
+				return nil
+			}), ShouldBeNil)
+
+			return recs
+		}
+
+		Convey("each frame's records are given as plain frames, in storage of their own that a later read into "+
+			"the same FrameBuffers leaves as it was", func() {
+			large, errr := ReadRecords(f, bigOff, bufs)
+			So(errr, ShouldBeNil)
+			So(records(large, bigOff), ShouldResemble, big)
+
+			small, errr := ReadRecords(f, 0, bufs)
+			So(errr, ShouldBeNil)
+			So(small, ShouldResemble, appendFrames("b", "cc"))
+
+			plain, errr := ReadRecords(f, plainOff, bufs)
+			So(errr, ShouldBeNil)
+			So(plain, ShouldResemble, appendFrames("plain"))
+
+			again, errr := ReadRecords(f, bigOff, bufs)
+			So(errr, ShouldBeNil)
+			So(again, ShouldResemble, large)
+
+			So(records(large, bigOff), ShouldResemble, big)
+			So(records(small, 0), ShouldResemble, []string{"b", "cc"})
+			So(records(plain, plainOff), ShouldResemble, []string{"plain"})
+		})
+
+		Convey("a frame that is not there or damaged is ErrBadRef", func() {
+			_, errr := ReadRecords(f, uint64(len(log)), bufs)
+			So(errr, ShouldWrap, ErrBadRef)
+
+			_, errr = ReadRecords(f, math.MaxUint64, bufs)
+			So(errr, ShouldWrap, ErrBadRef)
+
+			damaged := slices.Clone(log)
+			damaged[bigOff+FrameHeader+2] ^= 0xff
+
+			_, errr = ReadRecords(bytes.NewReader(damaged), bigOff, bufs)
+			So(errr, ShouldWrap, ErrBadRef)
+		})
+
+		Convey("a block whose CRC matches but which decompresses into damaged frames is ErrBadRef", func() {
+			frames := appendFrames("b", "cc")
+			frames[FrameHeader] ^= 0xff
+
+			bad, errb := AppendBlock(nil, CodecS2, frames)
+			So(errb, ShouldBeNil)
+
+			_, errr := ReadRecords(bytes.NewReader(bad), 0, bufs)
+			So(errr, ShouldWrap, ErrBadRef)
+		})
+
+		Convey("EachRecord stops at fn's error, which it returns", func() {
+			frames, errr := ReadRecords(f, bigOff, bufs)
+			So(errr, ShouldBeNil)
+
+			calls := 0
+
+			So(EachRecord(frames, Ref{}, func(Ref, []byte) error {
+				calls++
+
+				return errStop
+			}), ShouldEqual, errStop)
+			So(calls, ShouldEqual, 1)
 		})
 	})
 }

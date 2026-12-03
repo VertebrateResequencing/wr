@@ -33,7 +33,8 @@ package jobqueue
 // rep group's latest end time; the keys a modify dropped the rglookups and
 // reverse dep group postings of; the learned-requirement samples; and the
 // footer sections queries read, read again on demand through an LRU of at most
-// histFooterCacheBytes. The store loads it from the sealed segments when it
+// histFooterCacheBytes, as decompressed record blocks are through one of
+// histBlockCacheBytes. The store loads it from the sealed segments when it
 // opens, and answers history queries from it (spec D3). An index is never
 // changed once the store publishes it: a segment sealed later is added to a
 // copy, which the store publishes in its place (see logStore.addSegment), so a
@@ -80,11 +81,24 @@ var errHistSegmentNotIndexed = errors.New("history segment is not in the segment
 // may take (see histFooter.memSize). A var so tests can shrink it.
 var histFooterCacheBytes int64 = 64 << 20 //nolint:gochecknoglobals // tuning knob, varied by tests
 
+// histBlockCacheBytes is the most memory the decompressed record blocks the
+// history index caches may take. A var so tests can shrink it.
+var histBlockCacheBytes int64 = 64 << 20 //nolint:gochecknoglobals // tuning knob, varied by tests
+
 // archivedFlatScale is the per mille spendArchivedBytesByRepGroup scales a
 // history entry's flat length by (see archivedFlatPrice), so that its byte
 // budget trips at about the number of entries today's Binc records trip it
 // at (spec D3, test 4).
 const archivedFlatScale = 1564
+
+// histReadAhead is the most record blocks eachRecordOf reads at once, ahead of
+// the one whose records it is giving. As it gives them in order, a slow block
+// holds up those after it: more than GOMAXPROCS (8 where it was measured) keeps
+// every CPU decompressing. A var so tests can vary it.
+var histReadAhead = 32 //nolint:gochecknoglobals // tuning knob, varied by tests
+
+// histReadBufs holds the buffers blockRecords reads blocks into.
+var histReadBufs = sync.Pool{New: func() any { return new(wal.FrameBuffers) }} //nolint:gochecknoglobals // a pool
 
 // histSection is a footer section queries read.
 type histSection uint8
@@ -338,84 +352,35 @@ type histSectionKey struct {
 	cluster uint32
 }
 
-// histCachedFooter is a cached footer section, as a footer holding only it,
-// which segment's it is and its memory size.
-type histCachedFooter struct {
-	key    histSectionKey
-	footer *histFooter
-	size   int64
-}
-
-// histFooterCache is an LRU of parsed footer sections by segment number and
-// section, and of a rep group's postings by rep group and of a facets frame by
-// which, holding at most histFooterCacheBytes of them (see histFooter.only). A
-// section bigger than that is not cached. It holds sections rather than whole
-// footers as a whole footer of a production-sized segment, 200,000
-// completions, took about 46MB, so that the cache would hold one, and a query
-// of a rep group in several segments would read every one of their footers
-// each time; queries read only a rep group's postings, the facets of its
-// records, end times and reverse dep group postings, the key index already
-// holds the key section, and a footer's other sections are read only when the
-// store opens. A rep group's postings and facets frames are cached apart from
-// the rest of their segment's, as every rep group's postings in a segment of
-// 2 million completions' history outgrew the cache (spec D2).
-type histFooterCache struct {
-	mu    sync.Mutex
-	max   int64
+// histCached is an entry of a histLRU: a value, its key and its memory size.
+type histCached[K comparable, V any] struct {
+	key   K
+	value V
 	size  int64
-	order *list.List // of *histCachedFooter, most recently used first
-	byN   map[histSectionKey]*list.Element
-
-	// reads counts the footers read from disk: inert observability, as
-	// logStore.archivedDecodes.
-	reads atomic.Int64
 }
 
-// newHistFooterCache returns an empty cache of histFooterCacheBytes.
-func newHistFooterCache() *histFooterCache {
-	return &histFooterCache{max: histFooterCacheBytes, order: list.New(), byN: make(map[histSectionKey]*list.Element)}
-}
-
-// get returns key's footer section from the cache, or from read, which also
-// returns its memory size, caching it, and dropping the least recently used
-// sections until the cache is back within its size. It does not hold the
-// cache's lock while it reads.
-func (c *histFooterCache) get(key histSectionKey, read func() (*histFooter, int64, error)) (*histFooter, error) {
-	if footer := c.cached(key); footer != nil {
-		return footer, nil
-	}
-
-	c.reads.Add(1)
-
-	footer, size, err := read()
-	if err != nil {
-		return nil, err
-	}
-
-	c.put(key, footer, size)
-
-	return footer, nil
-}
-
-// cached returns key's footer section, marking it most recently used, or nil.
-func (c *histFooterCache) cached(key histSectionKey) *histFooter {
+// cached returns key's value, marking it most recently used, and whether the
+// cache holds it.
+func (c *histLRU[K, V]) cached(key K) (V, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
 	e := c.byN[key]
 	if e == nil {
-		return nil
+		var zero V
+
+		return zero, false
 	}
 
 	c.order.MoveToFront(e)
 
-	return e.Value.(*histCachedFooter).footer //nolint:forcetypeassert,errcheck // only these are put
+	return e.Value.(*histCached[K, V]).value, true //nolint:forcetypeassert,errcheck // only these are put
 }
 
-// put caches key's footer section of size bytes, unless it is cached already
-// or bigger than the cache, then drops the least recently used sections until
-// the cache is within its size.
-func (c *histFooterCache) put(key histSectionKey, footer *histFooter, size int64) {
+// put caches key's value of size bytes, unless it is cached already or bigger
+// than the cache, then drops the least recently used values until the cache
+// is within its size.
+func (c *histLRU[K, V]) put(key K, value V, size int64) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
@@ -423,21 +388,77 @@ func (c *histFooterCache) put(key histSectionKey, footer *histFooter, size int64
 		return
 	}
 
-	c.byN[key] = c.order.PushFront(&histCachedFooter{key: key, footer: footer, size: size})
+	c.byN[key] = c.order.PushFront(&histCached[K, V]{key: key, value: value, size: size})
 	c.size += size
 
 	for c.size > c.max {
-		oldest := c.order.Remove(c.order.Back()).(*histCachedFooter) //nolint:forcetypeassert,errcheck // only these are put
+		oldest := c.order.Remove(c.order.Back()).(*histCached[K, V]) //nolint:forcetypeassert,errcheck // only these are put
 		delete(c.byN, oldest.key)
 		c.size -= oldest.size
 	}
 }
 
+// histLRU is a least recently used cache of values by key, holding values of
+// at most max bytes in all, as their reader sizes them. A value bigger than
+// that is not cached. It caches what is never changed once written, so it
+// is never invalidated: a footer section of a segment by the segment's number,
+// which a running store never reuses (a merge reuses one, but only with the
+// store closed, and an open store makes its caches anew), and a decompressed
+// record block by its segment's number and offset: a block a commit of the
+// open segment wrote stays at its offset when the segment seals, and a failed
+// commit's blocks, which the segment's writer cuts off and writes over, are in
+// no index a query reads.
+type histLRU[K comparable, V any] struct {
+	mu    sync.Mutex
+	max   int64
+	size  int64
+	order *list.List // of *histCached[K, V], most recently used first
+	byN   map[K]*list.Element
+
+	// reads counts the values read on a miss: inert observability, as
+	// logStore.archivedDecodes.
+	reads atomic.Int64
+}
+
+// newHistLRU returns an empty histLRU of at most limit bytes.
+func newHistLRU[K comparable, V any](limit int64) *histLRU[K, V] {
+	return &histLRU[K, V]{max: limit, order: list.New(), byN: make(map[K]*list.Element)}
+}
+
+// histFooterCache is a histLRU of parsed footer sections by segment number and
+// section, and of a rep group's postings by rep group and of a facets frame by
+// which, holding at most histFooterCacheBytes of them (see histFooter.only).
+// It holds sections rather than whole footers as a whole footer of a
+// production-sized segment, 200,000 completions, took about 46MB, so that the
+// cache would hold one, and a query of a rep group in several segments would
+// read every one of their footers each time; queries read only a rep group's
+// postings, the facets of its records, end times and reverse dep group
+// postings, the key index already holds the key section, and a footer's other
+// sections are read only when the store opens. A rep group's postings and
+// facets frames are cached apart from the rest of their segment's, as every
+// rep group's postings in a segment of 2 million completions' history outgrew
+// the cache (spec D2).
+type histFooterCache = histLRU[histSectionKey, *histFooter]
+
+// histBlockKey names a record block of a history segment: the segment's
+// number and the block's offset.
+type histBlockKey struct {
+	n   uint32
+	off uint64
+}
+
+// histBlockCache is a histLRU of decompressed record blocks, as
+// wal.ReadRecords gives them, holding at most histBlockCacheBytes of them,
+// so that a query reading a rep group's records again, as the status web page
+// does, or as a query priced first by spendArchivedBytesByRepGroup does, does
+// not decompress every block again (spec D3).
+type histBlockCache = histLRU[histBlockKey, []byte]
+
 // histIndex is the in-memory index of a store's sealed history segments, and
 // of the folder's open one, if any. Once published it is never changed (see
 // withSegment), but for its open segment's histOpen, which the folder adds to
-// under its own lock until the segment seals; its footer cache and block read
-// count are shared by every index of the store.
+// under its own lock until the segment seals; its footer and block caches and
+// block read count are shared by every index of the store.
 type histIndex struct {
 	dir  string
 	segs []*histSegment // ascending by number
@@ -468,9 +489,10 @@ type histIndex struct {
 	folded historyPos
 
 	footers *histFooterCache
+	blocks  *histBlockCache
 
-	// blockReads counts the record blocks read: inert observability, as
-	// footers.reads.
+	// blockReads counts the record blocks read, from blocks or from disk:
+	// inert observability, as footers.reads.
 	blockReads *atomic.Int64
 }
 
@@ -506,7 +528,8 @@ func newHistIndex(dir string) *histIndex {
 		groupEnds:  make(map[string]int64),
 		dropped:    make(map[logKey]uint32),
 		samples:    make(map[string]*histSamples),
-		footers:    newHistFooterCache(),
+		footers:    newHistLRU[histSectionKey, *histFooter](histFooterCacheBytes),
+		blocks:     newHistLRU[histBlockKey, []byte](histBlockCacheBytes),
 		blockReads: new(atomic.Int64),
 	}
 }
@@ -794,6 +817,27 @@ func (x *histIndex) section(n uint32, section histSection) (*histFooter, error) 
 	})
 }
 
+// get returns key's value from the cache, or from read, which also returns its
+// memory size, caching it, and dropping the least recently used values until
+// the cache is back within its size. It does not hold the cache's lock while
+// it reads.
+func (c *histLRU[K, V]) get(key K, read func() (V, int64, error)) (V, error) {
+	if value, ok := c.cached(key); ok {
+		return value, nil
+	}
+
+	c.reads.Add(1)
+
+	value, size, err := read()
+	if err != nil {
+		return value, err
+	}
+
+	c.put(key, value, size)
+
+	return value, nil
+}
+
 // repGroupPosting returns the keys of the rglookups under repGroup in x's
 // segment n, sorted, from its postings frame through x's footer cache.
 func (x *histIndex) repGroupPosting(n uint32, repGroup string) ([]logKey, error) {
@@ -1026,7 +1070,11 @@ func histRun(refs []histRef, same func(r histRef) bool) int {
 	return n
 }
 
-// eachRecordOf is eachRecord of refs, sorted and all of one segment.
+// eachRecordOf is eachRecord of refs, sorted and all of one segment. Unless
+// x's block cache holds every block they are in, it reads and decompresses up
+// to histReadAhead of the blocks at once, ahead of the one whose records it is
+// giving fn, as decompressing them is most of the time of a query decoding a
+// rep group's every job (spec D3).
 func (x *histIndex) eachRecordOf(refs []histRef, fn func(rec histJobRecord) error) error {
 	seg := refs[0].seg
 
@@ -1035,27 +1083,99 @@ func (x *histIndex) eachRecordOf(refs []histRef, fn func(rec histJobRecord) erro
 		return err
 	}
 
-	var bufs wal.FrameBuffers
+	var blocks [][]histRef
 
-	for len(refs) > 0 && err == nil {
+	for len(refs) > 0 {
 		n := histRun(refs, func(r histRef) bool { return r.entry.block == refs[0].entry.block })
-		err = x.eachBlockRecord(f, &bufs, refs[:n], fn)
+		blocks = append(blocks, refs[:n])
 		refs = refs[n:]
 	}
+
+	ahead := histReadAhead
+	if x.allCached(blocks) {
+		ahead = 1
+	}
+
+	err = eachInOrder(len(blocks), ahead, func(i int) ([]byte, error) {
+		return x.blockRecords(f, blocks[i][0])
+	}, func(i int, frames []byte) error {
+		return x.eachBlockRecord(frames, blocks[i], fn)
+	})
 
 	return errors.Join(err, f.Close())
 }
 
+// eachInOrder calls use with what load returns of each i from 0 to n-1, in
+// order, calling load for up to ahead of them at once, ahead of use, and
+// returns the first error of either, after which it calls neither again. It
+// returns only once no load it called is running.
+func eachInOrder[T any](n, ahead int, load func(i int) (T, error), use func(i int, v T) error) error {
+	if ahead <= 1 || n <= 1 {
+		return eachSerially(n, load, use)
+	}
+
+	l := &loadAhead[T]{results: make([]chan loaded[T], n), slots: make(chan struct{}, ahead),
+		stop: make(chan struct{})}
+
+	for i := range l.results {
+		l.results[i] = make(chan loaded[T], 1)
+	}
+
+	l.wg.Go(func() { l.dispatch(load) })
+
+	err := l.useInOrder(use)
+
+	close(l.stop)
+	l.wg.Wait()
+
+	return err
+}
+
+// allCached reports whether x's block cache holds the block of each of blocks,
+// the refs of each block read, of one segment, when reading ahead would only
+// add the cost of starting a goroutine per block.
+func (x *histIndex) allCached(blocks [][]histRef) bool {
+	for _, refs := range blocks {
+		if _, ok := x.blocks.cached(histBlockKey{n: refs[0].seg.n, off: refs[0].seg.blockOff(refs[0].entry.block)}); !ok {
+			return false
+		}
+	}
+
+	return true
+}
+
+// blockRecords returns the records of the block ref names, in f, its
+// segment's file, as wal.ReadRecords gives them, through x's block cache.
+// They are shared with every other reader of the block: none may change them.
+func (x *histIndex) blockRecords(f *os.File, ref histRef) ([]byte, error) {
+	off := ref.seg.blockOff(ref.entry.block)
+
+	frames, err := x.blocks.get(histBlockKey{n: ref.seg.n, off: off}, func() ([]byte, int64, error) {
+		bufs := histReadBufs.Get().(*wal.FrameBuffers) //nolint:forcetypeassert,errcheck // only these are put
+
+		frames, err := wal.ReadRecords(f, off, bufs)
+
+		if bufs.Size() <= readBufsMax {
+			histReadBufs.Put(bufs)
+		}
+
+		return frames, int64(cap(frames)), err
+	})
+	if errors.Is(err, wal.ErrBadRef) {
+		err = fmt.Errorf("%w: history segment %08x: %w", errStoreCorrupt, ref.seg.n, err)
+	}
+
+	return frames, err
+}
+
 // eachBlockRecord calls fn with the record each of refs names, all of one
-// block of f, sorted by index, reading the block once.
-func (x *histIndex) eachBlockRecord(f *os.File, bufs *wal.FrameBuffers, refs []histRef,
-	fn func(rec histJobRecord) error,
-) error {
+// block, whose records frames are, sorted by index.
+func (x *histIndex) eachBlockRecord(frames []byte, refs []histRef, fn func(rec histJobRecord) error) error {
 	x.blockReads.Add(1)
 
 	next := 0
 
-	err := wal.ReadFrameInto(f, refs[0].seg.blockOff(refs[0].entry.block), bufs, func(ref wal.Ref, rec []byte) error {
+	err := wal.EachRecord(frames, wal.Ref{}, func(ref wal.Ref, rec []byte) error {
 		if next == len(refs) || ref.Idx != refs[next].entry.idx {
 			return nil
 		}
@@ -1070,11 +1190,8 @@ func (x *histIndex) eachBlockRecord(f *os.File, bufs *wal.FrameBuffers, refs []h
 		return fn(parsed)
 	})
 	if err == nil && next < len(refs) {
-		err = fmt.Errorf("%w: no record %d in its block", wal.ErrBadRef, refs[next].entry.idx)
-	}
-
-	if errors.Is(err, wal.ErrBadRef) {
-		err = fmt.Errorf("%w: history segment %08x: %w", errStoreCorrupt, refs[0].seg.n, err)
+		err = fmt.Errorf("%w: history segment %08x: %w: no record %d in its block", errStoreCorrupt,
+			refs[0].seg.n, wal.ErrBadRef, refs[next].entry.idx)
 	}
 
 	return err
@@ -1083,6 +1200,59 @@ func (x *histIndex) eachBlockRecord(f *os.File, bufs *wal.FrameBuffers, refs []h
 // segs returns s's published index of its history segments.
 func (s *logStore) segs() *histIndex {
 	return s.segments.Load()
+}
+
+// loaded is what a load of eachInOrder's returned.
+type loaded[T any] struct {
+	v   T
+	err error
+}
+
+// loadAhead is what eachInOrder loads ahead with: the result of each load, a
+// slot for each load running or loaded and not yet used, and stop, closed
+// once eachInOrder calls use no more.
+type loadAhead[T any] struct {
+	results []chan loaded[T]
+	slots   chan struct{}
+	stop    chan struct{}
+	wg      sync.WaitGroup
+}
+
+// dispatch calls load for each i in order in a goroutine of its own, once a
+// slot is free, until l stops.
+func (l *loadAhead[T]) dispatch(load func(i int) (T, error)) {
+	for i := range l.results {
+		select {
+		case l.slots <- struct{}{}:
+		case <-l.stop:
+			return
+		}
+
+		l.wg.Go(func() {
+			v, err := load(i)
+			l.results[i] <- loaded[T]{v: v, err: err}
+		})
+	}
+}
+
+// useInOrder calls use with each load's result in order, freeing its slot,
+// until a load or use fails, returning its error.
+func (l *loadAhead[T]) useInOrder(use func(i int, v T) error) error {
+	for i, result := range l.results {
+		r := <-result
+
+		<-l.slots
+
+		if r.err != nil {
+			return r.err
+		}
+
+		if err := use(i, r.v); err != nil {
+			return err
+		}
+	}
+
+	return nil
 }
 
 // refUsage is the usage of the history entry ref names.
@@ -1174,6 +1344,22 @@ func (u *segUsages) readUnindexed() error {
 // newSegUsages returns the segUsages of r's entries of keys.
 func (r *historyRead) newSegUsages(keys []logKey) *segUsages {
 	return &segUsages{r: r, keys: keys, facets: newHistFacetReader(r.segs)}
+}
+
+// eachSerially is eachInOrder calling load for one at a time.
+func eachSerially[T any](n int, load func(i int) (T, error), use func(i int, v T) error) error {
+	for i := range n {
+		v, err := load(i)
+		if err == nil {
+			err = use(i, v)
+		}
+
+		if err != nil {
+			return err
+		}
+	}
+
+	return nil
 }
 
 // ownedJobState returns state, as a constant if it is a complete job's, else

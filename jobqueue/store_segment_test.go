@@ -1130,14 +1130,15 @@ func TestHistSegmentGroupSections(t *testing.T) {
 				So(ends, ShouldResemble, wantEnds)
 			})
 
-			Convey("one segment holding the second before the first has only the second's, as bbolt skips "+
-				"a completion of a lower seq than its key's", func() {
+			Convey("one segment holding the second before the first, as a fold grouping its completions by rep "+
+				"group writes them when the second's sorts first, has both's end times, as bbolt folding them "+
+				"in log order did, and indexes only the second", func() {
 				dir := t.TempDir()
 				writeSegment(dir, 1, []historyFolded{second, first}, nil, nil, historyPos{})
 
 				footer, _, _, err := readHistFooter(dir, 1)
 				So(err, ShouldBeNil)
-				So(footer.repGroupEnds, ShouldResemble, wantEnds[1:])
+				So(footer.repGroupEnds, ShouldResemble, wantEnds)
 				So(footer.keys, ShouldHaveLength, 1)
 				So(footer.keys[0].seq, ShouldEqual, second.seq)
 			})

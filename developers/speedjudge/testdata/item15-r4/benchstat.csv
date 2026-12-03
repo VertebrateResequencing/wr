@@ -1,0 +1,185 @@
+goos: linux
+goarch: amd64
+pkg: github.com/VertebrateResequencing/wr/jobqueue
+"cpu: Intel Xeon Processor (Skylake, IBRS)"
+,base,,head,,,
+,sec/op,CI,sec/op,CI,vs base,P
+JobCleanup-8,0.000334667,3%,0.00033566300000000004,2%,~,p=0.843 n=12
+JobCleanupDepth1-8,0.0033387750000000004,7%,0.003327389,4%,~,p=0.630 n=12
+JobCleanupDepth8-8,0.0036370155,5%,0.0036274210000000005,4%,~,p=0.799 n=12
+AddJobs-8,0.131230953,2%,0.020892385,11%,-84.08%,p=0.000 n=12
+UpdateJobState-8,0.054305849,11%,0.011311808,6%,-79.17%,p=0.000 n=12
+ArchiveJobs-8,0.2583427625,2%,0.084825171,5%,-67.17%,p=0.000 n=12
+ModifyLiveJobsReverseLookup-8,0.0115261475,1%,0.0007110555000000001,5%,-93.83%,p=0.000 n=12
+AddDepGroupMember-8,0.34462286500000006,6%,0.26991743500000004,6%,-21.68%,p=0.000 n=12
+JobKey-8,2.9375000000000003e-08,6%,3.023e-08,4%,~,p=0.340 n=12
+BuildSchedulerGroupsBacklog/priorities=1-8,0.0881214975,7%,0.0954031765,10%,~,p=0.347 n=12
+BuildSchedulerGroupsBacklog/priorities=4-8,0.147859551,6%,0.147129172,7%,~,p=0.932 n=12
+RACCycleCounted/leavers=0-8,0.082998086,4%,0.08205599100000001,6%,~,p=0.291 n=12
+RACCycleCounted/leavers=100-8,0.08683716000000001,8%,0.08845132350000001,5%,~,p=0.755 n=12
+ReadyBacklogSnapshot-8,0.0014084240000000001,7%,0.0014040930000000001,7%,~,p=0.799 n=12
+RepGroupStatusDetails/1000-8,0.003106963,3%,0.0006865155000000001,9%,-77.90%,p=0.000 n=12
+RepGroupStatusDetails/10000-8,0.037852247500000005,3%,0.0120143305,3%,-68.26%,p=0.000 n=12
+RepGroupFullDetails/1400/cold-8,0.000727602,6%,0.0010697505000000001,9%,+47.02%,p=0.000 n=12
+RepGroupFullDetails/1400/warm-8,0.0007131075000000001,7%,0.00033529100000000004,10%,-52.98%,p=0.000 n=12
+RepGroupFullDetails/20480/cold-8,0.001660599,4%,0.0023250420000000003,19%,+40.01%,p=0.000 n=12
+RepGroupFullDetails/20480/warm-8,0.001664525,5%,0.000745485,10%,-55.21%,p=0.000 n=12
+RepGroupStatusDetails/1000-two-zones-8,,,0.0006750065000000001,1%
+RepGroupStatusDetails/1000-two-half-hour-zones-8,,,0.0006872905000000001,8%
+geomean,0.006523415342875454,,0.0032308829168216004,,-42.13%,
+
+,base,,head,,,
+,B/op,CI,B/op,CI,vs base,P
+JobCleanup-8,9264.5,0%,9273.5,0%,~,p=0.989 n=12
+JobCleanupDepth1-8,22456,1%,22388,0%,~,p=0.178 n=12
+JobCleanupDepth8-8,30006,0%,30029,0%,~,p=0.478 n=12
+AddJobs-8,3.09358385e+07,4%,2.1091309e+07,4%,-31.82%,p=0.000 n=12
+UpdateJobState-8,1.4637876e+07,1%,1.10643805e+07,1%,-24.41%,p=0.000 n=12
+ArchiveJobs-8,3.6945483e+07,2%,2.30732995e+07,2%,-37.55%,p=0.000 n=12
+ModifyLiveJobsReverseLookup-8,99664,0%,15643,5%,-84.30%,p=0.000 n=12
+AddDepGroupMember-8,1.07189964e+08,0%,1.16321196e+08,0%,+8.52%,p=0.000 n=12
+JobKey-8,0,0%,0,0%,~,p=1.000 n=12
+BuildSchedulerGroupsBacklog/priorities=1-8,1.4409432e+07,0%,1.4409432e+07,0%,~,p=1.000 n=12
+BuildSchedulerGroupsBacklog/priorities=4-8,1.4409432e+07,0%,1.4409432e+07,0%,~,p=1.000 n=12
+RACCycleCounted/leavers=0-8,8.84339e+06,0%,8.843394e+06,0%,~,p=0.766 n=12
+RACCycleCounted/leavers=100-8,8.8632065e+06,0%,8.863259e+06,0%,~,p=0.155 n=12
+ReadyBacklogSnapshot-8,0,0%,0,0%,~,p=1.000 n=12
+RepGroupStatusDetails/1000-8,296663,0%,285064,0%,-3.91%,p=0.001 n=12
+RepGroupStatusDetails/10000-8,3.208756e+06,0%,2.185096e+06,0%,-31.90%,p=0.000 n=12
+RepGroupFullDetails/1400/cold-8,374108,0%,980282.5,0%,+162.03%,p=0.000 n=12
+RepGroupFullDetails/1400/warm-8,374108.5,0%,320902,0%,-14.22%,p=0.000 n=12
+RepGroupFullDetails/20480/cold-8,2.3972905e+06,0%,7.754021e+06,0%,+223.45%,p=0.000 n=12
+RepGroupFullDetails/20480/warm-8,2.397293e+06,0%,2.343314e+06,0%,-2.25%,p=0.000 n=12
+RepGroupStatusDetails/1000-two-zones-8,,,285064,0%
+RepGroupStatusDetails/1000-two-half-hour-zones-8,,,285064,0%
+geomean,,,,,-6.61%,
+
+,base,,head,,,
+,allocs/op,CI,allocs/op,CI,vs base,P
+JobCleanup-8,175,0%,175,0%,~,p=1.000 n=12
+JobCleanupDepth1-8,792,0%,792,0%,~,p=1.000 n=12
+JobCleanupDepth8-8,960,0%,960,0%,~,p=1.000 n=12
+AddJobs-8,161672.5,2%,52183.5,3%,-67.72%,p=0.000 n=12
+UpdateJobState-8,120536,0%,78245.5,0%,-35.09%,p=0.000 n=12
+ArchiveJobs-8,329747.5,1%,138712.5,1%,-57.93%,p=0.000 n=12
+ModifyLiveJobsReverseLookup-8,607,0%,96,2%,-84.18%,p=0.000 n=12
+AddDepGroupMember-8,1.175621e+06,0%,602378.5,0%,-48.76%,p=0.000 n=12
+JobKey-8,0,0%,0,0%,~,p=1.000 n=12
+BuildSchedulerGroupsBacklog/priorities=1-8,106,0%,106,0%,~,p=1.000 n=12
+BuildSchedulerGroupsBacklog/priorities=4-8,106,0%,106,0%,~,p=1.000 n=12
+RACCycleCounted/leavers=0-8,58,2%,58,2%,~,p=1.000 n=12
+RACCycleCounted/leavers=100-8,77,0%,77,0%,~,p=1.000 n=12
+ReadyBacklogSnapshot-8,0,0%,0,0%,~,p=1.000 n=12
+RepGroupStatusDetails/1000-8,16834,0%,64,0%,-99.62%,p=0.000 n=12
+RepGroupStatusDetails/10000-8,200848,0%,217,0%,-99.89%,p=0.000 n=12
+RepGroupFullDetails/1400/cold-8,2026,2%,1232,0%,-39.19%,p=0.000 n=12
+RepGroupFullDetails/1400/warm-8,2026,2%,461,0%,-77.25%,p=0.000 n=12
+RepGroupFullDetails/20480/cold-8,2122,2%,1285,0%,-39.44%,p=0.000 n=12
+RepGroupFullDetails/20480/warm-8,2122,2%,461,0%,-78.28%,p=0.000 n=12
+RepGroupStatusDetails/1000-two-zones-8,,,64,0%
+RepGroupStatusDetails/1000-two-half-hour-zones-8,,,64,0%
+geomean,,,,,-65.61%,
+
+,base,
+,bolt_pages/job,CI
+AddJobs-8,1.514,5%
+UpdateJobState-8,0.8229,1%
+ArchiveJobs-8,3.1879999999999997,2%
+geomean,1.5836665732106627,
+
+,base,
+,bolt_writes/job,CI
+AddJobs-8,1.516,5%
+UpdateJobState-8,0.8243,1%
+ArchiveJobs-8,3.22,2%
+geomean,1.590548040448538,
+
+,base,
+,bolt_txns/job,CI
+ArchiveJobs-8,0.0315,0%
+geomean,0.0315,
+
+,base,,head,,,
+,decodes/op,CI,decodes/op,CI,vs base,P
+RepGroupStatusDetails/1000-8,0,0%,0,0%,~,p=1.000 n=12
+RepGroupStatusDetails/10000-8,0,0%,0,0%,~,p=1.000 n=12
+RepGroupStatusDetails/1000-two-zones-8,,,0,0%
+RepGroupStatusDetails/1000-two-half-hour-zones-8,,,0,0%
+geomean,,,,,+0.00%,
+
+pkg: github.com/VertebrateResequencing/wr/limiter
+,base,,head,,,
+,sec/op,CI,sec/op,CI,vs base,P
+LimiterIncDecUnlimited-8,1.9885e-06,3%,2.007e-06,5%,~,p=0.401 n=12
+LimiterIncDec-8,2.1740000000000003e-06,2%,2.1845e-06,5%,~,p=0.580 n=12
+LimiterCapacity-8,1.8860000000000002e-06,4%,1.898e-06,5%,~,p=0.799 n=12
+geomean,2.012684063377994e-06,,2.0264312610379284e-06,,+0.68%,
+
+,base,,head,,,
+,B/op,CI,B/op,CI,vs base,P
+LimiterIncDecUnlimited-8,640,0%,640,0%,~,p=1.000 n=12
+LimiterIncDec-8,552,0%,552,0%,~,p=1.000 n=12
+LimiterCapacity-8,640,0%,640,0%,~,p=1.000 n=12
+geomean,609.2090438282567,,609.2090438282567,,+0.00%,
+
+,base,,head,,,
+,allocs/op,CI,allocs/op,CI,vs base,P
+LimiterIncDecUnlimited-8,11,0%,11,0%,~,p=1.000 n=12
+LimiterIncDec-8,9,0%,9,0%,~,p=1.000 n=12
+LimiterCapacity-8,11,0%,11,0%,~,p=1.000 n=12
+geomean,10.28827647810178,,10.28827647810178,,+0.00%,
+
+,base,,head,,,
+,jobs/s,CI,jobs/s,CI,vs base,P
+ScenarioReportStorm,3189.8,∞,3344.5,∞,~,p=1.000 n=1
+geomean,3189.8000000000015,,3344.4999999999986,,+4.85%,
+
+,base,,head,,,
+,max-archive-ms,CI,max-archive-ms,CI,vs base,P
+ScenarioReportStorm,77,∞,101,∞,~,p=1.000 n=1
+geomean,77.00000000000001,,101.00000000000001,,+31.17%,
+
+,base,,head,,,
+,wall-sec,CI,wall-sec,CI,vs base,P
+ScenarioReportStorm,6.27,∞,5.98,∞,~,p=1.000 n=1
+geomean,6.269999999999999,,5.98,,-4.63%,
+
+,base,,head,,,
+,peak-rss-B,CI,peak-rss-B,CI,vs base,P
+ScenarioDepGranularity,3.19e+08,∞,2.76e+08,∞,~,p=1.000 n=1
+geomean,3.189999999999995e+08,,2.7600000000000024e+08,,-13.48%,
+
+,base,,head,,,
+,recovery-sec,CI,recovery-sec,CI,vs base,P
+ScenarioDepGranularity,0.175,∞,0.17,∞,~,p=1.000 n=1
+geomean,0.175,,0.17,,-2.86%,
+
+,base,,head,,,
+,add-sec,CI,add-sec,CI,vs base,P
+ScenarioDepGranularity,0.584,∞,0.325,∞,~,p=1.000 n=1
+geomean,0.584,,0.325,,-44.35%,
+
+pkg: github.com/VertebrateResequencing/wr/queue
+,base,,head,,,
+,sec/op,CI,sec/op,CI,vs base,P
+QueueLifecycle/groups=1-8,0.0027478475,5%,0.0027588695000000003,4%,~,p=0.755 n=12
+QueueLifecycle/groups=100-8,0.0019871265000000003,5%,0.001904288,6%,~,p=0.410 n=12
+"QueueLifecycle/groups=1,callback=running-8",0.0028641255,3%,0.002824112,3%,~,p=0.671 n=12
+"QueueLifecycle/groups=100,callback=running-8",0.002041289,3%,0.0020328195000000005,7%,~,p=0.713 n=12
+geomean,0.0023769972003659144,,0.002343479348490215,,-1.41%,
+
+,base,,head,,,
+,B/op,CI,B/op,CI,vs base,P
+QueueLifecycle/groups=1-8,423618,0%,423596,0%,~,p=0.504 n=12
+QueueLifecycle/groups=100-8,441027,0%,441035.5,0%,~,p=0.523 n=12
+"QueueLifecycle/groups=1,callback=running-8",460615.5,0%,460635,0%,~,p=0.478 n=12
+"QueueLifecycle/groups=100,callback=running-8",478191,0%,478212.5,0%,~,p=0.452 n=12
+geomean,450396.37084363174,,450402.52239321877,,+0.00%,
+
+,base,,head,,,
+,allocs/op,CI,allocs/op,CI,vs base,P
+QueueLifecycle/groups=1-8,1814,0%,1814,0%,~,p=1.000 n=12
+QueueLifecycle/groups=100-8,2309,0%,2309,0%,~,p=0.590 n=12
+"QueueLifecycle/groups=1,callback=running-8",1862,0%,1862,0%,~,p=0.832 n=12
+"QueueLifecycle/groups=100,callback=running-8",2358,0%,2358,0%,~,p=0.217 n=12
+geomean,2070.8382267269835,,2070.8382267269835,,+0.00%,
