@@ -1413,3 +1413,99 @@
     passed, 25 skipped), lint PASS (0 issues).
   - Review (both): orchestrator checked the rename and the scripted
     pure-move proof (3308 lines each side); farmgate test/race/lint PASS.
+
+- [x] With no checkpoint, recovery never checks that the log starts at wal
+  file 1 (`walFilesFrom` checks the first file only when `from != 0`), so
+  a store whose wal file 1 or whose only checkpoint is lost opens without
+  error and silently drops live jobs. Spec "Recovery" step 4: a missing
+  file number or no valid checkpoint is `errStoreCorrupt`. The checkpoint
+  merge (`newCheckpointMerge`, `m.prev == 0`) has the same blind spot and
+  can publish an incomplete checkpoint.
+  - Source: spec-aware PR review pass 3, area A2.
+  - Red: scratch `TestPRRA2NoCheckpointFirstWALMissing` (add a, rotate,
+    add b, close, remove wal file 1): `open succeeded with wal file 1
+    missing and no checkpoint: a live=false b live=true`, FAIL; and
+    `TestPRRA2CheckpointFileMissing` (add a, checkpoint, add b, close,
+    remove every .ckpt): `open succeeded with its only checkpoint missing:
+    a live=false b live=true`, FAIL.
+  - Red (committed regression test, against HEAD 1fde4e17 code):
+    `CGO_ENABLED=1 go test -tags netgo --count 1 ./jobqueue/ -run
+    'TestLogStoreRecoveryLogStart$'`: FAIL. Both reviewer scenarios fail
+    at the `corrupt()` assertion (`The first and last arguments to this
+    assertion must both be error values (you provided: '<nil>' ...)`: the
+    open succeeded). The merge scenario fails with `Expected
+    error("in-memory Refs below the cut have no copy in the checkpoint:
+    2") to wrap error("store is corrupt")`. By then the incomplete
+    checkpoint was already renamed into place.
+  - Analysis of what the store can leave on disk with no checkpoint:
+    - (a) Torn file 1: `replay` returns the torn file's own number as the
+      next file, so the writer makes file 1 again. It never starts at 2,
+      and `[2]` or `[2,3]` with no checkpoint cannot arise. With no files,
+      `replay` returns 1.
+    - (b) Spent numbers: a failed open with no file left unspends its
+      number (`unspend`), so numbers never skip. A spent file is left on
+      disk and the next header skips it. File 1 is never spent with a
+      file 2 after it. It is created in `NewWriter`, whose failure fails
+      the open, and the next recovery removes it as torn or keeps its
+      whole header.
+    - (c) Conversion writes a checkpoint with `walFrom = convertWalFrom
+      = 1`. The self-contained tar always has a checkpoint (`backup`
+      makes one first). An incremental backup gets `VERSION` without a
+      checkpoint only while the store has none. The store's wal then
+      starts at 1, and step 5 deletes parts only below a shipped
+      checkpoint's `walFrom`. Compact makes a checkpoint.
+    - (d) backup-cuts: a cut at 0 of a torn file 1 only notes the removal
+      for the backup. The local file is then reused as in (a). The
+      `walFromAbsent` exception needs a checkpoint (`from != 0`).
+    - Only a checkpoint deletes wal files, so with no checkpoint the log
+      always starts at file 1. The header is not a sound test. After a
+      checkpoint's `walFrom` file is removed as torn and made again, the
+      writer finds no file below it (they were deleted) and names prev 0,
+      prevEnd 0. Losing that checkpoint would then pass a header-based
+      check. So the rule is number-based, as the reviewer suggested.
+  - Fix: `walFilesFrom` (jobqueue/store_recover.go) with `from == 0` and
+    any file now requires the first to be file 1 (new `checkLogStart`),
+    else `errStoreCorrupt` ("wal file 00000001 is missing, and no
+    checkpoint holds the files before N"). `newCheckpointMerge`
+    (jobqueue/store_checkpoint.go) requires its first file to be
+    `max(m.prev, 1)`. With no previous checkpoint, the cut is at least 2
+    (the sealed file + 1), so file 1 must be there. Its doc comments say
+    "else file 1". Spec "Recovery" step 4 now states the rule
+    (amended 2026-12-04).
+  - Tests: new `TestLogStoreRecoveryLogStart` (jobqueue/store_log_test.go,
+    after TestLogStoreRecoveryFileRules) covers:
+    - both reviewer scenarios;
+    - the lost checkpoint whose first wal file's header names no earlier
+      file;
+    - a checkpoint made after wal file 1 is lost at runtime: it fails
+      `errStoreCorrupt`, leaves no `.ckpt` and keeps `checkpointFrom` 0;
+    - the legitimate state (a)+(d): a torn file 1 is removed and noted
+      (`backup-cuts` = `00000001 0`), the writer makes file 1 again, and
+      after rotate and close the files are `[1, 2]`, which reopen with 2
+      live and no checkpoint.
+    - (b) is covered by the existing no-checkpoint spent-file Conveys of
+      TestLogStoreRecoveryFileRules. (c) is covered by the convert and
+      restore tests, and by TestLogStoreIncrementalBackup's "has made no
+      checkpoint" restore. All of these pass in the gates below.
+    - TestLogStoreHistoryFolded's first Convey (store_history_fold_test.go)
+      deleted wal files with no checkpoint. It now makes a checkpoint,
+      asserts the first wal file left is its cut (> 1), and keeps its
+      checks: the folded completion survives, and a later one outranks
+      it.
+  - Mutation test (scratch copies under scratchpad/nockpt/mut, all
+    killed by TestLogStoreRecoveryLogStart): `checkLogStart` always nil
+    (2 failures); a header-based check (reject only when the first
+    file's header names a predecessor), killed by the header Convey; the
+    merge check reverted to `m.prev != 0` only, killed by the merge
+    Convey.
+  - Gates: `-race -count 3` (CGO_ENABLED=1) of `-run
+    'TestLogStoreRecover|TestLogStoreRecovery|Checkpoint|Convert|Restore|Backup|TestLogStoreHistoryFolded$'`
+    (114 tests): ok (1114s), 0 FAIL. `go vet ./...` is clean with tags
+    netgo, netgo,race, netgo,reliability, netgo,reliability_repro and
+    netgo,reliability_repro,reliability. cleanorder: no change. farmgate
+    (runs/nockpt/summary.txt): test PASS (1368 passed, 26 skipped, 37
+    packages), race PASS (1368 passed, 25 skipped), lint PASS (0 issues).
+  - Review: PASS. Reviewer verified from code that no legitimate state
+    (torn file 1, spent numbers, conversion, restores, compact, crash
+    orderings around the first checkpoint) is rejected; 6 own mutants
+    KILLED. Spec wrap nit fixed by the orchestrator.

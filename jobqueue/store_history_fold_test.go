@@ -683,22 +683,18 @@ func TestLogStoreHistoryFolded(t *testing.T) {
 		archiveTestJob(s, job, end.Add(-time.Minute), end)
 		foldOverlay(s)
 
-		Convey("its complete record survives the deletion of the wal files below the folded position, and a later "+
-			"completion outranks it", func() {
-			sealed, errr := s.w.Rotate()
-			So(errr, ShouldBeNil)
-			foldOverlay(s)
+		Convey("its complete record survives a checkpoint's deletion of the wal files below the folded position, "+
+			"and a later completion outranks it", func() {
+			So(s.checkpoint(), ShouldBeNil)
 			So(s.close(ctx), ShouldBeNil)
+
+			from := s.checkpointFrom()
+			So(from, ShouldBeGreaterThan, 1)
 
 			files, errw := walFileNumbers(dir)
 			So(errw, ShouldBeNil)
-			So(files, ShouldContain, sealed)
-
-			for _, n := range files {
-				if n <= sealed {
-					So(os.Remove(wal.SegmentPath(dir, n)), ShouldBeNil)
-				}
-			}
+			So(files, ShouldNotBeEmpty)
+			So(files[0], ShouldEqual, from)
 
 			reopened := openLogStoreIn(ctx, dir)
 

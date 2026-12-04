@@ -1828,6 +1828,134 @@ func TestLogStoreRecoveryFileRules(t *testing.T) {
 	})
 }
 
+func TestLogStoreRecoveryLogStart(t *testing.T) {
+	if runnermode || servermode {
+		return
+	}
+
+	ctx := context.Background()
+
+	Convey("Given an open log store holding job a in wal file 1", t, func() {
+		pauseLogFolder()
+
+		s, dir := openTestLogStore(t, ctx)
+
+		a := testDBJob("echo log start a", "logstart")
+		_, err := s.storeNewJobsGuarded(ctx, []*Job{a}, false, nil)
+		So(err, ShouldBeNil)
+
+		b := testDBJob("echo log start b", "logstart")
+
+		addB := func() {
+			_, erra := s.storeNewJobsGuarded(ctx, []*Job{b}, false, nil)
+			So(erra, ShouldBeNil)
+			So(s.close(ctx), ShouldBeNil)
+		}
+
+		corrupt := func() {
+			_, erro := openLogStore(ctx, dir)
+			So(erro, ShouldWrap, errStoreCorrupt)
+		}
+
+		Convey("with no checkpoint, losing wal file 1 is corrupt, not a store without job a", func() {
+			_, err = s.w.Rotate()
+			So(err, ShouldBeNil)
+
+			addB()
+
+			So(os.Remove(wal.SegmentPath(dir, 1)), ShouldBeNil)
+			corrupt()
+		})
+
+		Convey("with no checkpoint, a checkpoint made after wal file 1 is lost fails as corrupt, and publishes "+
+			"no checkpoint without job a", func() {
+			_, err = s.w.Rotate()
+			So(err, ShouldBeNil)
+
+			_, err = s.storeNewJobsGuarded(ctx, []*Job{b}, false, nil)
+			So(err, ShouldBeNil)
+
+			So(os.Remove(wal.SegmentPath(dir, 1)), ShouldBeNil)
+			So(s.checkpoint(), ShouldWrap, errStoreCorrupt)
+
+			ckpts, errg := filepath.Glob(filepath.Join(dir, "*"+checkpointFileExt+"*"))
+			So(errg, ShouldBeNil)
+			So(ckpts, ShouldBeEmpty)
+			So(s.checkpointFrom(), ShouldEqual, 0)
+		})
+
+		Convey("losing its only checkpoint, whose cut deleted wal file 1, is corrupt", func() {
+			So(s.checkpoint(), ShouldBeNil)
+
+			addB()
+
+			ckpts, errg := filepath.Glob(filepath.Join(dir, "*"+checkpointFileExt))
+			So(errg, ShouldBeNil)
+			So(ckpts, ShouldHaveLength, 1)
+			So(wal.SegmentPath(dir, 1), shouldNotExist)
+
+			So(os.Remove(ckpts[0]), ShouldBeNil)
+			corrupt()
+
+			Convey("even when its first wal file's header names no earlier file, as the writer's does when it "+
+				"makes a checkpoint's walFrom file again after recovery removed it as torn", func() {
+				files, errw := walFileNumbers(dir)
+				So(errw, ShouldBeNil)
+				So(files[0], ShouldBeGreaterThan, 1)
+
+				path := wal.SegmentPath(dir, files[0])
+				data, errr := os.ReadFile(path)
+				So(errr, ShouldBeNil)
+
+				copy(data, walHeaderFrame(0, 0))
+				So(os.WriteFile(path, data, 0o600), ShouldBeNil)
+				corrupt()
+			})
+		})
+
+		Convey("with no checkpoint, a torn last file 1 is removed and the writer makes file 1 again, so a crash "+
+			"before the first checkpoint leaves the log starting at file 1, which opens, with the removal "+
+			"noted for the backup", func() {
+			So(s.close(ctx), ShouldBeNil)
+
+			fresh := filepath.Join(t.TempDir(), "fresh")
+			first := openLogStoreIn(ctx, fresh)
+			So(first.close(ctx), ShouldBeNil)
+
+			writeWALFile(fresh, 1, walHeaderFrame(0, 0)[:5])
+
+			reopened := openLogStoreIn(ctx, fresh)
+
+			Reset(func() { So(reopened.close(ctx), ShouldBeNil) })
+
+			_, err = reopened.storeNewJobsGuarded(ctx, []*Job{a}, false, nil)
+			So(err, ShouldBeNil)
+
+			_, err = reopened.w.Rotate()
+			So(err, ShouldBeNil)
+
+			_, err = reopened.storeNewJobsGuarded(ctx, []*Job{b}, false, nil)
+			So(err, ShouldBeNil)
+			So(reopened.close(ctx), ShouldBeNil)
+
+			files, errw := walFileNumbers(fresh)
+			So(errw, ShouldBeNil)
+			So(files, ShouldResemble, []uint32{1, 2})
+
+			cuts, errc := os.ReadFile(filepath.Join(fresh, recoveryCutsFile))
+			So(errc, ShouldBeNil)
+			So(string(cuts), ShouldEqual, "00000001 0\n")
+
+			again := openLogStoreIn(ctx, fresh)
+
+			Reset(func() { So(again.close(ctx), ShouldBeNil) })
+
+			So(again.checkpointFrom(), ShouldEqual, 0)
+			So(inspectedCount(again, kindLive), ShouldEqual, 2)
+		})
+	})
+}
+
 // writeWALFile writes data as wal file n of dir.
 func writeWALFile(dir string, n uint32, data []byte) {
 	So(os.WriteFile(wal.SegmentPath(dir, n), data, 0o600), ShouldBeNil)

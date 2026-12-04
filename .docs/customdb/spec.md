@@ -788,8 +788,15 @@ whether `openStore` (including E2's recovery of `.restoring`), E6 compact,
    before `prevEnd`, a missing file number, a wrong header in any file, a
    missing header in any other file not skipped as spent, a damaged header
    with a non-zero byte after it, or no valid checkpoint is
-   `errStoreCorrupt`. Damage that leaves the log's valid end before F (A4
-   test 2's random cut can) loses records whose completions history holds.
+   `errStoreCorrupt`. With no checkpoint the log starts at file 1: only a
+   checkpoint deletes wal files, and a store with none starts its first
+   writer at file 1, even after recovery removes a torn file 1, whose
+   number the writer reuses. So a first file after 1 is a missing file
+   number, whatever its header names (amended 2026-12-04: the header is
+   not the test, as the writer names no earlier file when none is below
+   it), and a checkpoint's merge with no previous checkpoint refuses one
+   too. Damage that leaves the log's valid end before F (A4 test 2's
+   random cut can) loses records whose completions history holds.
    A key whose spec, state and std records all precede its completion in
    history or the overlay is not live: an archive follows its `complete`
    record with a delete, or, to run the job again, a state record, so its

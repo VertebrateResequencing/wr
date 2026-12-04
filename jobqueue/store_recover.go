@@ -321,7 +321,8 @@ func walTruncated() error {
 }
 
 // walFilesFrom returns the numbers of the wal files in dir numbered from on,
-// ascending, checking that none is missing, from included if it is not 0.
+// ascending, checking that none is missing: from if it is not 0, else, with no
+// checkpoint, file 1, if there is any file (see checkLogStart).
 func walFilesFrom(dir string, from uint32) ([]uint32, error) {
 	files, err := walFileNumbers(dir)
 	if err != nil {
@@ -334,7 +335,11 @@ func walFilesFrom(dir string, from uint32) ([]uint32, error) {
 		return files, fmt.Errorf("%w: wal file %08x", errWALFromMissing, from)
 	}
 
-	return files, checkWALSequence(files)
+	if from == 0 && len(files) > 0 {
+		err = checkLogStart(files[0])
+	}
+
+	return files, errors.Join(err, checkWALSequence(files))
 }
 
 // walFileNumbers returns the numbers of the wal files in dir, ascending.
@@ -362,6 +367,24 @@ func readStoreDir(dir string) ([]os.DirEntry, error) {
 	callHook(&logDirReadHook)
 
 	return os.ReadDir(dir)
+}
+
+// checkLogStart returns errStoreCorrupt unless first, the first wal file of a
+// store with no checkpoint, is file 1. Only a checkpoint deletes wal files, of
+// those before its cut, and the writer of a store with no checkpoint starts at
+// file 1, or, after recovery, at the number after the last file or of a last
+// file removed as torn, which is 1 if it was the only one: so a first file
+// after 1 means file 1, or the checkpoint that made it redundant, was lost
+// (spec "Recovery", step 4). Its header is not the test: one the writer makes
+// with no file below it in the directory, as it does for a checkpoint's walFrom
+// file after recovery removed it as torn, names no earlier file.
+func checkLogStart(first uint32) error {
+	if first == 1 {
+		return nil
+	}
+
+	return fmt.Errorf("%w: wal file %08x is missing, and no checkpoint holds the files before %08x",
+		errStoreCorrupt, 1, first)
 }
 
 // checkWALSequence returns errStoreCorrupt if files, ascending wal file

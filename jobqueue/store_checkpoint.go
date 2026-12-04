@@ -743,7 +743,7 @@ func (m *checkpointMerge) stdClears() [][]byte {
 }
 
 // findFiles sets m's files to the wal files from the previous checkpoint's
-// walFrom (else the first) to the cut, and their limits to the end recovery
+// walFrom (else file 1) to the cut, and their limits to the end recovery
 // gives each.
 func (m *checkpointMerge) findFiles() error {
 	m.s.noteWALFilesTo(m.walFrom)
@@ -806,7 +806,7 @@ func (m *checkpointMerge) limit(files []uint32, i int) (int64, error) {
 
 // newCheckpointMerge returns the merge for a checkpoint cut at walFrom, its
 // backlog starting at histFrom: of the previous checkpoint, if any, and the
-// wal files from its walFrom (else the first) to the cut, each to the end
+// wal files from its walFrom (else file 1) to the cut, each to the end
 // recovery gives it.
 func (s *logStore) newCheckpointMerge(walFrom uint32, histFrom historyPos) (*checkpointMerge, error) {
 	m := &checkpointMerge{s: s, walFrom: walFrom, histFrom: histFrom, prev: s.ckptFrom, state: newLogState()}
@@ -832,8 +832,10 @@ func (s *logStore) newCheckpointMerge(walFrom uint32, histFrom historyPos) (*che
 		return nil, err
 	}
 
-	if m.prev != 0 && (len(m.files) == 0 || m.files[0] != m.prev) {
-		return nil, fmt.Errorf("%w: wal file %08x is missing", errStoreCorrupt, m.prev)
+	// With no previous checkpoint, the merge starts at the log's start, file
+	// 1, which is never after the cut (see checkLogStart).
+	if first := max(m.prev, 1); len(m.files) == 0 || m.files[0] != first {
+		return nil, fmt.Errorf("%w: wal file %08x is missing", errStoreCorrupt, first)
 	}
 
 	return m, nil
