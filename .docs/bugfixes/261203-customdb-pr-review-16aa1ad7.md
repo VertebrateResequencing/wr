@@ -782,3 +782,20 @@
     `make speed-full` inputs from 2g.4/2g.8 judged with the new judge
     give no MISSING; farmgate `runs/rbfE` test, lint, vet and
     `runs/rbfE2` lint, vet PASS; `runs/bfE` speed PASS.
+- [ ] A guarded add's put-back (`addGuardPutBack` -> `putBack`,
+  jobqueue/store_log.go ~3409-3432 and ~3211-3232) takes no claim and
+  skips a key only if it is live or noted reviving. A plain re-add of the
+  same key (`planAddJob`, ~3050-3071) claims it but does not note it
+  reviving, so if the re-add has appended but not applied when the
+  put-back decides, the put-back writes the archived spec with later seqs
+  and wins, in memory and after reopen, and the add reports
+  `wasPutBack` true. Spec "Write path" (Reviving): "An add's put-back
+  skips a key that is live, as bbolt's second transaction sees the
+  first's put-back live". Seen by the user as a `wr add` re-add (new
+  priority, requirements, etc.) reverting to the archived spec after a
+  restart.
+  - Source: spec-aware PR review pass 2, area A1 (live log).
+  - Red: `go test -tags netgo -count 3 -v -run
+    '^TestPRR2GuardedPutBackOverInFlightReAdd$' ./jobqueue/` (scratch
+    test p2-a1/zz_prr2_a1_test.go): 3 of 3 fail, `wasPutBack(d) = true`,
+    priority `Expected: 9 Actual: 0`, before and after reopen.
