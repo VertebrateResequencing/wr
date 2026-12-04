@@ -997,8 +997,25 @@
     mutants M1-M6 KILLED; a `checkTornHeader` guard off-by-N survived (no
     test pins a single non-zero byte after a bad header), routed below.
 
-- [ ] Test gap: no test pins `checkTornHeader`'s size guard; a bad-CRC
+- [x] Test gap: no test pins `checkTornHeader`'s size guard; a bad-CRC
   header followed by exactly one non-zero byte and nothing else must be
   `errStoreCorrupt`, but mutants `size <= headerSize+1` and
   `size <= headerSize+wal.HeaderLen` survive every recovery test.
   - Source: review of the spent damaged-header fix (pass 2, area A2).
+  - Approach: test only; the code is right. `checkTornHeader` already
+    returns `errStoreCorrupt` for a bad-CRC header plus one non-zero byte
+    (`size == headerSize+1` passes the guard). Two new
+    TestLogStoreRecoveryFileRules Conveys write file 2 as the bad-CRC
+    header plus a single `0x01` and nothing else: one as the last file,
+    one spent (file 3's header names file 1). Both expect
+    `errStoreCorrupt` and file 2's bytes unchanged.
+  - Files: jobqueue/store_log_test.go.
+  - Mutants (scratch copies from `git archive HEAD` plus the new test
+    file, `-run 'TestLogStoreRecoveryFileRules$'`): pristine ok. Guard
+    `size <= headerSize+1`: KILLED, 2 failures (line 1535, corrupt's
+    `ShouldWrap`). Guard `size <= headerSize+wal.HeaderLen`: KILLED, 2
+    failures (same line).
+  - Targeted: `CGO_ENABLED=1 go test -tags netgo -race -count 3
+    ./jobqueue/ -run '^TestLogStoreRecover'`: ok (58.7s). `go vet -tags
+    netgo ./jobqueue/`: clean. `golangci-lint run ./jobqueue/`: 0
+    issues. `cleanorder -min-diff`: no change.

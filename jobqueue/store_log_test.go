@@ -1567,6 +1567,18 @@ func TestLogStoreRecoveryFileRules(t *testing.T) {
 			So(wal.SegmentPath(dir, 2), shouldExist)
 		})
 
+		Convey("a last file 2 whose whole-length header fails its CRC, followed by one non-zero byte and nothing "+
+			"else, is corrupt, and file 2 is left as it was", func() {
+			damaged := append(badCRCHeader(), 0x01)
+			writeWALFile(dir, 2, damaged)
+
+			corrupt()
+
+			got, errg := os.ReadFile(wal.SegmentPath(dir, 2))
+			So(errg, ShouldBeNil)
+			So(got, ShouldResemble, damaged)
+		})
+
 		Convey("a last file 2 whose whole-length header fails its CRC, with nothing after it, holds nothing "+
 			"durable: it is removed", func() {
 			writeWALFile(dir, 2, badCRCHeader())
@@ -1600,6 +1612,20 @@ func TestLogStoreRecoveryFileRules(t *testing.T) {
 			So(errg, ShouldBeNil)
 			So(got, ShouldResemble, damaged)
 		})
+
+		Convey("a spent file 2 whose whole-length header fails its CRC, followed by one non-zero byte and "+
+			"nothing else, skipped by file 3's header naming file 1, is corrupt, and file 2 is left as it was",
+			func() {
+				damaged := append(badCRCHeader(), 0x01)
+				writeWALFile(dir, 2, damaged)
+				writeWALFile(dir, 3, walHeaderFrame(1, file1Size()))
+
+				corrupt()
+
+				got, errg := os.ReadFile(wal.SegmentPath(dir, 2))
+				So(errg, ShouldBeNil)
+				So(got, ShouldResemble, damaged)
+			})
 
 		Convey("a spent file 2 whose whole-length header fails its CRC, with only zeros after it, skipped by "+
 			"file 3's header naming file 1, holds nothing: it is truncated to empty", func() {
