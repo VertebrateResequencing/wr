@@ -131,27 +131,39 @@ func TestLogStoreIncrementalBackupIdentity(t *testing.T) {
 			So(opsNamed(rec.recorded(), "remove", func(string) bool { return true }), ShouldBeEmpty)
 		})
 
-		Convey("with the backup's IDENTITY damaged, its first tick after it reopens counts the backup another "+
-			"store's: it deletes VERSION, durably, before anything else, and makes the backup again, which "+
-			"restores every job it made", func() {
-			So(os.WriteFile(filepath.Join(cfg.dbBkFile, storeIdentityFile), []byte("garbage\n"), dbFilePermission),
-				ShouldBeNil)
+		for _, foreign := range []struct {
+			name, content, how string
+			noVersion          bool
+		}{
+			{storeIdentityFile, "garbage\n", "", false},
+			{storeIdentityFile, "garbage\n", " and no VERSION", true},
+			{storeVersionFile, storeOpenForeignVersion, "", false},
+		} {
+			Convey("with the backup's "+foreign.name+" one no store writes"+foreign.how+", each tick after it "+
+				"reopens fails naming it, changing nothing in the backup", func() {
+				So(os.WriteFile(filepath.Join(cfg.dbBkFile, foreign.name), []byte(foreign.content),
+					dbFilePermission), ShouldBeNil)
 
-			reopened := openIncBackupStore(ctx, cfg)
-			rec := recordBackupOps(reopened)
-			So(reopened.backupTick(), ShouldBeNil)
+				if foreign.noVersion {
+					So(os.Remove(filepath.Join(cfg.dbBkFile, storeVersionFile)), ShouldBeNil)
+				}
 
-			ops := rec.recorded()
-			So(ops[:min(2, len(ops))], ShouldResemble, []string{"remove " + storeVersionFile, incTestSyncOp})
-			So(readIdentity(cfg.dbBkFile), ShouldEqual, original)
+				before := backupSums(cfg.dbBkFile)
 
-			So(reopened.backupTick(), ShouldBeNil)
-			So(backupNames(cfg.dbBkFile), ShouldContain, storeVersionFile)
+				reopened := openIncBackupStore(ctx, cfg)
+				rec := recordBackupOps(reopened)
 
-			restored := restoredBackup(cfg.dbBkFile)
-			all := slices.Concat(kept, lost)
-			So(heldIn(restored, all), ShouldResemble, sortedKeys(all...))
-		})
+				for range 2 {
+					err := reopened.backupTick()
+					So(err, ShouldWrap, errBackupForeignFile)
+					So(err.Error(), ShouldContainSubstring, foreign.name)
+					So(err.Error(), ShouldContainSubstring, cfg.dbBkFile)
+				}
+
+				So(rec.recorded(), ShouldBeEmpty)
+				So(backupSums(cfg.dbBkFile), ShouldResemble, before)
+			})
+		}
 
 		Convey("with the backup's IDENTITY unreadable, its first tick after it reopens fails, changing nothing "+
 			"in the backup", func() {
@@ -284,6 +296,51 @@ func TestLogStoreIncrementalBackupIdentity(t *testing.T) {
 		So(b.close(ctx), ShouldBeNil)
 
 		cfgB.dbBkFile = cfgA.dbBkFile
+
+		Convey("with files no store writes in the backup too, its first tick deletes the other store's files "+
+			"but leaves those, warning that it left them", func() {
+			foreign := []string{"precious.txt", filepath.Join("sub", "notes"), filepath.Join("sub", "00000001.ckpt")}
+			stores := []string{"00000009.ckpt" + storeTmpExt, storeConvertSourceFile}
+
+			for _, name := range append(foreign, stores...) {
+				plantFile(filepath.Join(cfgB.dbBkFile, name))
+			}
+
+			capture := captureLogsAtLevel("warn")
+			s := openIncBackupStore(ctx, cfgB)
+			So(s.backupTick(), ShouldBeNil)
+
+			for _, name := range foreign {
+				So(filepath.Join(cfgB.dbBkFile, name), shouldExist)
+			}
+
+			So(logLinesContaining(capture.String(), backupOtherStoreLogMsg), ShouldHaveLength, 1)
+
+			kept := logLinesContaining(capture.String(), backupForeignKeptLogMsg)
+			So(kept, ShouldHaveLength, 1)
+			So(kept[0], ShouldContainSubstring, "precious.txt")
+			So(kept[0], ShouldContainSubstring, "sub/notes")
+
+			for _, name := range stores {
+				So(filepath.Join(cfgB.dbBkFile, name), shouldNotExist)
+				So(kept[0], ShouldNotContainSubstring, name)
+			}
+		})
+
+		Convey("with one file no store writes in the backup too, its first tick deletes the other store's "+
+			"files but leaves that one, warning that it left it", func() {
+			precious := filepath.Join(cfgB.dbBkFile, "precious.txt")
+			plantFile(precious)
+
+			capture := captureLogsAtLevel("warn")
+			s := openIncBackupStore(ctx, cfgB)
+			So(s.backupTick(), ShouldBeNil)
+			So(precious, shouldExist)
+
+			kept := logLinesContaining(capture.String(), backupForeignKeptLogMsg)
+			So(kept, ShouldHaveLength, 1)
+			So(kept[0], ShouldContainSubstring, "precious.txt")
+		})
 
 		Convey("its first two ticks leave in the backup only files they put, none of the other store's, and "+
 			"only its own checkpoint", func() {

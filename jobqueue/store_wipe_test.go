@@ -46,6 +46,7 @@ import (
 	"testing"
 
 	"github.com/VertebrateResequencing/muxfys/v5"
+	"github.com/VertebrateResequencing/wr/clog"
 	"github.com/VertebrateResequencing/wr/internal"
 	"github.com/minio/minio-go/v7"
 	. "github.com/smartystreets/goconvey/convey"
@@ -487,6 +488,86 @@ func TestStoreDevWipe(t *testing.T) {
 			}
 		})
 
+		Convey("with a file no store writes in a subdirectory of the db directory and of the backup directory, "+
+			"an open removes the store's files from both, keeps the others, warning that it did, and refuses "+
+			"the db directory as not a store's", func() {
+			dbPrecious := filepath.Join(cfg.dbFile, "sub", "precious.txt")
+			bkPrecious := filepath.Join(cfg.dbBkFile, "sub", "precious.txt")
+			stray := filepath.Join(cfg.dbBkFile, "00000009.ckpt"+storeTmpExt)
+
+			for _, path := range []string{dbPrecious, bkPrecious, stray} {
+				plantFile(path)
+			}
+
+			capture := captureLogsAtLevel("warn")
+
+			Reset(clog.ToDefault)
+
+			result := openStoreBounded(ctx, cfg)
+			closeOpenResult(ctx, result)
+
+			So(result.err, ShouldWrap, errNotStoreOrFile)
+			So(result.err.Error(), ShouldContainSubstring, "it holds sub and none of a store's files")
+
+			for _, dir := range []string{cfg.dbFile, cfg.dbBkFile} {
+				entries, err := os.ReadDir(dir)
+				So(err, ShouldBeNil)
+				So(entries, ShouldHaveLength, 1)
+				So(entries[0].Name(), ShouldEqual, "sub")
+			}
+
+			So(dbPrecious, shouldExist)
+			So(bkPrecious, shouldExist)
+
+			kept := logLinesContaining(capture.String(), devWipeKeptLogMsg)
+			So(kept, ShouldHaveLength, 2)
+			So(kept[0], ShouldContainSubstring, "path="+cfg.dbFile)
+			So(kept[1], ShouldContainSubstring, "path="+cfg.dbBkFile)
+		})
+
+		Convey("with a backup directory holding a store's VERSION and otherwise only files no store writes, "+
+			"an open removes VERSION, keeps the others, warning that it did, and creates an empty store", func() {
+			So(os.RemoveAll(cfg.dbBkFile), ShouldBeNil)
+
+			precious := filepath.Join(cfg.dbBkFile, "sub", "precious.txt")
+			plantFile(precious)
+			plantFileHolding(filepath.Join(cfg.dbBkFile, storeVersionFile), "wr-store 1\n")
+
+			warnings := wipingOpenWarnings(ctx, cfg)
+
+			So(filepath.Join(cfg.dbBkFile, storeVersionFile), shouldNotExist)
+			So(precious, shouldExist)
+			So(warnings, ShouldContainSubstring, `msg="`+devWipeKeptLogMsg+`" path=`+cfg.dbBkFile)
+			So(warnings, ShouldNotContainSubstring, "Failed to remove database backup file")
+		})
+
+		for _, held := range []struct{ name, path, content string }{
+			{"only a file no store writes", "", ""},
+			{"a file no store writes beside a wal file in a subdirectory", filepath.Join("sub", "00000001.wal"), ""},
+			{"a file no store writes and a VERSION that names no store format", storeVersionFile, storeOpenForeignVersion},
+		} {
+			Convey("with a backup directory holding "+held.name+", an open warns that it could not remove the "+
+				"backup, leaves it, and creates an empty store", func() {
+				So(os.RemoveAll(cfg.dbBkFile), ShouldBeNil)
+
+				precious := filepath.Join(cfg.dbBkFile, "sub", "precious.txt")
+				plantFile(precious)
+
+				if held.path != "" {
+					plantFileHolding(filepath.Join(cfg.dbBkFile, held.path), held.content)
+				}
+
+				before := storeDirIdentity(t, cfg.dbBkFile)
+
+				warnings := wipingOpenWarnings(ctx, cfg)
+
+				So(storeDirIdentity(t, cfg.dbBkFile), ShouldResemble, before)
+				So(warnings, ShouldContainSubstring, `msg="Failed to remove database backup file" path=`+
+					cfg.dbBkFile)
+				So(warnings, ShouldContainSubstring, "left untouched")
+			})
+		}
+
 		conveyUnlessRoot("with a .converting directory it cannot empty, an open fails saying why", func() {
 			converting := cfg.dbFile + storeConvertingSuffix
 			So(os.Mkdir(converting, dbUnreadableDirMode), ShouldBeNil)
@@ -574,12 +655,44 @@ func TestStoreDevWipe(t *testing.T) {
 		fake := withFakeS3Objects(
 			storeWipeS3Key+"/VERSION",
 			storeWipeS3Key+"/00000001.ckpt",
-			storeWipeS3Key+"/parts/00000001.wal.0000000000000000",
-			storeWipeS3Key+"/a/b/c",
+			storeWipeS3Key+"/00000001.wal.0000000000000000",
+			storeWipeS3Key+"/00000002.hist",
 			storeWipeS3Key,
 			storeWipeS3Key+storeWipeBoltPre,
 			storeWipeS3Key+storeWipeBoltPreOld,
 		)
+
+		Convey("with objects no store writes beside them under the backup's prefix, an open deletes only the "+
+			"store's and creates an empty store, warning that it kept the others", func() {
+			foreign := []string{storeWipeS3Key + "/sub/precious.txt", storeWipeS3Key + "/a/00000001.ckpt"}
+			fake.put(foreign...)
+			fake.put(storeWipeS3Key+"/", storeWipeS3Key+"/VERSION.tmp")
+
+			capture := captureLogsAtLevel("warn")
+
+			Reset(clog.ToDefault)
+
+			soStoreHoldsNoJobs(openStoreWiping(ctx, cfg))
+
+			for _, key := range foreign {
+				So(fake.keys(), ShouldContain, key)
+			}
+
+			So(fake.keys(), ShouldContain, storeWipeS3Key+"/")
+
+			for _, key := range []string{
+				storeWipeS3Key + "/VERSION.tmp", storeWipeS3Key + "/00000002.hist", storeWipeS3Key,
+				storeWipeS3Key + storeWipeBoltPre, storeWipeS3Key + storeWipeBoltPreOld,
+			} {
+				So(fake.keys(), ShouldNotContain, key)
+			}
+
+			kept := logLinesContaining(capture.String(), devWipeKeptLogMsg)
+			So(kept, ShouldHaveLength, 1)
+			So(kept[0], ShouldContainSubstring, "path="+storeWipeS3Backup)
+			So(kept[0], ShouldContainSubstring, "sub/precious.txt")
+			So(kept[0], ShouldNotContainSubstring, "VERSION")
+		})
 
 		Convey("an open deletes them all, reaching the bucket with the url's profile", func() {
 			s := openStoreWiping(ctx, cfg)
@@ -636,13 +749,19 @@ func TestStoreDevWipe(t *testing.T) {
 			So(fake.keys(), ShouldBeEmpty)
 		})
 
-		Convey("when S3 cannot be reached, an open fails with that error, and once it can opens again", func() {
+		Convey("when S3 cannot be reached, an open warns that it could not remove the backup, then fails with "+
+			"that error setting up its backups, and once it can opens again", func() {
 			reachable := newS3Objects
 			newS3Objects = func(_, _ string) (s3Objects, error) { return nil, errStoreWipeUnreachable }
 
+			Reset(clog.ToDefault)
+
+			logs := clog.ToBufferAtLevel("warn")
+
 			_, _, err := openStore(ctx, cfg)
 			So(err, ShouldWrap, errStoreWipeUnreachable)
-			So(err.Error(), ShouldStartWith, "wipe development db backup "+storeWipeS3Backup)
+			So(logs.String(), ShouldContainSubstring, `msg="Failed to remove database backup file" path=`+
+				storeWipeS3Backup+` err="`+errStoreWipeUnreachable.Error())
 
 			newS3Objects = reachable
 
@@ -650,35 +769,124 @@ func TestStoreDevWipe(t *testing.T) {
 			So(fake.keys(), ShouldBeEmpty)
 		})
 
-		Convey("when listing the bucket fails, an open fails with that error, and once it works opens again",
-			func() {
-				fake.failListing(errStoreWipeList)
+		Convey("when listing the bucket fails, an open warns with that error, leaving the backup, and creates an "+
+			"empty store, and once listing works an open removes the backup", func() {
+			fake.failListing(errStoreWipeList)
 
-				_, _, err := openStore(ctx, cfg)
-				So(err, ShouldWrap, errStoreWipeList)
-				So(err.Error(), ShouldContainSubstring, "wipe development db backup "+storeWipeS3Backup)
+			before := fake.keys()
 
-				fake.failListing(nil)
+			warnings := wipingOpenWarnings(ctx, cfg)
+			So(warnings, ShouldContainSubstring, `msg="Failed to remove database backup file" path=`+
+				storeWipeS3Backup+` err="`+errStoreWipeList.Error())
+			So(fake.keys(), ShouldResemble, before)
 
-				soStoreHoldsNoJobs(openStoreWiping(ctx, cfg))
-				So(fake.keys(), ShouldBeEmpty)
-			})
+			fake.failListing(nil)
+
+			soStoreHoldsNoJobs(openStoreWiping(ctx, cfg))
+			So(fake.keys(), ShouldBeEmpty)
+		})
 
 		for _, key := range []string{
 			storeWipeS3Key + "/VERSION",
-			storeWipeS3Key + "/parts/00000001.wal.0000000000000000",
+			storeWipeS3Key + "/00000001.wal.0000000000000000",
 			storeWipeS3Key,
 		} {
-			Convey("when deleting "+key+" fails, an open fails with that error, leaving it", func() {
+			Convey("when deleting "+key+" fails, an open warns with that error, leaving it, and creates an "+
+				"empty store", func() {
 				fake.failDeleting(errStoreWipeDelete, key)
 
-				_, _, err := openStore(ctx, cfg)
-				So(err, ShouldWrap, errStoreWipeDelete)
-				So(err.Error(), ShouldContainSubstring, "wipe development db backup "+storeWipeS3Backup)
+				warnings := wipingOpenWarnings(ctx, cfg)
+				So(warnings, ShouldContainSubstring, `msg="Failed to remove database backup file" path=`+
+					storeWipeS3Backup+` err="`+errStoreWipeDelete.Error())
 				So(fake.keys(), ShouldContain, key)
 			})
 		}
 	})
+
+	Convey("Given a development log store with a forced S3 backup whose prefix holds only objects no store "+
+		"writes", t, func() {
+		cfg := storeWipeSeeded(ctx, t)
+		cfg.wipeDevDB = true
+		cfg.forceBackups = true
+		cfg.dbBkFile = storeWipeS3Backup
+
+		keys := []string{
+			storeWipeS3Key + "/VERSION", storeWipeS3Key + "/a/00000001.ckpt", storeWipeS3Key + "/a/b/precious.txt",
+			storeWipeS3Key + "/notes",
+		}
+		fake := withFakeS3Objects(keys...)
+
+		Convey("an open warns that it could not remove the backup, deletes none of them, and creates an empty "+
+			"store", func() {
+			warnings := wipingOpenWarnings(ctx, cfg)
+
+			for _, key := range keys {
+				So(fake.keys(), ShouldContain, key)
+			}
+
+			So(warnings, ShouldContainSubstring, `msg="Failed to remove database backup file" path=`+
+				storeWipeS3Backup)
+			So(warnings, ShouldContainSubstring, "left untouched")
+		})
+	})
+
+	Convey("Given a development db file that is a directory holding a file no store writes", t, func() {
+		dir := t.TempDir()
+		cfg := storeConfig{
+			deployment: internal.Development, wipeDevDB: true,
+			dbFile: filepath.Join(dir, "data"), dbBkFile: filepath.Join(dir, testStoreBackupFile),
+		}
+
+		plantFile(filepath.Join(cfg.dbFile, "precious.txt"))
+		plantFileHolding(filepath.Join(cfg.dbBkFile, storeVersionFile), "wr-store 1\n")
+
+		for _, version := range []string{"", storeOpenForeignVersion} {
+			Convey(fmt.Sprintf("with VERSION %q, a wiping open fails saying it is not a store directory, "+
+				"leaving it and the backup", version), func() {
+				if version != "" {
+					plantFileHolding(filepath.Join(cfg.dbFile, storeVersionFile), version)
+				}
+
+				soWipeRefused(ctx, t, cfg)
+			})
+		}
+	})
+
+	for _, version := range []string{"wr-store 1\n", "wr-store 2\n"} {
+		Convey("Given a development db directory holding a file no store writes and VERSION "+
+			strings.TrimSpace(version), t, func() {
+			dir := t.TempDir()
+			cfg := storeConfig{
+				deployment: internal.Development, wipeDevDB: true, dbFile: filepath.Join(dir, "data"),
+			}
+
+			precious := filepath.Join(cfg.dbFile, "sub", "precious.txt")
+			plantFile(precious)
+			plantFileHolding(filepath.Join(cfg.dbFile, storeVersionFile), version)
+
+			Convey("a wipe removes VERSION but keeps the other, warning that it did, and an open then "+
+				"refuses the directory as not a store's, leaving it", func() {
+				capture := captureLogsAtLevel("warn")
+
+				Reset(clog.ToDefault)
+
+				So(wipeDevStore(ctx, cfg), ShouldBeNil)
+				So(filepath.Join(cfg.dbFile, storeVersionFile), shouldNotExist)
+				So(precious, shouldExist)
+
+				kept := logLinesContaining(capture.String(), devWipeKeptLogMsg)
+				So(kept, ShouldHaveLength, 1)
+				So(kept[0], ShouldContainSubstring, "files=[sub]")
+
+				cfg.wipeDevDB = false
+				result := openStoreBounded(ctx, cfg)
+				closeOpenResult(ctx, result)
+
+				So(result.err, ShouldWrap, errNotStoreOrFile)
+				So(precious, shouldExist)
+			})
+		})
+	}
 
 	Convey("A production store whose db file is missing is recreated from its S3 backup at the url's key, "+
 		"with no deployment suffix, a bbolt file an older wr made, converting it", t, func() {
@@ -721,7 +929,7 @@ func TestStoreDevWipe(t *testing.T) {
 				So(os.WriteFile(path, nil, dbFilePermission), ShouldBeNil)
 			}
 
-			So(wipeDevStore(cfg), ShouldBeNil)
+			So(wipeDevStore(ctx, cfg), ShouldBeNil)
 			So(cfg.dbFile, shouldNotExist)
 			So(cfg.dbBkFile, shouldNotExist)
 
@@ -733,7 +941,7 @@ func TestStoreDevWipe(t *testing.T) {
 	Convey("A development wipe of empty db and backup paths removes nothing from the working directory", t, func() {
 		planted := plantInWorkingDir(t, ".bolt-pre-x", "..bolt-pre-x", ".converting", ".restoring", ".corrupt")
 
-		err := wipeDevStore(storeConfig{deployment: internal.Development, wipeDevDB: true})
+		err := wipeDevStore(ctx, storeConfig{deployment: internal.Development, wipeDevDB: true})
 		So(err, ShouldBeNil)
 
 		for _, path := range planted {
@@ -838,6 +1046,25 @@ func plantInWorkingDir(t *testing.T, names ...string) []string {
 	return paths
 }
 
+// wipingOpenWarnings opens the store cfg names, asserting that the open
+// succeeds and the store holds no job, closes it, and returns what was logged
+// at warn meanwhile.
+func wipingOpenWarnings(ctx context.Context, cfg storeConfig) string {
+	Reset(clog.ToDefault)
+
+	logs := clog.ToBufferAtLevel("warn")
+
+	s, _, err := openStore(ctx, cfg)
+	So(err, ShouldBeNil)
+
+	soStoreHoldsNoJobs(s)
+	So(s.close(ctx), ShouldBeNil)
+
+	clog.ToDefault()
+
+	return logs.String()
+}
+
 // conveyUnlessRoot is Convey, or SkipConvey when running as root, which
 // bypasses directory modes, so a directory it cannot list cannot be made.
 func conveyUnlessRoot(items ...any) {
@@ -848,6 +1075,24 @@ func conveyUnlessRoot(items ...any) {
 	}
 
 	Convey(items...)
+}
+
+// soWipeRefused asserts that a wiping open of cfg fails with errNotStoreOrFile,
+// changing neither its db directory nor its backup's VERSION.
+func soWipeRefused(ctx context.Context, t *testing.T, cfg storeConfig) {
+	t.Helper()
+
+	before := storeDirIdentity(t, cfg.dbFile)
+
+	result := openStoreBounded(ctx, cfg)
+	closeOpenResult(ctx, result)
+
+	So(result.s, ShouldBeNil)
+	So(result.err, ShouldWrap, errNotStoreOrFile)
+	So(result.err.Error(), ShouldStartWith, "wipe development db "+cfg.dbFile)
+	So(result.err.Error(), ShouldContainSubstring, "left untouched")
+	So(storeDirIdentity(t, cfg.dbFile), ShouldResemble, before)
+	So(filepath.Join(cfg.dbBkFile, storeVersionFile), shouldExist)
 }
 
 func TestStoreRestoreRemoves(t *testing.T) {

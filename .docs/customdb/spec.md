@@ -747,15 +747,18 @@ whether `openStore` (including E2's recovery of `.restoring`), E6 compact,
 `ReadStore` or `ExportStore`.
 
 1. Check `VERSION`, delete `*.tmp` but the open history segment's (step 3)
-   and any `SOURCE` (E1).
+   and any `SOURCE` (E1). Amended 2026-12-04: only a store's `.tmp` files,
+   by E2's 2026-12-04 rule, are deleted, and of those named `.hist.tmp`
+   only an `NNNNNNNN.hist.tmp` is a segment's (step 3); any other `.tmp`
+   file, `x.hist.tmp` included, is left and named in a warning.
 2. Load the newest checkpoint with a valid trailer, decoding blocks with 8
    concurrent readers and applying them in file order, since a block can
    hold a key's state record and an earlier block its spec.
 3. Open history and read its durable folded position F (file, offset):
    the open segment's last commit's, else the last sealed segment's, else
    `history.bolt`'s (Phase 1; in Phase 2, since item 2d.1, the log's start).
-   The open segment is `NNNNNNNN.hist.tmp` numbered after
-   the last sealed segment (any other `.hist.tmp` is deleted): its frames
+   The open segment is `NNNNNNNN.hist.tmp` numbered after the last sealed
+   segment (any other `NNNNNNNN.hist.tmp` is deleted): its frames
    are read in order, a block's CRC checked but its records not read, up to
    the last whole fold frame that follows only whole frames, whose footer
    changes rebuild what memory holds of its footer; the file is cut there,
@@ -1116,7 +1119,9 @@ with `failures`; it never stops the manager.
   its second meta page at one of the page sizes bbolt tries, 1KiB to 16MiB, with
   that page size in it) to convert; a self-contained backup (tar, "ustar" at
   offset 257) to restore. Anything else is corrupt and restored from backup as
-  today's "corrupt (?)" db file (E2 order step 8).
+  today's "corrupt (?)" db file (E2 order step 8), but a directory holding
+  files no store writes and none of a store's is refused and left
+  (amended 2026-12-04, E2).
 - The self-contained backup is a tar of `VERSION`, the newest checkpoint C
   (chosen and held first), all history files (Phase 1: `history.bolt` via
   `tx.WriteTo`; Phase 2: sealed `.hist`, then the open segment's bytes to
@@ -1147,32 +1152,32 @@ with `failures`; it never stops the manager.
   (below) will delete do not count, as a torn file's number is reused.
   Next the tick checks the backup's identity (below), and may delete the
   backup's files to make it again as a first backup.
-  Otherwise the tick deletes leftover `.tmp` files and every part after a
-  gap in a wal file's parts, takes a whole `NNNNNNNN.wal` (as a copy of a
-  store directory holds) for a part at offset 0, and makes the parts of
-  each wal file recovery truncated end where recovery left the local file,
-  deleting the parts after that end and shipping again, under its own
-  name, the local bytes of a part that spans it. For a file removed as
-  torn, whose number the writer reuses, it deletes every part but the
-  first, last first, then ships the reused file's durable header (no
-  record) under the first part's name, replacing it in one rename, so a
-  crash never leaves the backup without that file, which may be its
-  checkpoint's `walFrom`. The reused file's records follow, as a new part,
-  only after the tick has shipped `history.bolt`: the backup's old copy
-  may have folded past the old file's records, and a restore with it would
-  take the new file's records below that position as folded, losing their
-  completions. Either way a reused file number never splices old and new
-  content. A spent file (B2) recovery truncated to empty, whose bytes a
-  copy of a store directory can hold, is handled as a torn one: its
-  durable header, the first part's replacement, is then empty.
-  Recovery notes each such cut, before it makes it, in the store
-  directory's `backup-cuts` file, durably, so a crash before the next tick
-  loses none; the tick makes its deletes durable, then deletes that file.
-  A cut of a file below the store's first local wal file is skipped: the
-  store deleted that file once its checkpoint and history were past it.
-  The backup either no longer needs those parts once the tick ships
-  `history.bolt`, or the store's wal files do not continue the backup
-  (next), and the parts are deleted.
+  Otherwise the tick deletes leftover `.tmp` files (amended 2026-12-04: a
+  store's, by E2's 2026-12-04 rule; any other `.tmp` file is left and named
+  in a warning) and every part after a gap in a wal file's parts, takes a
+  whole `NNNNNNNN.wal` (as a copy of a store directory holds) for a part at
+  offset 0, and makes the parts of each wal file recovery truncated end
+  where recovery left the local file, deleting the parts after that end and
+  shipping again, under its own name, the local bytes of a part that spans
+  it. For a file removed as torn, whose number the writer reuses, it deletes
+  every part but the first, last first, then ships the reused file's durable
+  header (no record) under the first part's name, replacing it in one
+  rename, so a crash never leaves the backup without that file, which may be
+  its checkpoint's `walFrom`. The reused file's records follow, as a new
+  part, only after the tick has shipped `history.bolt`: the backup's old
+  copy may have folded past the old file's records, and a restore with it
+  would take the new file's records below that position as folded, losing
+  their completions. Either way a reused file number never splices old and
+  new content. A spent file (B2) recovery truncated to empty, whose bytes a
+  copy of a store directory can hold, is handled as a torn one: its durable
+  header, the first part's replacement, is then empty. Recovery notes each
+  such cut, before it makes it, in the store directory's `backup-cuts` file,
+  durably, so a crash before the next tick loses none; the tick makes its
+  deletes durable, then deletes that file. A cut of a file below the store's
+  first local wal file is skipped: the store deleted that file once its
+  checkpoint and history were past it. The backup either no longer needs
+  those parts once the tick ships `history.bolt`, or the store's wal files
+  do not continue the backup (next), and the parts are deleted.
 
   The store's local wal files must continue the backup. The backup needs
   no wal file before the store's first local one if its checkpoint's
@@ -1350,11 +1355,20 @@ with `failures`; it never stops the manager.
   once the checks above pass, reads the backup's `IDENTITY`. If there is
   none, as in a new backup or one made before identities, the tick ships
   the store's before anything else, so no crash leaves this store's files
-  in a backup naming none. If it names another store (or holds no
-  identity, as damage leaves it), the backup was made from another store's
-  files, or from this store's before a restore from a self-contained
-  backup. The tick logs at warn, deletes `VERSION`, durably, then every
-  other file but `IDENTITY`, durably, then ships the store's `IDENTITY`,
+  in a backup naming none. Amended 2026-12-04: first of all, an `IDENTITY`
+  that holds no store's identity, or a `VERSION` that names no store format,
+  is another program's file under a name the backup needs (once counted, for
+  `IDENTITY`, as damage leaving another store's backup with no identity), so
+  the tick fails with `errBackupForeignFile`, naming the file and the
+  backup, logged at error as any failed periodic tick is, and deletes,
+  overwrites and ships nothing; each tick after it does the same until the
+  file is moved. If the backup's `IDENTITY` names another store, the backup
+  was made from another store's files, or from this store's before a restore
+  from a self-contained backup. The tick logs at warn, deletes `VERSION`,
+  durably, then every other file but `IDENTITY` (amended 2026-12-04: every
+  other file a store writes, by its whole name, as in E2's 2026-12-04 rule;
+  any other file, which the backup's location held besides the backup, is
+  left and named in a warning), durably, then ships the store's `IDENTITY`,
   and makes the backup again as a first backup. A crash before that ship
   leaves the other identity, so the next tick deletes what is left. The
   deleted backup's data is gone, as a bbolt backup was overwritten by the
@@ -3099,6 +3113,38 @@ replaced that might be the only copy of data:
   `forceBackups`, at the development key in development. A filled
   `.restoring` without `VERSION` is `errNotABackup` (step 2), so an empty
   backup directory never replaces a corrupt store with an empty one.
+- Amended 2026-12-04 (PR review pass 3, A6): a directory at `dbFile` is
+  a store's, so `errStoreCorrupt` and step 8 when it cannot be read as one,
+  only if it holds a `VERSION` naming a store format (this wr's or a later
+  one), an `IDENTITY` holding a store's identity, or a file only a store
+  writes: `backup-cuts`, a wal file or part of one, a `.ckpt` or a sealed
+  `.hist`. `VERSION`, `IDENTITY`, `SOURCE` and `history.bolt` are names
+  other software uses too, so their names alone decide nothing, and a
+  real store, damaged or not, always holds its wal files. Names are
+  matched whole: a store writes nothing in a subdirectory. A directory
+  holding nothing, or only files a store was writing, becomes a new
+  store: such a file is `VERSION`, `IDENTITY`, `SOURCE`, `history.bolt`
+  or a file only a store writes, followed by `.tmp` (so `VERSION.tmp`),
+  or a name a backup's file is staged under (`backup-upload.tmp`,
+  `backup-pre.tmp`, `backup.tmp`, `backup-identity.tmp`). Any other
+  directory is not a store, including one holding only another `.tmp`
+  file, such as `x.tmp`, which wr made into a new store before this
+  amendment: the open fails with `errNotStoreOrFile`, naming the first of
+  its files that is not a store's and saying it has been left untouched,
+  and restores nothing, as develop's bbolt open failed on a directory
+  (`ErrDBUnreadable`, `EISDIR`) and left it. Before this, such a
+  directory was restored over and removed with whatever it held. A store's
+  directory that is damaged (step 7's `errStoreCorrupt`) and also holds a
+  file whose whole name no store writes is not restored either, since
+  restore step 3 removes the directory: when there is a backup to restore
+  from, the open fails with `errDamagedStoreHoldsForeign`, naming the first
+  such file, saying the store is damaged and wrapping the damage, and leaves
+  everything untouched, with no `.restoring` or `.corrupt`. The user moves
+  the file out and starts wr again. Recovery likewise deletes only a store's
+  `.tmp` files (Recovery step 1), so it never deletes such a file. A restore
+  from a store backup copies only the files a store writes, and none of its
+  `.tmp` files, as before: any other file the backup's location holds is
+  left out and named in a warning, so a restored store never holds one.
 
 **Package:** `jobqueue/`
 **File:** `jobqueue/store_open.go`
@@ -3171,6 +3217,34 @@ starting from an empty DB, so it removes everything the DB owns: `dbFile`,
 `dbFile + ".bolt-pre-*"` and `dbBkFile + ".bolt-pre-*"` (S3: objects with
 that prefix). The `.upgrade` sidecar is left, as today, and so is the
 `.lock` file the wiping manager holds.
+
+Amended 2026-12-04 (PR review pass 3, A6): a failure to remove the
+backup logs `Failed to remove database backup file` at warn, with the
+backup's path and the error, as develop's wipe did, and the open carries
+on, leaving what it could not remove. A manager making a development wipe
+never restores from its backup (E2 steps 4 and 8), so it starts from an
+empty DB whether or not the backup went, as develop's did when the backup
+was on S3. A failure to remove `dbFile` or the leftovers beside it still
+fails the open, as opening a half-removed store would be worse. Failing
+silently stays forbidden. The wipe removes no directory that is not a
+store's by E2's 2026-12-04 rule: such a `dbFile` fails the open with
+`errNotStoreOrFile`, saying it has been left untouched, and such a backup
+directory is a backup the wipe cannot remove. An S3 prefix's `VERSION`
+and `IDENTITY` are not read, so only an object only a store writes, named
+whole under the prefix, makes it a store's. In a store's directory or
+prefix the wipe deletes only the files a store writes, by their whole
+names (`VERSION`, `IDENTITY`, `SOURCE`, `history.bolt`, a file only a
+store writes, any of those followed by `.tmp`, and the staging names), as
+the incremental backup does with another store's backup (E4), and
+removes the directory, or S3 folder markers, only if nothing else is
+left. It keeps any other file, such as a user's subdirectory, and logs
+`development wipe left files no store writes` at warn with the path and
+the names. A `dbFile` directory left holding only such files is not a
+store's, so the open then fails with `errNotStoreOrFile`, naming one and
+leaving them, rather than making a store among them. Whatever else the
+DB owns, the `.converting`, `.restoring` and `.corrupt` leftovers, the
+`.sync` file, a one-file backup at `dbBkFile` and the `.bolt-pre-*` files,
+is removed whole, as before.
 
 ```go
 type backupTarget interface {

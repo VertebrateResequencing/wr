@@ -99,6 +99,21 @@ const (
 	storeRestoringSuffix  = ".restoring"
 	storeCorruptSuffix    = ".corrupt"
 
+	// storeForeignTmpKeptLogMsg is logged at warn, with the names, by a
+	// recovery that finds .tmp files no store writes in the store's directory,
+	// which it leaves (see removeTmpFiles).
+	storeForeignTmpKeptLogMsg = "recovery left .tmp files no store writes in the store directory"
+
+	// restoreForeignSkippedLogMsg is logged at warn, with the names, by a
+	// restore from a store backup holding files no store writes, which it
+	// does not copy into the store (see copyStoreBackup).
+	restoreForeignSkippedLogMsg = "restore left out files no store writes in the backup"
+
+	// devWipeKeptLogMsg is logged at warn, with the path and the names, by a
+	// development wipe that keeps files no store writes in the db directory or
+	// the backup.
+	devWipeKeptLogMsg = "development wipe left files no store writes"
+
 	// storeBoltPreInfix follows dbFile or dbBkFile in the name of a bbolt
 	// file a conversion keeps for rollback, and precedes the version that
 	// wrote it.
@@ -147,12 +162,20 @@ var (
 	errNotABackup = errors.New("not a store backup, self-contained backup or bbolt file")
 
 	// errNotStoreOrFile is the error of a dbFile that is neither a directory
-	// nor a regular file.
+	// nor a regular file, or that is a directory holding files no store
+	// writes and none of a store's (see storeDirContentOf).
 	errNotStoreOrFile = errors.New("the db file is neither a store directory nor a regular file")
 
 	// errNotSelfContainedBackup is the error of a self-contained backup that
 	// is not a tar of regular files named without a directory.
 	errNotSelfContainedBackup = errors.New("not a self-contained backup")
+
+	// errDamagedStoreHoldsForeign is the error of a damaged store directory
+	// at dbFile that a backup could replace, but that holds a file no store
+	// writes, which a restore would delete with it (see
+	// refuseRestoringOverForeign).
+	errDamagedStoreHoldsForeign = errors.New("the damaged store holds a file no store writes, so it was not " +
+		"restored from backup")
 
 	// errCorruptBesideDBFile is the error of a dbFile that is not a store
 	// directory with a dbFile + ".corrupt" beside it, which only something
@@ -169,6 +192,16 @@ const (
 	dbFileStore                    // a directory
 	dbFileSelfContained            // a regular file that is a tar
 	dbFileUnrecognised             // any other regular file
+)
+
+// storeDirContent is what a directory holds, as the names of its files tell
+// (see storeDirContentOf).
+type storeDirContent uint8
+
+const (
+	storeDirFresh   storeDirContent = iota // nothing, or only files a store was writing
+	storeDirStore                          // a store's files
+	storeDirForeign                        // files no store writes, and none of a store's
 )
 
 // callRestoreHook returns the error of logRestoreHook at at, if it is set,
@@ -290,12 +323,20 @@ func backupToRestore(cfg storeConfig) (backupTarget, error) {
 }
 
 // restoresFrom reports whether a manager of cfg restores from its dbBkFile.
+// One making a development wipe does not: the wipe removed the backup, or,
+// when it could not, left it, and the manager starts from an empty DB all the
+// same, as develop's did (see wipeDevStore).
 func restoresFrom(cfg storeConfig) bool {
-	if cfg.dbBkFile == "" {
+	if cfg.dbBkFile == "" || wipesDevStore(cfg) {
 		return false
 	}
 
 	return !internal.InS3(cfg.dbBkFile) || cfg.deployment == internal.Production || cfg.forceBackups
+}
+
+// wipesDevStore reports whether a manager of cfg makes a development wipe.
+func wipesDevStore(cfg storeConfig) bool {
+	return cfg.wipeDevDB && cfg.deployment == internal.Development
 }
 
 // openLogStoreFor opens the log store at cfg.dbFile with the incremental
@@ -376,7 +417,7 @@ func fillRestoring(ctx context.Context, cfg storeConfig, restoring string, backu
 	}
 
 	if form == backupStore {
-		return copyStoreBackup(restoring, backup)
+		return copyStoreBackup(ctx, restoring, backup)
 	}
 
 	path, done, err := backup.fetchFile(restoring)
@@ -394,8 +435,10 @@ func fillRestoring(ctx context.Context, cfg storeConfig, restoring string, backu
 // copied: it is what a put that a crash cut short staged, never part of the
 // backup, and recovery would take a partial copy of a sealed segment,
 // NNNNNNNN.hist.tmp, as the open segment, holding history past the backup's
-// log.
-func copyStoreBackup(restoring string, backup backupTarget) error {
+// log. Nor is a file whose whole name no store writes (see isStoreWritten),
+// which the backup's location held besides the backup: it is left out, and
+// its name logged at warn, so the restored store holds only a store's files.
+func copyStoreBackup(ctx context.Context, restoring string, backup backupTarget) error {
 	entries, err := backup.list()
 	if err != nil {
 		return err
@@ -407,11 +450,9 @@ func copyStoreBackup(restoring string, backup backupTarget) error {
 			entries[i].name)
 	}
 
-	for _, entry := range entries {
-		if strings.HasSuffix(entry.name, storeTmpExt) {
-			continue
-		}
+	copied, skipped := partitionBackupFiles(entries)
 
+	for _, entry := range copied {
 		if err = backup.download(entry.name, filepath.Join(restoring, filepath.FromSlash(entry.name))); err != nil {
 			return err
 		}
@@ -421,7 +462,76 @@ func copyStoreBackup(restoring string, backup backupTarget) error {
 		}
 	}
 
+	if len(skipped) > 0 {
+		clog.Warn(ctx, restoreForeignSkippedLogMsg, "backup", backup.describe(), "files", skipped)
+	}
+
 	return assembleWALParts(restoring)
+}
+
+// partitionBackupFiles returns the files of entries, a store backup's, that a
+// restore copies: a store's (see isStoreFileName), but not those it was
+// writing (see isStoreTmpName); and the names of the files no store writes,
+// which it leaves out.
+func partitionBackupFiles(entries []backupEntry) ([]backupEntry, []string) {
+	var (
+		copied  []backupEntry
+		skipped []string
+	)
+
+	for _, entry := range entries {
+		switch {
+		case isStoreTmpName(entry.name):
+		case isStoreFileName(entry.name):
+			copied = append(copied, entry)
+		default:
+			skipped = append(skipped, entry.name)
+		}
+	}
+
+	return copied, skipped
+}
+
+// isStoreTmpName reports whether name is that of a file a store, its backup or
+// a restore was writing: a store file's name (see isStoreFileName) followed by
+// ".tmp", or a name it stages a backup's file under.
+func isStoreTmpName(name string) bool {
+	base, ok := strings.CutSuffix(name, storeTmpExt)
+	if !ok {
+		return false
+	}
+
+	return isStoreFileName(base) || slices.Contains([]string{
+		backupUploadName, backupPreDownloadName, backupDownloadName, backupIdentityDownloadName,
+	}, name)
+}
+
+// isStoreFileName reports whether name is that of a file a store directory or
+// a store backup keeps: VERSION, IDENTITY, a conversion's SOURCE,
+// history.bolt, or one only a store writes (see isStoreOnlyName).
+func isStoreFileName(name string) bool {
+	switch name {
+	case storeVersionFile, storeIdentityFile, storeConvertSourceFile, historyBoltFile:
+		return true
+	}
+
+	return isStoreOnlyName(name)
+}
+
+// isStoreOnlyName reports whether name is that of a file only a store, or its
+// backup, writes: backup-cuts, a wal file or a part of one, a checkpoint, or a
+// sealed history segment. A file of any other name a store writes has a name
+// other software may use too.
+func isStoreOnlyName(name string) bool {
+	if name == recoveryCutsFile {
+		return true
+	}
+
+	_, _, isWAL := parseBackupPart(name)
+	_, isCheckpoint := checkpointNumber(name)
+	_, isSegment := histSegmentNumber(name)
+
+	return isWAL || isCheckpoint || isSegment
 }
 
 // assembleWALParts rebuilds, in dir, each wal file whose parts an incremental
@@ -613,12 +723,14 @@ func readFileAt(path string, off int64, n int) ([]byte, error) {
 // nothing about what it contains, or nil when it really might be
 // damaged and the restore-from-backup path should run.
 //
-// That path unlinks the database and copies an older backup over it, losing
-// every job recorded since that backup, so it must only ever see an error that
-// is evidence of damage. A lock timeout is not: another wr manager is running
-// and still writing to the file, and it would keep writing to a deleted inode
-// and lose everything at exit, while this manager came up on a stale backup on
-// a fresh inode where the flock protects nothing (spec E7). Nor are the rest:
+// That path builds a store from an older backup in dbFile + ".restoring",
+// sets the database aside as dbFile + ".corrupt", renames the restored store
+// to dbFile, then removes ".corrupt" (see restoreLogStore), losing every job
+// recorded since that backup, so it must only ever see an error that is
+// evidence of damage. A lock timeout is not: another wr manager is running and
+// still writing to the database, and it would keep writing to removed files
+// and lose everything at exit, while this manager came up on a stale backup
+// (spec E7). Nor are the rest:
 // they all mean the file could not be reached at all - most often because
 // somebody made the database read-only, or mounted its filesystem read-only,
 // before copying or inspecting it, which is the ordinary careful thing to do.
@@ -838,6 +950,10 @@ func restoreCorruptLogStore(ctx context.Context, cfg storeConfig, cause error) (
 		return nil, "", errors.Join(cause, err)
 	}
 
+	if err = refuseRestoringOverForeign(cfg, cause); err != nil {
+		return nil, "", err
+	}
+
 	if err = restoreLogStore(ctx, cfg, backup); err != nil {
 		return nil, fmt.Sprintf("tried to recreate corrupt (?) db file %s from %s (error with original db file "+
 			"was: %s)", cfg.configuredDBFile, backup.describe(), cause), errors.Join(cause, err)
@@ -847,6 +963,166 @@ func restoreCorruptLogStore(ctx context.Context, cfg storeConfig, cause error) (
 
 	return s, fmt.Sprintf("recreated corrupt (?) db file %s from backup file %s (error with original db file "+
 		"was: %s)", cfg.configuredDBFile, backup.location(), cause), err
+}
+
+// refuseRestoringOverForeign returns errDamagedStoreHoldsForeign, naming the
+// first such file and wrapping cause, the damage, if cfg.dbFile is a
+// directory holding a file no store writes (see isStoreWritten), which a
+// restore, setting the directory aside and removing it, would delete.
+func refuseRestoringOverForeign(cfg storeConfig, cause error) error {
+	entries, err := os.ReadDir(cfg.dbFile)
+
+	switch {
+	case errors.Is(err, fs.ErrNotExist), errors.Is(err, syscall.ENOTDIR):
+		return nil
+	case err != nil:
+		return unreadableOr(err, cfg.configuredDBFile)
+	}
+
+	for _, entry := range entries {
+		if !isStoreWritten(entry.Name()) {
+			return fmt.Errorf("%w: %s is a damaged store, but it holds %s, which no store writes; it has been "+
+				"left untouched, so move that file out of it and start wr again to restore it from backup "+
+				"(the damage: %w)", errDamagedStoreHoldsForeign, cfg.configuredDBFile, entry.Name(), cause)
+		}
+	}
+
+	return nil
+}
+
+// isStoreWritten reports whether name, whole, is that of a file a store
+// writes, or was writing (see isStoreFileName and isStoreTmpName).
+func isStoreWritten(name string) bool {
+	return isStoreFileName(name) || isStoreTmpName(name)
+}
+
+// storeDirContentAt is storeDirContentOf the entries of the directory dir,
+// owning those ownedIn says it does. An absent dir, or a dir that is not a
+// directory, holds nothing.
+func storeDirContentAt(dir string) (storeDirContent, string, error) {
+	entries, err := os.ReadDir(dir)
+
+	switch {
+	case errors.Is(err, fs.ErrNotExist), errors.Is(err, syscall.ENOTDIR):
+		return storeDirFresh, "", nil
+	case err != nil:
+		return storeDirFresh, "", err
+	}
+
+	names := make([]string, len(entries))
+	for i, entry := range entries {
+		names[i] = entry.Name()
+	}
+
+	content, foreign := storeDirContentOf(names, func(name string) bool { return ownedIn(dir, name) })
+
+	return content, foreign, nil
+}
+
+// storeDirContentOf says what a store directory, or a store backup, holding
+// files named names, relative to it and separated by "/", holds:
+// storeDirStore if owns any of them, else storeDirForeign, with the first
+// name that is not a file a store was writing (see isStoreTmpName), if there
+// is one, else storeDirFresh. Names are matched whole, as a store writes no
+// file in a subdirectory. A store that lost its VERSION still holds files
+// that only a store writes, and a store being made holds nothing but
+// VERSION.tmp, so a directory holding only other files, including a VERSION
+// or IDENTITY that is not a store's, is not a store and must be left as it
+// is.
+func storeDirContentOf(names []string, owns func(name string) bool) (storeDirContent, string) {
+	content, foreign := storeDirFresh, ""
+
+	for _, name := range names {
+		switch {
+		case owns(name):
+			return storeDirStore, ""
+		case isStoreTmpName(name), foreign != "":
+		default:
+			content, foreign = storeDirForeign, name
+		}
+	}
+
+	return content, foreign
+}
+
+// backupContent is storeDirContentAt of a directory backup, else
+// storeDirContentOf the names of backup's files, owning those only a store
+// writes.
+func backupContent(backup backupTarget) (storeDirContent, string, error) {
+	if dir, ok := backup.(dirTarget); ok {
+		return storeDirContentAt(dir.path)
+	}
+
+	entries, err := backup.list()
+	if err != nil {
+		return storeDirFresh, "", err
+	}
+
+	names := make([]string, len(entries))
+	for i, entry := range entries {
+		names[i] = entry.name
+	}
+
+	content, foreign := storeDirContentOf(names, isStoreOnlyName)
+
+	return content, foreign, nil
+}
+
+// refuseNotStoreDir returns errNotStoreOrFile if dir is a directory holding
+// files no store writes and none of a store's (see storeDirContentOf).
+func refuseNotStoreDir(dir string) error {
+	content, foreign, err := storeDirContentAt(dir)
+	if err != nil || content != storeDirForeign {
+		return err
+	}
+
+	return notStoreDirError(dir, foreign)
+}
+
+// notStoreDirError is the errNotStoreOrFile of the directory dir, which holds
+// foreign, the first of its files that is not a store's, and none of a
+// store's (see storeDirContentOf).
+func notStoreDirError(dir, foreign string) error {
+	return fmt.Errorf("%w: %s is not a store directory: it holds %s and none of a store's files; it has been left "+
+		"untouched, so move it aside or configure another managerdbfile, and start wr again",
+		errNotStoreOrFile, dir, foreign)
+}
+
+// notStoreDirOr returns, for the directory dir, whose VERSION names no store
+// format, err, which says so, if dir holds a store's files, else the error of
+// a directory that is not a store's (see notStoreDirError), so that a
+// directory holding a VERSION of other software's is not restored over.
+func notStoreDirOr(dir string, err error) error {
+	content, foreign, errc := storeDirContentAt(dir)
+
+	switch {
+	case errc != nil:
+		return errc
+	case content == storeDirStore:
+		return err
+	}
+
+	return notStoreDirError(dir, foreign)
+}
+
+// refuseNotStoreBackup returns errNotABackup if backup is a directory or S3
+// prefix holding files no store writes and none of a store's (see
+// storeDirContentOf). A directory's VERSION and IDENTITY are read (see
+// ownedIn); an S3 prefix's are not, so only a name only a store writes makes
+// it a store's.
+func refuseNotStoreBackup(backup backupTarget) error {
+	form, err := backup.form()
+	if err != nil || form != backupStore {
+		return err
+	}
+
+	content, foreign, err := backupContent(backup)
+	if err != nil || content != storeDirForeign {
+		return err
+	}
+
+	return fmt.Errorf("%w: backup %s holds %s and none of a store's files; it has been left untouched",
+		errNotABackup, backup.location(), foreign)
 }
 
 // storeLock is a held flock on dbFile + storeLockSuffix.
@@ -1047,46 +1323,109 @@ func refuseCorruptBeside(dbFile, corrupt string) error {
 		"remove the other, and start wr again", errCorruptBesideDBFile, dbFile, corrupt)
 }
 
-// wipeDevStore, if cfg asks for a development wipe, removes everything the DB
-// at cfg.dbFile owns, so that a development manager starts from an empty DB
-// (spec E3): dbFile, file or directory, the directories a conversion or
+// ownedIn reports whether the file name in the directory dir shows that dir is
+// a store's: it is a file only a store writes (see isStoreOnlyName), a VERSION
+// naming a store format, or an IDENTITY holding a store's identity. VERSION
+// and IDENTITY are names other software uses too, so their content decides.
+func ownedIn(dir, name string) bool {
+	if name != storeVersionFile && name != storeIdentityFile {
+		return isStoreOnlyName(name)
+	}
+
+	data, err := readFileStart(filepath.Join(dir, name), storeVersionQuoted)
+
+	return err == nil && isStoreFileContent(name, data)
+}
+
+// readFileStart returns at most the first n+1 bytes of the file at path, so a
+// caller can tell a file longer than n from one of n bytes.
+func readFileStart(path string, n int64) ([]byte, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+
+	data, err := io.ReadAll(io.LimitReader(f, n+1))
+
+	return data, errors.Join(err, f.Close())
+}
+
+// isStoreFileContent reports whether data, the content of a store's file
+// name, VERSION or IDENTITY, is a store's: a VERSION naming a store format
+// (see isStoreVersion) or an IDENTITY holding a store's identity.
+func isStoreFileContent(name string, data []byte) bool {
+	if name == storeVersionFile {
+		return isStoreVersion(data)
+	}
+
+	_, ok := parseStoreIdentity(data)
+
+	return ok
+}
+
+// isStoreVersion reports whether version, a VERSION's content, names a store
+// format, this wr's or a later one.
+func isStoreVersion(version []byte) bool {
+	return !errors.Is(checkStoreVersion("", version), errStoreCorrupt)
+}
+
+// wipeDevStore, if cfg asks for a development wipe (see wipesDevStore),
+// removes everything the DB at cfg.dbFile owns, so that a development manager
+// starts from an empty DB (spec E3): dbFile, a file, or a directory's files a
+// store writes (see removeStoreFiles), the directories a conversion or
 // restore left beside it, the ".sync" file a cloud teardown left beside it
 // (which an open would otherwise put back as dbFile), the bbolt files a
 // conversion kept for rollback, and the backup at cfg.dbBkFile (see
 // wipeDevBackup). The ".upgrade" sidecar is left, as is the ".lock" file,
-// which the caller holds.
-func wipeDevStore(cfg storeConfig) error {
-	if !cfg.wipeDevDB || cfg.deployment != internal.Development {
+// which the caller holds. Files no store writes in dbFile or the backup are
+// kept, and logged at warn; a dbFile directory left holding them is not a
+// store, so the open then refuses it, naming one. A dbFile it cannot remove
+// fails the wipe, as an open of a half-removed store would be worse, and so
+// does one that is a directory holding files no store writes and none of a
+// store's, which it leaves untouched (see storeDirContentOf). A backup it
+// cannot remove is logged at warn, as develop's wipe logged it, and left: the
+// open then starts from an empty DB all the same (see restoresFrom).
+func wipeDevStore(ctx context.Context, cfg storeConfig) error {
+	if !wipesDevStore(cfg) {
 		return nil
 	}
 
-	err := removeOwned(cfg.dbFile, storeConvertingSuffix, storeRestoringSuffix, storeCorruptSuffix,
-		SyncedDBSuffix)
+	var kept []string
+
+	err := refuseNotStoreDir(cfg.dbFile)
+	if err == nil {
+		kept, err = removeOwned(cfg.dbFile, storeConvertingSuffix, storeRestoringSuffix, storeCorruptSuffix,
+			SyncedDBSuffix)
+	}
+
 	if err != nil {
 		return fmt.Errorf("wipe development db %s: %w", cfg.configuredDBFile, err)
 	}
 
-	if err = wipeDevBackup(cfg.dbBkFile, cfg.forceBackups); err != nil {
-		return fmt.Errorf("wipe development db backup %s: %w", cfg.dbBkFile, err)
+	warnWipeKept(ctx, cfg.configuredDBFile, kept)
+
+	if kept, err = wipeDevBackup(cfg.dbBkFile, cfg.forceBackups); err != nil {
+		clog.Warn(ctx, "Failed to remove database backup file", "path", cfg.dbBkFile, "err", err)
 	}
+
+	warnWipeKept(ctx, cfg.dbBkFile, kept)
 
 	return nil
 }
 
-// removeOwned removes path, file or directory, path + each of suffixes, and
-// every sibling of path whose name is path's followed by storeBoltPreInfix. An
-// empty path owns nothing, so nothing is removed.
-func removeOwned(path string, suffixes ...string) error {
+// removeOwned removes path (see removeStoreFiles), path + each of suffixes,
+// and every sibling of path whose name is path's followed by
+// storeBoltPreInfix, returning the names of the files it kept in a path that
+// is a directory. An empty path owns nothing, so nothing is removed.
+func removeOwned(path string, suffixes ...string) ([]string, error) {
 	if path == "" {
-		return nil
+		return nil, nil
 	}
 
 	paths, err := boltPreSiblings(path)
 	if err != nil {
-		return err
+		return nil, err
 	}
-
-	paths = append(paths, path)
 
 	for _, suffix := range suffixes {
 		paths = append(paths, path+suffix)
@@ -1094,11 +1433,11 @@ func removeOwned(path string, suffixes ...string) error {
 
 	for _, p := range paths {
 		if err = os.RemoveAll(p); err != nil {
-			return err
+			return nil, err
 		}
 	}
 
-	return nil
+	return removeStoreFiles(path)
 }
 
 // boltPreSiblings returns the paths beside path whose names are path's
@@ -1124,17 +1463,82 @@ func boltPreSiblings(path string) ([]string, error) {
 	return paths, nil
 }
 
+// removeStoreFiles removes path if it is not a directory. If it is, it removes
+// each of its files a store writes (see isStoreFileName and isStoreTmpName),
+// by their whole names, then path if that leaves it empty, and returns the
+// names of the files it kept, which no store writes.
+func removeStoreFiles(path string) ([]string, error) {
+	info, err := os.Lstat(path)
+
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return nil, nil
+	case err != nil:
+		return nil, err
+	case !info.IsDir():
+		return nil, os.Remove(path)
+	}
+
+	kept, err := removeStoreDirFiles(path)
+	if err != nil || len(kept) > 0 {
+		return kept, err
+	}
+
+	return nil, os.Remove(path)
+}
+
+// removeStoreDirFiles removes each file in the directory dir that a store
+// writes (see isStoreWritten), returning the names of the others, which it
+// keeps.
+func removeStoreDirFiles(dir string) ([]string, error) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return nil, err
+	}
+
+	var kept []string
+
+	for _, entry := range entries {
+		name := entry.Name()
+		if !isStoreWritten(name) {
+			kept = append(kept, name)
+
+			continue
+		}
+
+		if err = os.RemoveAll(filepath.Join(dir, name)); err != nil {
+			return nil, err
+		}
+	}
+
+	return kept, nil
+}
+
+// warnWipeKept logs at warn, if there are any, the names of the files no store
+// writes that a development wipe kept in the directory or S3 prefix path.
+func warnWipeKept(ctx context.Context, path string, kept []string) {
+	if len(kept) > 0 {
+		clog.Warn(ctx, devWipeKeptLogMsg, "path", path, "files", kept)
+	}
+}
+
 // wipeDevBackup removes a development manager's backup at dbBkFile and the
-// bbolt files a conversion kept beside it. An S3 backup is removed only when
-// forceBackups, as a development manager otherwise makes none.
-func wipeDevBackup(dbBkFile string, forceBackups bool) error {
+// bbolt files a conversion kept beside it, returning the names of the files
+// no store writes it kept in the backup (see backupTarget.removeAll). An S3
+// backup is removed only when forceBackups, as a development manager
+// otherwise makes none.
+func wipeDevBackup(dbBkFile string, forceBackups bool) ([]string, error) {
 	if internal.InS3(dbBkFile) && !forceBackups {
-		return nil
+		return nil, nil
 	}
 
 	backup, err := backupTargetAt(dbBkFile, internal.Development)
 	if err != nil {
-		return err
+		return nil, err
+	}
+
+	if err = refuseNotStoreBackup(backup); err != nil {
+		return nil, err
 	}
 
 	return backup.removeAll()
@@ -1178,7 +1582,14 @@ func prepareStoreDir(dir string) (string, error) {
 
 	switch {
 	case err == nil:
-		err = errors.Join(checkStoreVersion(dir, version), refuseHistoryBolt(dir))
+		err = checkStoreVersion(dir, version)
+		if errors.Is(err, errStoreCorrupt) {
+			err = notStoreDirOr(dir, err)
+		}
+
+		if !errors.Is(err, errNotStoreOrFile) {
+			err = errors.Join(err, refuseHistoryBolt(dir))
+		}
 	case errors.Is(err, fs.ErrNotExist):
 		err = createStoreDir(dir)
 	}
@@ -1230,23 +1641,25 @@ func refuseHistoryBolt(dir string) error {
 }
 
 // createStoreDir makes dir, creating it if it is absent, a new store by
-// durably writing its VERSION and dir's entry in its parent. A dir already
-// holding anything but files being written has lost its VERSION, which is
-// errStoreCorrupt.
+// durably writing its VERSION and dir's entry in its parent, if it holds
+// nothing but files a store was writing. A dir holding a store's files has
+// lost its VERSION, which is errStoreCorrupt; one holding only files no store
+// writes, besides any a store was writing, is not a store, which is
+// errNotStoreOrFile, and it is left untouched (see storeDirContentOf).
 func createStoreDir(dir string) error {
 	if err := os.MkdirAll(dir, logStoreDirPerm); err != nil {
 		return err
 	}
 
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		return err
-	}
+	content, foreign, err := storeDirContentAt(dir)
 
-	for _, entry := range entries {
-		if !strings.HasSuffix(entry.Name(), storeTmpExt) {
-			return fmt.Errorf("%w: %s has no %s", errStoreCorrupt, dir, storeVersionFile)
-		}
+	switch {
+	case err != nil:
+		return err
+	case content == storeDirStore:
+		return fmt.Errorf("%w: %s has no %s", errStoreCorrupt, dir, storeVersionFile)
+	case content == storeDirForeign:
+		return notStoreDirError(dir, foreign)
 	}
 
 	if err = writeStoreVersion(dir); err != nil {

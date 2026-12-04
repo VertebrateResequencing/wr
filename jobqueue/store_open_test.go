@@ -31,6 +31,7 @@ package jobqueue
 
 import (
 	"archive/tar"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -62,6 +63,10 @@ const (
 
 	// storeOpenRepGroup is the RepGroup of the jobs these tests store.
 	storeOpenRepGroup = "store-open"
+
+	// storeOpenForeignVersion is a VERSION of other software's, as a source
+	// tree holds, which names no store format.
+	storeOpenForeignVersion = "1.2.3\n"
 
 	// storeOpenGarbageVersionSize is the size of the garbage VERSION a test
 	// writes, far more than an error should quote.
@@ -105,7 +110,7 @@ const (
 
 	// storeRestoreMarker is a file planted in a corrupt store, so a test can
 	// tell none of its files remains.
-	storeRestoreMarker = "corrupt-marker"
+	storeRestoreMarker = "fffffffe" + checkpointFileExt
 
 	// storeRestoreGarbageSize is the size of the random bytes a test puts at
 	// dbFile, and storeRestoreGarbageSeed seeds them.
@@ -137,6 +142,10 @@ var restoreCrashPoints = []struct { //nolint:gochecknoglobals // a test table
 	{"after the rename to the db file", restoreAtReplaced, 1, true},
 }
 
+// errRenameRetried is the error of a rename, in TestStoreRenameChecked, that a
+// network filesystem retried.
+var errRenameRetried = errors.New("rename retried over the network")
+
 // TestStorePutBack proves putBack treats only a db file that does not exist as
 // absent, returning any other error from looking for it.
 func TestStorePutBack(t *testing.T) {
@@ -161,10 +170,6 @@ func TestStorePutBack(t *testing.T) {
 		})
 	})
 }
-
-// errRenameRetried is the error of a rename, in TestStoreRenameChecked, that a
-// network filesystem retried.
-var errRenameRetried = errors.New("rename retried over the network")
 
 func TestStoreRenameChecked(t *testing.T) {
 	Convey("Given a file and a rename that fails with an error", t, func() {
@@ -1002,6 +1007,63 @@ func TestStoreOpenRestore(t *testing.T) {
 				soNoRestoreLeftovers(f.cfg.dbFile)
 			})
 
+			Convey("and files a store was writing in it, and the backup directory as its backup, an open "+
+				"restores it", func() {
+				for _, name := range []string{"00000009" + checkpointFileExt + storeTmpExt, "VERSION" + storeTmpExt} {
+					plantFile(filepath.Join(f.cfg.dbFile, name))
+				}
+
+				f.cfg.dbBkFile = f.backupDir
+
+				result := openRestoring(ctx, f.cfg)
+				soRestored(result, f.backup)
+				soNoCorruptFileRemains(f.dir)
+				soNoRestoreLeftovers(f.cfg.dbFile)
+			})
+
+			Convey("and the backup directory, also holding files no store writes, as its backup, an open "+
+				"restores it without them, warning that it left them, and leaves the backup as it was", func() {
+				for _, name := range []string{"precious.txt", filepath.Join("sub", "notes"), "x" + storeTmpExt} {
+					plantFile(filepath.Join(f.backupDir, name))
+				}
+
+				f.cfg.dbBkFile = f.backupDir
+				before := storeDirIdentity(t, f.backupDir)
+				capture := captureLogsAtLevel("warn")
+
+				Reset(clog.ToDefault)
+
+				result := openRestoring(ctx, f.cfg)
+				soRestored(result, f.backup)
+				So(filepath.Join(f.cfg.dbFile, "precious.txt"), shouldNotExist)
+				So(filepath.Join(f.cfg.dbFile, "sub"), shouldNotExist)
+				So(storeDirIdentity(t, f.backupDir), ShouldResemble, before)
+
+				skipped := logLinesContaining(capture.String(), restoreForeignSkippedLogMsg)
+				So(skipped, ShouldHaveLength, 1)
+				So(skipped[0], ShouldContainSubstring, "precious.txt")
+				So(skipped[0], ShouldContainSubstring, "sub/notes")
+				So(skipped[0], ShouldContainSubstring, "x"+storeTmpExt)
+			})
+
+			Convey("and the backup directory, also holding one file no store writes, as its backup, an open "+
+				"restores it without that file, warning that it left it", func() {
+				plantFile(filepath.Join(f.backupDir, "precious.txt"))
+
+				f.cfg.dbBkFile = f.backupDir
+				capture := captureLogsAtLevel("warn")
+
+				Reset(clog.ToDefault)
+
+				result := openRestoring(ctx, f.cfg)
+				soRestored(result, f.backup)
+				So(filepath.Join(f.cfg.dbFile, "precious.txt"), shouldNotExist)
+
+				skipped := logLinesContaining(capture.String(), restoreForeignSkippedLogMsg)
+				So(skipped, ShouldHaveLength, 1)
+				So(skipped[0], ShouldContainSubstring, "precious.txt")
+			})
+
 			Convey("and a backup directory whose checkpoint trailer is damaged, an open fails, leaving the "+
 				"corrupt store as it was", func() {
 				damageCheckpointTrailers(f.backupDir)
@@ -1323,6 +1385,18 @@ func soNoCorruptFileRemains(dir string) {
 		return err
 	}), ShouldBeNil)
 	So(found, ShouldBeEmpty)
+}
+
+// plantFile writes an empty file at path, making its directory if need be.
+func plantFile(path string) {
+	plantFileHolding(path, "")
+}
+
+// plantFileHolding writes content to a file at path, making its directory if
+// need be.
+func plantFileHolding(path, content string) {
+	So(os.MkdirAll(filepath.Dir(path), dbUnreadableDirMode), ShouldBeNil)
+	So(os.WriteFile(path, []byte(content), dbFilePermission), ShouldBeNil)
 }
 
 // damageCheckpointTrailers flips the last byte of every checkpoint in dir.
@@ -2066,6 +2140,169 @@ func (f restoreFixture) corrupt() {
 	So(os.Remove(filepath.Join(f.cfg.dbFile, storeVersionFile)), ShouldBeNil)
 	So(os.WriteFile(filepath.Join(f.cfg.dbFile, storeRestoreMarker), []byte("corrupt"), dbFilePermission),
 		ShouldBeNil)
+}
+
+// TestStoreOpenDirectoryWithoutVersion proves that a directory at dbFile that
+// holds no VERSION is taken for a store that lost it, and restored, only if it
+// holds a store's file; one holding only files no store writes is refused and
+// left, as develop's bbolt open refused a directory (spec E2).
+func TestStoreOpenDirectoryWithoutVersion(t *testing.T) {
+	if runnermode || servermode {
+		return
+	}
+
+	ctx := context.Background()
+
+	Convey("Given a good backup and a directory at the db file holding a file no store writes", t, func() {
+		_, cfg := storeLockSeeded(ctx, t)
+
+		So(os.RemoveAll(cfg.dbFile), ShouldBeNil)
+		So(os.Mkdir(cfg.dbFile, dbUnreadableDirMode), ShouldBeNil)
+		So(os.WriteFile(filepath.Join(cfg.dbFile, "precious.txt"), []byte("user data"), dbFilePermission),
+			ShouldBeNil)
+
+		for _, beside := range []struct{ name, path, content, first string }{
+			{"alone", "", "", ""},
+			{"and a VERSION.tmp, as a store writes", "VERSION.tmp", "", ""},
+			{"and a backup-upload.tmp, as a store stages", backupUploadName, "", ""},
+			{"and a directory holding a wal file", filepath.Join("sub", "00000001.wal"), "", ""},
+			{"and an x.tmp, which no store writes", "x.tmp", "", ""},
+			{"and a VERSION that names no store format, as a source tree has", storeVersionFile, storeOpenForeignVersion,
+				storeVersionFile},
+			{"and an IDENTITY that is not a store's", storeIdentityFile, "x\n", storeIdentityFile},
+			{"and a SOURCE", storeConvertSourceFile, "queue.db.bolt-pre-dev", storeConvertSourceFile},
+			{"and a history.bolt", historyBoltFile, "", historyBoltFile},
+		} {
+			Convey(beside.name+", an open fails saying it is not a store directory, leaving it untouched", func() {
+				if beside.path != "" {
+					plantFileHolding(filepath.Join(cfg.dbFile, beside.path), beside.content)
+				}
+
+				first := cmp.Or(beside.first, "precious.txt")
+				soOpenRefusedAsNotStore(ctx, t, cfg, first)
+			})
+		}
+
+		Convey("and a VERSION that names no store format beside a history.bolt, an open fails saying it is "+
+			"not a store directory, not that its history.bolt needs converting", func() {
+			plantFileHolding(filepath.Join(cfg.dbFile, storeVersionFile), storeOpenForeignVersion)
+			plantFile(filepath.Join(cfg.dbFile, historyBoltFile))
+
+			soOpenRefusedAsNotStore(ctx, t, cfg, storeVersionFile)
+		})
+
+		Convey("and a store's VERSION naming a newer format, an open is refused as too new, leaving it", func() {
+			plantFileHolding(filepath.Join(cfg.dbFile, storeVersionFile), "wr-store 2\n")
+
+			before := storeDirIdentity(t, cfg.dbFile)
+
+			result := openStoreBounded(ctx, cfg)
+			closeOpenResult(ctx, result)
+
+			So(result.err, ShouldWrap, errStoreVersionTooNew)
+			So(storeDirIdentity(t, cfg.dbFile), ShouldResemble, before)
+		})
+
+		for _, store := range []struct{ name, content string }{
+			{storeIdentityFile, strings.Repeat("ab", storeIdentityBytes) + "\n"},
+			{recoveryCutsFile, ""},
+			{"00000001.wal", ""},
+			{"00000002.wal.0000000000000040", ""},
+			{"00000001.ckpt", ""},
+			{"00000001.hist", ""},
+		} {
+			Convey("and a store's "+store.name+" after a file no store writes, an open takes it for a damaged "+
+				"store but refuses to restore over the other files, leaving it untouched", func() {
+				plantFile(filepath.Join(cfg.dbFile, "AAA.txt"))
+				plantFileHolding(filepath.Join(cfg.dbFile, store.name), store.content)
+
+				before := storeDirIdentity(t, cfg.dbFile)
+				backup := sha256Of(cfg.dbBkFile)
+
+				result := openStoreBounded(ctx, cfg)
+				closeOpenResult(ctx, result)
+
+				So(result.s, ShouldBeNil)
+				So(result.err, ShouldWrap, errDamagedStoreHoldsForeign)
+				So(result.err, ShouldWrap, errStoreCorrupt)
+				So(errors.Is(result.err, errNotStoreOrFile), ShouldBeFalse)
+				So(result.err.Error(), ShouldContainSubstring, cfg.dbFile+" is a damaged store, but it holds AAA.txt")
+				So(storeDirIdentity(t, cfg.dbFile), ShouldResemble, before)
+				So(sha256Of(cfg.dbBkFile), ShouldEqual, backup)
+				soNoRestoreLeftovers(cfg.dbFile)
+			})
+		}
+	})
+
+	Convey("Given a good backup and a directory at the db file holding a store's wal file and a subdirectory, "+
+		"which no store writes, an open takes it for a damaged store but refuses to restore over the "+
+		"subdirectory, leaving it untouched", t, func() {
+		_, cfg := storeLockSeeded(ctx, t)
+
+		So(os.RemoveAll(cfg.dbFile), ShouldBeNil)
+		plantFile(filepath.Join(cfg.dbFile, "00000001.wal"))
+		plantFile(filepath.Join(cfg.dbFile, "sub", "precious.txt"))
+
+		before := storeDirIdentity(t, cfg.dbFile)
+
+		result := openStoreBounded(ctx, cfg)
+		closeOpenResult(ctx, result)
+
+		So(result.err, ShouldWrap, errDamagedStoreHoldsForeign)
+		So(result.err.Error(), ShouldContainSubstring, cfg.dbFile+" is a damaged store, but it holds sub,")
+		So(storeDirIdentity(t, cfg.dbFile), ShouldResemble, before)
+		soNoRestoreLeftovers(cfg.dbFile)
+	})
+
+	Convey("Given a good backup and a directory at the db file holding only an x.tmp, which no store writes, an "+
+		"open fails saying it is not a store directory, leaving it untouched", t, func() {
+		_, cfg := storeLockSeeded(ctx, t)
+
+		So(os.RemoveAll(cfg.dbFile), ShouldBeNil)
+		plantFile(filepath.Join(cfg.dbFile, "x.tmp"))
+
+		soOpenRefusedAsNotStore(ctx, t, cfg, "x.tmp")
+	})
+
+	for _, name := range []string{
+		"VERSION.tmp", "IDENTITY.tmp", "00000001.hist.tmp", "00000001.ckpt.tmp", backupUploadName,
+		backupPreDownloadName, backupDownloadName, backupIdentityDownloadName,
+	} {
+		Convey("Given a directory at the db file holding only "+name+", as a store writes it, an open creates a "+
+			"store in it", t, func() {
+			cfg, _ := logStoreOpenConfig(t)
+			plantFile(filepath.Join(cfg.dbFile, name))
+
+			result := openRestoring(ctx, cfg)
+			So(result.err, ShouldBeNil)
+			So(result.msg, ShouldBeBlank)
+			So(filepath.Join(cfg.dbFile, storeVersionFile), shouldExist)
+		})
+	}
+}
+
+// soOpenRefusedAsNotStore asserts that an open of cfg fails with
+// errNotStoreOrFile, not errStoreCorrupt, naming cfg.dbFile and foreign, the
+// first file in it no store writes, and changes neither dbFile nor its backup.
+func soOpenRefusedAsNotStore(ctx context.Context, t *testing.T, cfg storeConfig, foreign string) {
+	t.Helper()
+
+	before := storeDirIdentity(t, cfg.dbFile)
+	backup := sha256Of(cfg.dbBkFile)
+
+	result := openStoreBounded(ctx, cfg)
+	closeOpenResult(ctx, result)
+
+	So(result.s, ShouldBeNil)
+	So(result.err, ShouldWrap, errNotStoreOrFile)
+	So(errors.Is(result.err, errStoreCorrupt), ShouldBeFalse)
+	So(errors.Is(result.err, errStoreHistoryBolt), ShouldBeFalse)
+	So(result.err.Error(), ShouldContainSubstring, cfg.dbFile+" is not a store directory: it holds "+foreign+
+		" and none of a store's files; it has been left untouched")
+	So(result.msg, ShouldBeBlank)
+	So(storeDirIdentity(t, cfg.dbFile), ShouldResemble, before)
+	So(sha256Of(cfg.dbBkFile), ShouldEqual, backup)
+	soNoRestoreLeftovers(cfg.dbFile)
 }
 
 func TestStoreOpenRefusesHistoryBolt(t *testing.T) {

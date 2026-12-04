@@ -221,8 +221,10 @@ type backupTarget interface {
 	// location is the backup's path, or its key in its bucket.
 	location() string
 
-	// removeAll deletes the backup and everything the DB keeps beside it.
-	removeAll() error
+	// removeAll deletes the backup's files a store writes, and everything the
+	// DB keeps beside it, returning the names of the files in the backup it
+	// kept as no store writes them (see removeStoreFiles).
+	removeAll() ([]string, error)
 }
 
 // backupTargetAt returns the backupTarget of dbBkFile, a local path or an S3
@@ -484,17 +486,61 @@ func (t s3Target) location() string {
 }
 
 // removeAll deletes the objects of the backup at t.key, as dirTarget's does
-// the files: a store backup under key + "/", an old bbolt backup at key, and
-// the bbolt files E1 keeps beside it at key + ".bolt-pre-" + v. Other objects
+// the files: those of a store backup under key + "/" whose names under it are
+// a store's (see isStoreFileName and isStoreTmpName), an old bbolt backup at
+// key, and the bbolt files E1 keeps beside it at key + ".bolt-pre-" + v. It
+// keeps, and returns the names under key + "/" of, the other objects there,
+// and keeps the folder markers there too unless it kept none. Other objects
 // whose keys merely start with key are left.
-func (t s3Target) removeAll() error {
-	for _, prefix := range []string{t.key + "/", t.key + storeBoltPreInfix} {
-		if err := t.removeUnder(prefix); err != nil {
+func (t s3Target) removeAll() ([]string, error) {
+	kept, err := t.removeStoreObjects(t.key + "/")
+	if err != nil {
+		return nil, err
+	}
+
+	if err = t.removeUnder(t.key + storeBoltPreInfix); err != nil {
+		return nil, err
+	}
+
+	return kept, t.objects.DeleteFile(t.key)
+}
+
+// removeStoreObjects deletes the objects under prefix whose names under it
+// are a store's (see isStoreWritten), then, if it kept no other, the folder
+// markers there, returning the names under prefix of the objects it kept.
+func (t s3Target) removeStoreObjects(prefix string) ([]string, error) {
+	var kept, markers []string
+
+	err := t.walkUnder(prefix, func(entry muxfys.RemoteAttr) error {
+		name := strings.TrimPrefix(entry.Name, prefix)
+
+		switch {
+		case strings.HasSuffix(entry.Name, "/"):
+			markers = append(markers, entry.Name)
+		case isStoreWritten(name):
+			return t.objects.DeleteFile(entry.Name)
+		default:
+			kept = append(kept, name)
+		}
+
+		return nil
+	})
+	if err != nil || len(kept) > 0 {
+		return kept, err
+	}
+
+	return nil, t.deleteObjects(markers)
+}
+
+// deleteObjects deletes the objects at keys, stopping at the first failure.
+func (t s3Target) deleteObjects(keys []string) error {
+	for _, key := range keys {
+		if err := t.objects.DeleteFile(key); err != nil {
 			return err
 		}
 	}
 
-	return t.objects.DeleteFile(t.key)
+	return nil
 }
 
 // removeUnder deletes every object whose key starts with prefix.
@@ -530,9 +576,10 @@ type dirTarget struct {
 	path string
 }
 
-// removeAll removes the backup at t.path, file or directory, and the bbolt
-// files E1 keeps beside it at path + ".bolt-pre-" + v.
-func (t dirTarget) removeAll() error {
+// removeAll removes the backup at t.path, a file, or a directory's files a
+// store writes (see removeStoreFiles), and the bbolt files E1 keeps beside it
+// at path + ".bolt-pre-" + v, returning the names of the files it kept.
+func (t dirTarget) removeAll() ([]string, error) {
 	return removeOwned(t.path)
 }
 

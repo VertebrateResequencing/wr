@@ -1542,3 +1542,659 @@
     unchanged.
   - Review: orchestrator read the diff (bounded flatReader.size, used
     once); boundary tests kill the no-bound and off-by-one mutants.
+
+- [x] A non-store directory at `dbFile` (no VERSION, holding any file) is
+  treated as a corrupt store by `createStoreDir` (jobqueue/store_open.go
+  ~1236-1250): with a backup reachable, restore sets it aside and
+  `os.RemoveAll`s it, deleting unrelated data (and the backup, if it lives
+  inside). The E3 dev wipe `RemoveAll`s it too. Develop failed with
+  `ErrDBUnreadable` (EISDIR) and left it untouched.
+  - Source: spec-aware PR review pass 3, area A6.
+  - Red: scratch `TestP3A6UnrelatedDirAtDBFile` (dbFile replaced by a
+    directory holding precious.txt, backup present, `openStore`):
+    `recreated corrupt (?) db file ... has no VERSION`, then `stat
+    .../queue.db/precious.txt: no such file or directory`, FAIL; and
+    `TestP3A6UnrelatedDirAtDBFileDevWipe` the same.
+  - Red (committed tests, before the fix): `CGO_ENABLED=1 go test -tags
+    netgo --count 1 ./jobqueue -run
+    'TestStoreOpenLeavesForeignDirectory$|TestStoreDevWipe$'` (the first
+    since renamed TestStoreOpenDirectoryWithoutVersion): FAIL. All 5
+    foreign-directory Conveys opened a store (`Expected: nil Actual:
+    '&{.../queue.db ...}'`): it restored over the directory. The wipe
+    Conveys failed too: the backup dir's `sub/precious.txt` was removed
+    ("no such file or directory"), the S3 prefix's foreign objects were
+    deleted (`Expected: [".../a/b/precious.txt", ".../notes"] Actual:
+    nil`), and a wiping open of a foreign `dbFile` dir succeeded
+    (`Expected: nil`).
+  - Approach, round 1 (superseded in part by round 2 below):
+    (jobqueue/store_open.go) `storeDirContentOf` sorts a directory's entry
+    names, by base name, into fresh, store or foreign.
+    A name is a store file (`isStoreFileName`, a list taken from the code)
+    if it is `VERSION`, `IDENTITY`, `backup-cuts`, `SOURCE`,
+    `history.bolt`, a wal file or part (`parseBackupPart`), a `.ckpt`
+    (`checkpointNumber`) or a sealed `.hist` (`histSegmentNumber`). A file
+    the store was writing (`isStoreTmpName`) is a store file name plus
+    `.tmp`, or one of the staging names `backup-upload.tmp`,
+    `backup-pre.tmp`, `backup.tmp` and `backup-identity.tmp`. Any store
+    file makes the directory a store; failing that, any other name makes
+    it foreign; only tmp names, or none, make it fresh. `createStoreDir`
+    returns `errStoreCorrupt` only for a store, still creates a store in
+    a fresh directory, and for a foreign one returns `notStoreDirError`,
+    which wraps `errNotStoreOrFile` and not `errStoreCorrupt`: "the db
+    file is neither a store directory nor a regular file: <dir> is a
+    directory holding <name>, which no wr store writes, and no store's
+    files; it has been left untouched, so move it aside or configure
+    another managerdbfile, and start wr again". Develop's `ErrDBUnreadable`
+    wording ("left untouched ... start wr again") is followed, but the
+    error does not wrap it, matching the existing `errNotStoreOrFile`
+    case. Nothing outside tests checks `ErrDBUnreadable`.
+    The E3 wipe calls `refuseNotStoreDir(dbFile)` before `removeOwned`, so
+    a foreign `dbFile` fails the open ("wipe development db ...: ... left
+    untouched"). `wipeDevBackup` calls `refuseNotStoreBackup`, which
+    lists a directory or S3 prefix backup (`form` == `backupStore`) and
+    returns `errNotABackup` "... left untouched" for a foreign one. Item 2
+    then makes that a warning.
+  - Other removal sites checked: `replaceWithRestored`/`setAside` now
+    never see a foreign directory, because only `errStoreCorrupt` routes
+    to restore. `prepareRestore` and `undoRestoreLeftovers` remove only
+    `.restoring` and `.corrupt`, which carry our suffixes. A resumed
+    conversion's `publish` renames onto an existing non-empty `dbFile`,
+    which fails (ENOTEMPTY) without removing it. One theoretical case
+    remains: a `.corrupt` beside a foreign `dbFile` directory is removed
+    by `undoRestoreLeftovers`, as spec E2 step 2 says for any directory.
+    That needs someone to make the directory between a restore's two
+    renames, so it is left as it is.
+  - Tests: TestStoreOpenDirectoryWithoutVersion
+    (jobqueue/store_open_test.go). A dir holding precious.txt, alone, with
+    VERSION.tmp, with backup-upload.tmp, with a sub-directory holding a
+    wal file, or with x.tmp, is refused (`errNotStoreOrFile`, not
+    `errStoreCorrupt`, "left untouched", dir and backup byte-identical,
+    no `.restoring`/`.corrupt`). precious.txt plus each store file kind
+    (IDENTITY, backup-cuts, SOURCE, history.bolt, wal, wal part, ckpt,
+    hist) is restored as "recreated corrupt (?)". A dir holding only
+    VERSION.tmp, IDENTITY.tmp, 00000001.hist.tmp, 00000001.ckpt.tmp or
+    each staging name becomes a new store. TestStoreDevWipe adds: a
+    foreign `dbFile` dir fails the wiping open and is left; a backup dir
+    holding only `sub/precious.txt` is left with a warning and the store
+    is empty; an S3 prefix of only foreign objects keeps them with a
+    warning. The existing lost-VERSION, `.converting`/`.restoring`/
+    `.corrupt`, empty-dir, bbolt and E2 #1-15 tests pass unchanged.
+  - Mutation test (scratch copy under scratchpad/nonstore/mut, -run
+    'TestStoreOpenDirectoryWithoutVersion$|TestStoreDevWipe$|TestStoreOpenVersion$|TestStoreOpenRestore$';
+    baseline passes): every mutant was KILLED. The failing-assertion count
+    is in brackets. Always a store (17); never a store (46); no ckpt (2);
+    no IDENTITY (2); no backup-identity.tmp staging name (1); no wal/part
+    (2); no hist (2); no tmp names (9); wipe without the `dbFile` check
+    (1); wipe without the backup check (2); foreign treated as
+    `errStoreCorrupt` (5). Item 2's mutants were run in the same pass and
+    are recorded there.
+  - Incidental finding (not fixed, for routing): an incremental backup
+    (production, or forced) ships its first backup into a backup
+    directory or prefix that holds foreign files, leaving them in place,
+    as the S3 test saw. A later tick that finds another store's identity
+    there (`wipeOtherStoresBackup`, jobqueue/store_backup_tick.go ~873)
+    deletes every listed entry, foreign files included. So the wipe's
+    protection lasts one start once backups are made into such a
+    location.
+  - Review round 1: FAIL. Mutants R15 (any X.tmp fresh) and R12 (return
+    at the first foreign name) survived; any file named VERSION (such as
+    a source tree's "1.2.3") made a directory a store, so it was restored
+    over and the wipe removed it; base-name matching let a backup's
+    `sub/00000001.wal` mark it a store (R5); and the error's foreign name
+    was unasserted (R6). The spec wording needed fixes.
+  - Round 2 red: `CGO_ENABLED=1 go test -tags netgo --count 1 ./jobqueue
+    -run 'TestStoreOpenDirectoryWithoutVersion$|TestStoreDevWipe$|TestLogStoreIncrementalBackupIdentity$'`
+    on the round-1 code FAILed in all 3 tests. A dir holding precious.txt
+    plus a VERSION "1.2.3\n", an IDENTITY "x\n", a SOURCE or a
+    history.bolt opened a store (`Expected: nil Actual: '&{...}'`, so it
+    restored over it). The wiping open of a foreign dir with VERSION
+    "1.2.3\n" succeeded. Backup dirs holding `sub/00000001.wal` or VERSION
+    "1.2.3\n" beside `sub/precious.txt` were removed (`open
+    .../queue.db.bak: no such file or directory`). Every refusal message
+    lacked "is not a store directory: it holds <first foreign>". (A dir of
+    only x.tmp was already refused; the Convey pins it against R15.)
+  - Approach, round 2: a name is now matched whole (a store writes nothing
+    in a subdirectory). A directory is a store's (`storeDirStore`) only if
+    it holds a file only a store writes (`isStoreOnlyName`: `backup-cuts`,
+    a wal file or part, a `.ckpt` or a sealed `.hist`), a VERSION that
+    parses as a store format (this wr's or later, `isStoreVersion`), or
+    an IDENTITY holding a store's identity (`parseStoreIdentity`).
+    `ownedIn` reads at most 65 bytes (`storeVersionQuoted` + 1) of each,
+    only to bound the read of a large file. A store's IDENTITY is 33 bytes
+    and its VERSION under 20, so any file longer than either fails the
+    parse anyway. `SOURCE` and
+    `history.bolt` decide nothing alone. A real store, damaged or not,
+    always holds its wal files, so no real damaged store is misread. Tmp
+    names keep the full name list (VERSION.tmp, SOURCE.tmp, ...) plus the
+    staging names. `prepareStoreDir` routes a VERSION that names no format
+    (`errStoreCorrupt`) through `notStoreDirOr`. If nothing else marks the
+    dir a store's, it returns `notStoreDirError` and skips
+    `refuseHistoryBolt`. A directory backup is classified by
+    `storeDirContentAt` (top-level entries, content read). An S3 prefix
+    is classified by its listed names alone, counting only names only a
+    store writes. Its VERSION and IDENTITY are not downloaded, so a
+    prefix holding nothing else is left with a warning. Message: "<dir>
+    is not a store directory: it holds <first non-store file> and none of
+    a store's files; it has been left untouched, so move it aside or
+    configure another managerdbfile, and start wr again". The first such
+    file can be VERSION itself, as names sort uppercase first.
+  - Round 2 tests:
+    - TestStoreOpenDirectoryWithoutVersion: refused variants also cover
+      VERSION "1.2.3\n", IDENTITY "x\n", SOURCE and history.bolt, and
+      every refusal asserts the first foreign name. A dir of only x.tmp
+      is refused and left. VERSION "wr-store 2\n" plus precious.txt is
+      refused as too new and left. Each store kind (valid IDENTITY,
+      backup-cuts, wal, wal part, ckpt, hist) beside an earlier-sorting
+      AAA.txt is restored.
+    - TestStoreDevWipe: the wiping open of a foreign dbFile dir is refused
+      with or without VERSION "1.2.3\n". A dir holding precious.txt and
+      VERSION "wr-store 1\n" is wiped. Backup dirs holding `sub/precious.txt`
+      alone, beside `sub/00000001.wal`, or beside VERSION "1.2.3\n" are
+      left byte-identical, with the warning. The S3 foreign prefix now
+      also holds `VERSION` and `a/00000001.ckpt`, all kept.
+  - Round 2 mutation test (scratch copy scratchpad/nonstore/mut2, -run
+    'TestStoreOpenDirectoryWithoutVersion$|TestStoreDevWipe$|TestStoreOpenVersion$|TestStoreOpenRestore$|TestLogStoreIncrementalBackupIdentity$';
+    baseline passes): every mutant was KILLED (failing assertions in
+    brackets). R5 base-name matching (1, the S3 `a/00000001.ckpt`); R6a
+    error names no file (10); R6b names the last foreign file (6); R12
+    returns at the first foreign name (11); R15 any X.tmp fresh (1);
+    VERSION content unchecked (3); IDENTITY content unchecked (1);
+    `prepareStoreDir` without `notStoreDirOr` (1); S3 owning
+    VERSION/IDENTITY/SOURCE/history.bolt by name (1); SOURCE and
+    history.bolt owning a local dir (2); `wipeOtherStoresBackup` deleting
+    every entry (1, recorded under that item).
+  - Files: jobqueue/store_open.go, jobqueue/store.go,
+    jobqueue/store_open_test.go, jobqueue/store_wipe_test.go,
+    .docs/customdb/spec.md ("Location, lock, ..." bullet, E2 and E3
+    amendments dated 2026-12-04, reworded in round 2).
+  - Review round 3: FAIL. The dev wipe still removed a store-classified
+    backup or dbFile directory whole (`os.RemoveAll`, or every object
+    under the S3 prefix), foreign files included. The reviewer showed it
+    with forced dev backups: start 1 warned and left `sub/precious.txt`, a
+    tick then shipped store files beside it, and start 2's wipe deleted it.
+    Mutants M7, M11, M12 and M15 survived.
+  - Ruling and approach, round 3: the dev wipe deletes only names a store
+    writes, in dbFile and in the backup (directory and S3).
+    - `removeOwned` (jobqueue/store_open.go) now removes the suffixed
+      leftovers and bolt-pre siblings whole, then `removeStoreFiles(path)`.
+      That removes a file outright. For a directory, it removes only
+      entries whose whole names pass `isStoreFileName` or `isStoreTmpName`,
+      removes the directory only if that empties it, and returns what it
+      kept.
+    - `backupTarget.removeAll` now returns `([]string, error)`.
+      `dirTarget` uses `removeOwned`. `s3Target` uses the new
+      `removeStoreObjects(key + "/")`, which deletes store-named objects,
+      keeps the rest, deletes folder markers only when nothing is kept,
+      then removes the bolt-pre objects and the one-file object at the key
+      as before.
+    - `wipeDevStore` logs `devWipeKeptLogMsg` ("development wipe left files
+      no store writes") at warn with `path` and `files` for each location
+      that kept something.
+    - A directory still classified foreign is refused before any delete,
+      as in round 2. Without that, a foreign VERSION would be deleted by
+      name.
+    - A dbFile directory left holding only foreign files is not a store,
+      so the next open refuses it with `errNotStoreOrFile`, naming the
+      first file and leaving it. That is the "refused open is acceptable"
+      outcome; spec E3 states it.
+    - `removeStoreBackup` in jobqueue_test.go follows the new signature.
+    - `prepareStoreDir` already skipped `refuseHistoryBolt` for a non-store
+      directory since round 2. M15 survived only for lack of a test.
+  - Round 3 tests:
+    - TestStoreDevWipe: a seeded store's dbFile and backup directories each
+      get `sub/precious.txt`, and the backup also a stray
+      `00000009.ckpt.tmp`. The open fails with `errNotStoreOrFile` ("it
+      holds sub ..."), both directories hold only `sub` with precious.txt
+      intact, and two kept-warnings name each path.
+    - TestStoreDevWipe, S3: the 7-object fixture now uses only whole store
+      names (`00000001.wal.0000000000000000` and `00000002.hist` replace
+      the nested `parts/...` and `a/b/c`, which are foreign under the
+      rule). A new Convey adds `sub/precious.txt`, `a/00000001.ckpt`, a
+      marker and `VERSION.tmp`. The foreign objects and the marker stay;
+      `VERSION.tmp`, the store objects, the key object and the bolt-pre
+      objects go; one warning names `sub/precious.txt`.
+    - TestStoreDevWipe: "Given a development db directory holding a file no
+      store writes and VERSION wr-store 1|2" replaces "... removes it". The
+      wipe removes VERSION, keeps `sub/precious.txt`, warns `files=[sub]`,
+      and the next open fails with `errNotStoreOrFile`, leaving it. The
+      `wr-store 2` case covers "this wr's or a later one" (M7).
+    - TestLogStoreIncrementalBackupIdentity's foreign Convey also plants
+      `00000009.ckpt.tmp` and `SOURCE`, and asserts both are deleted and
+      not named in the warning (M11, M12).
+    - TestStoreOpenDirectoryWithoutVersion: VERSION "1.2.3\n" plus
+      history.bolt plus precious.txt is refused naming VERSION.
+      `soOpenRefusedAsNotStore` now also asserts the error does not wrap
+      `errStoreHistoryBolt` (M15).
+    - These tests were written with the fix. The red evidence is the
+      point-1 mutants below, each a return to the round-2 whole-directory
+      removal.
+  - Round 3 mutation test (scratch copy scratchpad/nonstore/mut4, -run
+    'TestStoreOpenDirectoryWithoutVersion$|TestStoreDevWipe$|TestStoreOpenVersion$|TestStoreOpenRestore$|TestLogStoreIncrementalBackupIdentity$|TestLogStoreIncrementalBackup$';
+    baseline passes): every mutant was KILLED (failing assertions in
+    brackets).
+    - M7 `isStoreVersion` as `checkStoreVersion == nil` (1).
+    - M11 `splitOtherStoresFiles` without `isStoreTmpName` (1).
+    - M12 `splitOtherStoresFiles` with `isStoreOnlyName` (1).
+    - M15 always joining `refuseHistoryBolt` (1).
+    - A local directory removed whole (3). A first version of this mutant
+      did not compile, so it was rewritten to compile and rerun.
+    - S3 deleting every object under the prefix (1).
+    - No kept-files warning (4).
+    - S3 markers deleted even when objects are kept (1).
+  - Round 3 gates (this item and the wipeOtherStoresBackup item together):
+    - `-race -count 2` (CGO_ENABLED=1) of `-run 'TestStoreOpen|TestStoreLock|TestStorePutBack|TestStoreRenameChecked|TestStoreDevWipe|TestStoreRestoreRemoves|Restore|Convert|Backup|Wipe|Tick|Identity'`
+      (70 tests): ok (495s), 0 DATA RACE.
+    - Lint then reported 3 issues. gocyclo hit `removeStoreFiles` and
+      `removeStoreObjects`, now split into `removeStoreDirFiles` and
+      `deleteObjects` with the shared `isStoreWritten`, which
+      `splitOtherStoresFiles` also uses. prealloc hit a test slice. After
+      the fix, `golangci-lint run ./jobqueue/` reports 0 issues.
+    - `go vet ./...` is clean with all 5 tag sets.
+    - The targeted tests pass after the refactor.
+    - farmgate (runs/nonstore3/summary.txt), run after the refactor: test
+      PASS (1369 passed, 26 skipped, 37 packages), race PASS (1369 passed,
+      25 skipped).
+    - cleanorder ran on every edited .go file. go.sum unchanged.
+  - Review round 4: FAIL. A store-classified dbFile directory that was
+    damaged and held a foreign file was still restored over, and the
+    restore's `os.RemoveAll` of `.corrupt` deleted the foreign file; the
+    round-3 Convey pinned that. Recovery's `removeTmpFiles` deleted any
+    `*.tmp`. Mutant N12 survived. The E2 amendment had an 88-column line
+    and a garbled clause.
+  - Round 4 red, run before the fix: `CGO_ENABLED=1 go test -tags netgo
+    --count 1 ./jobqueue -run 'TestStoreOpenDirectoryWithoutVersion$|TestLogStoreRecover|TestLogStoreIncrementalBackupIdentity$|TestLogStoreIncrementalBackup$|TestStoreOpenRestore$|TestStoreRestoreRemoves$'`
+    FAILed in 3 tests. Each of the 6 "a store's <kind> after a file no
+    store writes ... refuses to restore" Conveys got `Expected: nil`, as
+    a store opened: the directory had been restored over.
+    TestLogStoreRecoverRemovesTmpFiles got `expected .../store/x.tmp to
+    exist: ... no such file or directory`. The two identity Conveys of the
+    foreign VERSION/IDENTITY item failed too (that item records them).
+    Only the new sentinel and log message names were defined before this
+    run, so it could compile.
+  - Round 4 approach:
+    - Restore refusal: `restoreCorruptLogStore` calls the new
+      `refuseRestoringOverForeign` once a backup to restore from is found.
+      If dbFile is a directory holding any entry whose whole name fails
+      `isStoreWritten`, it returns `errDamagedStoreHoldsForeign`:
+      "<dbFile> is a damaged store, but it holds <first such file>, which
+      no store writes; it has been left untouched, so move that file out
+      of it and start wr again to restore it from backup (the damage:
+      <cause>)". It wraps the cause and runs before anything is made, so
+      no `.restoring` or `.corrupt` is left. With no backup, the cause is
+      returned as before.
+    - Restore fixture: `storeRestoreMarker`, the file `restoreFixture.corrupt`
+      plants to prove no corrupt file survives a restore, is now
+      `fffffffe.ckpt`, a store's name the restored store never holds,
+      instead of the foreign `corrupt-marker`.
+    - Recovery: `removeTmpFiles(ctx, dir)` (store_checkpoint.go) deletes
+      only `isStoreTmpName` names, still skips `.hist.tmp`, and logs
+      `storeForeignTmpKeptLogMsg` ("recovery left .tmp files no store
+      writes in the store directory") at warn with `dir` and `files`.
+  - Round 4 tests:
+    - TestStoreOpenDirectoryWithoutVersion: the 6 store-kind Conveys now
+      assert `errDamagedStoreHoldsForeign`, not `errNotStoreOrFile`; that
+      the message names "AAA.txt"; and that the dir, the backup and the
+      absence of `.restoring`/`.corrupt` are unchanged.
+    - TestLogStoreRecoverRemovesTmpFiles: a reopen removes
+      `00000009.ckpt.tmp` and keeps `x.tmp`, and one warning names `x.tmp`
+      and not the checkpoint's.
+    - TestLogStoreIncrementalBackup's leftover-.tmp Convey also asserts
+      the foreign-tmp warning does not name `00000009.ckpt.tmp` (N12).
+    - The existing restore tests, which now plant `fffffffe.ckpt`, still
+      restore.
+  - Round 4 spec: the E2 amendment is rewrapped (the 88-column line
+    gone). "which a store made it" now reads "which wr made into a new
+    store before this amendment". It now states the damaged-store refusal
+    and that recovery deletes only a store's `.tmp` files. Recovery step 1
+    has a 2026-12-04 amendment saying the same.
+  - Round 4 gates (this item, the wipeOtherStoresBackup item and the
+    foreign VERSION/IDENTITY item together): see the last item.
+  - Review round 5: FAIL. Recovery still deleted any `*.hist.tmp`
+    silently: `removeTmpFiles` skipped every `*.hist.tmp`, then
+    `removeOtherHistTmps` deleted all but the open segment's.
+    `copyStoreBackup` copied a backup's foreign files into the restored
+    store, which then refused later restores. Mutants Rc
+    (`isStoreFileName` in `refuseRestoringOverForeign`), Rd (`%v` for the
+    damage) and M27 (a directory backup classified by names only)
+    survived. Some spec lines were ragged.
+  - Round 5 red, run before the fix: `CGO_ENABLED=1 go test -tags netgo
+    --count 1 ./jobqueue -run 'TestLogStoreRecoverRemovesTmpFiles$|TestStoreOpenRestore$|TestStoreOpenDirectoryWithoutVersion$|TestStoreDevWipe$'`
+    FAILed in 2 tests. TestLogStoreRecoverRemovesTmpFiles: `expected
+    .../store/x.hist.tmp to exist: ... no such file or directory`.
+    TestStoreOpenRestore: `expected .../queue.db/precious.txt not to
+    exist, but Lstat gave error <nil>`, so the restore had copied the
+    backup's foreign file. The Rc, Rd and M27 Conveys passed, as they
+    pin behaviour that was already right and exist to kill those mutants.
+  - Round 5 approach:
+    - Recovery: the new `isHistSegmentTmp` (store_seal.go) matches only
+      `NNNNNNNN.hist.tmp` (`histSegmentNumber` of the name without
+      `.tmp`). `removeTmpFiles` skips only those, so `x.hist.tmp` reaches
+      the foreign-tmp warning. `removeOtherHistTmps` deletes only those
+      (but the open segment's).
+    - Restore copy: `copyStoreBackup(ctx, ...)` copies only what
+      `partitionBackupFiles` returns: a store's files (`isStoreFileName`),
+      not its `.tmp` files. It logs the rest at warn with
+      `restoreForeignSkippedLogMsg` ("restore left out files no store
+      writes in the backup"), with `backup` and `files`. A foreign
+      `x.tmp`, silently skipped before, is now named too. The split into
+      `partitionBackupFiles` was for gocognit.
+  - Round 5 tests:
+    - TestLogStoreRecoverRemovesTmpFiles also plants `x.hist.tmp`: it is
+      kept and named in the one warning.
+    - TestStoreOpenRestore, "with its store corrupt", has 2 new Conveys:
+      - planting `00000009.ckpt.tmp` and `VERSION.tmp` in the corrupt
+        store still restores (Rc);
+      - a backup directory also holding `precious.txt` and `sub/notes`
+        restores without them, leaves the backup byte-identical, and
+        warns once naming both.
+    - The 6 store-kind refusal Conveys also assert the error wraps
+      `errStoreCorrupt` (Rd).
+    - TestStoreDevWipe: a backup directory holding `VERSION` "wr-store
+      1\n" and otherwise only `sub/precious.txt` has VERSION removed and
+      the rest kept, with the kept-files warning and no "Failed to remove"
+      (M27).
+  - Round 5 mutation test (scratch copy scratchpad/nonstore/mut6, -run
+    'TestStoreOpenDirectoryWithoutVersion$|TestStoreOpenRestore$|TestStoreRestoreRemoves$|TestLogStoreRecoverRemovesTmpFiles$|TestStoreDevWipe$';
+    baseline passes, every mutant compiles): every mutant was KILLED
+    (failing assertions in brackets).
+    - Rc (1); Rd (6); M27 (1).
+    - `removeOtherHistTmps` back to any `.hist.tmp` (1).
+    - `removeTmpFiles` back to skipping any `.hist.tmp` (1).
+    - The restore copying foreign files (1), first on the pre-refactor
+      code and again after `partitionBackupFiles` (1).
+  - Round 5 spec:
+    - The E4 paragraph and the "Store identity" amendment are reflowed.
+    - Recovery step 1's amendment says only `NNNNNNNN.hist.tmp` is a
+      segment's and other `.tmp` files, `x.hist.tmp` included, are left
+      and named.
+    - Step 3 says "any other `NNNNNNNN.hist.tmp` is deleted".
+    - The E2 amendment adds that a restore copies only a store's files
+      and names the others in a warning.
+  - Round 5 gates: see the last item.
+  - Review round 6: code judged correct; test-only round to kill 7
+    surviving non-equivalent mutants. No product code changed; no new test
+    found a bug.
+  - Round 6 tests:
+    - TestLogStoreIncrementalBackupIdentity: the "one no store writes"
+      Convey gains a variant with IDENTITY "garbage\n" and VERSION removed.
+      Each tick still fails with `errBackupForeignFile`, and the backup is
+      unchanged (N3).
+    - TestLogStoreIncrementalBackupIdentity: a new Convey has exactly one
+      foreign file, `precious.txt`, in another store's backup. It is kept
+      and named in `backupForeignKeptLogMsg` (N13).
+    - TestStoreOpenDirectoryWithoutVersion: a new Given has a dir holding
+      only `00000001.wal` and `sub/precious.txt`. It is refused with
+      `errDamagedStoreHoldsForeign` naming `sub` and left untouched (N21).
+    - TestLogStoreIncrementalBackup's leftover-.tmp Convey: the foreign-tmp
+      warning names neither `VERSION` nor a `.wal` part (N8).
+    - TestStoreOpenRestore: the foreign-files restore Convey's backup also
+      holds `x.tmp`, which the skipped warning must name (N23). A new
+      single-foreign-file Convey checks that one `precious.txt` is left
+      out and named (N1).
+    - New TestLogStoreRecoverKeepsOneForeignTmp: a reopen keeps a lone
+      `x.tmp` and warns once naming it (N12).
+  - Round 6 mutation test (scratch copy scratchpad/nonstore/mut7, -run
+    'TestLogStoreIncrementalBackupIdentity$|TestLogStoreIncrementalBackup$|TestStoreOpenRestore$|TestStoreOpenDirectoryWithoutVersion$|TestLogStoreRecoverRemovesTmpFiles$|TestLogStoreRecoverKeepsOneForeignTmp$';
+    baseline passes, all compile): N3, N21, N8, N23, N1, N12 and N13
+    each KILLED (1 failure each).
+  - Round 6 gates:
+    - `-race -count 3` (CGO_ENABLED=1) of the 6 tests above: ok (55s), 0
+      DATA RACE.
+    - `go vet ./jobqueue/` is clean with all 5 tag sets.
+    - `golangci-lint run ./jobqueue/` first flagged one gci (struct field
+      alignment in store_backup_identity_test.go); after
+      `golangci-lint fmt` on that file it reports 0 issues.
+    - cleanorder ran on the edited test files.
+    - No farmgate (test-only change).
+    - go.sum unchanged.
+- [x] The dev wipe's failure to remove the backup (`wipeDevBackup`,
+  store_open.go ~1063-1071) now stops the manager starting; develop warned
+  ("Failed to remove database (backup) file") and carried on. Orchestrator
+  ruling (behaviour must match develop; E3 only forbids failing silently):
+  a failed backup removal warns and continues; a failed `dbFile` removal
+  stays fatal, as opening a half-removed store is worse.
+  - Source: spec-aware PR review pass 3, area A6.
+  - Red: the ruling changes behaviour that existing Conveys pinned. On
+    the fix for item 1 with the old fatal path, TestStoreDevWipe's new
+    "backup directory holding only a file no store writes" Convey and the
+    S3 "when deleting <key> fails" Conveys fail. The latter assert an
+    error from the open, which the ruling replaces with a warning.
+  - Approach: `wipeDevStore(ctx, cfg)` logs `clog.Warn(ctx, "Failed to
+    remove database backup file", "path", dbBkFile, "err", err)` (develop's
+    wording) for any failure of `wipeDevBackup`: unreachable S3, a failed
+    listing or delete, or a foreign backup, and carries on. A failure to
+    remove `dbFile` or its leftovers still fails the open. Judgment call
+    for the caller: `restoresFrom` now returns false for a manager making a
+    development wipe (`wipesDevStore`). Without that, the open restores
+    from what the failed removal left: a partial S3 backup (map-ordered
+    deletes, so nondeterministic) or a foreign directory, which fails the
+    start (`errNotABackup`) or restores stale jobs. Develop's S3 wipe also
+    started empty in that case, because it did not re-download. After a
+    successful wipe there is no backup, so nothing changes.
+  - Tests (TestStoreDevWipe): "when deleting <key> fails" (all 3 keys,
+    including `wr/db_bk.development/VERSION`) now asserts that the open
+    succeeds with an empty store, the warning carries the error, and the
+    key remains. "when listing the bucket fails" warns, leaves every
+    object, creates an empty store, then a later open removes them.
+    "when S3 cannot be reached" warns with the error, then the open still
+    fails wrapping it, now from setting up its forced S3 backups
+    (`newIncBackup`), not from the wipe. The new helper
+    `wipingOpenWarnings` reads the log buffer only after the store closes,
+    so background logging cannot race the read.
+  - Mutation test (same scratch pass as item 1): backup failure made
+    fatal again (7 failures), restore after a wipe (6 failures). Both
+    KILLED.
+  - Spec: E3 amendment dated 2026-12-04 states the warn-and-continue
+    rule, the no-restore-after-wipe rule, that a `dbFile` removal failure
+    is fatal, and the foreign-directory refusal. CHANGELOG: checked, it
+    claims nothing about wipe failures (no change).
+  - Files: jobqueue/store_open.go, jobqueue/store.go,
+    jobqueue/store_wipe_test.go, .docs/customdb/spec.md.
+- [x] Stale docs: store_backlog.go:28-30 and `applyBacklog`'s doc omit
+  removed-deps records, which `folds` and `applyBacklog` handle;
+  `openErrorThatIsNotCorruption`'s doc (store_open.go ~616) says restore
+  "unlinks the database and copies an older backup over it".
+  - Source: spec-aware PR review pass 3, area A6 (smell).
+  - Approach: the store_backlog.go file comment now lists "complete,
+    rglookup, modify, exitstat and removed-deps records". `applyBacklog`'s
+    doc says the reverse dep group index follows removed-deps records too,
+    and that a removed-deps record not before the folded position puts
+    its key back under its dep groups (see applyRemovedDeps).
+    `openErrorThatIsNotCorruption`'s doc now describes the current
+    restore: build `dbFile + ".restoring"` from the backup, set the
+    database aside as `.corrupt`, rename the restored store to `dbFile`,
+    then remove `.corrupt` (see restoreLogStore). The bbolt "deleted
+    inode" wording is gone. Doc-only, so no test (no behaviour changed).
+  - Files: jobqueue/store_backlog.go, jobqueue/store_open.go.
+  - Gates (items 1 to 3 together): `-race -count 2` (CGO_ENABLED=1) of
+    `-run 'TestStoreOpen|TestStoreLock|TestStorePutBack|TestStoreRenameChecked|TestStoreDevWipe|TestStoreRestoreRemoves|Restore|Convert|Backup|Wipe'`
+    (68 tests): ok (490s), 0 FAIL, 0 DATA RACE. `go vet ./...` is clean
+    with tags netgo, netgo,race, netgo,reliability, netgo,reliability_repro
+    and netgo,reliability_repro,reliability. cleanorder ran on every edited
+    .go file. In store_open_test.go it also moved `errRenameRetried` above
+    TestStorePutBack, which my change did not cause.
+    farmgate (runs/nonstore/summary.txt): test PASS (1369 passed, 26
+    skipped, 37 packages) and race PASS (1369 passed, 25 skipped). Lint
+    first FAILed on 1 wsl_v5 issue (store_wipe_test.go:499, a missing
+    blank line). After the fix it was rerun alone: PASS, 0 issues. go.sum
+    unchanged.
+- [ ] store_open.go (1425 lines) mixes the lock, VERSION/IDENTITY, dev
+  wipe, restore, tar extraction, backup wal-part assembly, symlink
+  resolution and package-wide fs helpers; store_record.go (1891 lines)
+  mixes recorder, replayer and digest canonicalisation.
+  - Source: spec-aware PR review pass 3, area A6 (smell).
+
+- [x] `wipeOtherStoresBackup` (jobqueue/store_backup_tick.go ~873) deletes
+  every listed entry of a backup location holding another store's
+  identity, foreign files included, so a backup location that also holds
+  unrelated files loses them on a later tick.
+  - Source: implementor of the non-store directory fix (incidental).
+  - Red: new Convey in TestLogStoreIncrementalBackupIdentity ("with files
+    no store writes in the backup too, its first tick deletes the other
+    store's files but leaves those, warning that it left them",
+    jobqueue/store_backup_identity_test.go). It plants precious.txt,
+    sub/notes and sub/00000001.ckpt in another store's backup directory.
+    On the unfixed code, `CGO_ENABLED=1 go test -tags netgo --count 1
+    ./jobqueue -run 'TestLogStoreIncrementalBackupIdentity$'` FAILed:
+    `expected .../db_bk/precious.txt to exist: ... no such file or
+    directory`.
+  - Approach (jobqueue/store_backup_tick.go): `wipeOtherStoresBackup`
+    deletes, besides VERSION first, only entries whose whole name is one a
+    store writes (`isStoreFileName` or `isStoreTmpName`, as in the
+    non-store directory fix). It leaves the rest and logs
+    `backupForeignKeptLogMsg` ("incremental backup left files no store
+    writes in the backup it started again") at warn, with `files=[...]`.
+    A nested name such as sub/00000001.ckpt is not a store's, so it is
+    kept.
+  - Tests: the Convey above asserts that all three files remain, that the
+    other-store warning appears once, and that the kept-files warning
+    names precious.txt and sub/notes. The existing identity Conveys pass
+    unchanged.
+  - Mutation: deleting every entry again (`case true:`) was KILLED (1
+    failure).
+  - Spec: the "Store identity" bullet gains a 2026-12-04 amendment.
+  - Follow-up (coordinator, same item): `noteEntries` (store_backup_tick.go
+    ~670) collected every backup entry ending in `.tmp`, and
+    `prepareBackup` deleted them all, so a first tick, or any tick
+    reading the backup afresh, deleted a foreign `x.tmp`.
+    - Red: TestLogStoreIncrementalBackup's leftover-.tmp Given
+      (store_backup_tick_test.go) now plants a store's leftover
+      `00000009.ckpt.tmp` and a foreign `x.tmp` beside the stale part.
+      Before this, it planted only `x.tmp` and asserted it was deleted.
+      On the unfixed code, `CGO_ENABLED=1 go test -tags netgo --count 1
+      ./jobqueue -run 'TestLogStoreIncrementalBackup$'` FAILed: `expected
+      .../db_bk/x.tmp to exist: ... no such file or directory`.
+    - Approach: `noteEntries` returns only whole names `isStoreTmpName`
+      matches. Another `.tmp` entry is skipped (not noted, not deleted).
+      `prepareBackup` calls the new `warnForeignTmps`, which logs
+      `backupForeignTmpKeptLogMsg` ("incremental backup left .tmp files no
+      store writes in the backup") at warn with `files=[...]`.
+    - Tests: the Convey asserts the store's `.tmp` and the stale part are
+      deleted, `x.tmp` is kept, the warning appears once over two ticks
+      naming `x.tmp`, and the backup still restores every job live.
+    - Mutation (scratch copy scratchpad/nonstore/mut3): back to the
+      any-`.tmp` rule (1 failure), and no warning (1 failure). Both
+      KILLED.
+    - Gates: `-race -count 2` (CGO_ENABLED=1) of `-run
+      'TestLogStoreIncrementalBackup|TestLogStoreBackup|Tick|Identity'`
+      (20 tests): ok (124s), 0 DATA RACE. `go vet ./jobqueue/` is clean
+      with all 5 tag sets. `golangci-lint run ./jobqueue/`: 0 issues.
+      cleanorder ran on both edited files. go.sum unchanged. No farmgate
+      rerun, as this is a local change and lint needed no refactor.
+    - Files: jobqueue/store_backup_tick.go,
+      jobqueue/store_backup_tick_test.go, .docs/customdb/spec.md (E4
+      leftover-`.tmp` sentence, amended 2026-12-04).
+  - Round 3 (with the non-store directory item's round 3): the foreign
+    Convey also plants `00000009.ckpt.tmp` and `SOURCE` and asserts both
+    are deleted and not named in the warning. Mutants M11 (no
+    `isStoreTmpName` in `splitOtherStoresFiles`) and M12 (`isStoreOnlyName`
+    there) are now KILLED.
+  - Files: jobqueue/store_backup_tick.go,
+    jobqueue/store_backup_identity_test.go, .docs/customdb/spec.md.
+  - Gates, round 2 (this item and items 1 to 3 together): `-race -count
+    2` (CGO_ENABLED=1) of `-run 'TestStoreOpen|TestStoreLock|TestStorePutBack|TestStoreRenameChecked|TestStoreDevWipe|TestStoreRestoreRemoves|Restore|Convert|Backup|Wipe'`
+    (68 tests, the backup tick tests included): ok (483s), 0 FAIL, 0
+    DATA RACE. `go vet ./...` is clean with tags netgo, netgo,race,
+    netgo,reliability, netgo,reliability_repro and
+    netgo,reliability_repro,reliability. cleanorder ran on every edited
+    .go file. farmgate (runs/nonstore2/summary.txt): test PASS (1369
+    passed, 26 skipped, 37 packages) and race PASS (1369 passed, 25
+    skipped). Lint first FAILed on 3 issues: goconst for the repeated
+    "1.2.3\n", now the test constant `storeOpenForeignVersion`, and
+    gocyclo for `wipeOtherStoresBackup`, whose split is now
+    `splitOtherStoresFiles`. After the fix: lint rerun alone PASS (0
+    issues); `-race -count 2` of
+    TestStoreOpenDirectoryWithoutVersion, TestStoreDevWipe and
+    TestLogStoreIncrementalBackupIdentity ok; vet of all 5 tag sets
+    clean. go.sum unchanged.
+
+- [x] The incremental backup tick adopts a backup location holding a
+  foreign `VERSION` or `IDENTITY` by name: `wipeOtherStoresBackup` and
+  `startBackupAgain` remove VERSION, and `claimBackup` overwrites
+  IDENTITY, without checking their contents (a foreign `VERSION`
+  "1.2.3\n" became "wr-store 1\n"); with only a foreign VERSION present,
+  `versionPending` stays false, so the backup may keep the foreign VERSION
+  and never be restorable (unproven).
+  - Source: round 4 review of the non-store directory fix (incidental).
+  - Red, run before the fix (the same run as the non-store directory
+    item's round 4 red). TestLogStoreIncrementalBackupIdentity's Convey
+    "with the backup's IDENTITY damaged, its first tick ... counts the
+    backup another store's ..." became "with the backup's <IDENTITY|
+    VERSION> one no store writes, each tick after it reopens fails naming
+    it, changing nothing in the backup". It writes IDENTITY "garbage\n"
+    or VERSION "1.2.3\n" into a production store's backup directory,
+    reopens, and asserts two ticks each wrap `errBackupForeignFile` and
+    name the file and the backup, with no backup op recorded and the
+    backup's files byte-identical. On the unfixed code both variants
+    FAILed at the first tick: it succeeded (`Expected: error`, line 150).
+    By the code, the IDENTITY variant deleted VERSION and made the backup
+    again. The VERSION variant's tick succeeded with the foreign VERSION
+    in place. `noteEntries` sets `versionPending` false for any entry named
+    VERSION, so the tick never ships VERSION over it, and a restore of
+    that backup fails on the foreign VERSION. That confirms the unproven
+    point.
+  - Approach (jobqueue/store_backup_tick.go):
+    - `prepareBackup` now calls `refuseForeignBackupFiles(entries)` right
+      after reading the backup, before anything can change it. For
+      whichever of VERSION and IDENTITY the backup holds, it reads the
+      content through the new `readBackupFile`, a download into the
+      store's directory under the existing `backupIdentityDownloadName`
+      (`readBackupIdentity` now uses it too). It checks the content with
+      `isStoreFileContent`, shared with `ownedIn`, and returns
+      `errBackupForeignFile` ("... <name> in <backup>") when either is
+      not a store's.
+    - `prepared` stays false, so every tick re-reads and fails the same
+      way and nothing is deleted, overwritten or shipped.
+      `wipeOtherStoresBackup`, `claimBackup` and `startBackupAgain` are
+      only reached after the check passes. A periodic tick's failure is
+      logged at error by the existing `noteFailure`, rate-limited by
+      `backupFailedLogEvery` as for any failing tick, and close's final
+      tick logs it at error too.
+    - A damaged IDENTITY, which before was taken as another store's and
+      the backup wiped, now fails the same way. The ruling treats an
+      invalid IDENTITY as foreign; a damaged one cannot be told apart.
+    - Mid-run, `checkBackupStillOurs` already fails such a tick with
+      `errBackupClaimed` and changes nothing; that is unchanged.
+  - Mutation (scratch copy scratchpad/nonstore/mut5): check removed (2
+    failures); VERSION unchecked (1); IDENTITY unchecked (1). All KILLED.
+  - Spec: the "Store identity" bullet has a 2026-12-04 amendment saying
+    so.
+  - Files: jobqueue/store_backup_tick.go, jobqueue/store_open.go
+    (`isStoreFileContent`), jobqueue/store_backup_identity_test.go,
+    .docs/customdb/spec.md.
+  - Round 4 mutation test (all three items; -run
+    'TestStoreOpenDirectoryWithoutVersion$|TestStoreOpenRestore$|TestStoreRestoreRemoves$|TestLogStoreRecoverRemovesTmpFiles$|TestLogStoreIncrementalBackupIdentity$|TestLogStoreIncrementalBackup$';
+    baseline passes, every mutant compiles): every mutant was KILLED
+    (failing assertions in brackets).
+    - Point 1: restore refusal not called (6); never matching (6);
+      always refusing (16).
+    - Point 2: back to deleting any `.tmp` (1); no warning (1).
+    - N12: `warnForeignTmps` warning on any `.tmp` (1).
+    - Point 5: the three above.
+  - Round 4 gates (all three items):
+    - `-race -count 2` (CGO_ENABLED=1) of `-run 'TestStoreOpen|TestStoreLock|TestStorePutBack|TestStoreRenameChecked|TestStoreDevWipe|TestStoreRestoreRemoves|Restore|Convert|Backup|Wipe|Tick|Identity|TestLogStoreRecover'`
+      (87 tests): ok (524s), 0 DATA RACE.
+    - `go vet ./...` is clean with all 5 tag sets.
+    - `golangci-lint run ./jobqueue/`: 0 issues.
+    - cleanorder ran on every edited .go file.
+    - farmgate (runs/nonstore4/summary.txt): test PASS (1369 passed, 26
+      skipped, 37 packages), race PASS (1369 passed, 25 skipped).
+    - go.sum unchanged.
+  - Round 5 gates (all three items):
+    - `-race -count 2` (CGO_ENABLED=1) of the same 87 tests: ok (542s),
+      0 DATA RACE.
+    - `go vet ./...` is clean with all 5 tag sets.
+    - `golangci-lint run ./jobqueue/`: 0 issues, after splitting out
+      `partitionBackupFiles` for gocognit.
+    - cleanorder ran on every edited .go file.
+    - farmgate (runs/nonstore5/summary.txt): test PASS (1369 passed, 26
+      skipped, 37 packages), race PASS (1369 passed, 25 skipped).
+    - go.sum unchanged.
+
+  Review (items above: non-store dbFile, dev-wipe backup failure, stale
+  docs, wipeOtherStoresBackup, foreign backup VERSION/IDENTITY): six
+  review rounds; round 6 judged the code correct everywhere (full-package
+  recorder run: a real store and backup lose nothing) and its seven
+  surviving mutants are killed by test-only additions (mut7: 7/7, checked
+  by the orchestrator). farmgate nonstore5 test/race PASS on the final
+  product code; lint 0 issues.

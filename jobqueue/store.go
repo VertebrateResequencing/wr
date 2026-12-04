@@ -238,7 +238,7 @@ func openStoreUnwrapped(ctx context.Context, cfg storeConfig) (s store, msg stri
 		return nil, "", err
 	}
 
-	if err = wipeDevStore(cfg); err != nil {
+	if err = wipeDevStore(ctx, cfg); err != nil {
 		return nil, "", errors.Join(err, lock.release())
 	}
 

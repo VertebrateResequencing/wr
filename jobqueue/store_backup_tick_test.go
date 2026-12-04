@@ -725,8 +725,8 @@ func TestLogStoreIncrementalBackup(t *testing.T) {
 		})
 	})
 
-	Convey("Given a log store in production deployment whose backup holds a leftover .tmp file and a part "+
-		"after a gap in its open wal file's parts", t, func() {
+	Convey("Given a log store in production deployment whose backup holds a leftover .tmp file of a store's, "+
+		"a .tmp file no store writes, and a part after a gap in its open wal file's parts", t, func() {
 		withManualBackupTicks()
 
 		cfg := incBackupConfig(t, internal.Production)
@@ -735,16 +735,20 @@ func TestLogStoreIncrementalBackup(t *testing.T) {
 		added := addIncTestJobs(ctx, s, "inc gap 0", 10)
 		So(s.backupTick(), ShouldBeNil)
 
-		tmp := filepath.Join(cfg.dbBkFile, "x"+storeTmpExt)
+		tmp := filepath.Join(cfg.dbBkFile, "00000009.ckpt"+storeTmpExt)
+		foreign := filepath.Join(cfg.dbBkFile, "x"+storeTmpExt)
 		stale := filepath.Join(cfg.dbBkFile, backupPartName(1, walFileSizes(s.dir)[1]+1))
 
-		for _, path := range []string{tmp, stale} {
+		for _, path := range []string{tmp, foreign, stale} {
 			So(os.WriteFile(path, []byte("left over"), dbFilePermission), ShouldBeNil)
 		}
 
 		retargetBackup(s, dirTarget{path: cfg.dbBkFile})
 
-		Convey("the next ticks delete both, and restoring the backup yields every job live", func() {
+		Convey("the next ticks delete the store's two, warning that they left the other, and restoring the "+
+			"backup yields every job live", func() {
+			capture := captureLogsAtLevel("warn")
+
 			for i := 1; i <= 2; i++ {
 				added = append(added, addIncTestJobs(ctx, s, fmt.Sprintf("inc gap %d", i), 10)...)
 				So(s.backupTick(), ShouldBeNil)
@@ -752,6 +756,14 @@ func TestLogStoreIncrementalBackup(t *testing.T) {
 
 			So(tmp, shouldNotExist)
 			So(stale, shouldNotExist)
+			So(foreign, shouldExist)
+
+			kept := logLinesContaining(capture.String(), backupForeignTmpKeptLogMsg)
+			So(kept, ShouldHaveLength, 1)
+			So(kept[0], ShouldContainSubstring, "x"+storeTmpExt)
+			So(kept[0], ShouldNotContainSubstring, "00000009.ckpt"+storeTmpExt)
+			So(kept[0], ShouldNotContainSubstring, storeVersionFile)
+			So(kept[0], ShouldNotContainSubstring, wal.SegmentExt)
 			So(liveIn(restoredBackup(cfg.dbBkFile), added), ShouldResemble, jobKeys(added))
 		})
 	})

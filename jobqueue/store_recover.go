@@ -873,7 +873,7 @@ func (s *logStore) rewindFoldedTo(ctx context.Context, logEnd historyPos, droppe
 // startRecovery deletes files left being written and loads the wal file cuts
 // an earlier recovery noted for the backup (see readRecoveryCuts).
 func (s *logStore) startRecovery() error {
-	if err := errors.Join(removeTmpFiles(s.dir), removeConvertSource(s.dir)); err != nil {
+	if err := errors.Join(removeTmpFiles(s.ctx, s.dir), removeConvertSource(s.dir)); err != nil {
 		return err
 	}
 

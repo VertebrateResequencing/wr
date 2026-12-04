@@ -43,6 +43,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/VertebrateResequencing/wr/clog"
 	"github.com/VertebrateResequencing/wr/internal"
 	"github.com/VertebrateResequencing/wr/jobqueue/wal"
 	"github.com/VertebrateResequencing/wr/limiter"
@@ -559,6 +560,39 @@ func TestLogStoreRecoverKeepsLiveAtItsCompletion(t *testing.T) {
 	})
 }
 
+// TestLogStoreRecoverKeepsOneForeignTmp proves a reopen keeps, and warns
+// about, a single .tmp file no store writes.
+func TestLogStoreRecoverKeepsOneForeignTmp(t *testing.T) {
+	if runnermode || servermode {
+		return
+	}
+
+	ctx := context.Background()
+
+	Convey("Given a closed log store with only an x.tmp, which no store writes, as a .tmp file in its "+
+		"directory, a reopen keeps it and warns that it did", t, func() {
+		s, dir := openTestLogStore(t, ctx)
+		So(s.close(ctx), ShouldBeNil)
+
+		foreign := filepath.Join(dir, "x"+storeTmpExt)
+		So(os.WriteFile(foreign, []byte("partial"), dbFilePermission), ShouldBeNil)
+
+		capture := captureLogsAtLevel("warn")
+
+		Reset(clog.ToDefault)
+
+		reopened := openLogStoreIn(ctx, dir)
+
+		Reset(func() { So(reopened.close(ctx), ShouldBeNil) })
+
+		So(foreign, shouldExist)
+
+		kept := logLinesContaining(capture.String(), storeForeignTmpKeptLogMsg)
+		So(kept, ShouldHaveLength, 1)
+		So(kept[0], ShouldContainSubstring, "x"+storeTmpExt)
+	})
+}
+
 // TestLogStoreRecoverReopenedRelease covers spec C5 test 8: a release made
 // after a reopen outranks the reservation recovered by it at the next reopen,
 // with or without a checkpoint between the two reopens, and when the first
@@ -981,18 +1015,36 @@ func TestLogStoreRecoverRemovesTmpFiles(t *testing.T) {
 
 	ctx := context.Background()
 
-	Convey("Given a closed log store with a non-checkpoint x.tmp in its directory, a reopen removes it", t, func() {
+	Convey("Given a closed log store with a checkpoint's .tmp and an x.tmp, which no store writes, in its "+
+		"directory, a reopen removes the first, keeps the other and warns that it did", t, func() {
 		s, dir := openTestLogStore(t, ctx)
 		So(s.close(ctx), ShouldBeNil)
 
-		tmp := filepath.Join(dir, "x"+storeTmpExt)
-		So(os.WriteFile(tmp, []byte("partial"), dbFilePermission), ShouldBeNil)
+		tmp := filepath.Join(dir, "00000009"+checkpointFileExt+storeTmpExt)
+		foreign := filepath.Join(dir, "x"+storeTmpExt)
+		foreignHist := filepath.Join(dir, "x"+histFileExt+storeTmpExt)
+
+		for _, path := range []string{tmp, foreign, foreignHist} {
+			So(os.WriteFile(path, []byte("partial"), dbFilePermission), ShouldBeNil)
+		}
+
+		capture := captureLogsAtLevel("warn")
+
+		Reset(clog.ToDefault)
 
 		reopened := openLogStoreIn(ctx, dir)
 
 		Reset(func() { So(reopened.close(ctx), ShouldBeNil) })
 
 		So(tmp, shouldNotExist)
+		So(foreign, shouldExist)
+		So(foreignHist, shouldExist)
+
+		kept := logLinesContaining(capture.String(), storeForeignTmpKeptLogMsg)
+		So(kept, ShouldHaveLength, 1)
+		So(kept[0], ShouldContainSubstring, "x"+storeTmpExt)
+		So(kept[0], ShouldContainSubstring, "x"+histFileExt+storeTmpExt)
+		So(kept[0], ShouldNotContainSubstring, "00000009")
 	})
 }
 

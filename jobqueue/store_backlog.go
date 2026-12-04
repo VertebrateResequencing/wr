@@ -26,9 +26,9 @@
 package jobqueue
 
 // This file holds a checkpoint's fold backlog (spec "Checkpoints", step 3):
-// the complete, rglookup, modify and exitstat records from the folded
-// position to the cut, which the folder has yet to fold, each after a header
-// naming the position in the wal it was written at, and the spec each
+// the complete, rglookup, modify, exitstat and removed-deps records from the
+// folded position to the cut, which the folder has yet to fold, each after a
+// header naming the position in the wal it was written at, and the spec each
 // complete record applied with. So a checkpoint never waits for the folder,
 // the wal files before its cut are deleted however far the folder trails,
 // recovery rebuilds the overlay from the backlog, and the folder folds the
@@ -463,12 +463,16 @@ func (r *logRecord) keepBody(body []byte) error {
 // the spec it applied with, if it applied as one; an rglookup is added to the
 // overlay's; and a modify the reducer applied drops the overlay's rglookups of
 // its old key, which queries skip in history too until it is folded. The
-// reverse dep group index follows the specs, as the reducer's does: a spec
-// copy, the spec of a completion not yet folded, adds its key under the dep
-// groups it depends on, as its spec record did, since no record of the
-// checkpoint's live plane holds them once the key is not live (an add of a
-// member of one puts the completed job back); a modify the reducer applied
-// takes its old key out of the index but for its live spec, which is later.
+// reverse dep group index follows the specs and removed-deps records, as the
+// reducer's does: a spec copy, the spec of a completion not yet folded, adds
+// its key under the dep groups it depends on, as its spec record did, since no
+// record of the checkpoint's live plane holds them once the key is not live
+// (an add of a member of one puts the completed job back); a modify the
+// reducer applied takes its old key out of the index but for its live spec,
+// which is later;
+// and a removed-deps record not before the folded position puts its removed
+// job's key back under the dep groups its spec depended on (see
+// applyRemovedDeps).
 func (st *logState) applyBacklog(op *logOp) {
 	at := *op
 	at.ref = op.backlog.pos

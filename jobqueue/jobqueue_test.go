@@ -506,7 +506,9 @@ func removeStoreBackup(dbBkFile string) error {
 		return err
 	}
 
-	return target.removeAll()
+	_, err = target.removeAll()
+
+	return err
 }
 
 // configureFastTestBackups has log stores opened from now until the Convey
