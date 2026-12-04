@@ -589,11 +589,16 @@ server calls, `store_log.go` the log store and its in-memory indexes
 (`store_log_changes.go` its change queue, `store_log_read.go` its batched
 reads of live jobs), `store_records.go` and `store_flat.go` the records and
 their codec, `store_recover.go`, `store_checkpoint.go`, `store_fold.go`,
-`store_seal.go` and `store_segment.go` recovery, checkpoints and history, `store_history*.go`
-the history queries, `store_open.go` the lock, restore and development wipe,
-`store_backup*.go` the backups, `store_compact.go` `wr manager compact` and
-`store_export.go` the read-only API for tools such as
-`developers/soak/dbstart`.
+`store_seal.go` and `store_segment.go` recovery, checkpoints and history,
+`store_history*.go` the history queries, `store_open.go` the lock, VERSION,
+IDENTITY and open order (`store_restore.go` the restore from backup,
+`store_wipe.go` the development wipe, `store_content.go` which files are a
+store's, `store_symlink.go` a symlinked db file, `store_fsutil.go` durable
+renames and writes), `store_backup*.go` the backups (`store_backup_parts.go`
+rebuilding wal files from a backup's parts), `store_record.go`,
+`store_replay.go` and `store_record_digest.go` the record/replay harness,
+`store_compact.go` `wr manager compact` and `store_export.go` the read-only
+API for tools such as `developers/soak/dbstart`.
 
 **On disk.** `managerdbfile` (default `db`) is a directory. `NNNNNNNN` is an
 8-hex-digit file number from one counter:

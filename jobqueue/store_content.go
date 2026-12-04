@@ -1,0 +1,274 @@
+/*******************************************************************************
+ * Copyright (c) 2026 Genome Research Ltd.
+ *
+ * Author: Sendu Bala <sb10@sanger.ac.uk>
+ *
+ * Permission is hereby granted, free of charge, to any person obtaining
+ * a copy of this software and associated documentation files (the
+ * "Software"), to deal in the Software without restriction, including
+ * without limitation the rights to use, copy, modify, merge, publish,
+ * distribute, sublicense, and/or sell copies of the Software, and to
+ * permit persons to whom the Software is furnished to do so, subject to
+ * the following conditions:
+ *
+ * The above copyright notice and this permission notice shall be included
+ * in all copies or substantial portions of the Software.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
+ * EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+ * MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
+ * IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+ * CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,
+ * TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
+ * SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+ ******************************************************************************/
+
+package jobqueue
+
+// This file says whether a directory or backup holds a store's files, from
+// the names, and for VERSION and IDENTITY the content, of the files in it.
+
+import (
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"syscall"
+)
+
+// storeDirContent is what a directory holds, as the names of its files tell
+// (see storeDirContentOf).
+type storeDirContent uint8
+
+const (
+	storeDirFresh   storeDirContent = iota // nothing, or only files a store was writing
+	storeDirStore                          // a store's files
+	storeDirForeign                        // files no store writes, and none of a store's
+)
+
+// storeDirContentAt is storeDirContentOf the entries of the directory dir,
+// owning those ownedIn says it does. An absent dir, or a dir that is not a
+// directory, holds nothing.
+func storeDirContentAt(dir string) (storeDirContent, string, error) {
+	entries, err := os.ReadDir(dir)
+
+	switch {
+	case errors.Is(err, fs.ErrNotExist), errors.Is(err, syscall.ENOTDIR):
+		return storeDirFresh, "", nil
+	case err != nil:
+		return storeDirFresh, "", err
+	}
+
+	names := make([]string, len(entries))
+	for i, entry := range entries {
+		names[i] = entry.Name()
+	}
+
+	content, foreign := storeDirContentOf(names, func(name string) bool { return ownedIn(dir, name) })
+
+	return content, foreign, nil
+}
+
+// storeDirContentOf says what a store directory, or a store backup, holding
+// files named names, relative to it and separated by "/", holds:
+// storeDirStore if owns any of them, else storeDirForeign, with the first
+// name that is not a file a store was writing (see isStoreTmpName), if there
+// is one, else storeDirFresh. Names are matched whole, as a store writes no
+// file in a subdirectory. A store that lost its VERSION still holds files
+// that only a store writes, and a store being made holds nothing but
+// VERSION.tmp, so a directory holding only other files, including a VERSION
+// or IDENTITY that is not a store's, is not a store and must be left as it
+// is.
+func storeDirContentOf(names []string, owns func(name string) bool) (storeDirContent, string) {
+	content, foreign := storeDirFresh, ""
+
+	for _, name := range names {
+		switch {
+		case owns(name):
+			return storeDirStore, ""
+		case isStoreTmpName(name), foreign != "":
+		default:
+			content, foreign = storeDirForeign, name
+		}
+	}
+
+	return content, foreign
+}
+
+// backupContent is storeDirContentAt of a directory backup, else
+// storeDirContentOf the names of backup's files, owning those only a store
+// writes.
+func backupContent(backup backupTarget) (storeDirContent, string, error) {
+	if dir, ok := backup.(dirTarget); ok {
+		return storeDirContentAt(dir.path)
+	}
+
+	entries, err := backup.list()
+	if err != nil {
+		return storeDirFresh, "", err
+	}
+
+	names := make([]string, len(entries))
+	for i, entry := range entries {
+		names[i] = entry.name
+	}
+
+	content, foreign := storeDirContentOf(names, isStoreOnlyName)
+
+	return content, foreign, nil
+}
+
+// refuseNotStoreDir returns errNotStoreOrFile if dir is a directory holding
+// files no store writes and none of a store's (see storeDirContentOf).
+func refuseNotStoreDir(dir string) error {
+	content, foreign, err := storeDirContentAt(dir)
+	if err != nil || content != storeDirForeign {
+		return err
+	}
+
+	return notStoreDirError(dir, foreign)
+}
+
+// notStoreDirError is the errNotStoreOrFile of the directory dir, which holds
+// foreign, the first of its files that is not a store's, and none of a
+// store's (see storeDirContentOf).
+func notStoreDirError(dir, foreign string) error {
+	return fmt.Errorf("%w: %s is not a store directory: it holds %s and none of a store's files; it has been left "+
+		"untouched, so move it aside or configure another managerdbfile, and start wr again",
+		errNotStoreOrFile, dir, foreign)
+}
+
+// notStoreDirOr returns, for the directory dir, whose VERSION names no store
+// format, err, which says so, if dir holds a store's files, else the error of
+// a directory that is not a store's (see notStoreDirError), so that a
+// directory holding a VERSION of other software's is not restored over.
+func notStoreDirOr(dir string, err error) error {
+	content, foreign, errc := storeDirContentAt(dir)
+
+	switch {
+	case errc != nil:
+		return errc
+	case content == storeDirStore:
+		return err
+	}
+
+	return notStoreDirError(dir, foreign)
+}
+
+// refuseNotStoreBackup returns errNotABackup if backup is a directory or S3
+// prefix holding files no store writes and none of a store's (see
+// storeDirContentOf). A directory's VERSION and IDENTITY are read (see
+// ownedIn); an S3 prefix's are not, so only a name only a store writes makes
+// it a store's.
+func refuseNotStoreBackup(backup backupTarget) error {
+	form, err := backup.form()
+	if err != nil || form != backupStore {
+		return err
+	}
+
+	content, foreign, err := backupContent(backup)
+	if err != nil || content != storeDirForeign {
+		return err
+	}
+
+	return fmt.Errorf("%w: backup %s holds %s and none of a store's files; it has been left untouched",
+		errNotABackup, backup.location(), foreign)
+}
+
+// isStoreWritten reports whether name, whole, is that of a file a store
+// writes, or was writing (see isStoreFileName and isStoreTmpName).
+func isStoreWritten(name string) bool {
+	return isStoreFileName(name) || isStoreTmpName(name)
+}
+
+// isStoreTmpName reports whether name is that of a file a store, its backup or
+// a restore was writing: a store file's name (see isStoreFileName) followed by
+// ".tmp", or a name it stages a backup's file under.
+func isStoreTmpName(name string) bool {
+	base, ok := strings.CutSuffix(name, storeTmpExt)
+	if !ok {
+		return false
+	}
+
+	return isStoreFileName(base) || slices.Contains([]string{
+		backupUploadName, backupPreDownloadName, backupDownloadName, backupIdentityDownloadName,
+	}, name)
+}
+
+// isStoreFileName reports whether name is that of a file a store directory or
+// a store backup keeps: VERSION, IDENTITY, a conversion's SOURCE,
+// history.bolt, or one only a store writes (see isStoreOnlyName).
+func isStoreFileName(name string) bool {
+	switch name {
+	case storeVersionFile, storeIdentityFile, storeConvertSourceFile, historyBoltFile:
+		return true
+	}
+
+	return isStoreOnlyName(name)
+}
+
+// ownedIn reports whether the file name in the directory dir shows that dir is
+// a store's: it is a file only a store writes (see isStoreOnlyName), a VERSION
+// naming a store format, or an IDENTITY holding a store's identity. VERSION
+// and IDENTITY are names other software uses too, so their content decides.
+func ownedIn(dir, name string) bool {
+	if name != storeVersionFile && name != storeIdentityFile {
+		return isStoreOnlyName(name)
+	}
+
+	data, err := readFileStart(filepath.Join(dir, name), storeVersionQuoted)
+
+	return err == nil && isStoreFileContent(name, data)
+}
+
+// isStoreOnlyName reports whether name is that of a file only a store, or its
+// backup, writes: backup-cuts, a wal file or a part of one, a checkpoint, or a
+// sealed history segment. A file of any other name a store writes has a name
+// other software may use too.
+func isStoreOnlyName(name string) bool {
+	if name == recoveryCutsFile {
+		return true
+	}
+
+	_, _, isWAL := parseBackupPart(name)
+	_, isCheckpoint := checkpointNumber(name)
+	_, isSegment := histSegmentNumber(name)
+
+	return isWAL || isCheckpoint || isSegment
+}
+
+// readFileStart returns at most the first n+1 bytes of the file at path, so a
+// caller can tell a file longer than n from one of n bytes.
+func readFileStart(path string, n int64) ([]byte, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+
+	data, err := io.ReadAll(io.LimitReader(f, n+1))
+
+	return data, errors.Join(err, f.Close())
+}
+
+// isStoreFileContent reports whether data, the content of a store's file
+// name, VERSION or IDENTITY, is a store's: a VERSION naming a store format
+// (see isStoreVersion) or an IDENTITY holding a store's identity.
+func isStoreFileContent(name string, data []byte) bool {
+	if name == storeVersionFile {
+		return isStoreVersion(data)
+	}
+
+	_, ok := parseStoreIdentity(data)
+
+	return ok
+}
+
+// isStoreVersion reports whether version, a VERSION's content, names a store
+// format, this wr's or a later one.
+func isStoreVersion(version []byte) bool {
+	return !errors.Is(checkStoreVersion("", version), errStoreCorrupt)
+}

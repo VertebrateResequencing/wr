@@ -2018,11 +2018,51 @@
     first FAILed on 1 wsl_v5 issue (store_wipe_test.go:499, a missing
     blank line). After the fix it was rerun alone: PASS, 0 issues. go.sum
     unchanged.
-- [ ] store_open.go (1425 lines) mixes the lock, VERSION/IDENTITY, dev
+- [x] store_open.go (1425 lines) mixes the lock, VERSION/IDENTITY, dev
   wipe, restore, tar extraction, backup wal-part assembly, symlink
   resolution and package-wide fs helpers; store_record.go (1891 lines)
   mixes recorder, replayer and digest canonicalisation.
   - Source: spec-aware PR review pass 3, area A6 (smell).
+  - Approach: pure moves of whole top-level declarations (doc comments
+    included) with a go/ast mover, then goimports and
+    `cleanorder -min-diff` on each changed file. No code changed; each new
+    file has the copyright header and a file comment. store_open.go (1838
+    lines after 6a34cd46) keeps the lock, VERSION/IDENTITY, the open order
+    and the open-error wording, and its const and var blocks whole (625
+    lines). Moved out of it: the restore steps, tar extraction and
+    put-back of set-aside files to store_restore.go (589); wal-part
+    assembly to store_backup_parts.go (168), a new file because
+    store_backup_tick.go, home of `parseBackupPart`/`sortedParts`, is
+    already 1942 lines; the dev wipe to store_wipe.go (236), beside
+    store_wipe_test.go; store-content classification to store_content.go
+    (289); `storeRename`, `renameChecked`, `writeFileDurably` and
+    `syncDir` to store_fsutil.go (121); symlink resolution to
+    store_symlink.go (147). store_record.go (918) keeps the recorder; the
+    replayer, `storeReplays` and the rest of the replay side moved to
+    store_replay.go (889), and the digest canonicalisation to
+    store_record_digest.go (190). The `.golangci.yml` G703 exclusion,
+    which listed store_open.go by path, now also lists the six files split
+    from it, so they keep the exclusion the code had. The DEVELOPERS.md
+    code map, the spec's file list and the File lines of A5, E2 and E3
+    name the new files.
+  - Pure-move proof: a script compared the sorted multiset of non-blank
+    lines after each file's import block, HEAD's store_open.go and
+    store_record.go against the 10 files now holding them: 2958 lines
+    each side, identical.
+  - Files: jobqueue/store_open.go, jobqueue/store_record.go, and new
+    jobqueue/store_restore.go, store_backup_parts.go, store_wipe.go,
+    store_content.go, store_fsutil.go, store_symlink.go, store_replay.go,
+    store_record_digest.go; .golangci.yml, DEVELOPERS.md,
+    .docs/customdb/spec.md.
+  - Gates: `go build ./...` ok. `go vet ./...` is clean with tags netgo,
+    netgo,race, netgo,reliability, netgo,reliability_repro and
+    netgo,reliability_repro,reliability. farmgate (runs/split2/summary.txt):
+    test PASS (1370 passed, 26 skipped, 37 packages) and race PASS (1370
+    passed, 25 skipped). Lint first FAILed on 9 gosec G703 issues in
+    store_content.go, store_fsutil.go and store_restore.go, all in moved
+    code that the store_open.go path exclusion had covered. After the
+    `.golangci.yml` fix it was rerun alone (runs/split2-lint/summary.txt):
+    PASS, 0 issues. go.sum unchanged.
 
 - [x] `wipeOtherStoresBackup` (jobqueue/store_backup_tick.go ~873) deletes
   every listed entry of a backup location holding another store's
@@ -2198,3 +2238,6 @@
   surviving mutants are killed by test-only additions (mut7: 7/7, checked
   by the orchestrator). farmgate nonstore5 test/race PASS on the final
   product code; lint 0 issues.
+  - Review: orchestrator checked the scripted pure-move proof (2958 lines
+    each side) and that the G703 exclusion only follows the moved code;
+    farmgate test/race PASS, lint PASS after the exclusion update.

@@ -1,0 +1,130 @@
+/*******************************************************************************
+ * Copyright (c) 2026 Genome Research Ltd.
+ *
+ * Author: Sendu Bala <sb10@sanger.ac.uk>
+ *
+ * Permission is hereby granted, free of charge, to any person obtaining
+ * a copy of this software and associated documentation files (the
+ * "Software"), to deal in the Software without restriction, including
+ * without limitation the rights to use, copy, modify, merge, publish,
+ * distribute, sublicense, and/or sell copies of the Software, and to
+ * permit persons to whom the Software is furnished to do so, subject to
+ * the following conditions:
+ *
+ * The above copyright notice and this permission notice shall be included
+ * in all copies or substantial portions of the Software.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
+ * EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+ * MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
+ * IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+ * CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,
+ * TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
+ * SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+ ******************************************************************************/
+
+package jobqueue
+
+// This file resolves a dbFile that is a symbolic link to the path the store is
+// opened at (spec E2).
+
+import (
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"strings"
+	"syscall"
+)
+
+// storeMaxLinks is how many symbolic links resolveDBFile follows before it
+// gives up, as Linux's path lookup does.
+const storeMaxLinks = 40
+
+// resolveDBFile returns dbFile, or, if it is a symbolic link, the path the
+// last of the links it leads through names, whether or not anything is there
+// (spec E2): the store is opened, converted, restored and wiped there, as the
+// bbolt store opened or created its file at a link's target, while its lock
+// stays beside dbFile. Working at the link itself would rename or replace the
+// link, and build the store beside it rather than where it points. A ".corrupt"
+// beside a dbFile that is a link was not left by a restore, which works at the
+// target, so it is refused as beside any dbFile that is not a store directory
+// (see refuseCorruptBeside).
+func resolveDBFile(dbFile string) (string, error) {
+	path := dbFile
+
+	for followed := 0; ; followed++ {
+		target, err := linkTarget(path)
+		if err != nil || target == "" {
+			return path, err
+		}
+
+		if err = mayFollowLink(dbFile, followed); err != nil {
+			return "", err
+		}
+
+		if path, err = linkedPath(path, target); err != nil {
+			return "", err
+		}
+	}
+}
+
+// linkTarget returns the path the symbolic link at path names, as the link
+// holds it, or "" if path is not a link or does not exist.
+func linkTarget(path string) (string, error) {
+	info, err := os.Lstat(path)
+
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return "", nil
+	case err != nil:
+		return "", err
+	case info.Mode()&os.ModeSymlink == 0:
+		return "", nil
+	}
+
+	return os.Readlink(path)
+}
+
+// mayFollowLink returns ELOOP if resolveDBFile has followed storeMaxLinks
+// links from dbFile already, so as many as Linux follows, and before it follows
+// the first refuses a ".corrupt" beside dbFile (see resolveDBFile).
+func mayFollowLink(dbFile string, followed int) error {
+	switch followed {
+	case storeMaxLinks:
+		return fmt.Errorf("%s: %w", dbFile, syscall.ELOOP)
+	case 0:
+		return refuseCorruptBeside(dbFile, dbFile+storeCorruptSuffix)
+	default:
+		return nil
+	}
+}
+
+// linkedPath returns the path that target, read from the symbolic link at
+// link, names, as the kernel resolves it: relative to link's directory if it is
+// relative, with its directory's links followed before any ".." in it, so that
+// one goes up from where a linked directory leads rather than from the link.
+// Its last element is left unresolved, for resolveDBFile to follow if it is a
+// link, as is all of it if its directory does not exist, which no ".." then
+// passes through. A last element of "." or ".." joins the resolved directory
+// as the kernel would take it.
+func linkedPath(link, target string) (string, error) {
+	if !filepath.IsAbs(target) {
+		target = filepath.Dir(link) + string(filepath.Separator) + target
+	}
+
+	i := strings.LastIndexByte(target, filepath.Separator) // target holds one now
+	dir, base := target[:i+1], target[i+1:]
+
+	resolved, err := filepath.EvalSymlinks(dir)
+	if errors.Is(err, fs.ErrNotExist) {
+		return filepath.Clean(target), nil
+	}
+
+	if err != nil {
+		return "", err
+	}
+
+	return filepath.Join(resolved, base), nil
+}

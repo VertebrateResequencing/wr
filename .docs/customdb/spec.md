@@ -74,11 +74,18 @@ lets every live job's spec be addressed by file and offset.
     history queries, which read segments alone, moved from
     `store_history_bolt.go` to `store_history_read.go`.
   - `store_open.go`: location, lock, version, restore, dev wipe.
+    Amended 2026-12-04: restore moved to `store_restore.go`, the dev wipe
+    to `store_wipe.go`, store-content classification to `store_content.go`,
+    symlink resolution to `store_symlink.go`, durable rename and write
+    helpers to `store_fsutil.go`, and wal-part assembly to
+    `store_backup_parts.go`.
   - `store_convert.go`: bbolt to store converter.
   - `store_backup.go`: backup locations, `backup -p` archive;
     `store_backup_tick.go`: incremental shipping.
   - `store_export.go`: exported read-only API for developer tools.
   - `store_record.go`: the record/replay wrapper (A5).
+    Amended 2026-12-04: the replayer moved to `store_replay.go` and the
+    result digest's canonicalisation to `store_record_digest.go`.
   - `store_compact.go`: offline compaction (E6).
   - `store_record_test.go` (record/replay), `store_crash_test.go`,
     `store_inspect_test.go`, `store_bolt_inspect_test.go` (deleted in
@@ -1872,7 +1879,8 @@ and skips when the variable is unset; it is the gate's runner, not an
 acceptance test of the harness.
 
 **Package:** `jobqueue/`
-**File:** `jobqueue/store_record.go`
+**File:** `jobqueue/store_record.go`, `jobqueue/store_replay.go`,
+`jobqueue/store_record_digest.go`
 **Test file:** `jobqueue/store_record_test.go`
 
 **Acceptance tests:**
@@ -3147,7 +3155,8 @@ replaced that might be the only copy of data:
   left out and named in a warning, so a restored store never holds one.
 
 **Package:** `jobqueue/`
-**File:** `jobqueue/store_open.go`
+**File:** `jobqueue/store_open.go`, `jobqueue/store_restore.go`,
+`jobqueue/store_symlink.go`
 **Test file:** `jobqueue/store_open_test.go`
 
 **Acceptance tests:**
@@ -3258,7 +3267,7 @@ type backupTarget interface {
 ```
 
 **Package:** `jobqueue/`
-**File:** `jobqueue/store_open.go`, `jobqueue/store_backup.go`
+**File:** `jobqueue/store_wipe.go`, `jobqueue/store_backup.go`
 **Test file:** `jobqueue/store_wipe_test.go`
 
 **Acceptance tests:**

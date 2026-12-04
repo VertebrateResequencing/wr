@@ -1,0 +1,222 @@
+/*******************************************************************************
+ * Copyright (c) 2026 Genome Research Ltd.
+ *
+ * Author: Sendu Bala <sb10@sanger.ac.uk>
+ *
+ * Permission is hereby granted, free of charge, to any person obtaining
+ * a copy of this software and associated documentation files (the
+ * "Software"), to deal in the Software without restriction, including
+ * without limitation the rights to use, copy, modify, merge, publish,
+ * distribute, sublicense, and/or sell copies of the Software, and to
+ * permit persons to whom the Software is furnished to do so, subject to
+ * the following conditions:
+ *
+ * The above copyright notice and this permission notice shall be included
+ * in all copies or substantial portions of the Software.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
+ * EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+ * MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
+ * IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+ * CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,
+ * TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
+ * SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+ ******************************************************************************/
+
+package jobqueue
+
+// This file is the development wipe (spec E3), which removes a development
+// manager's DB and backup so it starts from an empty DB.
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"strings"
+
+	"github.com/VertebrateResequencing/wr/clog"
+	"github.com/VertebrateResequencing/wr/internal"
+)
+
+// wipeDevStore, if cfg asks for a development wipe (see wipesDevStore),
+// removes everything the DB at cfg.dbFile owns, so that a development manager
+// starts from an empty DB (spec E3): dbFile, a file, or a directory's files a
+// store writes (see removeStoreFiles), the directories a conversion or
+// restore left beside it, the ".sync" file a cloud teardown left beside it
+// (which an open would otherwise put back as dbFile), the bbolt files a
+// conversion kept for rollback, and the backup at cfg.dbBkFile (see
+// wipeDevBackup). The ".upgrade" sidecar is left, as is the ".lock" file,
+// which the caller holds. Files no store writes in dbFile or the backup are
+// kept, and logged at warn; a dbFile directory left holding them is not a
+// store, so the open then refuses it, naming one. A dbFile it cannot remove
+// fails the wipe, as an open of a half-removed store would be worse, and so
+// does one that is a directory holding files no store writes and none of a
+// store's, which it leaves untouched (see storeDirContentOf). A backup it
+// cannot remove is logged at warn, as develop's wipe logged it, and left: the
+// open then starts from an empty DB all the same (see restoresFrom).
+func wipeDevStore(ctx context.Context, cfg storeConfig) error {
+	if !wipesDevStore(cfg) {
+		return nil
+	}
+
+	var kept []string
+
+	err := refuseNotStoreDir(cfg.dbFile)
+	if err == nil {
+		kept, err = removeOwned(cfg.dbFile, storeConvertingSuffix, storeRestoringSuffix, storeCorruptSuffix,
+			SyncedDBSuffix)
+	}
+
+	if err != nil {
+		return fmt.Errorf("wipe development db %s: %w", cfg.configuredDBFile, err)
+	}
+
+	warnWipeKept(ctx, cfg.configuredDBFile, kept)
+
+	if kept, err = wipeDevBackup(cfg.dbBkFile, cfg.forceBackups); err != nil {
+		clog.Warn(ctx, "Failed to remove database backup file", "path", cfg.dbBkFile, "err", err)
+	}
+
+	warnWipeKept(ctx, cfg.dbBkFile, kept)
+
+	return nil
+}
+
+// wipesDevStore reports whether a manager of cfg makes a development wipe.
+func wipesDevStore(cfg storeConfig) bool {
+	return cfg.wipeDevDB && cfg.deployment == internal.Development
+}
+
+// removeOwned removes path (see removeStoreFiles), path + each of suffixes,
+// and every sibling of path whose name is path's followed by
+// storeBoltPreInfix, returning the names of the files it kept in a path that
+// is a directory. An empty path owns nothing, so nothing is removed.
+func removeOwned(path string, suffixes ...string) ([]string, error) {
+	if path == "" {
+		return nil, nil
+	}
+
+	paths, err := boltPreSiblings(path)
+	if err != nil {
+		return nil, err
+	}
+
+	for _, suffix := range suffixes {
+		paths = append(paths, path+suffix)
+	}
+
+	for _, p := range paths {
+		if err = os.RemoveAll(p); err != nil {
+			return nil, err
+		}
+	}
+
+	return removeStoreFiles(path)
+}
+
+// boltPreSiblings returns the paths beside path whose names are path's
+// followed by storeBoltPreInfix.
+func boltPreSiblings(path string) ([]string, error) {
+	dir := filepath.Dir(path)
+
+	entries, err := os.ReadDir(dir)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return nil, err
+	}
+
+	pre := filepath.Base(path) + storeBoltPreInfix
+
+	var paths []string
+
+	for _, entry := range entries {
+		if strings.HasPrefix(entry.Name(), pre) {
+			paths = append(paths, filepath.Join(dir, entry.Name()))
+		}
+	}
+
+	return paths, nil
+}
+
+// removeStoreFiles removes path if it is not a directory. If it is, it removes
+// each of its files a store writes (see isStoreFileName and isStoreTmpName),
+// by their whole names, then path if that leaves it empty, and returns the
+// names of the files it kept, which no store writes.
+func removeStoreFiles(path string) ([]string, error) {
+	info, err := os.Lstat(path)
+
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return nil, nil
+	case err != nil:
+		return nil, err
+	case !info.IsDir():
+		return nil, os.Remove(path)
+	}
+
+	kept, err := removeStoreDirFiles(path)
+	if err != nil || len(kept) > 0 {
+		return kept, err
+	}
+
+	return nil, os.Remove(path)
+}
+
+// removeStoreDirFiles removes each file in the directory dir that a store
+// writes (see isStoreWritten), returning the names of the others, which it
+// keeps.
+func removeStoreDirFiles(dir string) ([]string, error) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return nil, err
+	}
+
+	var kept []string
+
+	for _, entry := range entries {
+		name := entry.Name()
+		if !isStoreWritten(name) {
+			kept = append(kept, name)
+
+			continue
+		}
+
+		if err = os.RemoveAll(filepath.Join(dir, name)); err != nil {
+			return nil, err
+		}
+	}
+
+	return kept, nil
+}
+
+// warnWipeKept logs at warn, if there are any, the names of the files no store
+// writes that a development wipe kept in the directory or S3 prefix path.
+func warnWipeKept(ctx context.Context, path string, kept []string) {
+	if len(kept) > 0 {
+		clog.Warn(ctx, devWipeKeptLogMsg, "path", path, "files", kept)
+	}
+}
+
+// wipeDevBackup removes a development manager's backup at dbBkFile and the
+// bbolt files a conversion kept beside it, returning the names of the files
+// no store writes it kept in the backup (see backupTarget.removeAll). An S3
+// backup is removed only when forceBackups, as a development manager
+// otherwise makes none.
+func wipeDevBackup(dbBkFile string, forceBackups bool) ([]string, error) {
+	if internal.InS3(dbBkFile) && !forceBackups {
+		return nil, nil
+	}
+
+	backup, err := backupTargetAt(dbBkFile, internal.Development)
+	if err != nil {
+		return nil, err
+	}
+
+	if err = refuseNotStoreBackup(backup); err != nil {
+		return nil, err
+	}
+
+	return backup.removeAll()
+}

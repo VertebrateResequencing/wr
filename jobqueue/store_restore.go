@@ -1,0 +1,579 @@
+/*******************************************************************************
+ * Copyright (c) 2026 Genome Research Ltd.
+ *
+ * Author: Sendu Bala <sb10@sanger.ac.uk>
+ *
+ * Permission is hereby granted, free of charge, to any person obtaining
+ * a copy of this software and associated documentation files (the
+ * "Software"), to deal in the Software without restriction, including
+ * without limitation the rights to use, copy, modify, merge, publish,
+ * distribute, sublicense, and/or sell copies of the Software, and to
+ * permit persons to whom the Software is furnished to do so, subject to
+ * the following conditions:
+ *
+ * The above copyright notice and this permission notice shall be included
+ * in all copies or substantial portions of the Software.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
+ * EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+ * MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
+ * IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+ * CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,
+ * TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
+ * SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+ ******************************************************************************/
+
+package jobqueue
+
+// This file restores a store from its backup (spec E2): what openStore restores
+// from, the restore's steps, a self-contained backup's tar extraction, and
+// putting back what an interrupted restore or cloud teardown set aside.
+
+import (
+	"archive/tar"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"slices"
+	"syscall"
+
+	"github.com/VertebrateResequencing/wr/clog"
+	"github.com/VertebrateResequencing/wr/internal"
+)
+
+// restorePoint is a point in a restore (spec E2) that logRestoreHook is
+// called at.
+type restorePoint uint8
+
+const (
+	restoreAtCopied    restorePoint = iota // in step 1, after each file is copied
+	restoreAtRecovered                     // after step 2
+	restoreAtSetAside                      // in step 3, after dbFile is renamed to ".corrupt"
+	restoreAtReplaced                      // in step 3, after ".restoring" is renamed to dbFile
+)
+
+// callRestoreHook returns the error of logRestoreHook at at, if it is set,
+// wrapping errRestoreHalted.
+func callRestoreHook(at restorePoint) error {
+	hook := logRestoreHook.Load()
+	if hook == nil {
+		return nil
+	}
+
+	if err := (*hook)(at); err != nil {
+		return fmt.Errorf("%w: %w", errRestoreHalted, err)
+	}
+
+	return nil
+}
+
+// undoRestoreLeftovers puts back what a restore interrupted between its two
+// renames set aside (spec E2 order, step 2): with no dbFile, a dbFile +
+// ".corrupt" is renamed back to dbFile, durably, as it may be the only copy of
+// the data, such as a self-contained backup restored in place. With no dbFile
+// and no ".corrupt", a dbFile + ".sync" is renamed to dbFile the same way: it
+// is the remote database a cloud teardown killed between its renames left
+// (spec E7), and only a whole backup is ever renamed to that name. Then it
+// removes any dbFile + ".restoring", and any ".corrupt" beside a store
+// directory, the restored store a restore's rename to dbFile leaves, so the
+// restore, if still needed, runs again from the original dbFile. A ".corrupt"
+// beside a dbFile that is not a directory was not left by a restore, so it
+// returns errCorruptBesideDBFile, removing nothing. A ".sync" put back is
+// logged, so a stale one used in place of dbBkFile can be seen.
+func undoRestoreLeftovers(ctx context.Context, dbFile string) error {
+	corrupt := dbFile + storeCorruptSuffix
+
+	info, err := os.Lstat(dbFile)
+
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		err = PutBackSetAsideDB(ctx, dbFile)
+	case err == nil && !info.IsDir():
+		err = refuseCorruptBeside(dbFile, corrupt)
+	}
+
+	if err != nil {
+		return err
+	}
+
+	return errors.Join(os.RemoveAll(dbFile+storeRestoringSuffix), os.RemoveAll(corrupt))
+}
+
+// PutBackSetAsideDB puts back, as dbFile, what an interrupted restore or
+// cloud teardown set aside when it left no dbFile (spec E2 order, step 2): a
+// dbFile + ".corrupt", or else a dbFile + ".sync", renamed durably. It does
+// nothing if dbFile exists. A cloud deploy calls it before deciding whether
+// there is a local database to upload, so it sees the database the next local
+// manager start would open.
+func PutBackSetAsideDB(ctx context.Context, dbFile string) error {
+	if _, err := putBack(dbFile+storeCorruptSuffix, dbFile); err != nil {
+		return err
+	}
+
+	return putBackSynced(ctx, dbFile)
+}
+
+// refuseCorruptBeside returns errCorruptBesideDBFile, naming dbFile and
+// corrupt, if corrupt is there.
+func refuseCorruptBeside(dbFile, corrupt string) error {
+	_, err := os.Lstat(corrupt)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+
+	if err != nil {
+		return err
+	}
+
+	return fmt.Errorf("%w: %s and %s; both have been left untouched, so keep the one holding the data, "+
+		"remove the other, and start wr again", errCorruptBesideDBFile, dbFile, corrupt)
+}
+
+// putBackSynced puts back the dbFile + ".sync" a cloud teardown left (see
+// putBack), logging a warning if it did.
+func putBackSynced(ctx context.Context, dbFile string) error {
+	synced := dbFile + SyncedDBSuffix
+
+	moved, err := putBack(synced, dbFile)
+	if moved {
+		clog.Warn(ctx, "recovering: recovered the database from an interrupted teardown's .sync file",
+			"db", dbFile, "sync", synced)
+	}
+
+	return err
+}
+
+// putBack renames setAside, if it is there and dbFile is not, to dbFile,
+// durably, saying if it did.
+func putBack(setAside, dbFile string) (bool, error) {
+	_, err := os.Lstat(dbFile)
+	if err == nil {
+		return false, nil
+	}
+
+	if !errors.Is(err, fs.ErrNotExist) {
+		return false, err
+	}
+
+	err = storeRename(setAside, dbFile)
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	}
+
+	if err != nil {
+		return false, err
+	}
+
+	return true, syncDir(filepath.Dir(dbFile))
+}
+
+// openSelfContainedLogStore restores the self-contained backup at cfg.dbFile
+// into a store directory there, removing the file, and opens it. If the file
+// cannot be restored it is left as it was.
+func openSelfContainedLogStore(ctx context.Context, cfg storeConfig) (*logStore, string, error) {
+	if err := restoreLogStore(ctx, cfg, dirTarget{path: cfg.dbFile}); err != nil {
+		return nil, "", err
+	}
+
+	s, err := openLogStoreFor(ctx, cfg)
+
+	return s, "restored db directory " + cfg.configuredDBFile + " from self-contained backup file", err
+}
+
+// restoreCorruptLogStore restores the log store at cfg.dbFile, which cause
+// says is corrupt, from cfg's backup and opens it, with the messages a corrupt
+// bbolt file got. With no backup, or one that cannot be
+// restored, it returns cause, and dbFile is left as it was.
+func restoreCorruptLogStore(ctx context.Context, cfg storeConfig, cause error) (*logStore, string, error) {
+	backup, err := backupToRestore(cfg)
+	if err != nil || backup == nil {
+		return nil, "", errors.Join(cause, err)
+	}
+
+	if err = refuseRestoringOverForeign(cfg, cause); err != nil {
+		return nil, "", err
+	}
+
+	if err = restoreLogStore(ctx, cfg, backup); err != nil {
+		return nil, fmt.Sprintf("tried to recreate corrupt (?) db file %s from %s (error with original db file "+
+			"was: %s)", cfg.configuredDBFile, backup.describe(), cause), errors.Join(cause, err)
+	}
+
+	s, err := openLogStoreFor(ctx, cfg)
+
+	return s, fmt.Sprintf("recreated corrupt (?) db file %s from backup file %s (error with original db file "+
+		"was: %s)", cfg.configuredDBFile, backup.location(), cause), err
+}
+
+// backupToRestore returns the backup cfg names, or nil if there is none. An
+// S3 backup is restored from only by a manager that makes backups there: one
+// in production deployment, or with forceBackups; a local one by any.
+func backupToRestore(cfg storeConfig) (backupTarget, error) {
+	if !restoresFrom(cfg) {
+		return nil, nil //nolint:nilnil // no backup is not an error
+	}
+
+	backup, err := backupTargetAt(cfg.dbBkFile, cfg.deployment)
+	if err != nil {
+		return nil, err
+	}
+
+	form, err := backup.form()
+	if err != nil || form == backupNone {
+		return nil, err
+	}
+
+	return backup, nil
+}
+
+// restoresFrom reports whether a manager of cfg restores from its dbBkFile.
+// One making a development wipe does not: the wipe removed the backup, or,
+// when it could not, left it, and the manager starts from an empty DB all the
+// same, as develop's did (see wipeDevStore).
+func restoresFrom(cfg storeConfig) bool {
+	if cfg.dbBkFile == "" || wipesDevStore(cfg) {
+		return false
+	}
+
+	return !internal.InS3(cfg.dbBkFile) || cfg.deployment == internal.Production || cfg.forceBackups
+}
+
+// refuseRestoringOverForeign returns errDamagedStoreHoldsForeign, naming the
+// first such file and wrapping cause, the damage, if cfg.dbFile is a
+// directory holding a file no store writes (see isStoreWritten), which a
+// restore, setting the directory aside and removing it, would delete.
+func refuseRestoringOverForeign(cfg storeConfig, cause error) error {
+	entries, err := os.ReadDir(cfg.dbFile)
+
+	switch {
+	case errors.Is(err, fs.ErrNotExist), errors.Is(err, syscall.ENOTDIR):
+		return nil
+	case err != nil:
+		return unreadableOr(err, cfg.configuredDBFile)
+	}
+
+	for _, entry := range entries {
+		if !isStoreWritten(entry.Name()) {
+			return fmt.Errorf("%w: %s is a damaged store, but it holds %s, which no store writes; it has been "+
+				"left untouched, so move that file out of it and start wr again to restore it from backup "+
+				"(the damage: %w)", errDamagedStoreHoldsForeign, cfg.configuredDBFile, entry.Name(), cause)
+		}
+	}
+
+	return nil
+}
+
+// restoreLogStore replaces cfg.dbFile, dbFile below, with a store restored
+// from backup (spec E2), never touching dbFile until the restored store has recovered: it is
+// built and recovered in dbFile + ".restoring", which on any error is
+// removed, then dbFile, if there, is renamed to dbFile + ".corrupt", the
+// restored store renamed to dbFile, and ".corrupt" removed. A crash at any
+// point leaves dbFile as it was, set aside as ".corrupt" with no dbFile, which
+// the next open renames back (see undoRestoreLeftovers), or the restored store;
+// the next open removes the rest of what this one left, and restores again if
+// it still needs to.
+func restoreLogStore(ctx context.Context, cfg storeConfig, backup backupTarget) error {
+	dbFile := cfg.dbFile
+	restoring := dbFile + storeRestoringSuffix
+
+	if err := prepareRestore(ctx, cfg, restoring, backup); err != nil {
+		if !errors.Is(err, errRestoreHalted) {
+			err = errors.Join(err, os.RemoveAll(restoring))
+		}
+
+		return err
+	}
+
+	return replaceWithRestored(dbFile, restoring)
+}
+
+// prepareRestore is restore steps 1 and 2: it fills restoring with a store
+// from backup, then recovers it, closes it and makes it durable.
+func prepareRestore(ctx context.Context, cfg storeConfig, restoring string, backup backupTarget) error {
+	if err := os.RemoveAll(restoring); err != nil {
+		return err
+	}
+
+	if err := os.Mkdir(restoring, logStoreDirPerm); err != nil {
+		return err
+	}
+
+	if err := fillRestoring(ctx, cfg, restoring, backup); err != nil {
+		return err
+	}
+
+	if _, err := os.Stat(filepath.Join(restoring, storeVersionFile)); err != nil {
+		return fmt.Errorf("%w: backup %s holds no %s, as a first backup, or one started again, cut short "+
+			"before it was whole does not; move it aside to let the store start without it: %w", errNotABackup,
+			backup.location(), storeVersionFile, err)
+	}
+
+	s, err := openLogStore(ctx, restoring)
+	if err != nil {
+		return err
+	}
+
+	if err = errors.Join(s.close(ctx), syncTree(restoring)); err != nil {
+		return err
+	}
+
+	return callRestoreHook(restoreAtRecovered)
+}
+
+// fillRestoring copies backup's files into restoring: a store backup's files,
+// a self-contained backup's tar members, or a store built from an old bbolt
+// backup, read-only.
+func fillRestoring(ctx context.Context, cfg storeConfig, restoring string, backup backupTarget) error {
+	form, err := backup.form()
+	if err != nil {
+		return err
+	}
+
+	if form == backupStore {
+		return copyStoreBackup(ctx, restoring, backup)
+	}
+
+	path, done, err := backup.fetchFile(restoring)
+	if err != nil {
+		return err
+	}
+
+	return errors.Join(fillFromFile(ctx, cfg, restoring, path), done())
+}
+
+// copyStoreBackup copies every file of the store backup into restoring, then
+// rebuilds each wal file from the parts an incremental backup holds of it (see
+// assembleWALParts). A backup holding a name that leads out of it, as an S3
+// object's can, is errNotABackup, and nothing is copied. A .tmp file is not
+// copied: it is what a put that a crash cut short staged, never part of the
+// backup, and recovery would take a partial copy of a sealed segment,
+// NNNNNNNN.hist.tmp, as the open segment, holding history past the backup's
+// log. Nor is a file whose whole name no store writes (see isStoreWritten),
+// which the backup's location held besides the backup: it is left out, and
+// its name logged at warn, so the restored store holds only a store's files.
+func copyStoreBackup(ctx context.Context, restoring string, backup backupTarget) error {
+	entries, err := backup.list()
+	if err != nil {
+		return err
+	}
+
+	leadsOut := func(e backupEntry) bool { return !filepath.IsLocal(filepath.FromSlash(e.name)) }
+	if i := slices.IndexFunc(entries, leadsOut); i >= 0 {
+		return fmt.Errorf("%w: backup %s holds %q, a name leading out of it", errNotABackup, backup.location(),
+			entries[i].name)
+	}
+
+	copied, skipped := partitionBackupFiles(entries)
+
+	for _, entry := range copied {
+		if err = backup.download(entry.name, filepath.Join(restoring, filepath.FromSlash(entry.name))); err != nil {
+			return err
+		}
+
+		if err = callRestoreHook(restoreAtCopied); err != nil {
+			return err
+		}
+	}
+
+	if len(skipped) > 0 {
+		clog.Warn(ctx, restoreForeignSkippedLogMsg, "backup", backup.describe(), "files", skipped)
+	}
+
+	return assembleWALParts(restoring)
+}
+
+// partitionBackupFiles returns the files of entries, a store backup's, that a
+// restore copies: a store's (see isStoreFileName), but not those it was
+// writing (see isStoreTmpName); and the names of the files no store writes,
+// which it leaves out.
+func partitionBackupFiles(entries []backupEntry) ([]backupEntry, []string) {
+	var (
+		copied  []backupEntry
+		skipped []string
+	)
+
+	for _, entry := range entries {
+		switch {
+		case isStoreTmpName(entry.name):
+		case isStoreFileName(entry.name):
+			copied = append(copied, entry)
+		default:
+			skipped = append(skipped, entry.name)
+		}
+	}
+
+	return copied, skipped
+}
+
+// fillFromFile fills restoring from the one-file backup at path: the members
+// of a self-contained backup, or a store built from a bbolt file, once
+// cfg.dbFile's filesystem is known to have room for it, reporting the build's
+// progress in the upgrade sidecar of cfg.configuredDBFile.
+func fillFromFile(ctx context.Context, cfg storeConfig, restoring, path string) error {
+	isTar, err := hasTarMagic(path)
+	if err != nil {
+		return err
+	}
+
+	if isTar {
+		return extractStoreBackup(path, restoring)
+	}
+
+	isBolt, err := hasBoltMagic(path)
+	if err != nil {
+		return err
+	}
+
+	if !isBolt {
+		return fmt.Errorf("%w: %s", errNotABackup, path)
+	}
+
+	if err = checkFreeSpaceFor(path, filepath.Dir(cfg.dbFile)); err != nil {
+		return err
+	}
+
+	upgrade := newDBUpgradeReporter(ctx, cfg.configuredDBFile)
+	err = buildStoreFromBolt(ctx, path, restoring, upgrade)
+	upgrade.finish(err)
+
+	return err
+}
+
+// extractStoreBackup writes each member of the self-contained backup at path
+// into dir, refusing a file that is not a tar of regular files named without
+// a directory.
+func extractStoreBackup(path, dir string) error {
+	f, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return errors.Join(err, f.Close())
+	}
+
+	return errors.Join(extractTar(tar.NewReader(f), root, path), root.Close(), f.Close())
+}
+
+// extractTar writes each member of tr, the tar at path, into root.
+func extractTar(tr *tar.Reader, root *os.Root, path string) error {
+	hdr, err := tr.Next()
+	if err != nil {
+		return fmt.Errorf("%w: %s: %w", errNotSelfContainedBackup, path, err)
+	}
+
+	for ; err == nil; hdr, err = tr.Next() {
+		if !isBackupMember(hdr) {
+			return fmt.Errorf("%w: %s holds %q", errNotSelfContainedBackup, path, hdr.Name)
+		}
+
+		if err = extractBackupMember(tr, root, path, hdr.Name); err != nil {
+			return err
+		}
+	}
+
+	if errors.Is(err, io.EOF) {
+		return nil
+	}
+
+	return fmt.Errorf("%w: %s: %w", errNotSelfContainedBackup, path, err)
+}
+
+// isBackupMember reports whether hdr can be a member of a self-contained
+// backup: a regular file named without a directory. "." and ".." name
+// directories, so are refused.
+func isBackupMember(hdr *tar.Header) bool {
+	return hdr.Typeflag == tar.TypeReg && filepath.Base(hdr.Name) == hdr.Name && hdr.Name != "." && hdr.Name != ".."
+}
+
+// extractBackupMember writes the rest of tr's current member, of the tar at
+// path, to name in root, refusing a name an earlier member had.
+func extractBackupMember(tr *tar.Reader, root *os.Root, path, name string) error {
+	out, err := root.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, dbFilePermission)
+	if errors.Is(err, fs.ErrExist) {
+		return fmt.Errorf("%w: %s holds %q more than once: %w", errNotSelfContainedBackup, path, name, err)
+	}
+
+	if err != nil {
+		return err
+	}
+
+	_, err = io.Copy(out, tr)
+	if err = errors.Join(err, out.Close()); err != nil {
+		return err
+	}
+
+	return callRestoreHook(restoreAtCopied)
+}
+
+// syncTree fsyncs every regular file and directory under dir, dir included.
+func syncTree(dir string) error {
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return err
+	}
+
+	err = fs.WalkDir(root.FS(), ".", func(path string, entry fs.DirEntry, err error) error {
+		if err != nil || (!entry.IsDir() && !entry.Type().IsRegular()) {
+			return err
+		}
+
+		f, err := root.Open(path)
+		if err != nil {
+			return err
+		}
+
+		return errors.Join(f.Sync(), f.Close())
+	})
+
+	return errors.Join(err, root.Close())
+}
+
+// replaceWithRestored is restore step 3: it sets dbFile aside as
+// dbFile + ".corrupt", if it is there, renames restoring to dbFile, durably,
+// then removes ".corrupt".
+func replaceWithRestored(dbFile, restoring string) error {
+	corrupt := dbFile + storeCorruptSuffix
+
+	err := setAside(dbFile, corrupt)
+	if err != nil {
+		return err
+	}
+
+	if err = storeRename(restoring, dbFile); err != nil {
+		return err
+	}
+
+	if err = syncDir(filepath.Dir(dbFile)); err != nil {
+		return err
+	}
+
+	if err = callRestoreHook(restoreAtReplaced); err != nil {
+		return err
+	}
+
+	return os.RemoveAll(corrupt)
+}
+
+// setAside renames dbFile, if it is there, to corrupt.
+func setAside(dbFile, corrupt string) error {
+	_, err := os.Lstat(dbFile)
+
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return nil
+	case err != nil:
+		return err
+	}
+
+	if err = storeRename(dbFile, corrupt); err != nil {
+		return err
+	}
+
+	return callRestoreHook(restoreAtSetAside)
+}

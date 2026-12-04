@@ -159,7 +159,7 @@ linters:
       # gosec taint source) into the store.
       - linters:
           - gosec
-        path: jobqueue/store_(backup|backup_tick|checkpoint|compact|convert|export|log|open|recover|seal)\.go
+        path: jobqueue/store_(backup|backup_parts|backup_tick|checkpoint|compact|content|convert|export|fsutil|log|open|recover|restore|seal|symlink|wipe)\.go
         text: "G703"
       - linters:
           - funlen
