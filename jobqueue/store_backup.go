@@ -595,8 +595,8 @@ func (t dirTarget) put(name string, write func(w io.Writer) error) error {
 		return err
 	}
 
-	if err := os.Rename(tmp, path); err != nil {
-		return errors.Join(err, os.Remove(tmp))
+	if err := storeRename(tmp, path); err != nil {
+		return errors.Join(err, removeIfExists(tmp))
 	}
 
 	return syncDir(t.path)
@@ -655,7 +655,7 @@ func (t dirTarget) moveAside(string) error {
 			t.path)
 	}
 
-	if err = os.Rename(t.path, pre); err != nil {
+	if err = storeRename(t.path, pre); err != nil {
 		return err
 	}
 

@@ -31,6 +31,7 @@ package jobqueue
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"slices"
@@ -40,6 +41,7 @@ import (
 	"time"
 
 	"github.com/VertebrateResequencing/wr/jobqueue/wal"
+	"github.com/VertebrateResequencing/wr/queue"
 	"github.com/gofrs/uuid/v5"
 	. "github.com/smartystreets/goconvey/convey"
 )
@@ -635,6 +637,92 @@ func foldOverlay(s *logStore) {
 	So(s.foldNow(), ShouldBeNil)
 	So(s.sealNow(), ShouldBeNil)
 }
+
+func TestLogStoreArchiveWriteFails(t *testing.T) {
+	if runnermode || servermode {
+		return
+	}
+
+	ctx := context.Background()
+
+	Convey("Given a running job of a log store whose archive's write fails", t, func() {
+		s, _ := openTestLogStore(t, ctx)
+
+		job := testDBJob("echo archive write fails", "archivefails")
+		_, err := s.storeNewJobsGuarded(ctx, []*Job{job}, false, nil)
+		So(err, ShouldBeNil)
+
+		job.State = JobStateComplete
+		job.EndTime = time.Now()
+
+		errBlocks := failArchiveWrites(job.Key())
+
+		Convey("the archive reports that it wrote nothing, with the error, and leaves the job live and not "+
+			"complete, also after reopen", func() {
+			outcome, erra := s.archiveCompletion(job.Key(), job)
+			So(erra, ShouldWrap, errBlocks)
+			So(outcome, ShouldEqual, archiveNotWritten)
+
+			eachReopen(ctx, &s, func(st *logStore) {
+				soLive(st, job.Key(), true)
+
+				complete, errc := st.checkIfComplete(job.Key())
+				So(errc, ShouldBeNil)
+				So(complete, ShouldBeFalse)
+			})
+		})
+	})
+
+	Convey("Given a server's running job whose archive's write fails", t, func() {
+		d, jq, waiter := rdrRunningWaiter(ctx)
+
+		defer d.stop(ctx)
+		defer disconnect(jq)
+
+		serverItem, serverJob := rdaServerJob(d, waiter.Key())
+		end := &JobEndState{Exited: true, Exitcode: 0, EndTime: time.Now()}
+
+		key, repGroup, schedGroup, srerr := markJobComplete(serverJob, serverItem, end, d.server.limiter, jq.clientid)
+		So(srerr, ShouldBeEmpty)
+
+		errBlocks := failArchiveWrites(key)
+
+		Convey("finishing the archive reports a DB error and keeps the job's queue item", func() {
+			outcome, erra := d.server.db.archiveCompletion(key, serverJob)
+			So(erra, ShouldWrap, errBlocks)
+
+			_, srerr, qerr := d.server.finishArchive(ctx, serverJob, key, repGroup, schedGroup, outcome, erra)
+			So(srerr, ShouldEqual, ErrDBError)
+			So(qerr, ShouldContainSubstring, errBlocks.Error())
+			So(dgaItemState(d.server, key), ShouldEqual, queue.ItemStateRun)
+		})
+	})
+}
+
+// failArchiveWrites makes each write of the complete record of key fail, until
+// the calling Convey ends, returning the error those writes fail with.
+func failArchiveWrites(key string) error {
+	k, err := parseLogKey(key)
+	So(err, ShouldBeNil)
+
+	hook := func(ops []logOp) error {
+		for _, op := range ops {
+			if op.typ == logRecComplete && op.key == k {
+				return errBlocksUnframed
+			}
+		}
+
+		return nil
+	}
+
+	logBlocksHook.Store(&hook)
+	Reset(func() { logBlocksHook.Store(nil) })
+
+	return errBlocksUnframed
+}
+
+// errBlocksUnframed is the error failArchiveWrites fails writes with.
+var errBlocksUnframed = errors.New("block cannot be framed")
 
 // foldHistory writes f into s's open history segment and seals it, as the
 // folder would, for a test that makes a fold itself. f's position, if zero, is

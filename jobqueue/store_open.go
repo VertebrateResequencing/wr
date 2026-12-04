@@ -754,7 +754,7 @@ func replaceWithRestored(dbFile, restoring string) error {
 		return err
 	}
 
-	if err = os.Rename(restoring, dbFile); err != nil {
+	if err = storeRename(restoring, dbFile); err != nil {
 		return err
 	}
 
@@ -780,11 +780,39 @@ func setAside(dbFile, corrupt string) error {
 		return err
 	}
 
-	if err = os.Rename(dbFile, corrupt); err != nil {
+	if err = storeRename(dbFile, corrupt); err != nil {
 		return err
 	}
 
 	return callRestoreHook(restoreAtSetAside)
+}
+
+// storeRename renames src to dst, as every rename of the store's files does:
+// it is renameChecked of os.Rename.
+func storeRename(src, dst string) error {
+	return renameChecked(os.Rename, src, dst)
+}
+
+// renameChecked renames src to dst with rename. When rename reports an error
+// yet src is gone and dst is there, the rename happened, as one that a network
+// filesystem retried after it succeeded can report, so it returns nil; else it
+// returns rename's error. The check is made wherever the store lives. It cannot
+// tell that from src having been removed by something else while dst was
+// already there, which nothing but the store's own renames does.
+func renameChecked(rename func(src, dst string) error, src, dst string) error {
+	err := rename(src, dst)
+	if err == nil {
+		return nil
+	}
+
+	_, errSrc := os.Lstat(src)
+	_, errDst := os.Lstat(dst)
+
+	if errors.Is(errSrc, fs.ErrNotExist) && errDst == nil {
+		return nil
+	}
+
+	return err
 }
 
 // openSelfContainedLogStore restores the self-contained backup at cfg.dbFile
@@ -977,7 +1005,7 @@ func putBack(setAside, dbFile string) (bool, error) {
 		return false, err
 	}
 
-	err = os.Rename(setAside, dbFile)
+	err = storeRename(setAside, dbFile)
 	if errors.Is(err, fs.ErrNotExist) {
 		return false, nil
 	}
@@ -1292,7 +1320,7 @@ func writeFileDurably(path string, content []byte) error {
 		return err
 	}
 
-	if err = os.Rename(tmp, path); err != nil {
+	if err = storeRename(tmp, path); err != nil {
 		return err
 	}
 

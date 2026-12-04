@@ -154,6 +154,11 @@ var (
 	// appends them.
 	logArchiveDecidedHook func() //nolint:gochecknoglobals // a test seam
 
+	// logBlocksHook is called with the ops of each write of more than one
+	// record before it makes its blocks; an error it returns fails the write
+	// there, as a block that cannot be framed does.
+	logBlocksHook atomic.Pointer[func(ops []logOp) error] //nolint:gochecknoglobals // a test seam
+
 	// logTornRemovedHook is called by recovery once it has removed a last wal
 	// file with a torn header; an error it returns fails the open there, as a
 	// crash would end it.
@@ -163,6 +168,20 @@ var (
 	// file after its valid end; an error it returns fails the open there, as a
 	// crash would end it.
 	logWALTruncatedHook atomic.Pointer[func() error] //nolint:gochecknoglobals // a test seam
+)
+
+// redundantFiles says what a store does with the wal files and checkpoints its
+// checkpoints make redundant (see deleteRedundant).
+type redundantFiles bool
+
+const (
+	// deleteRedundantFiles deletes them, keeping those inc says its
+	// incremental backup may still need.
+	deleteRedundantFiles redundantFiles = false
+
+	// keepRedundantFiles keeps them all, for a store opened without its
+	// manager's incremental backup, which may still need them.
+	keepRedundantFiles redundantFiles = true
 )
 
 // logModify is one job of a modify: its old and new keys, the job and the old
@@ -342,8 +361,9 @@ func (s *logStore) queueRevivingChange(job *Job, k logKey) {
 }
 
 // recoverLogStore is openBackedLogStore without starting the store's
-// background goroutines, which the caller then starts (see startBackground).
-func recoverLogStore(ctx context.Context, dir string, inc *incBackup) (*logStore, error) {
+// background goroutines, which the caller then starts (see startBackground),
+// doing with redundant files as redundant says.
+func recoverLogStore(ctx context.Context, dir string, inc *incBackup, redundant redundantFiles) (*logStore, error) {
 	identity, err := prepareStoreDir(dir)
 	if err != nil {
 		return nil, err
@@ -351,6 +371,7 @@ func recoverLogStore(ctx context.Context, dir string, inc *incBackup) (*logStore
 
 	s := newLogStore(ctx, dir)
 	s.inc = inc
+	s.redundant = redundant
 	s.identity = identity
 
 	next, err := s.recover(ctx)
@@ -635,7 +656,7 @@ func (q *logChangeQueue) wait() {
 // incremental backups (spec E4) from before recovery, so that recovery keeps
 // the wal files the backup may still need, and its ticker started if periodic.
 func openBackedLogStore(ctx context.Context, dir string, inc *incBackup) (*logStore, error) {
-	s, err := recoverLogStore(ctx, dir, inc)
+	s, err := recoverLogStore(ctx, dir, inc, deleteRedundantFiles)
 	if err != nil {
 		return nil, err
 	}
@@ -2092,6 +2113,10 @@ type logStore struct {
 	// inc, if not nil, makes the store's incremental backups (spec E4).
 	inc *incBackup
 
+	// redundant says whether the store deletes the files its checkpoints
+	// make redundant (see deleteRedundant).
+	redundant redundantFiles
+
 	// recoveryCuts is the end recovery left each wal file it truncated, or 0
 	// for one it removed as torn, in this run or an earlier one whose
 	// incremental backup tick never made the backup match, as
@@ -2770,8 +2795,12 @@ func (s *logStore) archiveCompletion(key string, job *Job) (archiveOutcome, erro
 	defer claim.release()
 
 	a, err := s.appendArchiveOpen(k, key, job)
-	if err != nil || a.w == nil {
-		return a.outcome, err
+	if err != nil {
+		return archiveNotWritten, err
+	}
+
+	if a.w == nil {
+		return a.outcome, nil
 	}
 
 	defer s.settleArchive(k, a.settled)

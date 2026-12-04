@@ -170,7 +170,7 @@ func placeMerged(dir string, run []uint32) error {
 	}
 
 	if err == nil {
-		err = os.Rename(path+storeTmpExt, path)
+		err = storeRename(path+storeTmpExt, path)
 	}
 
 	if err != nil {
@@ -606,7 +606,7 @@ func compactStoreDir(ctx context.Context, cfg storeConfig) error {
 		return err
 	}
 
-	s, err := recoverLogStore(ctx, cfg.dbFile, nil)
+	s, err := recoverLogStore(ctx, cfg.dbFile, nil, deleteRedundantFiles)
 	if err != nil {
 		return err
 	}

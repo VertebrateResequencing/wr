@@ -218,6 +218,18 @@ func TestStoreCheckIfComplete(t *testing.T) {
 			So(stdo, ShouldBeEmpty)
 			So(stde, ShouldBeEmpty)
 		})
+
+		Convey("retrieveCompleteJobsByKeys skips an entry that cannot be decoded, as bbolt did", func() {
+			undecodable := testDBArchivedJob("echo undecodable", "rg-complete", time.Now())
+			undecodable.Behaviours = Behaviours{nil}
+			_, err = s.archiveCompletion(undecodable.Key(), undecodable)
+			So(err, ShouldBeNil)
+
+			jobs, errr := s.retrieveCompleteJobsByKeys([]string{undecodable.Key(), job.Key()})
+			So(errr, ShouldBeNil)
+			So(jobs, ShouldHaveLength, 1)
+			So(jobs[0].Key(), ShouldEqual, job.Key())
+		})
 	})
 }
 

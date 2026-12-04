@@ -1080,6 +1080,12 @@ func (f *logFrames) start(i int) int {
 // blocks returns chunks' frames, each as one block compressed with s2, and how
 // many records each holds.
 func (f *logFrames) blocks(chunks [][2]int) ([][]byte, []int, error) {
+	if hook := logBlocksHook.Load(); hook != nil {
+		if err := (*hook)(f.ops); err != nil {
+			return nil, nil, err
+		}
+	}
+
 	blocks := make([][]byte, len(chunks))
 	ns := make([]int, len(chunks))
 

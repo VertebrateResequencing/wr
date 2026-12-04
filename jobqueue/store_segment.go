@@ -1407,7 +1407,7 @@ func (w *histSegmentWriter) seal(folded historyPos) error {
 	}
 
 	path := histSegmentPath(w.dir, w.n)
-	if err = os.Rename(path+storeTmpExt, path); err != nil {
+	if err = storeRename(path+storeTmpExt, path); err != nil {
 		return err
 	}
 

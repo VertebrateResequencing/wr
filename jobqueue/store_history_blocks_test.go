@@ -44,6 +44,7 @@ import (
 	"time"
 
 	"github.com/VertebrateResequencing/wr/jobqueue/wal"
+	"github.com/VertebrateResequencing/wr/queue"
 	"github.com/klauspost/compress/s2"
 	"github.com/klauspost/compress/zstd"
 	. "github.com/smartystreets/goconvey/convey"
@@ -580,6 +581,20 @@ func TestHistoryBlockReads(t *testing.T) {
 
 			_, cached := s.segs().blocks.cached(histBlockKey{n: seg.n, off: damaged})
 			So(cached, ShouldBeFalse)
+
+			key := ref.entry.key.String()
+
+			jobs, errk := s.retrieveCompleteJobsByKeys([]string{key})
+			So(errk, ShouldWrap, errStoreCorrupt)
+			So(jobs, ShouldBeEmpty)
+
+			server := &Server{q: queue.New(ctx, "damaged"), db: s}
+
+			Reset(func() { So(server.q.Destroy(), ShouldBeNil) })
+
+			exists, errc := server.checkJobByKey(key)
+			So(errc, ShouldWrap, errStoreCorrupt)
+			So(exists, ShouldBeFalse)
 		})
 	})
 

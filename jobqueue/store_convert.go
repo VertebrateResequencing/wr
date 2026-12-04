@@ -436,7 +436,7 @@ func (c *boltConversion) renameBack() error {
 		return nil
 	}
 
-	if err := os.Rename(c.pre, c.dbFile); err != nil {
+	if err := storeRename(c.pre, c.dbFile); err != nil {
 		return err
 	}
 
@@ -964,7 +964,7 @@ func (c *boltConversion) setAside() error {
 		return nil
 	}
 
-	if err := os.Rename(c.dbFile, c.pre); err != nil {
+	if err := storeRename(c.dbFile, c.pre); err != nil {
 		return err
 	}
 
@@ -989,7 +989,7 @@ func (c *boltConversion) publish() error {
 		return err
 	}
 
-	if err := os.Rename(c.converting, c.dbFile); err != nil {
+	if err := storeRename(c.converting, c.dbFile); err != nil {
 		return err
 	}
 

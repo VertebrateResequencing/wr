@@ -642,7 +642,9 @@ func (s *logStore) historyJobs(keys []logKey) (map[logKey]*Job, error) {
 
 // retrieveCompleteJobsByKeys returns the history entry's job of each of keys
 // that has one, live or not, in keys' order. A key that is not a job's key, or
-// whose entry cannot be decoded, is skipped, as the bbolt store skipped it.
+// whose entry cannot be decoded, is skipped, as the bbolt store skipped it;
+// any other failure to read an entry, such as a corrupt block or an I/O error,
+// is returned, so that it is not taken for the job having no entry.
 func (s *logStore) retrieveCompleteJobsByKeys(keys []string) ([]*Job, error) {
 	parsed := make([]logKey, 0, len(keys))
 
@@ -655,16 +657,40 @@ func (s *logStore) retrieveCompleteJobsByKeys(keys []string) ([]*Job, error) {
 	var jobs []*Job
 
 	err := s.viewHistoryKeys(parsed, func(r *historyRead) error {
-		for _, k := range parsed {
-			if job, errj := r.job(k); errj == nil && job != nil {
-				jobs = append(jobs, job)
-			}
+		var err error
+
+		jobs, err = r.decodableJobs(parsed)
+
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	return jobs, nil
+}
+
+// decodableJobs returns the job of each of keys' history entries, in keys'
+// order, skipping a key with no entry or one whose entry cannot be decoded.
+func (r *historyRead) decodableJobs(keys []logKey) ([]*Job, error) {
+	var jobs []*Job
+
+	for _, k := range keys {
+		job, err := r.job(k)
+		if errors.Is(err, errFlatMalformed) {
+			continue
 		}
 
-		return nil
-	})
+		if err != nil {
+			return nil, err
+		}
 
-	return jobs, err
+		if job != nil {
+			jobs = append(jobs, job)
+		}
+	}
+
+	return jobs, nil
 }
 
 // viewHistoryKeys calls fn with a historyRead of the overlay entries, and

@@ -2666,7 +2666,7 @@ func TestLogStoreIncrementalBackupShipsWhatItLacks(t *testing.T) {
 		w, _ := s.w.Durable()
 		shipped := tiledEnd(backupParts(cfg.dbBkFile, w))
 
-		addIncTestJobs(ctx, s, "inc sealed", 10)
+		sealed := addIncTestJobs(ctx, s, "inc sealed", 10)
 		So(s.checkpoint(), ShouldBeNil)
 		So(s.checkpointFrom(), ShouldBeGreaterThan, w)
 
@@ -2679,6 +2679,34 @@ func TestLogStoreIncrementalBackupShipsWhatItLacks(t *testing.T) {
 			addIncTestJobs(ctx, s, "inc sealed later", 10)
 			So(s.checkpoint(), ShouldBeNil)
 			So(wal.SegmentPath(s.dir, w), shouldExist)
+		})
+
+		Convey("once it is closed, exporting and reading it keep w, and a tick of the store reopened makes a "+
+			"backup that restores its jobs", func() {
+			So(s.close(ctx), ShouldBeNil)
+
+			So(ExportStore(cfg.dbFile, io.Discard), ShouldBeNil)
+			So(wal.SegmentPath(cfg.dbFile, w), shouldExist)
+
+			So(ReadStore(cfg.dbFile, readStoreNothing), ShouldBeNil)
+			So(wal.SegmentPath(cfg.dbFile, w), shouldExist)
+
+			s = openIncBackupStore(ctx, cfg)
+			So(s.backupTick(), ShouldBeNil)
+
+			restored := restoredBackup(cfg.dbBkFile)
+			live := 0
+
+			for _, job := range sealed {
+				_, isLive, err := restored.liveJob(job.Key())
+				So(err, ShouldBeNil)
+
+				if isLive {
+					live++
+				}
+			}
+
+			So(live, ShouldEqual, len(sealed))
 		})
 	})
 }

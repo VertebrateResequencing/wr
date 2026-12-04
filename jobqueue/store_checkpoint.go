@@ -1054,8 +1054,8 @@ func (s *logStore) publishCheckpoint(tmp string, n uint32) error {
 		}
 	}
 
-	if err := os.Rename(tmp, checkpointPath(s.dir, n)); err != nil {
-		return errors.Join(err, os.Remove(tmp))
+	if err := storeRename(tmp, checkpointPath(s.dir, n)); err != nil {
+		return errors.Join(err, removeIfExists(tmp))
 	}
 
 	if i, found := slices.BinarySearch(s.ckptNums, n); !found {
@@ -1411,8 +1411,13 @@ func (st *logState) swapRefs(k logKey, swap map[wal.Ref]wal.Ref, walFrom uint32)
 // reader that might. While incremental backups are made (spec E4) it keeps the
 // checkpoints a backup tick holds, the one a backup can ship next (see
 // checkpointForBackup), and each wal file the backup may still need bytes of,
-// which a later tick deletes once it has shipped them.
+// which a later tick deletes once it has shipped them. A store opened to keep
+// them (keepRedundantFiles) deletes nothing.
 func (s *logStore) deleteRedundant(walFrom uint32) error {
+	if s.redundant == keepRedundantFiles {
+		return nil
+	}
+
 	ckpts := slices.Clone(s.ckptNums)
 
 	next, err := s.keptForBackup(ckpts, walFrom)

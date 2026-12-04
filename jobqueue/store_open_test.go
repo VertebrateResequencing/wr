@@ -162,6 +162,90 @@ func TestStorePutBack(t *testing.T) {
 	})
 }
 
+// errRenameRetried is the error of a rename, in TestStoreRenameChecked, that a
+// network filesystem retried.
+var errRenameRetried = errors.New("rename retried over the network")
+
+func TestStoreRenameChecked(t *testing.T) {
+	Convey("Given a file and a rename that fails with an error", t, func() {
+		dir := t.TempDir()
+		src := filepath.Join(dir, "segment.tmp")
+		dst := filepath.Join(dir, "segment")
+
+		So(os.WriteFile(src, []byte("sealed"), dbFilePermission), ShouldBeNil)
+
+		Convey("one that renamed the file before it failed is taken to have succeeded", func() {
+			renamedThenFailed := func(from, to string) error {
+				return errors.Join(os.Rename(from, to), errRenameRetried)
+			}
+
+			So(renameChecked(renamedThenFailed, src, dst), ShouldBeNil)
+
+			content, err := os.ReadFile(dst)
+			So(err, ShouldBeNil)
+			So(string(content), ShouldEqual, "sealed")
+		})
+
+		Convey("one that renamed a directory before it failed is taken to have succeeded", func() {
+			srcDir := filepath.Join(dir, "converting")
+			dstDir := filepath.Join(dir, "db")
+
+			So(os.Mkdir(srcDir, logStoreDirPerm), ShouldBeNil)
+
+			So(renameChecked(func(from, to string) error {
+				return errors.Join(os.Rename(from, to), errRenameRetried)
+			}, srcDir, dstDir), ShouldBeNil)
+
+			_, err := os.Lstat(dstDir)
+			So(err, ShouldBeNil)
+		})
+
+		Convey("one that did not rename the file returns its error, leaving the file in place", func() {
+			So(renameChecked(func(string, string) error { return errRenameRetried }, src, dst), ShouldWrap, errRenameRetried)
+
+			_, err := os.Lstat(src)
+			So(err, ShouldBeNil)
+
+			_, err = os.Lstat(dst)
+			So(err, ShouldWrap, fs.ErrNotExist)
+		})
+
+		Convey("one that did not rename the file returns its error even when the destination is there", func() {
+			So(os.WriteFile(dst, []byte("older"), dbFilePermission), ShouldBeNil)
+
+			So(renameChecked(func(string, string) error { return errRenameRetried }, src, dst), ShouldWrap, errRenameRetried)
+		})
+
+		Convey("one whose source cannot be looked up returns its error, even when the destination is there",
+			func() {
+				So(os.WriteFile(dst, []byte("older"), dbFilePermission), ShouldBeNil)
+
+				underAFile := filepath.Join(src, "segment.tmp")
+				_, err := os.Lstat(underAFile)
+				So(err, ShouldWrap, syscall.ENOTDIR)
+
+				So(renameChecked(func(string, string) error { return errRenameRetried }, underAFile, dst),
+					ShouldWrap, errRenameRetried)
+			})
+
+		Convey("one whose source has gone without reaching the destination returns its error", func() {
+			So(renameChecked(func(from, _ string) error {
+				return errors.Join(os.Remove(from), errRenameRetried)
+			}, src, dst), ShouldWrap, errRenameRetried)
+		})
+
+		Convey("storeRename renames the file, and returns the error of renaming a file that is not there", func() {
+			So(storeRename(src, dst), ShouldBeNil)
+
+			content, err := os.ReadFile(dst)
+			So(err, ShouldBeNil)
+			So(string(content), ShouldEqual, "sealed")
+
+			So(storeRename(src, filepath.Join(dir, "other")), ShouldWrap, fs.ErrNotExist)
+		})
+	})
+}
+
 // logOpenResult is what a bounded openLogStoreLocked call came back with.
 type logOpenResult struct {
 	s   *logStore

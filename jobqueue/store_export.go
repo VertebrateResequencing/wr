@@ -80,7 +80,9 @@ func ReadStore(dbDir string, fn func(live bool, job *Job) error) error {
 // ReadStore. It takes the store lock (dbDir + ".lock") first, so if a manager
 // holds it, it fails with an error wrapping ErrDBLocked after waiting
 // managerDBOpenTimeout for it, and recovers the store as a manager start
-// would, making no backups. A dbDir that is missing is os.Stat's error, with
+// would, making no backups and deleting no wal file or checkpoint, which the
+// incremental backup of the manager that runs on dbDir may still need (see
+// keepRedundantFiles). A dbDir that is missing is os.Stat's error, with
 // nothing created; one that is not a directory is errNotStoreDir, as is one
 // with no VERSION, rather than becoming a new, empty store.
 func openStoppedStore(dbDir string) (*logStore, error) {
@@ -95,12 +97,13 @@ func openStoppedStore(dbDir string) (*logStore, error) {
 		return nil, err
 	}
 
-	s, err := openLogStore(ctx, dbDir)
+	s, err := recoverLogStore(ctx, dbDir, nil, keepRedundantFiles)
 	if err != nil {
 		return nil, errors.Join(err, lock.release())
 	}
 
 	s.lock = lock
+	s.startBackground()
 
 	return s, nil
 }
