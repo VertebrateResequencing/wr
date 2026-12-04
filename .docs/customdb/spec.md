@@ -2101,7 +2101,16 @@ undoes today:
 
 1. releases the item to the ready sub-queue with no delay and no added
    attempt, with `q.ReleaseWith`, whose callback does steps 2 to 5 under the
-   queue's lock, before any reserve can see the item;
+   queue's lock, before any reserve can see the item. A job marked
+   `RerunAfterRun`, because a dep group it depends on gained a member while
+   its reservation was being handed out, waits on its dependencies as they
+   are now instead, as a release does (`applyReleaseQueueChangeForRerun`):
+   the server takes the mark, and `q.RequeueWith` moves the item to the
+   dependent sub-queue with the same callback. A mark that arrives after it
+   was taken, while the item is still running, or that the move could not
+   apply, is applied once the item has left the run sub-queue
+   (`applyRerunDependencies`). So the job does not run before the new
+   member, then again after it;
 2. calls `job.decrementLimitGroupsLocked(s.limiter)` under the job lock, as
    `runEndCallback` (for `finalizeReleasedJob`) and `ttrCallback` do, giving
    back the limit-group usage that `reserveWithLimits` took and
@@ -2118,8 +2127,8 @@ undoes today:
 5. records the reserved-to-ready change with
    `prepareJobChange`/`queueJobChangeAhead`, or with `queueJobChange` since
    the 2026-11-30 amendment to The store interface. Step 1's queue move is
-   what moves status-feed counts back, from running to ready, as the
-   reservation moved them from ready to running;
+   what moves status-feed counts back, from running to ready (or
+   dependent), as the reservation moved them from ready to running;
 6. logs `reserveAbandonedLogMsg` through `s.warns` and answers with no job,
    as when nothing is ready.
 
@@ -2138,14 +2147,17 @@ it runs none of the job's on-failure or on-exit behaviours other than
 Remove, which the bury honours as any does: no runner or workspace ever
 had the job. Step 6 then logs `reserveAbandonedKilledLogMsg` instead. If
 `killCalled` is not set, the server marks the job `abandoned` in the same
-lock hold, and `Job.killableLocked` refuses any later kill until the next
-reservation clears the mark, so the user is told the job is not running
+lock hold, in which it also takes step 1's `RerunAfterRun` mark, and
+`Job.killableLocked` refuses any later kill until the next reservation
+clears `abandoned`, so the user is told the job is not running
 rather than told of a kill nothing will act on.
 
 A release does not undo the rest, beyond the previous run's details step 4
 gives back. The scheduler group count is not decremented:
 the item still wants a runner, and the ready-added recount
-(`accountForRunningJobs`) counts it as ready instead of running. The
+(`accountForRunningJobs`) counts it as ready instead of running. A job
+step 1 sends to wait on its dependencies wants no runner until it is ready,
+so its count is decremented once the move is done, as a release's is. The
 runner's `ClaimForReserve` claim stays, as it does today when the queue has
 nothing ready; that runner then exits or reserves again.
 `releaseRunsMovedOnFrom` is not called, as when nothing is ready. The

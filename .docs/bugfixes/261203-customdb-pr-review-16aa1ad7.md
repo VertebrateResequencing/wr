@@ -1114,3 +1114,152 @@
     diff, and it could move code.
   - Review: orchestrator checked the Go diff is comment-only and the
     stopwatch regex names only existing close-path functions.
+
+- [x] An abandoned reservation of a job marked `RerunAfterRun` (a new member
+  joined a dep group it depends on while the reservation's sync was in
+  flight) is released straight to ready by `releaseAbandonedItem`'s
+  `q.ReleaseWith` (jobqueue/serverCLI.go ~1347), which never reads the mark,
+  unlike `applyReleaseQueueChangeForRerun`: the job can run before its new
+  dependency, then again after it. On develop the reservation was always
+  handed out and the runner's release or archive applied the mark. Spec C3
+  step 1 has the same gap.
+  - Source: spec-aware PR review pass 2, area A8 (server and client).
+  - Red: scratch `TestP2A8AbandonedReservationOfRunningDependent`
+    (dependent on p2a8dg, reservation sync fails, `beforeJobChangeHook`
+    adds a second p2a8dg member before the abandon): `dependent item state
+    ready, RerunAfterRun true, unresolved deps []`, `Expected:
+    queue.ItemState("dependent") Actual: queue.ItemState("ready")`, FAIL.
+  - Red (regression test, HEAD copy with only the test added):
+    `CGO_ENABLED=1 go test -tags netgo --count 1 ./jobqueue -run
+    '^TestStoreReserveAbandonedRerunDependent$'`: FAIL in both release
+    Conveys, `Expected: queue.ItemState("dependent") Actual:
+    queue.ItemState("ready")` (reserveTestWaitingOn's item state check).
+  - Approach: `releaseAbandonedItem` takes the job's `RerunAfterRun` mark
+    in the lock hold that reads `killCalled` and sets `abandoned`, unless
+    the job is killed (a killed job keeps its mark for
+    `buryKilledAbandoned`'s `releaseRun`, which applies it). The new
+    `requeueAbandonedItem` then mirrors `applyReleaseQueueChangeForRerun`:
+    a marked job's `rerunDependencies` are worked out and, if any,
+    `q.RequeueWith` moves the item to the dependent sub-queue; otherwise
+    `SetDelay(0)` and `q.ReleaseWith` to ready, as before. Both use the same
+    callback (new `unreserveCallback`): limit groups given back,
+    `runnerHolds.forget`, `queueJobChange(unreserveChange(prev))`. A job
+    requeued to dependent also has its scheduler group count decremented
+    (taken in the callback), as a release's is, since it wants no runner
+    until it is ready (found by a test check: without it the count stays 1).
+    After the move, a mark that arrived after it was taken, or one the
+    move could not apply, is applied with `applyRerunDependencies`, as the
+    release path does. Taking the mark before `abandonDecidedHook` puts
+    that hook in the late-mark window, so the late check is testable.
+  - Stored state: `queueJobChange` takes the record's run state in the
+    callback, after the mark was cleared, so the record says ready and
+    unmarked; recovery gives a not-running job its dependencies from its
+    spec (so it is recovered dependent, checked by the test's restart) and
+    clears any stale mark. A crash before that record recovers the job
+    reserved with an unresolved dep group dependency, which
+    `recoverRunningDependent` marks again.
+  - Regression test: TestStoreReserveAbandonedRerunDependent
+    (jobqueue/store_reserve_test.go, after TestStoreReserveKillDuringAbandon).
+    A job in limit group g:1 depends on dep group dg, whose only member
+    is complete. (1) The new member is added as the abandon begins
+    (`beforeJobChangeHook`): the job's item is dependent with unresolved
+    deps, `wr status` state dependent, unmarked, limit capacity given
+    back, no runner hold, feed running to dependent, its scheduler group
+    count reaches 0, a reserve gets nothing; after a restart it is still
+    dependent; then the member runs to completion, the job is reserved and
+    completes with Attempts 1, and a further reserve gets nothing. (2) The
+    member is added after the decision (`abandonDecidedHook`, the late
+    mark): same checks, the feed seeing ready to dependent. (3) A kill and
+    the add as the abandon begins: buried as killed, and a kick makes it
+    dependent on the member, then it runs after it.
+  - Mutants (scratch copy from `git archive HEAD` plus the diff, `-run
+    '^(TestStoreReserveAbandonedRerunDependent|TestStoreReserveKillDuringAbandon)$'`):
+    pristine ok. KILLED: always plain `ReleaseWith` (ready); HEAD's code
+    (no take, no late check); no late check; late check only on error
+    (both ready in Convey 2); no group count decrement (count stays 1);
+    `RequeueWith` with no callback and no limit give-back (capacity 0);
+    no runner hold forget (hold kept); no `unreserveChange` write (after
+    restart the item is `run`); taking the mark after the hook (feed has
+    no ready to dependent); taking the mark even when killed (kicked job
+    ready, Convey 3). SURVIVED, equivalent: reading the mark without
+    clearing it (the late check then takes it and applies the same deps to
+    the item already dependent: redundant work only).
+  - Files: jobqueue/serverCLI.go (releaseAbandonedItem,
+    requeueAbandonedItem, unreserveCallback), jobqueue/server.go
+    (abandonDecidedHook doc), jobqueue/store_reserve_test.go,
+    .docs/customdb/spec.md (C3 step 1, step 5's feed counts, the kill
+    paragraph's lock hold and the scheduler group count paragraph).
+  - Hot path: the common unmarked abandon adds one bool read and write in
+    an existing lock hold and one uncontended `takeRerunAfterRun` lock
+    after the release; the abandon path runs only when a reservation is not
+    durable in time, and the successful hand-out path is unchanged, so no
+    benchmark was run.
+  - Targeted: `CGO_ENABLED=1 go test -tags netgo -race -count 3
+    ./jobqueue -run '^(TestStoreReserve.*|TestKill.*|TestKilled.*|.*Rerun.*|TestRunningDependent.*|.*Abandon.*)$'
+    -skip 'TestJobqueueRunnerKillRequests|TestCgroupOOM'`: ok (200.7s).
+    A first run found a race in the new test only (`ShouldNotBeNil` on a
+    queued *Job formats it unlocked); that assertion was dropped
+    (`m.queued` already checks the item), then `-race -count 5` of the
+    test was clean. `go vet ./...` with tags netgo; netgo,race;
+    netgo,reliability; netgo,reliability_repro;
+    netgo,reliability_repro,reliability: clean. `golangci-lint run
+    ./jobqueue/`: 0 issues. `cleanorder -min-diff` on the edited files:
+    no change.
+  - Full gates (farmgate, runs/abfix/summary.txt): test PASS (1367
+    passed, 26 skipped, 37 packages, farm22-hgi01); race PASS (1367
+    passed, 25 skipped, farm22-ibackup01); lint PASS (0 issues); vet PASS
+    (5 tag sets).
+  - Review fixes (test gaps; product code judged correct): mutants `dbl`
+    (`decrementGroupCount(ctx, sgroup, 2)`, hidden by the count's clamp at
+    0 with the job alone in its group) and `earlylate` (the late
+    `takeRerunAfterRun` moved before `requeueAbandonedItem`, not told apart
+    by a mark made in `abandonDecidedHook`) survived. Changes: the test's
+    limit group is now g:2; new Convey "another job in its scheduler group
+    is ready": `beforeJobChangeHook` adds the member and a second ready job
+    in the group and waits for the group's count to reach 2, then after
+    the abandon the count settles at exactly 1, stays 1 while the other
+    job is reserved, and reaches 0 once it completes. New test seam
+    `abandonRequeueHook` (jobqueue/server.go, nil in production), called
+    in `requeueAbandonedItem` just before the queue move; new Convey adds
+    the member there and asserts the job still ends dependent and runs
+    after the member. Kills after the release decision are now checked for
+    a marked job (Convey 1, mark made as the abandon begins) and an
+    unmarked one (Convey 2): both refused. `requeueAbandonedItem`'s
+    declarations were reshuffled to stay within funlen.
+  - Review-fix mutants (scratch copy from `git archive HEAD` plus the
+    diff, same -run): pristine ok; `dbl` KILLED (count never reaches 1,
+    `Expected: true Actual: false`); `earlylate` KILLED (new Convey,
+    `Expected: queue.ItemState("dependent") Actual:
+    queue.ItemState("ready")`); `abflag` (`abandoned` not set for a job
+    marked at the decision) KILLED (Convey 1's kill reported, `Expected:
+    false Actual: true`).
+  - Review-fix gates: `-race -count 3` of the new test and
+    TestStoreReserveKillDuringAbandon: ok. `go vet ./...` (5 tag sets):
+    clean. `golangci-lint run ./jobqueue/`: 0 issues. cleanorder: no
+    change.
+  - Review-fix full gates (farmgate, runs/abfix2/summary.txt, as the seam
+    is product code): test PASS (1367 passed, 26 skipped, 37 packages,
+    farm22-hgi01); race PASS (1367 passed, 25 skipped, farm22-ibackup01).
+  - Review cycle 2 fix (test only): mutant `own-requeueerrswallow`
+    (`requeueAbandonedItem` returns nil when `RequeueWith` fails) survived,
+    as no test reached the `rerun && err != nil` fallback. New Convey: the
+    member is added as the abandon begins (so the job is marked), and
+    `abandonRequeueHook` releases the item out of the run sub-queue, as a
+    TTR expiry would; the job still ends dependent on the member and runs
+    once after it. Mutant (scratch copy from `git archive HEAD` plus the
+    diff): pristine ok; swallow KILLED (`Expected:
+    queue.ItemState("dependent") Actual: queue.ItemState("delay")`).
+    `-race -count 3` of the new test and TestStoreReserveKillDuringAbandon:
+    ok. `go vet ./...` (5 tag sets): clean. `golangci-lint run
+    ./jobqueue/`: 0 issues. cleanorder: no change. No farmgate (test-only
+    change).
+  - Follow-up (incidental, predates this fix, not fixed here): mutant
+    `own-readydec`, a scheduler group count decrement after `ReleaseWith`
+    on the unmarked path to ready, survives every reserve and abandon test.
+    Spec C3 says that path does not decrement (the item still wants a
+    runner), but no test pins it.
+  - Review: cycle 1 FAIL (dbl, earlylate mutants survived), cycle 2 FAIL
+    (requeue-error swallow survived); cycle 3 test-only addition of the
+    reviewer's probe checked by the orchestrator, mutant KILLED. Product
+    code judged correct, deadlock-free and matching release's group count
+    by both reviewers.

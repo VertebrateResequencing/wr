@@ -1063,6 +1063,362 @@ func TestStoreReserveKillDuringAbandon(t *testing.T) {
 	})
 }
 
+// TestStoreReserveAbandonedRerunDependent covers spec C3's release of an
+// abandoned reservation of a job marked to run again, because a dep group it
+// depends on gained a member while its reservation was being handed out: as a
+// release does, it sends the job to wait on that member, also after a restart,
+// so the job runs only once the member has completed, and only once.
+func TestStoreReserveAbandonedRerunDependent(t *testing.T) {
+	if runnermode || servermode {
+		return
+	}
+
+	const (
+		limitGroup = "g"
+		limit      = 2
+		depGroup   = "abandon_rerun_dg"
+	)
+
+	ctx := context.Background()
+
+	Convey("Given a log store manager holding a ready job in limit group g of limit 2 that depends on "+
+		"dep group dg, whose only member has completed", t, func() {
+		syncs := &reserveTestSyncs{}
+		syncs.install()
+
+		m := startReserveTestManager(t, ctx, nil)
+		adder := m.connect()
+
+		depJob := func(suffix string) *Job {
+			return &Job{
+				Cmd: "echo store reserve " + suffix, Cwd: testCwd, RepGroup: reserveTestRepGroup,
+				ReqGroup: reserveTestRepGroup, Requirements: m.reqs, Retries: 3,
+				DepGroups: []string{depGroup},
+			}
+		}
+
+		first := depJob("abandon rerun, first member")
+		_, _, err := adder.Add([]*Job{first}, os.Environ(), true)
+		So(err, ShouldBeNil)
+
+		firstReserved, err := adder.Reserve(reserveTestWait)
+		So(err, ShouldBeNil)
+		So(firstReserved, ShouldNotBeNil)
+		So(firstReserved.Key(), ShouldEqual, first.Key())
+		execute(ctx, adder, firstReserved, "bash")
+
+		m.server.setRC(serverRC)
+
+		dependent := &Job{
+			Cmd: "echo store reserve abandon rerun, dependent", Cwd: testCwd, RepGroup: reserveTestRepGroup,
+			ReqGroup: reserveTestRepGroup, Requirements: m.reqs, Retries: 3,
+			LimitGroups:  []string{limitGroup + ":" + strconv.Itoa(limit)},
+			Dependencies: Dependencies{NewDepGroupDependency(depGroup)},
+		}
+		inserts, _, err := m.jq.Add([]*Job{dependent}, os.Environ(), true)
+		So(err, ShouldBeNil)
+		So(inserts, ShouldEqual, 1)
+
+		key := dependent.Key()
+		group := schedulerGroupString(reqForScheduler(m.reqs), []string{limitGroup})
+
+		item, _ := m.queued(key)
+		So(item.Stats().State, ShouldEqual, queue.ItemStateReady)
+
+		member := depJob("abandon rerun, new member")
+
+		// scheduled is the manager's count of runners wanted for the job's
+		// scheduler group, which only it is in.
+		scheduled := func() int {
+			m.server.psgmutex.RLock()
+			sg, existed := m.server.previouslyScheduledGroups[group]
+			m.server.psgmutex.RUnlock()
+
+			if !existed {
+				return 0
+			}
+
+			return sg.getCount()
+		}
+
+		var addErr error
+
+		// it runs on the manager's goroutine, where So cannot.
+		addMember := func(k string) {
+			if k == key {
+				_, _, addErr = adder.Add([]*Job{member}, os.Environ(), true)
+			}
+		}
+
+		Reset(func() {
+			beforeJobChangeHook = nil
+			abandonDecidedHook = nil
+			abandonRequeueHook = nil
+		})
+
+		feed := m.server.statusCaster.Join()
+		Reset(feed.Close)
+
+		// abandoned has a runner's reserve abandoned as its sync fails, a new
+		// member of dg having been added by then, and checks the job is left
+		// waiting on that member, unmarked, with nothing of the reservation
+		// left, and that the status feed saw it move from state from to
+		// dependent.
+		abandoned := func(from JobState) {
+			m.jq.SetReserveAsRunner(true)
+			syncs.set(0, 1)
+
+			reserved, errr := m.jq.ReserveScheduled(reserveTestWait, group)
+			So(errr, ShouldBeNil)
+			So(reserved, ShouldBeNil)
+			So(addErr, ShouldBeNil)
+
+			beforeJobChangeHook = nil
+			abandonDecidedHook = nil
+			abandonRequeueHook = nil
+
+			reserveTestWaitingOn(m, key, member.Key())
+			So(m.server.limiter.GetRemainingCapacity(ctx, []string{limitGroup}), ShouldEqual, limit)
+
+			_, held := m.server.runnerHolds.byClient.Load(m.jq.clientid)
+			So(held, ShouldBeFalse)
+			So(reserveTestFeedHas(feed, from, JobStateDependent), ShouldBeTrue)
+			So(pollUntilFor(reserveTestWait, func() bool { return scheduled() == 0 }), ShouldBeTrue)
+
+			again, errr := m.jq.ReserveScheduled(reserveTestBound, group)
+			So(errr, ShouldBeNil)
+			So(again, ShouldBeNil)
+		}
+
+		// runsAfterMember runs the member to completion, then checks the job is
+		// ready, and runs it once.
+		runsAfterMember := func(runner *Client) {
+			_, queuedMember := m.queued(member.Key())
+
+			mjob, errr := adder.ReserveScheduled(reserveTestWait, queuedMember.getSchedulerGroup())
+			So(errr, ShouldBeNil)
+			So(mjob, ShouldNotBeNil)
+			So(mjob.Key(), ShouldEqual, member.Key())
+			execute(ctx, adder, mjob, "bash")
+
+			got, errr := runner.ReserveScheduled(reserveTestWait, group)
+			So(errr, ShouldBeNil)
+			So(got, ShouldNotBeNil)
+			So(got.Key(), ShouldEqual, key)
+			execute(ctx, runner, got, "bash")
+
+			done, errr := runner.GetByEssence(&JobEssence{JobKey: key}, false, false)
+			So(errr, ShouldBeNil)
+			So(done, ShouldNotBeNil)
+			So(done.State, ShouldEqual, JobStateComplete)
+			So(done.Attempts, ShouldEqual, 1)
+
+			got, errr = runner.ReserveScheduled(reserveTestBound, group)
+			So(errr, ShouldBeNil)
+			So(got, ShouldBeNil)
+		}
+
+		Convey("when the member is added as the abandon begins, a kill once the manager has decided to "+
+			"release the marked job is refused, and the job waits on the member, also after a restart, and "+
+			"runs once it has completed", func() {
+			var (
+				killReported bool
+				killErr      error
+			)
+
+			beforeJobChangeHook = addMember
+			abandonDecidedHook = func(k string) {
+				if k == key {
+					killReported, killErr = m.server.killJob(ctx, k)
+				}
+			}
+
+			abandoned(JobStateRunning)
+			So(killErr, ShouldBeNil)
+			So(killReported, ShouldBeFalse)
+
+			m.restart(ctx)
+			reserveTestWaitingOn(m, key, member.Key())
+
+			m.server.setRC(serverRC)
+			adder = m.connect()
+			m.jq.SetReserveAsRunner(true)
+			runsAfterMember(m.jq)
+		})
+
+		Convey("when the member is added once the manager has decided to release the job, a kill then "+
+			"is refused, and the job waits on the member, and runs once it has completed", func() {
+			var (
+				killReported bool
+				killErr      error
+			)
+
+			abandonDecidedHook = func(k string) {
+				addMember(k)
+
+				if k == key {
+					killReported, killErr = m.server.killJob(ctx, k)
+				}
+			}
+
+			// the mark came too late to stop the release to ready, so it is
+			// applied once the job is there.
+			abandoned(JobStateReady)
+			So(killErr, ShouldBeNil)
+			So(killReported, ShouldBeFalse)
+
+			runsAfterMember(m.jq)
+		})
+
+		Convey("when the member is added just before the job's item leaves the run sub-queue, the job "+
+			"waits on it, and runs once it has completed", func() {
+			abandonRequeueHook = addMember
+
+			abandoned(JobStateReady)
+			runsAfterMember(m.jq)
+		})
+
+		Convey("when the member is added as the abandon begins, and the job's item leaves the run "+
+			"sub-queue before the abandon moves it, the job still waits on the member, and runs once it has "+
+			"completed", func() {
+			var releaseErr error
+
+			beforeJobChangeHook = addMember
+			// as a TTR expiry would while the reservation's sync is failing.
+			abandonRequeueHook = func(k string) {
+				if k == key {
+					releaseErr = m.server.q.Release(ctx, k)
+				}
+			}
+
+			m.jq.SetReserveAsRunner(true)
+			syncs.set(0, 1)
+
+			reserved, errr := m.jq.ReserveScheduled(reserveTestWait, group)
+			So(errr, ShouldBeNil)
+			So(reserved, ShouldBeNil)
+			So(addErr, ShouldBeNil)
+			So(releaseErr, ShouldBeNil)
+
+			beforeJobChangeHook = nil
+			abandonRequeueHook = nil
+
+			reserveTestWaitingOn(m, key, member.Key())
+			runsAfterMember(m.jq)
+		})
+
+		Convey("when another job in its scheduler group is ready as the member is added, the abandon "+
+			"gives back only the job's own runner count", func() {
+			other := &Job{
+				Cmd: "echo store reserve abandon rerun, other", Cwd: testCwd, RepGroup: reserveTestRepGroup,
+				ReqGroup: reserveTestRepGroup, Requirements: m.reqs, Retries: 3,
+				LimitGroups: []string{limitGroup + ":" + strconv.Itoa(limit)},
+			}
+
+			var (
+				otherErr error
+				counted  bool
+			)
+
+			// both jobs are counted before the abandon gives one back.
+			beforeJobChangeHook = func(k string) {
+				addMember(k)
+
+				if k == key {
+					_, _, otherErr = adder.Add([]*Job{other}, os.Environ(), true)
+					counted = pollUntilFor(reserveTestWait, func() bool { return scheduled() == 2 })
+				}
+			}
+
+			m.jq.SetReserveAsRunner(true)
+			syncs.set(0, 1)
+
+			reserved, errr := m.jq.ReserveScheduled(reserveTestWait, group)
+			So(errr, ShouldBeNil)
+			So(reserved, ShouldBeNil)
+			So(addErr, ShouldBeNil)
+			So(otherErr, ShouldBeNil)
+			So(counted, ShouldBeTrue)
+
+			beforeJobChangeHook = nil
+
+			reserveTestWaitingOn(m, key, member.Key())
+			So(pollUntilFor(reserveTestWait, func() bool { return scheduled() == 1 }), ShouldBeTrue)
+
+			got, errr := m.jq.ReserveScheduled(reserveTestWait, group)
+			So(errr, ShouldBeNil)
+			So(got, ShouldNotBeNil)
+			So(got.Key(), ShouldEqual, other.Key())
+			So(scheduled(), ShouldEqual, 1)
+
+			execute(ctx, m.jq, got, "bash")
+			So(pollUntilFor(reserveTestWait, func() bool { return scheduled() == 0 }), ShouldBeTrue)
+
+			runsAfterMember(m.jq)
+		})
+
+		Convey("when a user kills it as the member is added, it is buried as killed with the member as a "+
+			"dependency, so a kick makes it wait on the member, and it runs once that has completed", func() {
+			var (
+				killReported bool
+				killErr      error
+			)
+
+			beforeJobChangeHook = func(k string) {
+				addMember(k)
+
+				if k == key {
+					killReported, killErr = m.server.killJob(ctx, k)
+				}
+			}
+
+			m.jq.SetReserveAsRunner(true)
+			syncs.set(0, 1)
+
+			reserved, errr := m.jq.ReserveScheduled(reserveTestWait, group)
+			So(errr, ShouldBeNil)
+			So(reserved, ShouldBeNil)
+			So(addErr, ShouldBeNil)
+			So(killErr, ShouldBeNil)
+			So(killReported, ShouldBeTrue)
+
+			beforeJobChangeHook = nil
+
+			item, _ := m.queued(key)
+			So(item.Stats().State, ShouldEqual, queue.ItemStateBury)
+
+			kicked, errk := m.jq.Kick([]*JobEssence{{JobKey: key}})
+			So(errk, ShouldBeNil)
+			So(kicked, ShouldEqual, 1)
+
+			reserveTestWaitingOn(m, key, member.Key())
+			runsAfterMember(m.jq)
+		})
+	})
+}
+
+// reserveTestWaitingOn checks that the keyed job is dependent, its item
+// waiting on the queued job keyed memberKey, and that it is not marked to run
+// again.
+func reserveTestWaitingOn(m *reserveTestManager, key, memberKey string) {
+	m.queued(memberKey)
+
+	item, job := m.queued(key)
+	So(item.Stats().State, ShouldEqual, queue.ItemStateDependent)
+	So(item.UnresolvedDependencies(), ShouldNotBeEmpty)
+
+	got, err := m.jq.GetByEssence(&JobEssence{JobKey: key}, false, false)
+	So(err, ShouldBeNil)
+	So(got, ShouldNotBeNil)
+	So(got.State, ShouldEqual, JobStateDependent)
+
+	job.RLock()
+	rerun := job.RerunAfterRun
+	job.RUnlock()
+
+	So(rerun, ShouldBeFalse)
+}
+
 // TestStoreReserveLimitGroupsGivenBack covers the limit-group step of spec C3's
 // undo, and a release's: the limit groups a run took are given back even when
 // the job's item is reserved again before that happens, and the new run's are

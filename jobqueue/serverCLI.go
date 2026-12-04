@@ -1321,6 +1321,10 @@ func (s *Server) abandonReservation(ctx context.Context, sjob *Job, key string, 
 // instead), forgets the reservation's runner hold, and makes the job ready with
 // no runner and its earlier run's details prev, queueing that change's write.
 //
+// A job marked to run again, because a dep group it depends on gained a member
+// while its reservation was being handed out, waits on its dependencies as they
+// are now instead, as for a release (see applyReleaseQueueChangeForRerun).
+//
 // A job the user killed while its reservation was being handed out is buried as
 // killed instead (see buryKilledAbandoned). Whichever it does is decided under
 // the job's lock, and a kill after a decision to release is refused (see
@@ -1328,8 +1332,12 @@ func (s *Server) abandonReservation(ctx context.Context, sjob *Job, key string, 
 // whether it buried the job as killed.
 func (s *Server) releaseAbandonedItem(ctx context.Context, sjob *Job, key string, prev runDetails) (bool, error) {
 	sjob.Lock()
-	killed, run := sjob.killCalled, sjob.runID
+	killed, run, rerun := sjob.killCalled, sjob.runID, false
 	sjob.abandoned = !killed
+
+	if !killed {
+		rerun, sjob.RerunAfterRun = sjob.RerunAfterRun, false
+	}
 	sjob.Unlock()
 
 	if abandonDecidedHook != nil {
@@ -1340,19 +1348,71 @@ func (s *Server) releaseAbandonedItem(ctx context.Context, sjob *Job, key string
 		return true, s.buryKilledAbandoned(ctx, sjob, key, run)
 	}
 
-	if err := s.q.SetDelay(key, 0); err != nil {
-		clog.Warn(ctx, "reserve queue SetDelay failed", "err", err)
+	err := s.requeueAbandonedItem(ctx, sjob, key, prev, rerun)
+
+	// a mark that was not applied above, or that arrived after it was taken but
+	// before the item left the run sub-queue, is applied now it has.
+	if sjob.takeRerunAfterRun() || (rerun && err != nil) {
+		s.applyRerunDependencies(ctx, sjob, s.rerunDependencies(ctx, sjob))
 	}
 
-	return false, s.q.ReleaseWith(ctx, key, func(any) {
+	return false, err
+}
+
+// requeueAbandonedItem is releaseAbandonedItem's move of the keyed item out of
+// the run sub-queue, given whether the job was marked to run again: to the
+// ready sub-queue with no delay, or, for a marked job with dependencies, to wait
+// on them in the dependent sub-queue, giving back its scheduler group count, as
+// a job waiting on its dependencies wants no runner.
+func (s *Server) requeueAbandonedItem(ctx context.Context, sjob *Job, key string, prev runDetails,
+	rerun bool) error {
+	var rerunDeps []string
+	if rerun {
+		rerunDeps = s.rerunDependencies(ctx, sjob)
+	}
+
+	var sgroup string
+
+	releasing := s.unreserveCallback(ctx, sjob, key, prev, &sgroup)
+
+	if abandonRequeueHook != nil {
+		abandonRequeueHook(key)
+	}
+
+	if len(rerunDeps) == 0 {
+		if err := s.q.SetDelay(key, 0); err != nil {
+			clog.Warn(ctx, "reserve queue SetDelay failed", "err", err)
+		}
+
+		return s.q.ReleaseWith(ctx, key, releasing)
+	}
+
+	if err := s.q.RequeueWith(ctx, key, rerunDeps, releasing); err != nil {
+		return err
+	}
+
+	s.decrementGroupCount(ctx, sgroup)
+
+	return nil
+}
+
+// unreserveCallback returns the queue callback for the keyed item of a job
+// whose reservation is abandoned, called as the item leaves the run sub-queue:
+// it gives back the reservation's limit groups and runner hold, queues the
+// job's change to ready with prev, and sets *sgroup to the job's scheduler
+// group.
+func (s *Server) unreserveCallback(ctx context.Context, sjob *Job, key string, prev runDetails,
+	sgroup *string) func(any) {
+	return func(any) {
 		sjob.Lock()
 		reservedBy, reservation := sjob.ReservedBy, sjob.RunnerReservation
+		*sgroup = sjob.schedulerGroup
 		sjob.decrementLimitGroupsLocked(s.limiter)
 		sjob.Unlock()
 
 		s.runnerHolds.forget(reservedBy, key, reservation)
 		s.db.queueJobChange(ctx, sjob, unreserveChange(prev))
-	})
+	}
 }
 
 // buryKilledAbandoned buries the keyed job, whose abandoned reservation began
