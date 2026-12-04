@@ -522,6 +522,21 @@ func (s *logStore) failedArchive(key string, err error) (archiveOutcome, error) 
 	return archiveNotWritten, err
 }
 
+// addedKeyState reports whether k is live, whether it is live and its state is
+// one an add must not touch (see liveRecordHandedOut), and, if checkComplete
+// and it is not live, whether it is complete.
+func (s *logStore) addedKeyState(k logKey, checkComplete bool) (live, handedOut, complete bool) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	e := s.state.live[k]
+	if e != nil {
+		return true, e.handedOut, false
+	}
+
+	return false, false, checkComplete && s.hasHistory(k)
+}
+
 // jobOfFlat returns the job of a flat spec, decoded with ch, and a flat run
 // state.
 func jobOfFlat(spec, state []byte, ch codec.Handle) (*Job, error) {
@@ -2006,9 +2021,18 @@ type logStore struct {
 	// keeps a job it puts back in its queue. A put-back of a key in reviving
 	// waits for that write, then decides again (see putBack), so two never both
 	// put a key back, yet one whose reviving write fails is still made.
+	//
+	// And it guards readding, the keys an add in flight re-adds that are
+	// complete and not live, noted as it decides on each until it has applied
+	// (see logClaim.noteReaddingLocked). Only a put-back waits for one, as for
+	// a key in reviving, so none puts a re-added key's archived spec back over
+	// the re-add's. A transition or exit does not: the add notes them part way
+	// through planning, then may wait for state records, so a transition
+	// holding a state record note while it waited for one would deadlock.
 	stateMu     sync.Mutex
 	stateWrites map[logKey]*logPending
 	reviving    map[logKey]*logPending
+	readding    map[logKey]*logPending
 
 	// guardMu orders rerun guard decisions with their appends (spec "Write
 	// path", rerun guard), and a guarded add's put-backs, which claim no key,
@@ -2174,6 +2198,7 @@ func newLogStore(ctx context.Context, dir string) *logStore {
 		claims:       make(map[logKey]chan struct{}),
 		stateWrites:  make(map[logKey]*logPending),
 		reviving:     make(map[logKey]*logPending),
+		readding:     make(map[logKey]*logPending),
 		inFlight:     make(map[logKey]chan struct{}),
 		guardAdds:    make(map[*rerunGuard]*logWrite),
 		files:        make(map[uint32]*os.File),
@@ -3007,7 +3032,7 @@ func (s *logStore) planAdd(jobs []*Job, ignoreAdded bool, claim *logClaim) (logA
 
 		complete, err := s.countIfComplete(job, key, ignoreAdded, &dups)
 		if err == nil && !complete {
-			err = s.planAddJob(&add, job, key)
+			err = s.planAddJob(&add, job, key, !ignoreAdded)
 		}
 
 		if err != nil {
@@ -3046,8 +3071,12 @@ func (s *logStore) countIfComplete(job *Job, key string, ignoreAdded bool, dups 
 // spec and state records unless it is live and handed out, which the add must
 // not touch. It decides once no state record of the job is appended and not
 // finished, under stateMu, so a transition's state record either is decided on
-// or takes a later seq than the add's spec.
-func (s *logStore) planAddJob(add *logAdd, job *Job, key string) error {
+// or takes a later seq than the add's spec. If mayBeComplete (the add does not
+// skip complete jobs) and the job is not live but complete, it notes its key in
+// readding for the add's write: a guarded add's put-back, which claims nothing,
+// then defers the key until the add has finished rather than putting the
+// archived spec back over the add's with later seqs.
+func (s *logStore) planAddJob(add *logAdd, job *Job, key string, mayBeComplete bool) error {
 	k, err := parseLogKey(key)
 	if err != nil {
 		return err
@@ -3063,22 +3092,16 @@ func (s *logStore) planAddJob(add *logAdd, job *Job, key string) error {
 
 	s.awaitStateWrites(k)
 
-	if s.liveHandedOut(k) {
+	live, handedOut, complete := s.addedKeyState(k, mayBeComplete)
+	if handedOut {
 		return nil
 	}
 
+	if !live && complete {
+		add.claim.noteReaddingLocked(k)
+	}
+
 	return s.addSpecAndStateLocked(&add.frames, job, k, newLogRunState(job))
-}
-
-// liveHandedOut reports whether k is live and its state is one an add must not
-// touch (see liveRecordHandedOut).
-func (s *logStore) liveHandedOut(k logKey) bool {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-
-	e := s.state.live[k]
-
-	return e != nil && e.handedOut
 }
 
 // completeUnderRepGroup does what the bbolt store's
@@ -3200,11 +3223,13 @@ func (s *logStore) addPutBack(f *logFrames, job *Job, k logKey, claim *logClaim)
 // putBack adds to f, as a group, the spec and state records putting job back
 // live as k, noting k in reviving for claim's write (see
 // logClaim.unnoteReviving), and reports true, unless k is live by now, when it
-// adds nothing, or another write in flight is making it live, when it adds
-// nothing and returns that write's idle channel: the caller decides again once
-// it is closed, so an add's claimed put-back and a guarded add's put-back,
-// which claims nothing, of the same key never both put it back, yet a key whose
-// reviving write fails is still put back. It decides and takes their seqs
+// adds nothing, or another write in flight is making it live (in reviving or
+// readding), when it adds nothing and returns that write's idle channel: the
+// caller decides again once it is closed, so an add's claimed put-back and a
+// guarded add's put-back, which claims nothing, of the same key never both put
+// it back, nor a guarded add's put-back write a key's archived spec over a
+// re-add's, yet a key whose reviving or re-adding write fails is still put
+// back. It decides and takes their seqs
 // under stateMu, as planAddJob does, so the state record of any reservation of
 // a re-add it did not see live is later than its spec, and outranks it. The
 // caller holds job's read lock, or job is not shared.
@@ -3217,6 +3242,10 @@ func (s *logStore) putBack(f *logFrames, job *Job, k logKey, claim *logClaim) (b
 	}
 
 	if p := s.reviving[k]; p != nil {
+		return false, p.idle, nil
+	}
+
+	if p := s.readding[k]; p != nil {
 		return false, p.idle, nil
 	}
 

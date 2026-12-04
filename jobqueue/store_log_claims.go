@@ -57,7 +57,10 @@ var errLogKeyClaimed = errors.New("dependent's key claimed by another write")
 // waiting only for brief locks; a guarded add defers such a key rather than
 // waiting, and waits for it only once its own write has finished
 // (putBackDeferred), with none of its keys noted; and a transition or exit
-// waits holding no lock and is not yet in stateWrites, so nothing waits for it.
+// waits holding no lock and is not yet in stateWrites, so nothing waits for it
+// (see lockUnlessReviving for one of several keys). Only a put-back waits for
+// a key in readding; the re-add holds that key's claim, so it is a guarded
+// add's, waiting once its own write has finished, as above.
 // A guarded add's write unnotes its keys when it finishes, not when its claim
 // is released, as it may then wait for writes making deferred keys live; every
 // other reviving write releases its claim, so unnotes them, as soon as it has
@@ -67,7 +70,8 @@ type logClaim struct {
 	keys map[logKey]struct{}
 	mine chan struct{}
 
-	// revived unnote the keys noted in reviving for the claim's write.
+	// revived unnote the keys noted in reviving or readding for the claim's
+	// write.
 	revived []func()
 }
 
@@ -85,6 +89,12 @@ func (c *logClaim) noteReviving(keys ...logKey) {
 // noteRevivingLocked is noteReviving of k for a caller holding stateMu.
 func (c *logClaim) noteRevivingLocked(k logKey) {
 	c.revived = append(c.revived, c.s.notePending(c.s.reviving, k))
+}
+
+// noteReaddingLocked notes k in readding, as re-added by c's add, until
+// unnoteReviving. The add calls it, holding stateMu, before taking k's seqs.
+func (c *logClaim) noteReaddingLocked(k logKey) {
+	c.revived = append(c.revived, c.s.notePending(c.s.readding, k))
 }
 
 // tryClaim adds k to c and returns true, unless another write has it claimed.
@@ -262,7 +272,12 @@ func (s *logStore) notePending(pending map[logKey]*logPending, k logKey) func() 
 // lockUnlessReviving takes job's read lock, then stateMu, once no write in
 // flight is making k live. It waits holding neither, so the write it waits for
 // can take job's read lock to make its records, and an add never waits for it
-// in awaitStateWrites: it is not yet in stateWrites.
+// in awaitStateWrites: it is not yet in stateWrites. A transition of several
+// keys (addRerunMarks) may wait here holding the stateWrites note of an earlier
+// key, which an add may be waiting for; but an add waits in awaitStateWrites
+// only while planning its jobs, before it notes any key reviving (its claimed
+// and guarded put-backs come after), and the keys it re-adds while planning go
+// in readding, which this does not wait for.
 func (s *logStore) lockUnlessReviving(job *Job, k logKey) {
 	for p := s.lockIfNotReviving(job, k); p != nil; p = s.lockIfNotReviving(job, k) {
 		if logStoreWaitHook != nil {

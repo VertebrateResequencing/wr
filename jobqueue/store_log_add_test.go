@@ -560,6 +560,95 @@ type storedResult struct {
 	err    error
 }
 
+// TestLogStoreReAddWithRerunMarks proves that rerun marks of live, running key
+// a and complete key k do not wait for an add re-adding k and then a that has
+// noted k and is held, before it decides on a, by a's job lock: the marks note
+// a's state record in flight before they reach k, and once a is unlocked the
+// add, which would wait for that state record, and the marks both return.
+func TestLogStoreReAddWithRerunMarks(t *testing.T) {
+	if runnermode || servermode {
+		return
+	}
+
+	ctx := context.Background()
+
+	Convey("Given complete job k, not live, and live running job a marked to rerun", t, func() {
+		s, _ := openTestLogStore(t, ctx)
+
+		k := testDBJob("echo readd marks k", "readdmarks")
+		_, err := s.storeNewJobsGuarded(ctx, []*Job{k}, false, nil)
+		So(err, ShouldBeNil)
+
+		k.State = JobStateComplete
+		k.EndTime = time.Now()
+		archiveOrPanic(s, k)
+		soLive(s, k.Key(), false)
+
+		a := testDBJob("echo readd marks a", "readdmarks")
+		_, err = s.storeNewJobsGuarded(ctx, []*Job{a}, false, nil)
+		So(err, ShouldBeNil)
+
+		a.State = JobStateRunning
+		a.ReservedBy = uuid.Must(uuid.NewV4())
+		a.StartTime = time.Now()
+		So(s.updateJobRunStateDurable(a), ShouldBeNil)
+
+		a.RerunAfterRun = true
+
+		Convey("an add of k and a, held before it decides on a, and rerun marks of a and k made then both "+
+			"return, with k live", func() {
+			kAgain := testDBJob(k.Cmd, k.RepGroup)
+			aAgain, unlockA := lockedCopy(a)
+
+			Reset(unlockA)
+
+			readded := addAsync(ctx, s, kAgain, aAgain)
+
+			awaitNoted(s, k.Key())
+
+			marked := make(chan error, 1)
+			go func() { marked <- s.storeRunningRerunMarks([]*Job{a, k}) }()
+
+			So(receiveWithin(marked, logSyncHoldWait), ShouldBeNil)
+
+			unlockA()
+
+			So(receiveStored(readded).err, ShouldBeNil)
+			soLive(s, k.Key(), true)
+		})
+	})
+}
+
+// awaitNoted waits until a write in flight has the keyed job noted as being
+// made live or re-added in s, failing if none has within logSyncHoldWait.
+func awaitNoted(s *logStore, key string) {
+	k, err := parseLogKey(key)
+	So(err, ShouldBeNil)
+
+	tick := time.NewTicker(time.Millisecond)
+	defer tick.Stop()
+
+	deadline := time.After(logSyncHoldWait)
+
+	for {
+		s.stateMu.Lock()
+		noted := s.reviving[k] != nil || s.readding[k] != nil
+		s.stateMu.Unlock()
+
+		if noted {
+			return
+		}
+
+		select {
+		case <-tick.C:
+		case <-deadline:
+			So("no write noted the job", ShouldBeEmpty)
+
+			return
+		}
+	}
+}
+
 // walFrame is one outer frame of a wal file, after its header.
 type walFrame struct {
 	off     uint64

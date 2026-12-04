@@ -782,7 +782,7 @@
     `make speed-full` inputs from 2g.4/2g.8 judged with the new judge
     give no MISSING; farmgate `runs/rbfE` test, lint, vet and
     `runs/rbfE2` lint, vet PASS; `runs/bfE` speed PASS.
-- [ ] A guarded add's put-back (`addGuardPutBack` -> `putBack`,
+- [x] A guarded add's put-back (`addGuardPutBack` -> `putBack`,
   jobqueue/store_log.go ~3409-3432 and ~3211-3232) takes no claim and
   skips a key only if it is live or noted reviving. A plain re-add of the
   same key (`planAddJob`, ~3050-3071) claims it but does not note it
@@ -799,3 +799,144 @@
     '^TestPRR2GuardedPutBackOverInFlightReAdd$' ./jobqueue/` (scratch
     test p2-a1/zz_prr2_a1_test.go): 3 of 3 fail, `wasPutBack(d) = true`,
     priority `Expected: 9 Actual: 0`, before and after reopen.
+  - Red (regression test, HEAD with only the test added): `CGO_ENABLED=1
+    go test -tags netgo -count 3 ./jobqueue/ -run
+    '^TestLogStoreGuardedPutBacks$'`: 3 of 3 FAIL at the new Convey, d's
+    live priority `Expected: 9 Actual: 0` (with the asserts in the
+    reverse order, `wasPutBack(d)` `Expected: false Actual: true`).
+  - Regression test: TestLogStoreGuardedPutBacks
+    (jobqueue/store_log_guard_test.go), Convey "once d is archived, a
+    re-add of d with a new priority, appended but not applied when the add
+    decides on d, is not overwritten by a put back of d, also after
+    reopen". The ported red test without its sleep: the re-add is held at
+    logAppendedHook, and released by the guarded add's first wait
+    (logStoreWaitHook, which it reaches only once it has decided on d and
+    deferred it) or, on HEAD, once the add returns without waiting. It
+    asserts d live with priority 9 before and after reopen, and
+    `wasPutBack(d)` false.
+  - First fix, rejected in review (cycle 1 FAIL): planAddJob noted a
+    re-added key (complete, not live) in `reviving`. That deadlocks: a
+    re-add of [k, a] notes k part way through planning, then waits in
+    awaitStateWrites(a); rerun marks of [a, k] (addRerunMarks, as the
+    server makes them for several running dependents) note a in
+    stateWrites, then wait in lockUnlessReviving for k. Reviewer's
+    reproducer: rbfF/zz_rbff_deadlock_test.go
+    TestRBFFReAddRerunMarksDeadlock.
+  - Deadlock regression test: TestLogStoreReAddWithRerunMarks
+    (jobqueue/store_log_add_test.go), the reviewer's reproducer bounded:
+    an add of k and a held (a's job locked) once it has noted k
+    (awaitNoted), then rerun marks of a and k, which must return within
+    logSyncHoldWait; once a is unlocked the add must return too, with k
+    live. Red with the first fix (mutant M7 below): 5 of 5 FAIL, the
+    marks `Expected: nil Actual: 'still pending'`. The reviewer's own
+    test (its poll widened to readding) passes with `-race -count 5`.
+  - Approach: a separate note. planAddJob, under stateMu where it decides
+    and takes its seqs, notes a key it re-adds that is not live but
+    complete in a new `logStore.readding` map
+    (`logClaim.noteReaddingLocked`, released with the claim's reviving
+    keys). putBack treats a key in readding as one being revived: it
+    returns the re-add's idle channel, so a guarded put-back defers it and
+    decides again in putBackDeferred once the re-add has finished. Only
+    put-backs consult readding; transitions and exits (lockUnlessReviving)
+    still wait for `reviving` alone, so nothing that can hold a
+    stateWrites note waits for a re-add. Completeness is checked only for
+    an add that does not skip complete jobs (`!ignoreAdded`): one that
+    does has skipped every complete key, and none can become complete
+    while the add holds its claim, so the hot `wr add` path does no
+    extra history lookup.
+  - Why it restores bbolt parity: stateMu orders the re-add's decision
+    and the guarded put-back's (putBack decides under stateMu too). If the
+    re-add decides first, the put-back finds the key in readding, defers,
+    then finds it live and skips it (bbolt: the guarded add's transaction
+    after the re-add's sees it live). If the put-back decides first, the
+    re-add takes later seqs and wins in either apply order (bbolt: the
+    re-add overwrites the put-back). If the re-add fails, the put-back is
+    still made, as with any failed reviving write. Deferring on another
+    write's claim (the reviewer's first suggestion) was not taken: deciding
+    it soundly needs claimMu under stateMu, against the claimMu-alone lock
+    order. No lock order changed.
+  - Wait audit (every wait made holding a note or claim):
+    awaitStateWrites is called only by planAddJob, while an add plans its
+    jobs, before it notes any key reviving (its claimed put-backs, in
+    planDependents, and guarded put-backs, in appendGuardedAdd, come
+    after; a re-plan releases its claim and notes first). A transition of
+    several keys (addRerunMarks) may wait in lockUnlessReviving holding
+    earlier keys' stateWrites notes, which only an add in that planning
+    phase waits for, and such an add holds no reviving note, only
+    readding ones, which transitions do not wait for. Reviving writers
+    (modify, storeLiveForRerun) never wait for state records. Waits for
+    readding: only putBack; the re-add holds the key's claim, so a claimed
+    put-back cannot meet it, and a guarded add waits for it only in
+    putBackDeferred, after its own block, holding no lock or note but its
+    claim, and the re-add never waits for a claim while holding one.
+    awaitAtRisk and unfinishedGuardAdd wait for archives and guarded adds
+    already appended, which wait for neither. Comments updated: logStore
+    stateMu (readding), logClaim's no-deadlock paragraph,
+    lockUnlessReviving (the multi-key transition case), putBack, the
+    revived field.
+  - Spec: "Write path" Claims bullet says an add is ordered with a guarded
+    add's put-backs by noting as re-added each key it re-adds that is
+    complete and not live. The Reviving bullet says how a re-added key is
+    noted and released, that a put-back treats it as being revived, that
+    transitions and exits do not wait for it and why (the multi-key
+    deadlock), and its no-deadlock paragraph now says an add waits for
+    state records only while planning its jobs, before it notes any key
+    reviving, and who waits for a re-added key. The two bullets were
+    rewrapped.
+  - Mutants (scratch copy, TestLogStoreGuardedPutBacks and
+    TestLogStoreReAddWithRerunMarks, -count 5; pristine passes): 8
+    KILLED, 1 SURVIVED. KILLED: never noting; `ignoreAdded` for
+    `!ignoreAdded`; completeness inverted; completeness always false;
+    noting only live keys; the first fix (noting in reviving: the marks
+    still pending); putBack ignoring readding (priority 0). SURVIVED,
+    equivalent: noting every non-live key regardless of history (extra
+    allocation only: a key with no history is never put back, and
+    nothing but a put-back reads readding).
+  - Targeted `-race`: `-count 5` of the two regression tests and the
+    reviewer's deadlock test; `-count 5` of all guard, put-back, reviving,
+    add, re-add, rerun and change-queue log store tests; `-count 3` of
+    add, rerun, dependent, modify and delete tests: ok, no races.
+  - Files: jobqueue/store_log.go, jobqueue/store_log_claims.go,
+    jobqueue/store_log_guard_test.go, jobqueue/store_log_add_test.go,
+    .docs/customdb/spec.md.
+  - Gates for the first fix (farmgate runs/bfF): all PASS; superseded.
+  - Gates (farmgate runs/bfF2): test PASS (1365 passed), race PASS (1365
+    passed), lint PASS (0 issues), vet PASS (5 tag sets) and speed PASS
+    (no benchmark or scenario worse by more than 10% beyond its limit,
+    every scenario met its thresholds).
+  - Review cycle 2 follow-ups: the reviewer's mutant M3 (putBack skipping
+    a key in readding instead of deferring it) survived and would lose
+    the put-back when the re-add's write fails. Ported the reviewer's
+    TestRBFF2ReAddFailsPutBackStillMade as a TestLogStoreGuardedPutBacks
+    Convey ("once d is archived, a re-add of d that the add defers d for,
+    and whose write then fails with EIO, does not stop the add putting d
+    back, also after reopen"): the re-add of [d, x] is held on x's job
+    lock once it has noted d, the guarded add defers d and waits, the
+    re-add's sync fails with EIO; the add returns nil with
+    `wasPutBack(d)` true and d live before and after reopen. The Given
+    now installs the sync fail holds before the store opens. M3 KILLED 5
+    of 5 (`wasPutBack(d)` `Expected: true Actual: false`).
+    TestLogStoreReAddWithRerunMarks' doc now says the add is held on a's
+    job lock, before it decides on a. `-race -count 5` of the three
+    regression tests and the reviewer's deadlock test: ok. Farmgate
+    runs/bfF3: lint PASS (0 issues), vet PASS (5 tag sets).
+  - Review cycle 3 follow-ups (test boundedness): GoConvey runs Resets in
+    registration order, and releasing a rerun guard takes guardMu, which a
+    guarded add held in a hook holds; so the EIO Convey and
+    startRevivingAdd now register the guard and its release after
+    `Reset(letGoOn)`, and a failed So before the add is let go fails the
+    test instead of hanging it to the 10m timeout. The "re-add of d with a
+    new priority" Convey runs its guarded add on a goroutine, bounded by
+    receiveStored. Mutants in a scratch copy, one `go test` run of
+    TestLogStoreGuardedPutBacks and TestLogStoreReAddWithRerunMarks:
+    never noting readding KILLED, package 20.8s (awaitNoted, priority
+    0); readding never unnoted KILLED, package 20.8s ("the add never
+    returned"). Unmutated: `-race -count 5` of those two tests plus
+    TestLogStoreDeferredPutBackFailures and TestLogStoreRevivingPutBacks
+    ok; `go vet -tags netgo ./jobqueue/` clean; golangci-lint 0 issues.
+  - Review cycle 4: PASS. Only test files changed since cycle 3, whose
+    farmgate test and race runs (1365 passed each) still cover the product
+    code. Mutants (never noting readding, readding never unnoted, putBack
+    skipping on readding, noting in reviving) all KILLED within 21s, none by
+    timeout; pristine `-race -count 5` of the guard, re-add, reviving and
+    deferred put-back tests ok; vet clean.

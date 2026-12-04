@@ -663,6 +663,7 @@ func TestLogStoreGuardedPutBacks(t *testing.T) {
 	Convey("Given running job d depending on dep group g, and a guarded add of new member m that reads d live", t,
 		func() {
 			hold := newAppendedHold()
+			holds := newLogSyncFailHolds()
 			s, _ := openTestLogStore(t, ctx)
 			d, m := guardTestJobs(ctx, s)
 
@@ -749,6 +750,135 @@ func TestLogStoreGuardedPutBacks(t *testing.T) {
 				eachReopen(ctx, &s, func(st *logStore) {
 					soLive(st, d.Key(), false)
 				})
+			})
+
+			Convey("once d is archived, a re-add of d with a new priority, appended but not applied when the add "+
+				"decides on d, is not overwritten by a put back of d, also after reopen", func() {
+				guard := s.registerRerunGuard()
+
+				Reset(func() { s.releaseRerunGuard(guard) })
+
+				again := testDBJob(d.Cmd, d.RepGroup)
+				again.Dependencies = d.Dependencies
+				again.Priority = 9
+
+				var readded <-chan storedResult
+
+				dependentsReadHook = func() {
+					dependentsReadHook = nil
+
+					archiveOrPanic(s, d)
+				}
+
+				logPutBackHook = func() {
+					logPutBackHook = nil
+
+					hold.arm()
+
+					readded = addAsync(ctx, s, again)
+
+					hold.awaitEntered()
+
+					// the add waits for the re-add only once it has decided on d
+					logStoreWaitHook = hold.Release
+				}
+
+				Reset(func() { logStoreWaitHook = nil })
+
+				added := make(chan storedResult, 1)
+
+				go func() {
+					stored, err := s.storeNewJobsGuarded(ctx, []*Job{m}, false, guard)
+					added <- storedResult{stored, err}
+				}()
+
+				r := receiveStored(added)
+
+				// an add that put d back without waiting returns with the re-add still held
+				hold.Release()
+
+				So(r.err, ShouldBeNil)
+				So(receiveStored(readded).err, ShouldBeNil)
+
+				eachReopen(ctx, &s, func(st *logStore) {
+					So(storedLiveJob(t, st, d.Key()).Priority, ShouldEqual, 9)
+				})
+
+				So(r.stored.dependents.wasPutBack(d.Key()), ShouldBeFalse)
+			})
+
+			Convey("once d is archived, a re-add of d that the add defers d for, and whose write then fails "+
+				"with EIO, does not stop the add putting d back, also after reopen", func() {
+				again := testDBJob(d.Cmd, d.RepGroup)
+				again.Dependencies = d.Dependencies
+				again.Priority = 9
+
+				// x holds the re-add after it has noted d, until x is unlocked
+				x, unlockX := lockedCopy(testDBJob("echo c4 guard readd x", "c4guard"))
+
+				Reset(unlockX)
+
+				readdedCh := make(chan (<-chan storedResult), 1)
+				goOn := make(chan struct{})
+				letGoOn := sync.OnceFunc(func() { close(goOn) })
+
+				Reset(letGoOn)
+
+				// registered after letGoOn, as Resets run in order and releasing the guard waits for
+				// guardMu, which the add holds while held in logPutBackHook
+				guard := s.registerRerunGuard()
+
+				Reset(func() { s.releaseRerunGuard(guard) })
+
+				dependentsReadHook = func() {
+					dependentsReadHook = nil
+
+					archiveOrPanic(s, d)
+				}
+
+				logPutBackHook = func() {
+					logPutBackHook = nil
+
+					readdedCh <- addAsync(ctx, s, again, x)
+
+					<-goOn
+				}
+
+				parked := signalAddWaits()
+				added := make(chan storedResult, 1)
+
+				go func() {
+					stored, err := s.storeNewJobsGuarded(ctx, []*Job{m}, false, guard)
+					added <- storedResult{stored, err}
+				}()
+
+				var readded <-chan storedResult
+
+				select {
+				case readded = <-readdedCh:
+				case <-time.After(logSyncHoldWait):
+					So("the add never read d to put back", ShouldBeEmpty)
+				}
+
+				awaitNoted(s, d.Key())
+				letGoOn()
+
+				select {
+				case <-parked:
+				case r := <-added:
+					added <- r
+				case <-time.After(logSyncHoldWait):
+					So("the add neither waited nor returned", ShouldBeEmpty)
+				}
+
+				failNextSync(holds, unlockX)
+				So(receiveStored(readded).err, ShouldWrap, syscall.EIO)
+
+				r := receiveStored(added)
+				So(r.err, ShouldBeNil)
+				So(r.stored.dependents.wasPutBack(d.Key()), ShouldBeTrue)
+
+				eachReopen(ctx, &s, func(st *logStore) { soLive(st, d.Key(), true) })
 			})
 
 			Convey("once d is archived, an add of another member of g putting d back, appended but not applied, "+
@@ -1161,10 +1291,6 @@ type revivingAdd struct {
 // archived and a put-back of d starts, holding before it appends. It returns
 // once d is reviving, with the add held until goOn.
 func startRevivingAdd(ctx context.Context, s *logStore, d, m *Job) revivingAdd {
-	guard := s.registerRerunGuard()
-
-	Reset(func() { s.releaseRerunGuard(guard) })
-
 	again, unlockAgain := lockedCopy(d)
 	again.Dependencies = d.Dependencies
 
@@ -1175,6 +1301,12 @@ func startRevivingAdd(ctx context.Context, s *logStore, d, m *Job) revivingAdd {
 	letGoOn := sync.OnceFunc(func() { close(goOn) })
 
 	Reset(letGoOn)
+
+	// registered after letGoOn, as Resets run in order and a held add may hold
+	// guardMu, which releasing the guard waits for
+	guard := s.registerRerunGuard()
+
+	Reset(func() { s.releaseRerunGuard(guard) })
 
 	dependentsReadHook = func() {
 		dependentsReadHook = nil

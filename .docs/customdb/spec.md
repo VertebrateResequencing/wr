@@ -591,65 +591,84 @@ checkpoint:
   result.
 - Claims. Every write of a key's spec, rglookup or removal puts the key in the
   pending set (claims it) from before it decides until it has applied: an add
-  (its jobs' keys, and each archived dependent it puts back), a delete, a
-  modify (old and new keys), an archive, `storeLiveForRerun` and
-  `storeRepGroupLookups`. So each decides and takes its seqs after any other
-  of them has applied. A write waits for each holder of a key it needs with
-  none of its own claimed; an add finding a dependent's key claimed releases
-  its claim and plans again claiming that key with the rest, so no write waits
-  holding a claim. A guarded add's put-backs (Rerun guard, below) claim
-  nothing: they decide, take their seqs and append under `guardMu`, and rely
-  on deletes, modifies and archives doing so too, so whichever appends first
-  applies first (it has its Refs by then, and its batch is durable first). So
-  no removal applies before a lower-seq spec, `complete` or rglookup record of
-  its key. An archive decides its outcome and takes its seqs under the job's
-  read lock, so a rerun mark set after the decision is followed by a put-back
+  (its jobs' keys, and each archived dependent it puts back), a delete, a modify
+  (old and new keys), an archive, `storeLiveForRerun` and
+  `storeRepGroupLookups`. So each decides and takes its seqs after any other of
+  them has applied. A write waits for each holder of a key it needs with none of
+  its own claimed; an add finding a dependent's key claimed releases its claim
+  and plans again claiming that key with the rest, so no write waits holding a
+  claim. A guarded add's put-backs (Rerun guard, below) claim nothing: they
+  decide, take their seqs and append under `guardMu`, and rely on deletes,
+  modifies and archives doing so too, so whichever appends first applies first
+  (it has its Refs by then, and its batch is durable first). An add, which does
+  not take `guardMu` unless guarded, is ordered with them by noting as re-added
+  each key it re-adds that is complete and not live (Reviving, below), so such a
+  put-back never writes the archived spec over a re-add it decided after. So no
+  removal applies before a lower-seq spec, `complete` or rglookup record of its
+  key. An archive decides its outcome and takes its seqs under the job's read
+  lock, so a rerun mark set after the decision is followed by a put-back
   (`storeLiveForRerun`) with later seqs, which waits for the archive's claim,
   and the job is live after both, as with bbolt's archive, which decides and
   writes in one transaction.
-- Reviving. A write making a key live that the server already knows (a
-  modify's new key, which the server rekeys its queue to before the modify,
-  and every put-back: `storeLiveForRerun`, an add's archived dependents and
-  a guarded add's at-risk keys) notes the key as reviving, under
-  `logStore.stateMu`, from before it takes its seqs until its write has
-  applied or failed. A guarded add unnotes its keys then, not when it
-  releases its claim, as it may go on to wait for deferred put-backs; every
-  other such write releases its claim once its write has finished. A
-  transition or exit of a reviving key waits, holding neither the job's lock
-  nor `stateMu`, then takes its seqs, so its records are later than the
-  write's spec and apply after it, as replay applies them, instead of being
-  dropped as orphans for meeting the key not yet live. It looks again after
-  each wait, as another write may be reviving the key by then. An add's
-  put-back skips a key that is live, as bbolt's second transaction sees the
-  first's put-back live. `storeLiveForRerun` puts its keys back
-  unconditionally, as bbolt's does: its seqs are higher than those of any
-  put-back of the key already decided, so its records win in whichever order
-  the two apply. A put-back meeting a key another write is reviving decides
-  again once that write has finished: so an add's claimed put-back and a
-  guarded add's put-back of one key never both put it back, yet if the
-  reviving write fails, leaving no effect, the key is still put back, as
+- Reviving. A write making a key live that the server already knows (a modify's
+  new key, which the server rekeys its queue to before the modify, and every
+  put-back: `storeLiveForRerun`, an add's archived dependents and a guarded
+  add's at-risk keys) notes the key as reviving, under `logStore.stateMu`, from
+  before it takes its seqs until its write has applied or failed. A guarded add
+  unnotes its keys then, not when it releases its claim, as it may go on to wait
+  for deferred put-backs; every other such write releases its claim once its
+  write has finished. A transition or exit of a reviving key waits, holding
+  neither the job's lock nor `stateMu`, then takes its seqs, so its records are
+  later than the write's spec and apply after it, as replay applies them,
+  instead of being dropped as orphans for meeting the key not yet live. It looks
+  again after each wait, as another write may be reviving the key by then. An
+  add's put-back skips a key that is live, as bbolt's second transaction sees
+  the first's put-back live. An add re-adding a key that is complete and not
+  live (only an add that does not skip complete jobs can) notes the key as
+  re-added, under `stateMu` as it decides on it, until its write has applied or
+  failed, and released as its reviving keys are. A put-back treats a re-added
+  key as one another write is reviving (below), so a guarded add's put-back,
+  which claims nothing, decides on it only once the re-add has finished, and
+  skips it, as bbolt's transaction after the re-add's sees it live, rather than
+  deciding while the re-add is appended but not applied and writing the archived
+  spec over it with later seqs. A transition or exit does not wait for a
+  re-added key: the add notes keys part way through planning its jobs and then
+  waits for state records of the rest, so a transition of several keys
+  (`storeRunningRerunMarks`) holding a state record of one in flight while it
+  waited for another to be re-added would deadlock with it. `storeLiveForRerun`
+  puts its keys back unconditionally, as bbolt's does: its seqs are higher than
+  those of any put-back of the key already decided, so its records win in
+  whichever order the two apply. A put-back meeting a key another write is
+  reviving decides again once that write has finished: so an add's claimed
+  put-back and a guarded add's put-back of one key never both put it back, yet
+  if the reviving write fails, leaving no effect, the key is still put back, as
   bbolt's serial transactions would. An add's claimed put-back waits for it
-  there, holding its claim: with the key claimed, only a guarded add's
-  put-back can be reviving it, and that is appended or about to be. A
-  guarded add defers the key instead: it appends its block without it, and
-  once that block has finished it waits, decides again under `guardMu` and
-  appends any put-backs in a further block before it returns, deferring
-  again a key another write is reviving by then. If its first block fails,
-  it returns that error without waiting. If the further block fails, the add
-  returns that error with its first block stored and applied: its jobs are
-  live, and the dependent is neither put back nor reported put back. The
-  server then has the jobs stored but not queued until a retried add or a
-  restart, as bbolt's chunked adds (`storeNewJobDataChunked`) can leave
-  earlier chunks stored when a later one fails. A crash between the two
-  blocks likewise leaves the add stored without the deferred put-back, as a
-  crash leaves a prefix of a multi-block add (C2): the add has not returned,
-  and the user's retried add puts the dependent back as any add of a member
-  does. No wait deadlocks: a waiting transition or exit is not yet in the
-  in-flight state set, so no add waits for it; a reviving write, once noted,
-  waits only for appended batches and brief locks, never for a claim or a
-  state record; and a guarded add waits for a reviving write only once its
-  own block has finished, with none of its keys still noted, so two guarded
-  adds each reviving a key the other must decide on both go on.
+  there, holding its claim: with the key claimed, only a guarded add's put-back
+  can be reviving it, and that is appended or about to be. A guarded add defers
+  the key instead: it appends its block without it, and once that block has
+  finished it waits, decides again under `guardMu` and appends any put-backs in
+  a further block before it returns, deferring again a key another write is
+  reviving by then. If its first block fails, it returns that error without
+  waiting. If the further block fails, the add returns that error with its first
+  block stored and applied: its jobs are live, and the dependent is neither put
+  back nor reported put back. The server then has the jobs stored but not queued
+  until a retried add or a restart, as bbolt's chunked adds
+  (`storeNewJobDataChunked`) can leave earlier chunks stored when a later one
+  fails. A crash between the two blocks likewise leaves the add stored without
+  the deferred put-back, as a crash leaves a prefix of a multi-block add (C2):
+  the add has not returned, and the user's retried add puts the dependent back
+  as any add of a member does. No wait deadlocks: a waiting transition or exit
+  is not yet in the in-flight state set, so no add waits for it; a reviving
+  write, once noted, waits only for appended batches and brief locks, never for
+  a claim or a state record (an add waits for state records only while planning
+  its jobs, before it notes any key reviving); only a put-back waits for a
+  re-added key, and since the re-add holds the key's claim, that is a guarded
+  add's, which waits only once its own block has finished, holding no lock or
+  note but its claim, and the re-add never waits for a claim while holding one,
+  so nothing the re-add waits for waits for it; and a guarded add waits for a
+  reviving write only once its own block has finished, with none of its keys
+  still noted, so two guarded adds each reviving a key the other must decide on
+  both go on.
 - An add deciding the 260929 rule for a key with a state record appended
   but not finished (a transition or an exit) waits for it, then decides on
   the result. It decides and takes its seqs under `logStore.stateMu`,
