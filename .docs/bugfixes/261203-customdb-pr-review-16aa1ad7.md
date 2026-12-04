@@ -1019,3 +1019,43 @@
     ./jobqueue/ -run '^TestLogStoreRecover'`: ok (58.7s). `go vet -tags
     netgo ./jobqueue/`: clean. `golangci-lint run ./jobqueue/`: 0
     issues. `cleanorder -min-diff`: no change.
+
+- [x] `parseHistFacetEntry` (jobqueue/store_facets.go:187-188) narrows
+  block, idx and class with `uint32(r.uvarint())`, the narrowing the
+  checked item "Fold-frame parsing narrows two fields to 32 bits" fixed in
+  the fold parsers: a CRC-valid facets frame with a field of 2^32 or more
+  parses as a different (block, idx) or as class 0 with no error.
+  - Source: spec-aware PR review pass 2, area A3 (segments).
+  - Red: scratch `TestZZFacetEntryWideFields` (each field + 2^32, via
+    `parseHistFacetCluster`): `field 0 of 2^32+v parsed as {block:1 idx:2
+    class:0 ...}` for fields 0-2, FAIL.
+  - Red command: `CGO_ENABLED=1 go test -tags netgo --count 1 ./jobqueue
+    -run '^TestHistFacetFrameWideFields$'` FAILs on HEAD (0aaa200c): a
+    frame whose block is 2^32 parses (`Expected: "field 0 of 4294967296:
+    malformed history segment facets frame" Actual: "field 0 of
+    4294967296: <nil>"`).
+  - Approach: parseHistFacetEntry reads block, idx and class with
+    `r.u32()`, as the fold parsers and footer do, which marks the reader
+    bad above MaxUint32, so `r.end()` fails and the frame is
+    `errHistFacetsMalformed`. Both `//nolint:gosec` comments are gone.
+  - Regression test: TestHistFacetFrameWideFields
+    (jobqueue/store_history_limit_test.go, beside the facets tests): a
+    one-class, one-entry facets frame with 2^32, 2^32+1 and MaxUint64 in
+    each of block, idx and class is refused as malformed; MaxUint32 in
+    each still parses to that value.
+  - Mutants (scratch copies from `git archive HEAD` plus the diff,
+    covering test only): pristine ok; each of block, idx and class read
+    back with `uint32(r.uvarint())`: all 3 KILLED (`field N of
+    4294967296: <nil>` for N = 0, 1, 2).
+  - Files: jobqueue/store_facets.go, jobqueue/store_history_limit_test.go.
+  - Targeted: `CGO_ENABLED=1 go test -tags netgo -race -count 2
+    ./jobqueue -run 'Facet|Segment|HistFold'`: ok (71.4s). `go vet
+    ./...` with tags netgo; netgo,race; netgo,reliability;
+    netgo,reliability_repro; netgo,reliability_repro,reliability: clean.
+    `cleanorder -min-diff` on both files: applied.
+  - Full gates (farmgate, runs/facetfix/summary.txt): test PASS (1366
+    passed, 26 skipped, 37 packages, farm22-hgi01); race PASS (1366
+    passed, 25 skipped, 37 packages, farm22-ibackup01); lint PASS (0
+    issues).
+  - Review: orchestrator read the diff; it mirrors the reviewed fold-frame
+    fix, and the test pins both the refusal and the MaxUint32 boundary.

@@ -184,8 +184,7 @@ type histFacetEntry struct {
 func parseHistFacetEntry(r *flatReader) histFacetEntry {
 	var e histFacetEntry
 
-	e.block, e.idx = uint32(r.uvarint()), uint32(r.uvarint()) //nolint:gosec // a block's records are few
-	e.class = uint32(r.uvarint())                             //nolint:gosec // checked by wellFormed
+	e.block, e.idx, e.class = r.u32(), r.u32(), r.u32()
 	e.start, e.end = r.varint(), r.varint()
 	e.startZone, e.endZone = histZone(r), histZone(r)
 	e.usage = histUsage{ram: r.varint(), disk: r.varint(), cpu: r.varint()}

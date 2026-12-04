@@ -254,6 +254,62 @@ func TestHistoryLimitQueryTiedStarts(t *testing.T) {
 	})
 }
 
+func TestHistFacetFrameWideFields(t *testing.T) {
+	Convey("Given facets frames of one class and one entry, written with any block, index and class", t, func() {
+		// frame returns a facets frame whose one entry has fields block, index
+		// and class.
+		frame := func(fields [3]uint64) []byte {
+			b := (&histFacetCluster{classes: []histClass{{state: JobStateComplete}}}).encode()
+			b = binary.AppendUvarint(b[:len(b)-1], 1)
+
+			for _, v := range fields {
+				b = binary.AppendUvarint(b, v)
+			}
+
+			for range 7 {
+				b = binary.AppendVarint(b, 0)
+			}
+
+			return b
+		}
+
+		ok := [3]uint64{1, 2, 0}
+
+		c, err := parseHistFacetCluster(frame(ok))
+		So(err, ShouldBeNil)
+		So(c.entries, ShouldHaveLength, 1)
+		So(c.entries[0].block, ShouldEqual, 1)
+		So(c.entries[0].idx, ShouldEqual, 2)
+		So(c.entries[0].class, ShouldEqual, 0)
+
+		Convey("one whose block, index or class is 2^32 or more is malformed", func() {
+			for _, v := range []uint64{math.MaxUint32 + 1, math.MaxUint32 + 2, math.MaxUint64} {
+				for field := range ok {
+					wide := ok
+					wide[field] = v
+
+					_, err = parseHistFacetCluster(frame(wide))
+					So(fmt.Sprintf("field %d of %d: %v", field, v, err), ShouldEqual,
+						fmt.Sprintf("field %d of %d: %v", field, v, errHistFacetsMalformed))
+				}
+			}
+		})
+
+		Convey("one whose block, index or class is as wide as 32 bits still parses", func() {
+			for field := range ok {
+				wide := ok
+				wide[field] = math.MaxUint32
+
+				c, err = parseHistFacetCluster(frame(wide))
+				So(err, ShouldBeNil)
+
+				e := c.entries[0]
+				So([3]uint64{uint64(e.block), uint64(e.idx), uint64(e.class)}, ShouldEqual, wide)
+			}
+		})
+	})
+}
+
 // histLimitCost is what one limited query of histGrowRepGroup read: the record
 // blocks it read and the jobs it decoded in full, and what it answered.
 type histLimitCost struct {
