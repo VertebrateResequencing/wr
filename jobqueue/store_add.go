@@ -33,24 +33,26 @@ import (
 // This file holds what an add of new jobs reports, and how it guards the
 // dependents it read.
 
-// dependentsReadHook, when non-nil, is called by storeNewJobs once the add has
-// read its live and archived dependents and before it writes anything. It is
-// nil in production and exists so tests can have a dependent finish in between.
+// dependentsReadHook, when non-nil, is called by storeNewJobsGuarded once the
+// add has read its live and archived dependents and before it writes anything.
+// It is nil in production and exists so tests can have a dependent finish in
+// between.
 //
 //nolint:gochecknoglobals // prod-inert test seam
 var dependentsReadHook func()
 
-// dependentsGuardHook, when non-nil, is called by storeNewJobs once the add has
-// read its live and archived dependents and before it guards them. It is nil in
-// production and exists so tests can have a dependent finish in between.
+// dependentsGuardHook, when non-nil, is called by storeNewJobsGuarded once the
+// add has read its live and archived dependents and before it guards them. It
+// is nil in production and exists so tests can have a dependent finish in
+// between.
 //
 //nolint:gochecknoglobals // prod-inert test seam
 var dependentsGuardHook func()
 
-// liveDependents are the jobs an add read as live dependents (storeNewJobs'
-// jobsToUpdate), and the keys of those among them whose run the add's write
-// found had been archived since, and so put back live to run again (see
-// logStore.appendGuardedAdd).
+// liveDependents are the jobs an add read as live dependents
+// (storeNewJobsGuarded's jobsToUpdate), and the keys of those among them whose
+// run the add's write found had been archived since, and so put back live to
+// run again (see logStore.appendGuardedAdd).
 type liveDependents struct {
 	jobs    []*Job
 	putBack map[string]bool

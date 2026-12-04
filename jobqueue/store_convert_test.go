@@ -154,8 +154,8 @@ const fifoOpenWait = 10 * time.Second
 // where it is, as a crash there would.
 var errConvertTestCrash = errors.New("test crash")
 
-// dbcompat fixture constants and helpers, shared by reliable2_dbcompat_test.go
-// and the conversion tests below, which F5 keeps.
+// dbcompat fixture constants and helpers, for the conversion tests below of
+// the golden bbolt fixture (see testdata/README.md).
 const (
 	// dbcompatFixture is the committed golden DB produced by pre-removal code.
 	dbcompatFixture = "testdata/dbcompat/db.golden"

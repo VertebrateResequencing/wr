@@ -2533,9 +2533,9 @@ func (s *Server) startWebInterface(ctx context.Context, config ServerConfig) {
 // in-use port came back as a Serve error the caller could retry, and it now
 // happens in the recovery goroutine where nothing can. The committed suite
 // really does re-bind ports a just-stopped server has not finished releasing
-// (reliable4_dependency_tx_test.go:551-554, and each reliable2_dbcompat_test.go
-// test binds the ports the previous one held), so without this a whole go test
-// binary would be taken down by publishexit.Exit.
+// (TestReliable4RecoveryDependencyState serves again on the ports of the server
+// it has just stopped), so without this a whole go test binary would be taken
+// down by publishexit.Exit.
 func (s *Server) listenWithRetries(ctx context.Context, port string) error {
 	err := listenTLS(s.sock, s.tlsConfig, port)
 	if err == nil {
@@ -3776,9 +3776,9 @@ func (s *Server) prepareAndCountReadyJob(ctx context.Context, groups map[string]
 // anywhere in the batch is empty, so the drops the second pass applies can only
 // empty groups the batch no longer declares at all.
 //
-// Call it after storeNewJobs, which is what lets a member and a dependent added
-// in the same batch see each other, and before anything resolves a dependency
-// against this state.
+// Call it after storeNewJobsGuarded, which is what lets a member and a
+// dependent added in the same batch see each other, and before anything
+// resolves a dependency against this state.
 func (s *Server) updateDepGroupMembershipForNewJobs(ctx context.Context, jobsToQueue []*Job) {
 	s.registerDepGroupMembers(jobsToQueue)
 
@@ -7206,17 +7206,17 @@ func (s *Server) createJobs(
 }
 
 // itemDefsForNewJobs builds the queue item definitions for the jobs returned by
-// storeNewJobs, recording in warnings any never-seen dependency groups
+// storeNewJobsGuarded, recording in warnings any never-seen dependency groups
 // referenced by the originally input jobs.
 func (s *Server) itemDefsForNewJobs(jobsToQueue []*Job,
 	inputJobKeys map[string]bool, warnings *AddWarnings) []*queue.ItemDef {
 	// now that jobs are in the db we can get dependencies fully, so now we can
 	// build our itemdefs *** we really need to test for cycles, because if the
-	// user creates one, we won't let them delete the bad jobs! storeNewJobs()
-	// returns jobsToQueue, which is all of cr.Jobs that it actually stored
-	// (excluding any ignored for being complete already) plus any previously
-	// Archive()d jobs that were resurrected because of one of their DepGroup
-	// dependencies being in cr.Jobs
+	// user creates one, we won't let them delete the bad jobs!
+	// storeNewJobsGuarded() returns jobsToQueue, which is all of cr.Jobs that
+	// it actually stored (excluding any ignored for being complete already)
+	// plus any previously Archive()d jobs that were resurrected because of one
+	// of their DepGroup dependencies being in cr.Jobs
 	var itemdefs []*queue.ItemDef
 
 	warningDepGroups := make(map[string]bool)
@@ -7350,14 +7350,13 @@ func (s *Server) storeLimitGroups(limitGroups map[string]*limiter.GroupData) err
 }
 
 // updateJobDependencies is used by queueNewJobItems to handle the jobsToUpdate
-// from storeNewJobs(). These are those jobs currently in the queue that need
-// their dependencies updated because they just changed when we stored the jobs.
-// It returns the item definitions of any that left the queue, archived, since
-// storeNewJobs read them, and so must be queued to run again (see
+// from storeNewJobsGuarded(). These are those jobs currently in the queue that
+// need their dependencies updated because they just changed when we stored the
+// jobs. It returns the item definitions of any that left the queue, archived,
+// since storeNewJobsGuarded read them, and so must be queued to run again (see
 // running_dependent.go).
-// The modify path does not come through here: db.modifyLiveJobs() discards
-// prepareNewJobs' jobsToQueue/jobsToUpdate, so it never refreshes a group's
-// waiters this way.
+// The modify path does not come through here: db.modifyLiveJobs() returns no
+// jobsToQueue/jobsToUpdate, so it never refreshes a group's waiters this way.
 func (s *Server) updateJobDependencies(ctx context.Context, dependents liveDependents) (
 	resurrected []*queue.ItemDef, srerr string, qerr error,
 ) {

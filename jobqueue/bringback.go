@@ -31,14 +31,14 @@ package jobqueue
 //
 // Once an archive has removed a job's queue item, it drops the job's dep group
 // memberships (satisfying any group that leaves empty) and its rep group lookup.
-// An add can bring the job back in between: storeNewJobs resurrecting a complete
-// dependent, updateLiveDependents finding a dependent it read archived, or a
-// re-add of the job itself. The add registers the job's memberships before it
-// queues it, since jobs in the same batch resolve their dependencies against
-// them, and records its rep group once it is queued. An archive cleanup applied
-// after that registration dropped what the add registered, so the job, back and
-// incomplete, released the waiters of its groups and could not be found by its
-// rep group.
+// An add can bring the job back in between: storeNewJobsGuarded resurrecting a
+// complete dependent, updateLiveDependents finding a dependent it read
+// archived, or a re-add of the job itself. The add registers the job's
+// memberships before it queues it, since jobs in the same batch resolve their
+// dependencies against them, and records its rep group once it is queued. An
+// archive cleanup applied after that registration dropped what the add
+// registered, so the job, back and incomplete, released the waiters of its
+// groups and could not be found by its rep group.
 //
 // So an add holds the keys of the jobs it may bring back, in bringBacks, from
 // before it registers any membership until it has queued them and recorded their

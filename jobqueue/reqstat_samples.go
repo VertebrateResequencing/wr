@@ -96,7 +96,7 @@ func (e jobExitData) shouldRecordHighPeakRAMStat() bool {
 		commandExceededMemoryEstimate(e.peakRAM, e.requiredRAM)
 }
 
-// reqStatWindow is scanReqGroupStat's walk of a req group's samples, given in
+// reqStatWindow is loadReqGroupRecs' walk of a req group's samples, given in
 // the order their keys sort in (see reqStatKey): the last given, and the
 // recommendation, the first of those past the window over the rest.
 type reqStatWindow struct {

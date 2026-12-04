@@ -115,11 +115,11 @@ type writerSummary struct {
 }
 
 // writerStats accumulates one writer's transactions, lock-free: callers only
-// ever add, and the reporter takes and resets. As for archiveFoldStats, a
-// transaction recorded during take() can be split over two intervals. Unlike
-// archiveFoldStats (delivery-queue row 18), an interval that took only part of
-// one, without its txs, gives that part back rather than dropping it with the
-// line it would not be logged on.
+// ever add, and the reporter takes and resets. A transaction recorded during
+// take() can be split over two intervals, but an interval that took only part
+// of one, without its txs, gives that part back rather than dropping it with
+// the line it would not be logged on, as the bbolt store's archive-fold stats
+// did (delivery-queue row 18).
 type writerStats struct {
 	txs       atomic.Uint64
 	items     atomic.Uint64

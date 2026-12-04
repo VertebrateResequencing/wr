@@ -175,7 +175,7 @@ func (s *jobGroupShard) retargetLocked(jobKey string, newGroups []string, muts g
 }
 
 // depGroupSet is the set of the named dep groups, less the empty name, which
-// prepareNewJobs does not record as a dep group either.
+// an add (logAdd.keep) does not record as a dep group either.
 func depGroupSet(depGroups []string) map[string]bool {
 	set := make(map[string]bool, len(depGroups))
 

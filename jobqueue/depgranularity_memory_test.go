@@ -228,8 +228,9 @@ func TestDepGranularityRecoveredMemberships(t *testing.T) {
 
 // dgmSeedLiveJobs writes the F1 fixture into the server config's database, so a
 // real serve recovers it. The members go in before the waiters because
-// prepareNewJobs scans the previously stored waiters of every dep group a new job
-// belongs to, and would decode all dgmWaiters of them for each member otherwise.
+// storeNewJobsGuarded finds the stored dependents of every dep group a new job
+// belongs to (logStore.dependentJobs), and would read all dgmWaiters of them as
+// live dependents to update otherwise.
 func dgmSeedLiveJobs(ctx context.Context, t *testing.T, config ServerConfig, members int) {
 	t.Helper()
 

@@ -1059,3 +1059,58 @@
     issues).
   - Review: orchestrator read the diff; it mirrors the reviewed fold-frame
     fix, and the test pins both the refusal and the MaxUint32 boundary.
+
+- [x] Comments and tooling name code deleted with bbolt: `eachLiveJobTx`,
+  `scanReqGroupStat`, `prepareNewJobs`, `storeNewJobs`,
+  `recommendedReqGroupMemory`, `archiveFoldStats`, `db.modifyLiveJobs`,
+  and the deleted files `db_bench_test.go` and
+  `reliable2_dbcompat_test.go`; developers/soak/stopwatch.sh's stop-phase
+  regex lists only bbolt close functions, so it reports no log store close
+  phase.
+  - Source: spec-aware PR review pass 2, area A7 (convert and glue).
+  - Red: `git grep -nwE "db_bench_test|reliable2_dbcompat_test|storeNewJobs|recommendedReqGroupMemory|archiveFoldStats|eachLiveJobTx|scanReqGroupStat|prepareNewJobs" -- ':!.docs'`
+    lists 25 lines; none of those functions exist.
+  - Approach: comments only, plus the stopwatch.sh regex; no code changed
+    (`git diff -U0 -- '*.go'` has no non-comment line). Each stale name was
+    replaced by the current code, found by grep: `eachSourceLiveJob`,
+    `loadReqGroupRecs` (reqStatWindow's only caller), `logAdd.keep` (skips
+    the empty dep group name), `storeNewJobsGuarded`,
+    `recommendedReqForGroup`, `store_bench_test.go`, `logStore.dependentJobs`
+    and `reqStatWindow`. store_stats.go now cites "the bbolt store's
+    archive-fold stats" without the deleted name. server.go's port-rebind
+    note cites `TestReliable4RecoveryDependencyState`: the dbcompat suite is
+    one serving test now and every test gets its own ports, so the old
+    "each test binds the previous one's ports" claim and the stale :551-554
+    line reference were dropped. gen.go and store_convert_test.go say the
+    fixture was first used by the bbolt store's test and is now converted by
+    store_convert_test.go. `db.modifyLiveJobs` was NOT deleted (it is
+    `logStore.modifyLiveJobs` on the store interface), so only its claim was
+    corrected: it returns no jobsToQueue/jobsToUpdate.
+  - Also fixed beyond the reviewer's list: depgranularity_memory_test.go:231
+    (`prepareNewJobs`) and store_fold_test.go:1221 (`scanReqGroupStat`).
+  - stopwatch.sh: the bbolt close names are replaced by the log store's
+    close path, each checked by grep: `(*logStore).close`,
+    `wal.(*Writer).Close`, `stopFolder`, `closeOpen`,
+    `(*logStore).checkpoint` (a checkpoint close waits on), `finishBackups`,
+    `backupTick`, `(*reqStatCache).close`, `closeFiles`,
+    `(*storeLock).release`. `stopCheckpointer` is left out: it only closes a
+    channel, and close's wait for the checkpointer shows as
+    `(*logStore).close`. Non-store entries kept.
+  - Files: developers/soak/stopwatch.sh, jobqueue/{behaviours_bench_test,
+    bringback, depgranularity_memory_test, depgroups,
+    kick_resume_bench_test, queues_avoid_scheduling_test, reqstat_samples,
+    server, store_add, store_convert, store_convert_test, store_fold_test,
+    store_stats}.go, jobqueue/testdata/dbcompat/gen.go.
+  - Gates: red grep (plus `modifyLiveJobs`) now prints only live
+    `modifyLiveJobs` code and comments, and testdata/README.md:10, which
+    already names `reliable2_dbcompat_test.go` as historical ("first
+    used by ... Since wr retired bbolt ... converts it instead"). `bash -n`
+    on stopwatch.sh: OK; its regex, run on a synthetic goroutine dump,
+    matched every new name and not `compress/gzip.(*Writer).Close` or
+    `(*logStore).checkpointDue`. `go vet -tags netgo ./jobqueue/...`: OK.
+    `go build ./...`: OK. gofmt: clean. `golangci-lint run ./jobqueue/...`
+    (fresh cache, OS_* unset): 0 issues. Full make test not run
+    (comments and shell script only). cleanorder not run: comment-only
+    diff, and it could move code.
+  - Review: orchestrator checked the Go diff is comment-only and the
+    stopwatch regex names only existing close-path functions.

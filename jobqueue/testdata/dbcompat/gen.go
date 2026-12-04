@@ -26,8 +26,9 @@
  ******************************************************************************/
 
 // gen.go produces the committed DB-compatibility golden fixture
-// (jobqueue/testdata/dbcompat/db.golden) used by
-// jobqueue/reliable2_dbcompat_test.go (spec.md section F1).
+// (jobqueue/testdata/dbcompat/db.golden), first used by the bbolt store's
+// DB-compatibility test (spec.md section F1) and now converted by
+// jobqueue/store_convert_test.go.
 //
 // It MUST be run from a checkout of a PRE-REMOVAL reliable2 commit that still
 // maintains the per-RepGroup complete-counter machinery (buckets

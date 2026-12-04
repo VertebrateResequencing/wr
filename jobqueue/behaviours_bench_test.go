@@ -27,8 +27,8 @@ package jobqueue
 
 // This file holds benchmarks for the default on_exit cleanup behaviour, which
 // almost every job carries and which therefore runs once per job. Like the
-// benchmarks in db_bench_test.go they are plain testing.B benchmarks, so only
-// `go test -bench` (ie. `make bench`) runs them, never `make test`.
+// benchmarks in store_bench_test.go they are plain testing.B benchmarks, so
+// only `go test -bench` (ie. `make bench`) runs them, never `make test`.
 
 import (
 	"fmt"

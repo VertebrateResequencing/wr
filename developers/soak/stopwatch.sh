@@ -13,7 +13,7 @@ while soak_alive "$d"; do
     ts=$(date +%s); pid=$(cat "$SOAK_RUN/pid" 2>/dev/null)
     curl -s -m 8 "http://localhost:$PPROF_PORT/debug/pprof/goroutine?debug=2" > "$P/stop.$ts.goroutine2.txt"
     r=$(our_running_jobs)
-    echo "$ts stop in progress pid=$pid alive=$(ps -p "$pid" >/dev/null 2>&1 && echo y || echo n) lsfRUN=$r dump=$(wc -c < "$P/stop.$ts.goroutine2.txt") phase=$(grep -oE '(waitForRunnersToDie|scheduler\.\(\*lsf\)\.cleanup|closeServerCommsAndDB|waitForClientHandling|waitForDeletes|finaliseBackup|stopArchiveWriter|stopNewJobsWriter|stopBestEffortWriter|syncFreelist|backupToBackupFile|closeBolt|waitForPortsClosed)\(' "$P/stop.$ts.goroutine2.txt" | sort | uniq -c | awk '{printf "%s:%s,", $2, $1}')" >> "$d/stopwatch.log"
+    echo "$ts stop in progress pid=$pid alive=$(ps -p "$pid" >/dev/null 2>&1 && echo y || echo n) lsfRUN=$r dump=$(wc -c < "$P/stop.$ts.goroutine2.txt") phase=$(grep -oE '(waitForRunnersToDie|scheduler\.\(\*lsf\)\.cleanup|closeServerCommsAndDB|waitForClientHandling|waitForDeletes|\(\*logStore\)\.close|wal\.\(\*Writer\)\.Close|stopFolder|closeOpen|\(\*logStore\)\.checkpoint|finishBackups|backupTick|\(\*reqStatCache\)\.close|closeFiles|\(\*storeLock\)\.release|waitForPortsClosed)\(' "$P/stop.$ts.goroutine2.txt" | sort | uniq -c | awk '{printf "%s:%s,", $2, $1}')" >> "$d/stopwatch.log"
     sleep 10; continue
   fi
   sleep 2

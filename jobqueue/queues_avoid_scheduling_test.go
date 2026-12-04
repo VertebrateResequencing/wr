@@ -87,10 +87,10 @@ func TestJobCodecPreservesQueuesAvoid(t *testing.T) {
 }
 
 // seedReqGroupRAMRecommendation records a spread of peak-RAM stat values for
-// the given reqGroup in server's store, so that recommendedReqGroupMemory()
-// returns a non-zero recommendation (simulating a manager that has "learned"
-// resource usage for that reqGroup). Disk and time stats are left empty so only
-// the RAM recommendation is active.
+// the given reqGroup in server's store, so that recommendedReqForGroup()
+// returns a non-zero RAM recommendation (simulating a manager that has
+// "learned" resource usage for that reqGroup). Disk and time stats are left
+// empty so only the RAM recommendation is active.
 func seedReqGroupRAMRecommendation(server *Server, reqGroup string, maxRAM int) {
 	vals := make([]int, 0, 40)
 

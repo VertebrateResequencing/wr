@@ -485,7 +485,7 @@ func convertFolded() historyPos {
 
 // countJobs returns how many values, not nested buckets, tx's jobslive and
 // jobscomplete hold. It also walks jobrunstate, counting nothing, so that
-// every bucket eachLiveJobTx walks has been read through eachSource first.
+// every bucket eachSourceLiveJob walks has been read through eachSource first.
 //
 // It reports how many it has counted as the phase's progress, as converting
 // does: on a large file read cold, counting is most of the conversion's time
@@ -1196,9 +1196,9 @@ func (b *storeBuild) close() error {
 //
 // bbolt reads src through sourceBucket, eachSource and sourceGet, which turn
 // a panic of bbolt's into an error wrapping errConvertSourceRead. The
-// exception is eachLiveJobTx, called by addLiveJobs, which walks jobslive and
-// jobrunstate unguarded; countJobs walks both through eachSource first, in the
-// same transaction, so a damaged page in either is found there. Any other
+// exception is eachSourceLiveJob, called by addLiveJobs, which walks jobslive
+// and jobrunstate unguarded; countJobs walks both through eachSource first, in
+// the same transaction, so a damaged page in either is found there. Any other
 // panic is the build's own, and read returns it wrapping errConvertPanicked.
 func (b *storeBuild) read(src *bolt.DB) (err error) {
 	defer b.recoverPanic(&err)

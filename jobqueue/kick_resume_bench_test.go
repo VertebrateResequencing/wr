@@ -30,8 +30,8 @@ package jobqueue
 // job and queues its write, which encodes the whole job, so a job with a large
 // command costs real time per item; where that work happens relative to the
 // queue's lock decides how long a concurrent reserve can be held up. Like the
-// benchmarks in db_bench_test.go they are plain testing.B benchmarks, so only
-// `go test -bench` runs them, never `make test`.
+// benchmarks in store_bench_test.go they are plain testing.B benchmarks, so
+// only `go test -bench` runs them, never `make test`.
 
 import (
 	"context"

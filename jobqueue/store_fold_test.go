@@ -1218,7 +1218,7 @@ func TestStoreFoldModifiedCompletionKeepsSamples(t *testing.T) {
 // TestStoreFoldLearnedKeyOrderMax pins the learned RAM of a req group with a
 // negative sample, which history.bolt's keys (see reqStatKey) sorted after a
 // positive one: both stores took the last sample in key order as the max, as
-// scanReqGroupStat does, not the highest, so the log store's samples, folded
+// reqStatWindow does, not the highest, so the log store's samples, folded
 // or sealed, learn what bbolt learned.
 func TestStoreFoldLearnedKeyOrderMax(t *testing.T) {
 	if runnermode || servermode {
