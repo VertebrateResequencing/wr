@@ -536,3 +536,17 @@
     one loses nothing; 11 mutants KILLED, 4 SURVIVED that change only
     when a same-content copy is made (performance, not results);
     farmgate `runs/rbfC` test, race, lint, vet and speed PASS.
+- [ ] A `wr kill` made while a reservation waits on `persistReservation`
+  (up to `reserveDurableWait`) is counted as a kill (`killRunningJob` sets
+  `job.killCalled`, jobqueue/server.go ~7700), but if that reservation is
+  then abandoned (spec C3), `releaseAbandonedItem`
+  (jobqueue/serverCLI.go ~1310) makes the job ready via
+  `unreserveChange` (~153) and the next reservation's `resetRunLocked`
+  clears `killCalled` (jobqueue/job.go ~814), so the job runs anyway.
+  On develop the job was always handed out and its first touch returned
+  kill.
+  - Source: spec-aware PR review pass 1, server/caller area.
+  - Red: `go test -tags netgo -count 1 ./jobqueue/ -run
+    '^TestPRRKillDuringAbandonedReservation$'` (scratch test
+    prr-server/prr_kill_abandon_test.go): second reservation's Touch
+    `Expected: true Actual: false`.
