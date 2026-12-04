@@ -812,6 +812,7 @@ func (j *Job) resetRunLocked(state JobState, exitcode int) {
 	// already-lost job, so a Lost carried into a fresh run would park it for ever.
 	j.Lost = false
 	j.killCalled = false
+	j.abandoned = false
 	j.runID = 0
 	j.Pid = 0
 	// nothing reports a runner pid until Started. Left set it would name the
@@ -1349,6 +1350,12 @@ type Job struct {
 	// item's TTR expiring meanwhile does not make the job lost. Server side
 	// only.
 	handingOut bool
+
+	// abandoned is set once the manager has decided to release this job's
+	// reservation, which it could not make durable, rather than bury it as
+	// killed, so a kill arriving later is refused: the job will not run to see
+	// it (see Server.releaseAbandonedItem). Server side only.
+	abandoned bool
 
 	// reservation is its queue item's Reserves count as of the reservation the
 	// job was last reset for (see resetJobForReservation). An item in the run
@@ -2625,14 +2632,16 @@ func (j *Job) isLostRunLocked(run runToken) bool {
 // release it if lost. It may not when onlyRun names a run that is no longer this
 // Job's lost run, nor when a successful completion is being archived: the command
 // has already exited 0 and the archive will remove the job, so there is nothing
-// to kill, and releasing it would run it again. The caller must hold at least the
-// Job's read lock.
+// to kill, and releasing it would run it again. Nor may it once the manager has
+// decided to release the Job's abandoned reservation: no runner will see the
+// kill, and the user would be told of a kill that never happens. The caller must
+// hold at least the Job's read lock.
 func (j *Job) killableLocked(onlyRun *runToken) bool {
 	if onlyRun != nil && !j.isLostRunLocked(*onlyRun) {
 		return false
 	}
 
-	return !j.archivePendingLocked()
+	return !j.archivePendingLocked() && !j.abandoned
 }
 
 // archivePendingLocked reports whether the manager has accepted a successful

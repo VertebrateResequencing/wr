@@ -882,6 +882,187 @@ func reserveTestDelta(msg any, from, to JobState) bool {
 		delta.Count == 1
 }
 
+// TestStoreReserveKillDuringAbandon covers a user's kill of a job whose
+// reservation is then abandoned (spec C3): a kill the user is told of buries
+// the job as killed, as its runner would on its first touch had it been handed
+// out, and a kill once the manager has decided to release the job is refused.
+func TestStoreReserveKillDuringAbandon(t *testing.T) {
+	if runnermode || servermode {
+		return
+	}
+
+	const (
+		limitGroup = "g"
+		limit      = 2
+	)
+
+	ctx := context.Background()
+
+	Convey("Given a log store manager holding a job in limit group g of limit 2, another of which a "+
+		"second runner is running", t, func() {
+		syncs := &reserveTestSyncs{}
+		syncs.install()
+
+		m := startReserveTestManager(t, ctx, nil)
+		m.server.setRC(serverRC)
+
+		lg := limitGroup + ":" + strconv.Itoa(limit)
+		group := schedulerGroupString(reqForScheduler(m.reqs), []string{limitGroup})
+		other := m.connect()
+		other.SetReserveAsRunner(true)
+
+		m.add("kill during abandon, held", lg)
+
+		held, err := other.ReserveScheduled(reserveTestWait, group)
+		So(err, ShouldBeNil)
+		So(held, ShouldNotBeNil)
+
+		key := m.add("kill during abandon", lg)
+
+		capacity := func() int {
+			return m.server.limiter.GetRemainingCapacity(ctx, []string{limitGroup})
+		}
+
+		// once no job is ready or running, no runner is wanted, so the
+		// manager's stop need not wait for one.
+		noRunners := func() bool { return !m.server.HasRunners(ctx) }
+
+		So(capacity(), ShouldEqual, limit-1)
+
+		feed := m.server.statusCaster.Join()
+		Reset(feed.Close)
+
+		m.jq.SetReserveAsRunner(true)
+
+		var (
+			killReported bool
+			killErr      error
+		)
+
+		Reset(func() {
+			beforeJobChangeHook = nil
+			abandonDecidedHook = nil
+		})
+
+		Convey("when a user kills it while its reservation's sync fails, the kill is reported, and the job "+
+			"is buried as killed, also after a restart, with its limit group usage and runner hold "+
+			"given back once and its move to buried on the status feed", func() {
+			// it runs on the manager's goroutine, where So cannot.
+			beforeJobChangeHook = func(k string) {
+				if k == key {
+					killReported, killErr = m.server.killJob(ctx, k)
+				}
+			}
+
+			// a second kill, once the manager has decided to bury the job, is
+			// reported too, since it is buried as killed.
+			var (
+				againReported bool
+				againErr      error
+			)
+
+			abandonDecidedHook = func(k string) {
+				if k == key {
+					againReported, againErr = m.server.killJob(ctx, k)
+				}
+			}
+
+			syncs.set(0, 1)
+
+			reserved, errr := m.jq.ReserveScheduled(reserveTestWait, group)
+			So(errr, ShouldBeNil)
+			So(reserved, ShouldBeNil)
+			So(killErr, ShouldBeNil)
+			So(killReported, ShouldBeTrue)
+			So(againErr, ShouldBeNil)
+			So(againReported, ShouldBeTrue)
+
+			beforeJobChangeHook = nil
+			abandonDecidedHook = nil
+
+			item, _ := m.queued(key)
+			So(item.Stats().State, ShouldEqual, queue.ItemStateBury)
+			So(capacity(), ShouldEqual, limit-1)
+
+			_, holding := m.server.runnerHolds.byClient.Load(m.jq.clientid)
+			So(holding, ShouldBeFalse)
+			So(reserveTestFeedHas(feed, JobStateRunning, JobStateBuried), ShouldBeTrue)
+
+			again, errr := m.jq.ReserveScheduled(reserveTestBound, group)
+			So(errr, ShouldBeNil)
+			So(again, ShouldBeNil)
+
+			killed := func() {
+				job, errg := m.jq.GetByEssence(&JobEssence{JobKey: key}, true, false)
+				So(errg, ShouldBeNil)
+				So(job, ShouldNotBeNil)
+				So(job.State, ShouldEqual, JobStateBuried)
+				So(job.FailReason, ShouldEqual, FailReasonKilled)
+				// its command never ran, so it has no exit code to show.
+				So(job.Exited, ShouldBeFalse)
+				So(job.Exitcode, ShouldEqual, -1)
+
+				stderr, errs := job.StdErr()
+				So(errs, ShouldBeNil)
+				So(stderr, ShouldContainSubstring, "was not started")
+				So(stderr, ShouldContainSubstring, FailReasonKilled)
+			}
+
+			killed()
+
+			So(other.Bury(held, nil, "done with it"), ShouldBeNil)
+			So(pollUntilFor(reserveTestWait, noRunners), ShouldBeTrue)
+
+			m.restart(ctx)
+			killed()
+		})
+
+		Convey("when a user kills it once the manager has decided to release its abandoned reservation, "+
+			"the kill is refused, and the job is reserved again and not killed", func() {
+			abandonDecidedHook = func(k string) {
+				if k == key {
+					killReported, killErr = m.server.killJob(ctx, k)
+				}
+			}
+
+			syncs.set(0, 1)
+
+			reserved, errr := m.jq.ReserveScheduled(reserveTestWait, group)
+			So(errr, ShouldBeNil)
+			So(reserved, ShouldBeNil)
+			So(killErr, ShouldBeNil)
+			So(killReported, ShouldBeFalse)
+
+			abandonDecidedHook = nil
+
+			item, _ := m.queued(key)
+			So(item.Stats().State, ShouldEqual, queue.ItemStateReady)
+			So(capacity(), ShouldEqual, limit-1)
+
+			again, errr := m.jq.ReserveScheduled(reserveTestWait, group)
+			So(errr, ShouldBeNil)
+			So(again, ShouldNotBeNil)
+			So(again.Key(), ShouldEqual, key)
+
+			kill, errt := m.jq.Touch(again)
+			So(errt, ShouldBeNil)
+			So(kill, ShouldBeFalse)
+
+			killReported, killErr = m.server.killJob(ctx, key)
+			So(killErr, ShouldBeNil)
+			So(killReported, ShouldBeTrue)
+
+			kill, errt = m.jq.Touch(again)
+			So(errt, ShouldBeNil)
+			So(kill, ShouldBeTrue)
+
+			So(m.jq.Bury(again, nil, FailReasonKilled), ShouldBeNil)
+			So(other.Bury(held, nil, "done with it"), ShouldBeNil)
+			So(pollUntilFor(reserveTestWait, noRunners), ShouldBeTrue)
+		})
+	})
+}
+
 // TestStoreReserveLimitGroupsGivenBack covers the limit-group step of spec C3's
 // undo, and a release's: the limit groups a run took are given back even when
 // the job's item is reserved again before that happens, and the new run's are

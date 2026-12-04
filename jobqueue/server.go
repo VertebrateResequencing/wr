@@ -396,6 +396,14 @@ var reservationQueuedHook func(key string)
 //nolint:gochecknoglobals // deliberate test seam, mirroring deleteOnFailureHook
 var reservationAbandonedHook func(key string)
 
+// abandonDecidedHook, if non-nil, is called with a job's key once
+// releaseAbandonedItem has decided whether to release or bury the job, before
+// it does either, so a test can kill the job in between. It is a test-only seam
+// and is nil in production.
+//
+//nolint:gochecknoglobals // deliberate test seam, mirroring deleteOnFailureHook
+var abandonDecidedHook func(key string)
+
 // kickQueuedHook, if non-nil, is called with a job's key once kickJobs has moved
 // the job's item out of the bury sub-queue, so a test can have the job reserved
 // before the kick returns. It is a test-only seam and is nil in production.

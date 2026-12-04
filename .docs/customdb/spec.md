@@ -2104,8 +2104,27 @@ undoes today:
 6. logs `reserveAbandonedLogMsg` through `s.warns` and answers with no job,
    as when nothing is ready.
 
-It does not undo the rest, beyond the previous run's details step 4 gives
-back. The scheduler group count is not decremented:
+A job the user killed while its reservation was being handed out is not
+released. On develop such a job was handed out and its first touch returned
+kill, so its runner buried it as killed. Before step 1, under the job lock,
+the server reads `killCalled`. If it is set, the server buries the job
+through `releaseRun` instead of steps 1 to 5 (`buryKilledAbandoned`): the
+bury is forced whatever the job's retries, with `FailReasonKilled` and a
+stderr saying the command was not started, as the runner's
+`buryKilledBeforeStart` gives. Like any release, it gives back the limit
+groups once, forgets the runner hold, decrements the scheduler group count
+(a buried job wants no runner) and queues the buried job's write, and the
+status feed counts it from running to buried. Unlike the runner's bury,
+it runs none of the job's on-failure or on-exit behaviours other than
+Remove, which the bury honours as any does: no runner or workspace ever
+had the job. Step 6 then logs `reserveAbandonedKilledLogMsg` instead. If
+`killCalled` is not set, the server marks the job `abandoned` in the same
+lock hold, and `Job.killableLocked` refuses any later kill until the next
+reservation clears the mark, so the user is told the job is not running
+rather than told of a kill nothing will act on.
+
+A release does not undo the rest, beyond the previous run's details step 4
+gives back. The scheduler group count is not decremented:
 the item still wants a runner, and the ready-added recount
 (`accountForRunningJobs`) counts it as ready instead of running. The
 runner's `ClaimForReserve` claim stays, as it does today when the queue has

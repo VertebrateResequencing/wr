@@ -33,6 +33,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"sort"
 	"strconv"
@@ -102,6 +103,12 @@ const slowRequestDecodeLogMsg = slowRequestLogMsg + " decode"
 // of being handed out.
 const reserveAbandonedLogMsg = "reservation not recorded on disk in time; the job was not handed out and is " +
 	"ready again"
+
+// reserveAbandonedKilledLogMsg is reserveAbandonedLogMsg for a job the user
+// killed while its reservation was being handed out, which was buried as killed
+// instead (see buryKilledAbandoned).
+const reserveAbandonedKilledLogMsg = "reservation not recorded on disk in time; the job was not handed out and " +
+	"was buried as killed"
 
 const (
 	// reserveDurableWaitMax and reserveDurableWaitFraction make
@@ -1292,13 +1299,19 @@ func (s *Server) abandonReservation(ctx context.Context, sjob *Job, key string, 
 
 	callBeforeJobChangeHook(sjob)
 
-	if errr := s.releaseAbandonedItem(ctx, sjob, key, prev); errr != nil {
+	killed, errr := s.releaseAbandonedItem(ctx, sjob, key, prev)
+	if errr != nil {
 		clog.Warn(ctx, "abandoned reservation left the run sub-queue first", "key", key, "err", errr)
 	} else if reservationAbandonedHook != nil {
 		reservationAbandonedHook(key)
 	}
 
-	s.warns.warn(ctx, reserveAbandonedLogMsg, reserveAbandonedLogMsg, waited, "key", key, "err", err)
+	msg := reserveAbandonedLogMsg
+	if killed {
+		msg = reserveAbandonedKilledLogMsg
+	}
+
+	s.warns.warn(ctx, msg, msg, waited, "key", key, "err", err)
 }
 
 // releaseAbandonedItem releases the item of a job whose reservation is
@@ -1307,12 +1320,31 @@ func (s *Server) abandonReservation(ctx context.Context, sjob *Job, key string, 
 // the item once it is ready notes its own, which a later give-back would take
 // instead), forgets the reservation's runner hold, and makes the job ready with
 // no runner and its earlier run's details prev, queueing that change's write.
-func (s *Server) releaseAbandonedItem(ctx context.Context, sjob *Job, key string, prev runDetails) error {
+//
+// A job the user killed while its reservation was being handed out is buried as
+// killed instead (see buryKilledAbandoned). Whichever it does is decided under
+// the job's lock, and a kill after a decision to release is refused (see
+// Job.killableLocked), so no kill the user is told of is lost. It reports
+// whether it buried the job as killed.
+func (s *Server) releaseAbandonedItem(ctx context.Context, sjob *Job, key string, prev runDetails) (bool, error) {
+	sjob.Lock()
+	killed, run := sjob.killCalled, sjob.runID
+	sjob.abandoned = !killed
+	sjob.Unlock()
+
+	if abandonDecidedHook != nil {
+		abandonDecidedHook(key)
+	}
+
+	if killed {
+		return true, s.buryKilledAbandoned(ctx, sjob, key, run)
+	}
+
 	if err := s.q.SetDelay(key, 0); err != nil {
 		clog.Warn(ctx, "reserve queue SetDelay failed", "err", err)
 	}
 
-	return s.q.ReleaseWith(ctx, key, func(any) {
+	return false, s.q.ReleaseWith(ctx, key, func(any) {
 		sjob.Lock()
 		reservedBy, reservation := sjob.ReservedBy, sjob.RunnerReservation
 		sjob.decrementLimitGroupsLocked(s.limiter)
@@ -1321,6 +1353,39 @@ func (s *Server) releaseAbandonedItem(ctx context.Context, sjob *Job, key string
 		s.runnerHolds.forget(reservedBy, key, reservation)
 		s.db.queueJobChange(ctx, sjob, unreserveChange(prev))
 	})
+}
+
+// buryKilledAbandoned buries the keyed job, whose abandoned reservation began
+// run run, as killed, as its runner would have on its first touch had it been
+// handed out: like a runner's bury of a job killed before its command started
+// (Client.buryKilledBeforeStart), it is buried whatever its retries, with
+// FailReasonKilled and a stderr saying the command was not started. As for any
+// release, the bury gives back the reservation's limit groups, runner hold and
+// scheduler group count, and queues the write of the buried job.
+//
+// Unlike the runner's bury, it runs none of the job's behaviours other than
+// Remove (which the bury honours, as for any): no runner or workspace ever had
+// the job, so there is nothing for them to act on.
+//
+// The job's handingOut stays set, so its TTR cannot make it lost before the
+// bury takes its item out of the run sub-queue; nothing reads it of an item
+// that is not running, and its next reservation sets it afresh.
+func (s *Server) buryKilledAbandoned(ctx context.Context, sjob *Job, key string, run runToken) error {
+	notStarted := fmt.Errorf("command [%s] was not started: %w",
+		sjob.loggableCmd(), Error{clientOpExecute, key, FailReasonKilled})
+
+	moved, err := s.releaseRun(ctx, sjob, releaseReport{
+		endState:     &JobEndState{Stderr: compressStd([]byte(notStarted.Error()))},
+		failReason:   FailReasonKilled,
+		forceStorage: true,
+		forceBury:    true,
+		isRun:        func(j *Job) bool { return j.runID == run },
+	})
+	if err == nil && !moved {
+		err = queue.Error{Queue: s.q.Name, Op: "Bury", Item: key, Err: queue.ErrNotRunning}
+	}
+
+	return err
 }
 
 // resetJobForReservation clears a job's past run state ready for a fresh run by

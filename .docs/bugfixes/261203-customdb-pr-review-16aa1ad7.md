@@ -536,7 +536,7 @@
     one loses nothing; 11 mutants KILLED, 4 SURVIVED that change only
     when a same-content copy is made (performance, not results);
     farmgate `runs/rbfC` test, race, lint, vet and speed PASS.
-- [ ] A `wr kill` made while a reservation waits on `persistReservation`
+- [x] A `wr kill` made while a reservation waits on `persistReservation`
   (up to `reserveDurableWait`) is counted as a kill (`killRunningJob` sets
   `job.killCalled`, jobqueue/server.go ~7700), but if that reservation is
   then abandoned (spec C3), `releaseAbandonedItem`
@@ -550,3 +550,81 @@
     '^TestPRRKillDuringAbandonedReservation$'` (scratch test
     prr-server/prr_kill_abandon_test.go): second reservation's Touch
     `Expected: true Actual: false`.
+  - Red (regression test, HEAD copy with only the test and a stub
+    `abandonDecidedHook` declaration added): `CGO_ENABLED=1 go test -tags
+    netgo -count 1 ./jobqueue/ -run '^TestStoreReserveKillDuringAbandon$'`:
+    FAIL, the kill reported true, then `Expected: queue.ItemState("bury")
+    Actual: queue.ItemState("ready")`.
+  - Regression test: TestStoreReserveKillDuringAbandon
+    (jobqueue/store_reserve_test.go). The first Convey ports the red test:
+    a kill made as the abandon begins (beforeJobChangeHook) is reported, a
+    second kill once the bury is decided is reported too, and the job's
+    item is buried with FailReasonKilled and a "was not started" stderr,
+    also after a restart; the other running job's limit group usage is
+    still held (given back once), the runner hold is gone, the status
+    feed moves it running to buried, a further reserve gets nothing, and
+    no runner is wanted afterwards. The second Convey kills once the
+    manager has decided to release (new test seam `abandonDecidedHook`):
+    the kill is refused, the job is reserved again, its touch is not a
+    kill, and a kill of that new run works.
+  - Approach: `releaseAbandonedItem` reads `killCalled` under the job's
+    lock and, in the same hold, marks the job `abandoned` if it is not
+    killed. A killed job is buried by `buryKilledAbandoned` through the
+    existing `releaseRun` (forceBury, FailReasonKilled, stderr `command
+    [...] was not started: ... killed by user request`, pinned to the
+    reservation's run token): the same end state a runner's
+    `buryKilledBeforeStart` gives on develop after its first touch returns
+    kill, without the runner or the behaviours (no workspace was made).
+    `releaseRun`'s queue callback gives back the limit groups once,
+    forgets the runner hold, decrements the scheduler group count (the job
+    no longer wants a runner) and queues the buried job's write; the queue
+    move gives the status feed its running to buried delta.
+    `Job.killableLocked` refuses a kill of an `abandoned` job, so a kill
+    landing after the decision is answered "not running" rather than
+    reported and lost; `resetRunLocked` clears the mark at the next
+    reservation. Other paths checked: `ReleaseWith` in
+    `applyReleaseQueueChange` and `BuryWith` in `buryItemWhereItIs` are
+    runner or lost/kill releases, unchanged from develop; `resetRunLocked`
+    in serverWebI reruns a completed job; the `errDBClosed` abandon undoes
+    nothing and a restart loses an in-memory kill as on develop.
+  - Files: jobqueue/serverCLI.go, jobqueue/job.go, jobqueue/server.go,
+    jobqueue/store_reserve_test.go.
+  - Mutants (scratch copy, the regression test): 10 KILLED, 2 SURVIVED.
+    KILLED: never marking abandoned; killableLocked ignoring abandoned;
+    never burying a killed job; resetRunLocked keeping abandoned; no
+    forceBury (delay); FailReasonLost; no stderr; deciding after the
+    hook; isRun always false; marking abandoned even when killed.
+    SURVIVED, equivalent: no forceStorage (a buried job's std is stored as
+    a failure anyway); dropping the ErrNotRunning error when the bury
+    moved nothing (only reachable if the item left the run sub-queue,
+    which handingOut prevents; it changes a warn line).
+  - Gates (farmgate runs/bfD): test PASS (1362 passed), race PASS (1362
+    passed), lint PASS (0 issues), vet PASS (5 tag sets). Speed not run:
+    the change is on the abandon path only, not the reserve hot path.
+  - Follow-ups (coordinator request): the killed branch now logs
+    `reserveAbandonedKilledLogMsg` ("... the job was not handed out and
+    was buried as killed") through `s.warns`, and the release branch keeps
+    `reserveAbandonedLogMsg` ("... and is ready again");
+    `releaseAbandonedItem` now reports whether it buried the job. No test
+    asserts this path's log lines, so none was added; a -v run of the
+    regression test shows one line of each. Spec C3
+    (.docs/customdb/spec.md, after step 6) now describes the
+    bury-as-killed branch and the refusal of a kill after the release
+    decision, and the next paragraph is scoped to a release. Targeted
+    `-race` run of `^(TestStoreReserve.*|TestKill.*|TestKilled.*)$` ok;
+    farmgate runs/bfD2 lint PASS (0 issues).
+  - Review fixes: the regression test's `killed()` check now also
+    requires `Exited` false and `Exitcode` -1 (the reservation's reset
+    value), which kills the mutant `&JobEndState{Exited: true, Exitcode:
+    -1, Stderr: ...}` (`Expected: false Actual: true`); that mutant would
+    have made `wr status` print an exit code for a command that never ran.
+    Spec C3's kill-branch paragraph and the `buryKilledAbandoned` doc
+    comment now say the path runs none of the job's on-failure or on-exit
+    behaviours other than Remove (honoured by the bury), because no runner
+    or workspace ever had the job, unlike develop's runner-side
+    `buryKilledBeforeStart`. Regression test with `-race -count 3`: ok,
+    no races; farmgate runs/bfD3 lint PASS (0 issues).
+  - Reviewed (clean context, cycle 2): PASS. 11 of 11 mutants KILLED
+    (M3 `Exited: true` now caught); farmgate `runs/rbfD` test, race,
+    lint, vet PASS and `runs/rbfD2` lint, vet PASS after the test and
+    doc edits.
