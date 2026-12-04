@@ -187,12 +187,13 @@ func (r *walFileReplay) record(ref wal.Ref, rec []byte) error {
 
 // replayFile applies the records of wal file n up to limit (or its first
 // damage if limit is -1), then truncates anything after its valid end, which
-// it returns. It reports whether the file is a last file with a torn header,
-// which the caller removes once the folded position is not past it (see
+// it returns; whole is whether it starts with a whole header (see walHeader).
+// It reports whether the file is a last file with a torn header, which the
+// caller removes once the folded position is not past it (see
 // replayFromCheckpoint). Before it truncates a file or reports it torn it notes
 // the end it leaves (0 for torn) durably (see noteRecoveryCut), so the first
 // incremental backup tick makes the backup's copy of it match (spec E4).
-func (s *logStore) replayFile(ctx context.Context, n uint32, limit int64, last bool) (bool, int64, error) {
+func (s *logStore) replayFile(ctx context.Context, n uint32, limit int64, last, whole bool) (bool, int64, error) {
 	f, err := os.OpenFile(wal.SegmentPath(s.dir, n), os.O_RDWR, 0)
 	if err != nil {
 		return false, 0, err
@@ -212,32 +213,37 @@ func (s *logStore) replayFile(ctx context.Context, n uint32, limit int64, last b
 		return false, 0, err
 	}
 
-	torn, err := settleWALEnd(ctx, f, info.Size(), end, limit, last,
+	torn, err := settleWALEnd(ctx, f, info.Size(), end, limit, last, whole,
 		func(at int64) error { return s.noteRecoveryCut(n, at) })
 
 	return torn, end, err
 }
 
 // settleWALEnd deals with what follows the valid end of wal file f, of size
-// bytes, whose records were applied up to end: damage before limit is
-// errStoreCorrupt; a file with no recorded end (limit -1) and no whole header
-// is torn, which it reports for the caller to remove, if it is the last file,
-// and errStoreCorrupt otherwise; anything else after end is truncated. It calls
-// cut with the end it leaves the file at, 0 for a torn one, before it
-// truncates it or reports it torn.
-func settleWALEnd(ctx context.Context, f *os.File, size, end, limit int64, last bool,
+// bytes, whose records were applied up to end, and which starts with a whole
+// header if whole: damage before limit is errStoreCorrupt; a file with no
+// whole header followed by a non-zero byte is errStoreCorrupt, whether its end
+// is unrecorded or it is spent (limit 0); a file with no recorded end (limit
+// -1) and no whole header is torn, which it reports for the caller to remove,
+// if it is the last file, and errStoreCorrupt otherwise; anything else after
+// end is truncated, a spent file's to empty. It calls cut with the end it
+// leaves the file at, 0 for a torn one, before it truncates it or reports it
+// torn.
+func settleWALEnd(ctx context.Context, f *os.File, size, end, limit int64, last, whole bool,
 	cut func(at int64) error,
 ) (bool, error) {
 	if err := walEndCorrupt(f.Name(), end, limit, last); err != nil {
 		return false, err
 	}
 
-	switch {
-	case limit < 0 && end == 0:
+	if !whole {
 		if err := checkTornHeader(f, size); err != nil {
 			return false, err
 		}
+	}
 
+	switch {
+	case limit < 0 && end == 0:
 		clog.Warn(ctx, walTornHeaderLogMsg, "file", f.Name(), "bytes", size)
 
 		return true, cut(0)
@@ -263,10 +269,10 @@ func walEndCorrupt(name string, end, limit int64, last bool) error {
 	}
 }
 
-// checkTornHeader returns errStoreCorrupt for f, a last wal file of size bytes
-// with no whole header, if any byte after a header's length is not zero. A
-// header is written and made durable before any record, so a torn one is
-// followed by nothing, or by zeros a crash left; a header failing its CRC
+// checkTornHeader returns errStoreCorrupt for f, a last or spent wal file of
+// size bytes with no whole header, if any byte after a header's length is not
+// zero. A header is written and made durable before any record, so a torn one
+// is followed by nothing, or by zeros a crash left; a header failing its CRC
 // followed by a non-zero byte is damage, not a header that was never durable.
 func checkTornHeader(f *os.File, size int64) error {
 	const headerSize = wal.FrameHeader + wal.HeaderLen
@@ -691,16 +697,18 @@ func (s *logStore) walFromAbsent(err error, files []uint32, from uint32) bool {
 // header gives it (see walValidEnd). Every file is first checked to start with
 // a header or a torn one (spec C5), even one that limit 0 skips as spent, whose
 // replay stops before reading its header: records with no header are
-// errStoreCorrupt, not a spent file's tail to truncate.
+// errStoreCorrupt, not a spent file's tail to truncate, as is a non-zero byte
+// after a spent file's damaged header (see settleWALEnd).
 func (s *logStore) replayAt(ctx context.Context, files []uint32, i int) (bool, int64, error) {
 	limit, err := s.walValidEnd(files, i)
 	if err != nil {
 		return false, 0, err
 	}
 
-	if _, _, _, err = s.walHeader(files[i]); err != nil {
+	_, _, whole, err := s.walHeader(files[i])
+	if err != nil {
 		return false, 0, err
 	}
 
-	return s.replayFile(ctx, files[i], limit, i == len(files)-1)
+	return s.replayFile(ctx, files[i], limit, i == len(files)-1, whole)
 }

@@ -940,3 +940,65 @@
     skipping on readding, noting in reviving) all KILLED within 21s, none by
     timeout; pristine `-race -count 5` of the guard, re-add, reviving and
     deferred put-back tests ok; vet clean.
+
+- [x] A spent wal file (one a later header skips, limit 0) whose header is
+  whole-length but fails its CRC, followed by non-zero bytes, is truncated
+  to empty by `settleWALEnd`'s `size > end` case instead of failing as
+  `errStoreCorrupt`: `checkTornHeader` runs only for `limit < 0`. Spec
+  "Recovery": "a damaged header with a non-zero byte after it ... is
+  `errStoreCorrupt`".
+  - Source: spec-aware PR review pass 2, area A2 (wal and recovery).
+  - Red: scratch `TestPRRA2SpentDamagedHeader` (file 2 = header with
+    `header[wal.LenFlagsLen] ^= 0x01` plus a state record frame; file 3 =
+    `walHeaderFrame(1, size1)`; `openLogStore`): `open err=<nil>; file 2
+    size now 0`, exit 1.
+  - Red (in the suite): new TestLogStoreRecoveryFileRules Convey "a spent
+    file 2 whose whole-length header fails its CRC, with records after it,
+    skipped by file 3's header naming file 1, is corrupt, and file 2 is
+    left as it was". `CGO_ENABLED=1 go test -tags netgo --count 1
+    ./jobqueue/ -run 'TestLogStoreRecoveryFileRules$'`: exit 1, `Line
+    1535` (corrupt's `ShouldWrap`): `you provided: '<nil>' and
+    '*errors.errorString'`, so openLogStore succeeded. Its counterpart
+    (same spent file, only zeros after the bad-CRC header: accepted, file
+    2 truncated to empty) passed before the fix and still passes, as the
+    spec's torn header allows.
+  - Approach: replayAt already reads each file's header with walHeader,
+    which says whether it is whole (whole-length with a valid CRC); it now
+    passes that through replayFile to settleWALEnd. settleWALEnd runs
+    checkTornHeader for any file without a whole header that
+    walEndCorrupt has not already rejected, not only for limit -1: with
+    limit > 0 such a file is already damage before its end, with limit -1
+    it is a last file's torn header as before, and with limit 0 (spent) a
+    non-zero byte after the header is now `errStoreCorrupt` before the
+    `size > end` truncation. A spent file with a whole header is still
+    truncated to empty. walValidEnd needs no change: it only skips later
+    files whose header is not whole, and each such file is then settled
+    by its own replayAt. settleWALEnd's, replayFile's, replayAt's and
+    checkTornHeader's doc comments say so. No spec change: "Recovery"
+    already makes a damaged header with a non-zero byte after it corrupt
+    in any file.
+  - Files: jobqueue/store_recover.go, jobqueue/store_log_test.go.
+  - Mutants (scratch copy, TestLogStoreRecoveryFileRules unless noted;
+    pristine ok): all 4 KILLED. `!whole` check limited to `limit < 0` (the
+    old condition): KILLED, 1 failure, the new Convey. Never checking:
+    KILLED (3 failures). Check inverted to `whole`: KILLED (TestLogStoreRecover*
+    fail). replayAt passing whole as always true: KILLED (3 failures).
+  - Targeted: `-race -count 3` of TestLogStoreRecover* (includes
+    TestLogStoreRecoveryFileRules and every store_recover_test.go test),
+    TestLogStoreTornTail, TestLogStoreWALFromCutMidFileThenMissing and
+    TestLogStoreTornWALFromReopen: ok (59.4s). `go vet -tags` netgo;
+    netgo,race; netgo,reliability; netgo,reliability_repro;
+    netgo,reliability_repro,reliability `./...`: clean.
+  - Gates (farmgate runs/a2fix): test PASS (1365 passed), race PASS (1365
+    passed), lint PASS (0 issues).
+  - Review: PASS. Every other spec recovery case behaves as before; the
+    writer can leave a spent file only with a partial, whole or bad-CRC
+    header followed by nothing or zeros, all still accepted. Reviewer
+    mutants M1-M6 KILLED; a `checkTornHeader` guard off-by-N survived (no
+    test pins a single non-zero byte after a bad header), routed below.
+
+- [ ] Test gap: no test pins `checkTornHeader`'s size guard; a bad-CRC
+  header followed by exactly one non-zero byte and nothing else must be
+  `errStoreCorrupt`, but mutants `size <= headerSize+1` and
+  `size <= headerSize+wal.HeaderLen` survive every recovery test.
+  - Source: review of the spent damaged-header fix (pass 2, area A2).

@@ -1587,6 +1587,32 @@ func TestLogStoreRecoveryFileRules(t *testing.T) {
 			So(logLineValue(lines[0], "bytes"), ShouldEqual, strconv.Itoa(len(torn)))
 		})
 
+		Convey("a spent file 2 whose whole-length header fails its CRC, with records after it, skipped by file "+
+			"3's header naming file 1, is corrupt, and file 2 is left as it was", func() {
+			rec := appendKeyedRecord(nil, logRecState, 1, logKey{}, nil)
+			damaged := wal.AppendFrame(badCRCHeader(), rec)
+			writeWALFile(dir, 2, damaged)
+			writeWALFile(dir, 3, walHeaderFrame(1, file1Size()))
+
+			corrupt()
+
+			got, errg := os.ReadFile(wal.SegmentPath(dir, 2))
+			So(errg, ShouldBeNil)
+			So(got, ShouldResemble, damaged)
+		})
+
+		Convey("a spent file 2 whose whole-length header fails its CRC, with only zeros after it, skipped by "+
+			"file 3's header naming file 1, holds nothing: it is truncated to empty", func() {
+			writeWALFile(dir, 2, append(badCRCHeader(), make([]byte, wal.HeaderLen)...))
+			writeWALFile(dir, 3, walHeaderFrame(1, file1Size()))
+
+			reopenKeeps()
+
+			got, errn := os.Stat(wal.SegmentPath(dir, 2))
+			So(errn, ShouldBeNil)
+			So(got.Size(), ShouldEqual, 0)
+		})
+
 		Convey("a last file 2 of zeros longer than a header holds nothing durable: it is removed", func() {
 			zeros := 3 * len(walHeaderFrame(1, 0))
 			writeWALFile(dir, 2, make([]byte, zeros))
