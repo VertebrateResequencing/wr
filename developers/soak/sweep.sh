@@ -22,7 +22,6 @@
 #   SWEEP_ASL_FIXTURE  an add-storm-fixture DB for add-storm-lsf (the one the
 #                  sweep's own add-storm-fixture mode writes)
 #   FIX120K        a 120k-job add-storm-fixture DB for add-storm-lsf-fix120k
-#   SWEEP_BOLTBUCKETS  boltbuckets binary for add-storm-lsf's offline check
 #   GUARD_GB       free-space floor in GB (40)
 set -u
 [ $# -ge 1 ] || { echo "usage: sweep.sh <sweepdir> [mode ...]" >&2; exit 2; }
@@ -33,7 +32,6 @@ W="${SWEEP_WRDEV:-$REPO/developers/wrdev.sh}"
 B=${SWEEP_DB_DIR:-}
 FIX120K=${FIX120K:-}
 ASLFIX=${SWEEP_ASL_FIXTURE:-$SW/aslfixture-sweep.db}
-BB=${SWEEP_BOLTBUCKETS:+WRDEV_ASL_BOLTBUCKETS=$SWEEP_BOLTBUCKETS}
 GUARD_GB=${GUARD_GB:-40}
 read -r DEV_PORT DEV_WEB PROD_PORT PROD_WEB <<< "${SWEEP_PORTS:-51850 51851 51852 51853}"
 export WRDEV_ROOT="$SW/root" DEV_PORT DEV_WEB PROD_PORT PROD_WEB
@@ -124,9 +122,13 @@ MODES=(
   "runner-log-bytes|20||"
   "retention-check|30||"
   "web-burst|30||"
+  "add-storm|20|WRDEV_PRISTINE_DB=${B:+$B/prod.db} WRDEV_AS_WORK=$SW/root|"
+  "archive-rate|15|WRDEV_PRISTINE_DB=${B:+$B/pristine10}|"
+  "archive-ceiling|20|WRDEV_PRISTINE_DB=${B:+$B/pristine6} WRDEV_AC_WORK=$SW/root|"
+  "archive-capacity|15|WRDEV_PRISTINE_DB=${B:+$B/pristine6} WRDEV_AC_WORK=$SW/root|"
   "add-storm-fixture|60|WRDEV_PRISTINE_DB=${B:+$B/pristine6} WRDEV_ASL_FIXTURE=$SW/aslfixture-sweep.db|"
-  "add-storm-lsf|60|WRDEV_PRISTINE_DB=$ASLFIX $BB|"
-  "add-storm-lsf-fix120k|60|WRDEV_PRISTINE_DB=$FIX120K $BB|"
+  "add-storm-lsf|60|WRDEV_PRISTINE_DB=$ASLFIX|"
+  "add-storm-lsf-fix120k|60|WRDEV_PRISTINE_DB=$FIX120K|"
   "unsuspend-burst|60|WRDEV_PRISTINE_DB=${B:+$B/pristine10}|"
   "start|5||lsf"
   "probe|5||"

@@ -1263,3 +1263,98 @@
     reviewer's probe checked by the orchestrator, mutant KILLED. Product
     code judged correct, deadlock-free and matching release's group count
     by both reviewers.
+
+- [x] `wrdev.sh add-storm-lsf`'s `WRDEV_ASL_BOLTBUCKETS` offline
+  cross-check (wrdev.sh ~1188, ~1259-1268, help ~5107; passed through by
+  sweep.sh's `SWEEP_BOLTBUCKETS`, lines 25 and 36) can never read the log
+  store directory `add-storm-fixture` now writes, so it always reports that
+  it says nothing.
+  - Source: spec-aware PR review pass 2, area A9.
+  - Red: boltbuckets on a store directory: `rc=1 out=open: invalid
+    database`, `bblive=''`.
+  - Fix (tooling only): the knob is removed, not replaced.
+    `developers/soak/dbstart` reads the store, but prints only psimjob.sh
+    and relbury.sh jobs, and no other `jobqueue.ReadStore` tool counts live
+    jobs, so no cheap offline count exists; layers 1-4 (manifest stamp, the
+    0 limit, the post-start count and command audit) still guard the
+    fixture. `developers/wrdev.sh`: the layer 1 comment's boltbuckets
+    sentences, the `bb`/`bblive` cross-check block after the manifest
+    check, and the help line. `developers/soak/sweep.sh`: the
+    `SWEEP_BOLTBUCKETS` header line, `BB=`, and `$BB` in the add-storm-lsf
+    and add-storm-lsf-fix120k MODES entries. A grep of `developers/` and
+    `DEVELOPERS.md` for boltbuckets finds nothing else.
+  - Gates: `bash -n` on both scripts: ok. `developers/soak/testdata/soakgate/run.sh`:
+    PASS (38 cases).
+- [x] `developers/soak/sweep.sh` says it runs every `wrdev.sh` mode, but its
+  `MODES` lacks add-storm, archive-rate, archive-ceiling and
+  archive-capacity (incidentals.md, "from 2g.6, 2026-12-02", owner the PR
+  review stage).
+  - Source: spec-aware PR review pass 2, area A9.
+  - Red: `grep -cE '"(add-storm|archive-rate|archive-ceiling|archive-capacity)\|' developers/soak/sweep.sh` prints 0.
+  - Fix (tooling only): four MODES entries after web-burst, where 2e.1
+    removed the bbolt ones (`git log -S'"archive-rate|'`, be5dba3b):
+    add-storm `$B/prod.db` with `WRDEV_AS_WORK=$SW/root`; archive-rate
+    `$B/pristine10` (it has no work knob and copies into
+    `$WRDEV_ROOT/archrate_work_db`, which the sweep sets to `$SW/root`);
+    archive-ceiling and archive-capacity `$B/pristine6` with
+    `WRDEV_AC_WORK=$SW/root` (archive-capacity runs archive-ceiling's
+    function, so it reads the same knob). Fixtures match each function's
+    "eg." and 2g.8's runs. Budgets 20/15/20/15 min against 2g.6's measured
+    366s/248s/408s/167s on local `/tmp` (results/phase2-gate-2g6/speed),
+    about 3x for the NFS copy of a 3-5GB fixture and a first `go test`
+    build. With these, every `wrdev.sh` dispatch mode but help and the
+    helpers job-token and reap-runners is in MODES. Ticked the matching
+    incidentals.md item ("from 2g.6, 2026-12-02") with a note naming this
+    item.
+  - Gates: the red grep now prints 4. `bash -n` on sweep.sh: ok. soakgate
+    `run.sh`: PASS (38 cases). No sweep was run.
+- [x] `internal/db_upgrade_status.go:39-43` says the dep-group index, job
+  lookup and commit states are phases the manager runs on an older wr's
+  database; nothing writes them now (bbolt's index rebuilds went with it),
+  they are kept only so a sidecar an older wr left still reads as an
+  upgrade.
+  - Source: spec-aware PR review pass 2, area A9.
+  - Fix (comment only): the comment now says the three states are written
+    only by an older wr's start, this wr never writes them, and they are
+    kept so `wr manager status` still classifies a sidecar an older wr
+    left as an upgrade. A grep confirms no non-test code sets them; only
+    `IsDBUpgradeState` reads them.
+  - Gates: `go vet -tags netgo ./jobqueue/ ./internal/ ./developers/...
+    ./cmd/`: clean. `golangci-lint run ./jobqueue/ ./internal/`: 0 issues.
+    cleanorder: no change.
+- [x] Test gap: no test pins that an abandoned reservation released to
+  ready (unmarked) does not decrement the scheduler group count (spec C3);
+  the mutant adding `s.decrementGroupCount(ctx, sgroup)` after
+  `ReleaseWith` in `requeueAbandonedItem` survives every reserve and
+  abandon test.
+  - Source: review cycle 2 of the abandoned-reservation run-again fix.
+  - Spec and code agree: C3 says the release to ready does not decrement
+    (the item still wants a runner), and `requeueAbandonedItem` decrements
+    only after `RequeueWith` to dependent.
+  - Fix (test only, jobqueue/store_reserve_test.go): the check went into
+    TestStoreReserveKillDuringAbandon's second Convey (kill refused once
+    the release is decided), the unmarked release to ready, whose Given
+    already has a second job of the same scheduler group running, so the
+    count is 2 (limit g:2). The Convey first polls for a count of 2, then
+    reads the count in `reservationAbandonedHook`, called synchronously
+    once `releaseAbandonedItem` returns: the ready-added recount counts
+    afresh, so a decrement read after it would be hidden. It asserts
+    exactly 2 there, then waits for `ReadyAddedCallbackRunning()` to be
+    false and asserts exactly 2 again. The Convey title and the test's
+    doc comment say so. A new `reserveTestManager.scheduled(group)`
+    replaces TestStoreReserveAbandonedRerunDependent's inline count
+    closure, which now calls it.
+  - Mutant (scratch copy from `git archive HEAD` plus `git diff`, under
+    the scratchpad's a9fix/): `s.decrementGroupCount(ctx, sgroup)` after
+    `ReleaseWith` in `requeueAbandonedItem`. KILLED 6 of 6 runs at the
+    new `So(afterAbandon, ShouldEqual, limit)` (`Expected: 2 Actual: 1`).
+    Pristine: pass.
+  - Gates: `-race -count 3` (CGO_ENABLED=1) of `TestStoreReserve*`,
+    TestStoreFoldSkipsAbandonedBatch and TestLogStoreRecoverAbandonedTail:
+    ok (73s). `go vet -tags netgo ./jobqueue/ ./internal/ ./developers/...
+    ./cmd/`: clean. `golangci-lint run ./jobqueue/ ./internal/`: 0 issues.
+    cleanorder: no change. No make test: product code changes in this
+    batch are comment-only.
+  - Review (all four): orchestrator checked the diffs: tooling/comment
+    changes, MODES entries use each mode's real fixture and work-dir
+    vars, and the test kills the decrement mutant 6/6.

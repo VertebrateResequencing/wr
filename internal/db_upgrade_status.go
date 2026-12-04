@@ -37,10 +37,12 @@ const (
 	dbUpgradeStatusPerm = 0o600
 
 	// DBUpgradeDepGroupIndexState, DBUpgradeJobLookupState and
-	// DBUpgradeCommitState are the phases of a one-off database upgrade: the
-	// index rebuilds the manager does the first time it opens a database an
-	// older wr wrote. They and DBUpgradeConvertState are the ONLY states that
-	// mean the database itself is being upgraded - see IsDBUpgradeState.
+	// DBUpgradeCommitState are written only by an older wr's start, whose
+	// manager rebuilt these indexes the first time it opened an even older
+	// wr's bbolt database. This wr never writes them; they are kept so that
+	// `wr manager status` still classifies a sidecar an older wr left as an
+	// upgrade. They and DBUpgradeConvertState are the ONLY states that mean
+	// the database itself is being upgraded - see IsDBUpgradeState.
 	DBUpgradeDepGroupIndexState = "rebuild dep-group index"
 	DBUpgradeJobLookupState     = "rebuild job lookup index"
 	DBUpgradeCommitState        = "commit database upgrade"

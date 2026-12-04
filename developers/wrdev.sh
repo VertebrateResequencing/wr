@@ -1185,9 +1185,7 @@ cmd_add_storm_lsf() {  # add-storm-lsf [adders] [preKillSec] [postRestartSec] [l
   #     and mtime still match the file. No manifest, or a mismatch, and this command REFUSES
   #     BEFORE STARTING ANY MANAGER. That is what keeps an unstamped database out - notably
   #     /nfs/hgi/wr/sb10-bigdb/prod.db and its copies, copies of real production
-  #     with 118,213 live jobs (measured 2026-08-28) whose commands a real bsub would RUN AS YOU. Set WRDEV_ASL_BOLTBUCKETS to a
-  #     boltbuckets binary (eg. /nfs/hgi/wr/sb10-pprof/boltbuckets/boltbuckets) for an additional
-  #     OFFLINE jobslive count against the manifest; it is a cross-check, not a dependency.
+  #     with 118,213 live jobs (measured 2026-08-28) whose commands a real bsub would RUN AS YOU.
   #  2. The fixture's jobs are in a limit group set to 0, so recovery cannot make them
   #     dispatchable.
   #  3. After the manager starts and BEFORE that limit is raised, the incomplete count must equal
@@ -1256,16 +1254,6 @@ cmd_add_storm_lsf() {  # add-storm-lsf [adders] [preKillSec] [postRestartSec] [l
     || die "REFUSING to open $db: its manifest is missing a prefix, blockgroup, repgroup, kidrepgroup or jobcwd"
   echo "fixture manifest OK: $minc incomplete jobs, safe prefix '$mprefix', blocked by $mblock,"
   echo "  rep groups $mfixrg (+ $mkidrg for jobs those jobs add), stamped $(asl_manifest_field "$mf" generated)"
-  local bb="${WRDEV_ASL_BOLTBUCKETS:-}" bblive=""
-  if [ -n "$bb" ] && [ -x "$bb" ]; then
-    echo "offline cross-check with $bb (reads the whole file; minutes on a big one)"
-    bblive=$(timeout 3600 "$bb" "$db" jobslive 2>/dev/null | awk '$1=="jobslive"{print $2}')
-    case "${bblive:-}" in
-      ("$minc") echo "  jobslive=$bblive, matches the manifest" ;;
-      (''|*[!0-9]*) echo "  could not read a jobslive count ('${bblive:-}'), so this cross-check says nothing" ;;
-      (*) die "REFUSING to open $db: boltbuckets counts $bblive live jobs but its manifest says $minc" ;;
-    esac
-  fi
 
   ensure_config
   ASL_DIR="$WRDEV_ROOT/addstormlsf-$(date +%s)"
@@ -5104,8 +5092,7 @@ wrdev.sh - isolated wr reliability testing (see ../DEVELOPERS.md). NOT part of t
                         job's command (only the exact forms the generator writes pass) before
                         raising the limit. It rewrites <fixture>.jobcwd/wradd.sh for its own
                         root first, and refuses while another run holds wradd.owner.
-                        WRDEV_ASL_BOLTBUCKETS=<boltbuckets binary> adds an offline jobslive
-                        cross-check. Needs WRDEV_ROOT with room for ~2x the fixture, so NOT the
+                        Needs WRDEV_ROOT with room for ~2x the fixture, so NOT the
                         ~14GB default - use WRDEV_ROOT=/nfs/hgi/wr/sb10-bigdb/devroot. Safe: LSF
                         jobs namespaced (never a real wrp_*), cleaned up by that namespace and
                         exact jobid on every exit path. PASS = no acknowledged add missing, none

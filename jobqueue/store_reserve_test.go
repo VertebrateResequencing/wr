@@ -265,6 +265,20 @@ func (m *reserveTestManager) queued(key string) (*queue.Item, *Job) {
 	return item, job
 }
 
+// scheduled returns the manager's count of runners wanted for the scheduler
+// group named group.
+func (m *reserveTestManager) scheduled(group string) int {
+	m.server.psgmutex.RLock()
+	sg, existed := m.server.previouslyScheduledGroups[group]
+	m.server.psgmutex.RUnlock()
+
+	if !existed {
+		return 0
+	}
+
+	return sg.getCount()
+}
+
 // TestStoreReserveHealthy covers spec C3 acceptance test 1: a runner reserving
 // from a healthy log store gets the job, and a crash right after leaves it
 // reserved to that runner. On either store, its "reservation wait" line counts
@@ -885,7 +899,9 @@ func reserveTestDelta(msg any, from, to JobState) bool {
 // TestStoreReserveKillDuringAbandon covers a user's kill of a job whose
 // reservation is then abandoned (spec C3): a kill the user is told of buries
 // the job as killed, as its runner would on its first touch had it been handed
-// out, and a kill once the manager has decided to release the job is refused.
+// out, and a kill once the manager has decided to release the job is refused;
+// that release to ready leaves the job's scheduler group count alone, as the
+// job still wants a runner.
 func TestStoreReserveKillDuringAbandon(t *testing.T) {
 	if runnermode || servermode {
 		return
@@ -942,6 +958,7 @@ func TestStoreReserveKillDuringAbandon(t *testing.T) {
 		Reset(func() {
 			beforeJobChangeHook = nil
 			abandonDecidedHook = nil
+			reservationAbandonedHook = nil
 		})
 
 		Convey("when a user kills it while its reservation's sync fails, the kill is reported, and the job "+
@@ -1018,10 +1035,24 @@ func TestStoreReserveKillDuringAbandon(t *testing.T) {
 		})
 
 		Convey("when a user kills it once the manager has decided to release its abandoned reservation, "+
-			"the kill is refused, and the job is reserved again and not killed", func() {
+			"the kill is refused, the job is released to ready with its scheduler group count left alone, "+
+			"and it is reserved again and not killed", func() {
+			// both jobs want a runner, so the count is 2 and a decrement
+			// shows, which it could not at 1, as the count stops at 0.
+			So(pollUntilFor(reserveTestWait, func() bool { return m.scheduled(group) == limit }), ShouldBeTrue)
+
 			abandonDecidedHook = func(k string) {
 				if k == key {
 					killReported, killErr = m.server.killJob(ctx, k)
+				}
+			}
+
+			// the count as the abandon returns: a ready-added recount, which
+			// counts afresh, would hide a decrement made before it.
+			afterAbandon := -1
+			reservationAbandonedHook = func(k string) {
+				if k == key {
+					afterAbandon = m.scheduled(group)
 				}
 			}
 
@@ -1034,10 +1065,18 @@ func TestStoreReserveKillDuringAbandon(t *testing.T) {
 			So(killReported, ShouldBeFalse)
 
 			abandonDecidedHook = nil
+			reservationAbandonedHook = nil
+
+			So(afterAbandon, ShouldEqual, limit)
 
 			item, _ := m.queued(key)
 			So(item.Stats().State, ShouldEqual, queue.ItemStateReady)
 			So(capacity(), ShouldEqual, limit-1)
+
+			// the recount counts the job as ready instead of running.
+			So(pollUntilFor(reserveTestWait, func() bool { return !m.server.q.ReadyAddedCallbackRunning() }),
+				ShouldBeTrue)
+			So(m.scheduled(group), ShouldEqual, limit)
 
 			again, errr := m.jq.ReserveScheduled(reserveTestWait, group)
 			So(errr, ShouldBeNil)
@@ -1129,17 +1168,7 @@ func TestStoreReserveAbandonedRerunDependent(t *testing.T) {
 
 		// scheduled is the manager's count of runners wanted for the job's
 		// scheduler group, which only it is in.
-		scheduled := func() int {
-			m.server.psgmutex.RLock()
-			sg, existed := m.server.previouslyScheduledGroups[group]
-			m.server.psgmutex.RUnlock()
-
-			if !existed {
-				return 0
-			}
-
-			return sg.getCount()
-		}
+		scheduled := func() int { return m.scheduled(group) }
 
 		var addErr error
 

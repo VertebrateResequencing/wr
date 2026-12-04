@@ -3346,7 +3346,7 @@ called ready, or explicitly deferred with the owner.
   also rotates at 256MiB (`walSegmentSize`); the CHANGELOG says the S3
   backup object is moved, not copied.
 
-- [ ] (from 2g.6, 2026-12-02) `developers/soak/sweep.sh` no longer runs
+- [x] (from 2g.6, 2026-12-02) `developers/soak/sweep.sh` no longer runs
   every `wrdev.sh` scenario: `bc4058ae` (2g.8) put add-storm, archive-rate
   and archive-ceiling back in `wrdev.sh` and added archive-capacity, but
   not to the sweep's `MODES` list, from which 2e.1 removed the first three
@@ -3354,7 +3354,9 @@ called ready, or explicitly deferred with the owner.
   ([results/phase2-gate-2g6.md](../results/phase2-gate-2g6.md)). Fix: add
   the four to `MODES` with their fixtures (`$B/prod.db`, `$B/pristine10`,
   `$B/pristine6`) and their work directories under the sweep root, as the
-  bbolt versions had. Owner: the PR review stage.
+  bbolt versions had. Owner: the PR review stage. Done in bugfix item
+  "`developers/soak/sweep.sh` says it runs every `wrdev.sh` mode" of
+  [261203-customdb-pr-review-16aa1ad7.md](../../bugfixes/261203-customdb-pr-review-16aa1ad7.md).
 
 - [ ] (from 2g.6 review round 1, 2026-12-02) add-storm-lsf's adds pause
   for seconds when `/nfs/hgi` stalls, and it is not known whether the
