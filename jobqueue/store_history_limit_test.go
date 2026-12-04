@@ -507,10 +507,8 @@ func TestHistoryLimitQueryAllocationIndependentOfHistory(t *testing.T) {
 
 	Convey(fmt.Sprintf("Given sealed rep group %s with %d completions, then %d times as many",
 		histGrowRepGroup, histAllocSmall, histGrowFactor), t, func() {
-		// reopened, as every history read copies the overlay, whose map
-		// keeps the size it grew to as the jobs were archived
-		small := reopenLogStore(ctx, histGrowStore(ctx, t, histAllocSmall, true))
-		big := reopenLogStore(ctx, histGrowStore(ctx, t, histAllocSmall*histGrowFactor, true))
+		small := histGrowStore(ctx, t, histAllocSmall, true)
+		big := histGrowStore(ctx, t, histAllocSmall*histGrowFactor, true)
 
 		Convey("a limit 1 query allocates less than twice as much at the bigger size", func() {
 			So(histLimitQueryBytes(big), ShouldBeLessThan, 2*histLimitQueryBytes(small))

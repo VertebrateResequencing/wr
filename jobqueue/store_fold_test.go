@@ -1133,17 +1133,19 @@ func replacedElsewhereProbe(s replacedElsewhereStore) replacedElsewhereAnswers {
 }
 
 // overlayEmpty reports whether s's overlay holds no history entry, current or
-// replaced, no rglookup, by rep group or by key, and no rep group's end time
-// or rep group not yet folded.
+// replaced, no rglookup, by rep group or by key, no rep group's end time or
+// rep group not yet folded, and no rep group with rglookups or with a count
+// of those it dropped.
 func overlayEmpty(s *logStore) bool {
 	entries, lookups := overlaySize(s)
 
 	s.mu.RLock()
 	ends, byKey, rgs := len(s.state.overlayEnds), len(s.state.keyRepGroups), len(s.state.lookedUpRGs)
-	replaced := len(s.state.replaced)
+	replaced, groups, drops := len(s.state.replaced), len(s.state.repGroupKeys), len(s.state.lookupDrops)
 	s.mu.RUnlock()
 
-	return entries == 0 && lookups == 0 && byKey == 0 && ends == 0 && rgs == 0 && replaced == 0
+	return entries == 0 && lookups == 0 && byKey == 0 && ends == 0 && rgs == 0 && replaced == 0 && groups == 0 &&
+		drops == 0
 }
 
 // overlaySize returns how many history entries and rglookups s's overlay holds.

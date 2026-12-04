@@ -912,7 +912,8 @@ func (s *logStore) appendCompletions(w *histSegmentWriter, complete []historyFol
 // dropped the rglookups of, which the segment's drops now hide, before any
 // rglookup they would hide once their own is dropped; then the overlay's
 // completions, with their history key index entries, which the segment's key
-// index now holds, and rglookups. Last it notes f's position as the one from
+// index now holds, and rglookups. Then it shrinks the maps it dropped from
+// (see logState.shrinkDropped). Last it notes f's position as the one from
 // which no overlay entry is folded (logState.dropped).
 func (s *logStore) dropFolded(f *historyFold) {
 	s.raisePosition(&s.state.folded, f.to)
@@ -937,6 +938,10 @@ func (s *logStore) dropFolded(f *historyFold) {
 			s.state.unlookUpRG(l.repGroup)
 		}
 	})
+
+	s.mu.Lock()
+	s.state.shrinkDropped()
+	s.mu.Unlock()
 
 	s.raisePosition(&s.state.dropped, f.to)
 }

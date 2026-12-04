@@ -466,7 +466,7 @@
   - Reviewed (clean context): PASS on items 1-5 of batch B; reds fail on
     HEAD and pass with the fixes, 20 of 20 mutants KILLED, farmgate
     `runs/rbfB` test, race, lint, vet and speed PASS.
-- [ ] Every history query pays for the overlay map's peak size:
+- [x] Every history query pays for the overlay map's peak size:
   `viewHistory` (jobqueue/store_history_read.go ~919) does
   `r.overlay = maps.Clone(s.state.overlay)` (and clones `unlooked` at
   ~922). Go maps never shrink and `maps.Clone` copies every group of the
@@ -476,3 +476,63 @@
   archived 60,000 jobs before one fold).
   - Source: found by the batch B implementor, confirmed by its reviewer
     (go1.27.1 internal/runtime/maps/table.go `table.clone`).
+  - Same cause, same cost: `viewHistory` also clones the queried rep
+    group's `repGroupKeys` map, and `reverseDepKeys` (store_log.go) clones
+    `unlooked`. A sized copy at the read sites alone would fix the
+    allocation but not the time: copying a 1,000,000-peak map that holds
+    100 entries still walks the whole table (5.4ms a query, measured).
+  - Red command: `go test -tags netgo --count 1 ./jobqueue -run
+    '^TestHistoryQueryAllocationAfterFoldShrinks$'` FAILs on HEAD, with
+    the bytes a limit query allocates against the same store reopened:
+    overlay grown to 60,000 then folded empty `Expected '1754856' to be
+    less than '14800'`; 20,000 keys modified then folded (`unlooked`
+    empty) `Expected '874896' to be less than '2336'`; 20,000 rglookups
+    of the queried rep group folded, 1 left `Expected '874984' to be less
+    than '2928'`.
+  - Approach: shrink the state maps instead of copying differently.
+    logState counts the deletes from `overlay` (unfold), `unlooked`
+    (relook) and each rep group's `repGroupKeys` (new dropLookup, used by
+    unlookUp and dropLookups). At the end of each fold, dropFolded calls
+    logState.shrinkDropped under the store's lock, which replaces each
+    map with a copy sized to its entries once its deletes since it was
+    made are at least its entries (`shrunk`), and forgets the counts of
+    rep groups with no rglookups left. The map stays within a constant
+    factor of its entries at an amortised constant cost per delete.
+    Readers still copy under the read lock, so they see the same
+    snapshot as before. The copy runs in one lock hold, in time
+    proportional to the entries left, after the fold dropped at least as
+    many in batches.
+  - Regression test: TestHistoryQueryAllocationAfterFoldShrinks
+    (jobqueue/store_history_shrink_test.go), one Convey per map. The
+    second and third pause the background folder (pauseLogFolder), since
+    one under `-race` folded the late rglookup first.
+    TestHistoryLimitQueryAllocationIndependentOfHistory no longer reopens
+    its stores to dodge this bug. overlayEmpty (store_fold_test.go) now
+    also requires no rep group entry in `repGroupKeys` and no drop count.
+    comparableLogState (store_recover_test.go) leaves out the drop
+    counts, which a replay starts afresh.
+  - Files: jobqueue/store_records.go, jobqueue/store_seal.go,
+    jobqueue/store_history_shrink_test.go,
+    jobqueue/store_history_limit_test.go, jobqueue/store_fold_test.go,
+    jobqueue/store_recover_test.go.
+  - Mutants (scratch copy; the regression test, plus TestStoreFold.* for
+    the rep group count cleanup): 11 KILLED, 2 SURVIVED. KILLED: no
+    shrinkDropped call; overlay, unlooked or rglookups not shrunk (3);
+    unfold, relook or dropLookup not counting (3); shrunk never copying;
+    shrunk's copy losing entries; the count of a rep group with no
+    rglookups kept; the shrink without a presence check (re-creates an
+    empty map). SURVIVED: shrunk not zeroing the count, which only makes
+    later folds copy again, a cost the query never sees; and a shrink
+    threshold of 2x entries, an equivalent tuning choice at the test's
+    inputs (0 or 1 entries left).
+  - Targeted `-race` (CGO_ENABLED=1), 3 runs, all ok, no races:
+    `-run '^(TestStoreFold|TestStoreModify|TestHistoryQueryAllocationAfterFoldShrinks)'`.
+  - Gates (farmgate runs/bfC): test PASS (1361 passed), race PASS (1361
+    passed), lint PASS (0 issues), vet PASS (5 tag sets) and speed PASS
+    (no benchmark or scenario worsened by more than 10% at p<0.05 beyond
+    its own limit, and every scenario met its thresholds).
+  - Reviewed (clean context): PASS. Red fails on HEAD and passes with the
+    fix; no reader holds a state map across a lock hold, so replacing
+    one loses nothing; 11 mutants KILLED, 4 SURVIVED that change only
+    when a same-content copy is made (performance, not results);
+    farmgate `runs/rbfC` test, race, lint, vet and speed PASS.

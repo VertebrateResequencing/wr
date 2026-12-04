@@ -35,6 +35,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -203,6 +204,12 @@ type logState struct {
 	// key folded before it, which the modify dropped, so queries skip them
 	// until the folder folds the modify and deletes them.
 	unlooked map[logKey]uint64
+
+	// overlayDrops and unlookedDrops count the entries deleted from overlay
+	// and unlooked since each was made, and lookupDrops those deleted from
+	// each rep group's repGroupKeys, for shrinkDropped.
+	overlayDrops, unlookedDrops int
+	lookupDrops                 map[string]int
 
 	// folded is history's folded position: a complete, rglookup or modify
 	// record before it is one history holds, whether replay or a
@@ -462,7 +469,7 @@ func (st *logState) unlookUp(repGroup string, key logKey, seq uint64) {
 		return
 	}
 
-	removeFromIndex(st.repGroupKeys, repGroup, key)
+	st.dropLookup(repGroup, key)
 	removeFromKeyIndex(st.keyRepGroups, key, repGroup)
 }
 
@@ -472,16 +479,26 @@ func (st *logState) unlookUp(repGroup string, key logKey, seq uint64) {
 func (st *logState) relook(key logKey, seq uint64) {
 	if latest, ok := st.unlooked[key]; ok && latest <= seq {
 		delete(st.unlooked, key)
+
+		st.unlookedDrops++
 	}
 }
 
 // dropLookups removes key from the rglookups of every rep group it is under.
 func (st *logState) dropLookups(key logKey) {
 	for _, rg := range st.keyRepGroups[key] {
-		removeFromIndex(st.repGroupKeys, rg, key)
+		st.dropLookup(rg, key)
 	}
 
 	delete(st.keyRepGroups, key)
+}
+
+// dropLookup removes key from repGroup's rglookups, counting it in
+// lookupDrops.
+func (st *logState) dropLookup(repGroup string, key logKey) {
+	removeFromIndex(st.repGroupKeys, repGroup, key)
+
+	st.lookupDrops[repGroup]++
 }
 
 // unindexAll removes key from every reverse dep group index entry it is in.
@@ -537,6 +554,8 @@ func (st *logState) unfold(k logKey, seq uint64) {
 	}
 
 	delete(st.overlay, k)
+
+	st.overlayDrops++
 }
 
 // unhistory drops k from the history key index if it holds k at seq or
@@ -963,6 +982,7 @@ func newLogState() logState {
 		repGroupKeys:  make(map[string]map[logKey]uint64),
 		lookedUpRGs:   make(map[string]wal.Ref),
 		unlooked:      make(map[logKey]uint64),
+		lookupDrops:   make(map[string]int),
 		keyRepGroups:  make(map[logKey][]string),
 		reverseDeps:   make(map[string]map[logKey]struct{}),
 		keyDeps:       make(map[logKey][]string),
@@ -991,6 +1011,48 @@ func (st *logState) dropFoldedLive() []logKey {
 	}
 
 	return dropped
+}
+
+// shrinkDropped replaces overlay, unlooked and each rep group's repGroupKeys
+// with a copy sized to its entries once at least as many have been deleted
+// from it since it was made as it holds. Go maps never shrink, and maps.Clone
+// copies a map's whole table, so without this every history query, which
+// clones them (see viewHistory), would pay until restart for the most entries
+// they ever held, such as after an archive burst or a replay. Copying only
+// once the deletes match the entries keeps each table within a constant
+// factor of its entries, at an amortised constant cost per delete. The copy
+// is made in one hold of the store's lock, so after a fold that leaves many
+// entries it holds it for a time in proportion to them, where the fold
+// dropped as many in batches (see inFoldBatches).
+func (st *logState) shrinkDropped() {
+	st.overlay = shrunk(st.overlay, &st.overlayDrops)
+	st.unlooked = shrunk(st.unlooked, &st.unlookedDrops)
+
+	for rg, drops := range st.lookupDrops {
+		keys, ok := st.repGroupKeys[rg]
+		if ok {
+			st.repGroupKeys[rg] = shrunk(keys, &drops)
+		}
+
+		if !ok || drops == 0 {
+			delete(st.lookupDrops, rg)
+		}
+	}
+}
+
+// shrunk returns m, or, if *drops, the entries deleted from m since it was
+// made, are some and at least as many as m holds, a copy of m sized to its
+// entries, zeroing *drops.
+func shrunk[K comparable, V any](m map[K]V, drops *int) map[K]V {
+	if *drops == 0 || *drops < len(m) {
+		return m
+	}
+
+	*drops = 0
+	c := make(map[K]V, len(m))
+	maps.Copy(c, m)
+
+	return c
 }
 
 // unlookUpRG drops repGroup from lookedUpRGs, now that history holds an
