@@ -14,8 +14,9 @@
 # than SPEED_THRESHOLD percent at p < SPEED_ALPHA fails the gate, as does any
 # scenario that fails its own absolute thresholds on HEAD. developers/speedjudge
 # applies that rule, lets the few rows with their own limit (limits.go) pass
-# within it, and judges jobqueue's *UnderReserveLoad benchmarks by its
-# window-aware rule instead of their raw reserve tail percentiles
+# within it, fails any figure BASE reports and HEAD does not unless limits.go
+# lists it as retired, and judges jobqueue's *UnderReserveLoad benchmarks by
+# its window-aware rule instead of their raw reserve tail percentiles
 # (DEVELOPERS.md).
 #
 #   developers/speed.sh [quick|full]
@@ -394,7 +395,7 @@ if [ -n "$BASE_DIR" ]; then
   ( cd "$RUN" && "$BENCHSTAT" -format csv base=base.txt head=head-tol.txt ) >"$RUN/benchstat-tol.csv" 2>/dev/null
   "$RUN/speedjudge" -threshold "$SPEED_THRESHOLD" -alpha "$SPEED_ALPHA" "$RUN/benchstat.csv" "$RUN/benchstat-tol.csv" \
     >"$RUN/judgement.txt" || die "could not judge $RUN/benchstat.csv and $RUN/benchstat-tol.csv"
-  grep '^REGRESSION ' "$RUN/judgement.txt" >"$RUN/regressions.txt" || true
+  grep -E '^(REGRESSION|MISSING) ' "$RUN/judgement.txt" >"$RUN/regressions.txt" || true
   while read -r r; do FAILED+=("$r"); done <"$RUN/regressions.txt"
 else
   ( cd "$RUN" && "$BENCHSTAT" head.txt ) | tee "$RUN/benchstat.txt"
@@ -408,8 +409,8 @@ if [ -s "$RUN/judgement.txt" ] && grep -q '^ACCEPTED ' "$RUN/judgement.txt"; the
   grep '^ACCEPTED ' "$RUN/judgement.txt" | sed 's/^/  /'
 fi
 if [ -s "$RUN/judgement.txt" ] && grep -qE '^(WINDOW|NOTE) ' "$RUN/judgement.txt"; then
-  echo "window-aware rule (raw reserve tail percentiles are informational):"
-  grep -vE '^(REGRESSION |ACCEPTED |$)' "$RUN/judgement.txt" | sed 's/^/  /'
+  echo "notes, and the window-aware rule (raw reserve tail percentiles are informational):"
+  grep -vE '^(REGRESSION |MISSING |ACCEPTED |$)' "$RUN/judgement.txt" | sed 's/^/  /'
 fi
 if [ "${#FAILED[@]}" -gt 0 ]; then
   printf '  %s\n' "${FAILED[@]}"

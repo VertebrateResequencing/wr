@@ -1,8 +1,9 @@
 #!/bin/bash
 # Runs soakgate.py on every case directory here with that case's args file
 # (paths relative to the case directory) and diffs its output against the
-# case's expected.txt. A case whose expected.txt starts with "ROTATED " must
-# also exit 1, every other case 0. Exits non-zero if any case differs.
+# case's expected.txt. A case whose expected.txt starts with "ROTATED " or has
+# an abandoned line ending NOWAIT must also exit 1, every other case 0. Exits
+# non-zero if any case differs.
 # usage: run.sh
 #
 # Every rule in soakgate.py is pinned by a case that fails under its mutant,
@@ -56,7 +57,8 @@ for case in "$here"/*/; do
     got=$(cd "$case" && python3 "$gate" "${args[@]}")
     status=$?
     want_status=0
-    if head -n 1 "$case/expected.txt" | grep -q '^ROTATED '; then
+    if head -n 1 "$case/expected.txt" | grep -q '^ROTATED ' ||
+        grep -q '^abandoned .* NOWAIT$' "$case/expected.txt"; then
         want_status=1
     fi
     ran=$((ran + 1))

@@ -3545,6 +3545,11 @@ recorded on disk"`) and the warning.
   `totals n/a`, then a new line `abandoned n=<n> stalls=<k> <ok|NONE>`
   (k = stall windows; NONE when k > 0 and n = 0), then the rest as today.
   Other sources print no `abandoned` line.
+- With runs above 0 and no `"reservation wait"` line in any segment, the
+  hand-outs were not measured: `inside`, `outside` and `outsidePct` print
+  `nan`, the abandoned line ends `NOWAIT` instead of `ok` or `NONE`, and it
+  exits 1 after printing the rest (bugfix 261203; cases 37 and 38, the
+  latter with no runs, which keeps rc 0 and its counts).
 - `RESERVE_WRITE_WAIT_S` becomes `RESERVE_WAIT_S = 10  # jobqueue's
   reserveDurableWait() with the default timeouts`, and the docstring's
   window rule says reserveDurableWait (10s) instead of ReserveWriteWait.

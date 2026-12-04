@@ -47,6 +47,8 @@ const (
 	addManyRc     = "AddManyUnderReserveLoad/rc-8"
 	kickBench     = "KickUnderReserveLoad-8"
 	resumeBench   = "ResumeUnderReserveLoad-8"
+	// jobqueueImport is jobqueue's import path, as benchstat writes it.
+	jobqueueImport = "github.com/VertebrateResequencing/wr/jobqueue"
 
 	unchanged = "+0.00% (p=1.000) ok"
 	allGone   = "-100.00% (p=0.002) ok"
@@ -109,16 +111,20 @@ func TestRawRuleKnowsWhichWayIsBetter(t *testing.T) {
 }
 
 func TestNoNoteForABenchmarkOneTreeLacks(t *testing.T) {
-	for _, tree := range []string{"base", "head"} {
-		Convey("Given an under-load benchmark only "+tree+" ran", t, func() {
-			csv := "," + tree + ",\n,reserve-p99-us,CI\nAddManyUnderReserveLoad/norc-8,150,4%\n"
+	for tree, want := range map[string]string{
+		"base": "MISSING AddManyUnderReserveLoad/norc-8 reserve-p99-us: base reports it, head does not\n",
+		"head": "",
+	} {
+		Convey("Given an under-load benchmark only "+tree+" ran, beside one both ran", t, func() {
+			csv := "," + tree + ",\n,reserve-p99-us,CI\nAddManyUnderReserveLoad/norc-8,150,4%\n\n" +
+				benchstatTable("Other-8", "sec/op", "1", "1", "p=1.000 n=6")
 
 			var out strings.Builder
 
 			So(run(strings.NewReader(csv), noTolerant(), &out, testThreshold, testAlpha), ShouldBeNil)
 
-			Convey("nothing is compared, so nothing is judged or noted", func() {
-				So(out.String(), ShouldBeEmpty)
+			Convey("it is not compared, so it is not judged or noted, only reported missing if head lacks it", func() {
+				So(out.String(), ShouldEqual, want)
 			})
 		})
 	}
@@ -133,7 +139,122 @@ func TestOneTreeBenchmarksInASharedTable(t *testing.T) {
 				"REGRESSION Same-8 sec/op: +25.00% (p=0.002)",
 			})
 		})
+
+		Convey("the one base ran and head did not is reported missing, and the one only head ran is not", func() {
+			So(withPrefix(lines, "MISSING "), ShouldResemble, []string{
+				"MISSING Old-8 sec/op: base reports it, head does not",
+			})
+			So(withPrefix(lines, "NOTE "), ShouldBeEmpty)
+		})
 	})
+}
+
+func TestAFigureHeadDroppedIsMissing(t *testing.T) {
+	Convey("Given a benchmark whose figure base reports and head does not", t, func() {
+		csv := func(pkg, bench, unit string) string {
+			return "pkg: " + pkg + "\n" + benchstatTable("Kept-8", "sec/op", "1", "1", "p=1.000 n=6") +
+				",base,,head,,,\n," + unit + ",CI," + unit + ",CI,vs base,P\n" + bench + ",5,1%\n\n"
+		}
+
+		judged := func(input string) string {
+			var out strings.Builder
+
+			So(run(strings.NewReader(input), noTolerant(), &out, testThreshold, testAlpha), ShouldBeNil)
+
+			return out.String()
+		}
+
+		Convey("it is reported missing, a line speed.sh fails on", func() {
+			So(judged(csv("x", "Dropped-8", "sec/op")), ShouldEqual,
+				"MISSING Dropped-8 sec/op: base reports it, head does not\n")
+		})
+
+		Convey("a bbolt count head's store retired is a note, not missing", func() {
+			So(judged(csv(jobqueueImport, "ArchiveJobs-8", "bolt_txns/job")), ShouldEqual,
+				"NOTE ArchiveJobs-8 bolt_txns/job: base reports it, head does not; retired: "+boltCountsWhy+"\n")
+		})
+
+		Convey("the same unit outside the benchmarks it was retired from is missing", func() {
+			So(judged(csv(jobqueueImport, "QueueLifecycle-8", "bolt_txns/job")), ShouldEqual,
+				"MISSING QueueLifecycle-8 bolt_txns/job: base reports it, head does not\n")
+			So(judged(csv("github.com/VertebrateResequencing/wr/queue", "ArchiveJobs-8", "bolt_txns/job")), ShouldEqual,
+				"MISSING ArchiveJobs-8 bolt_txns/job: base reports it, head does not\n")
+			So(judged(csv(jobqueueImport, "ArchiveJobs-8", "bolt_reads/job")), ShouldEqual,
+				"MISSING ArchiveJobs-8 bolt_reads/job: base reports it, head does not\n")
+		})
+
+		Convey("a benchmark or unit that only contains a retired one's name is missing", func() {
+			So(judged(csv(jobqueueImport, "BulkAddJobs-8", "bolt_txns/job")), ShouldEqual,
+				"MISSING BulkAddJobs-8 bolt_txns/job: base reports it, head does not\n")
+			So(judged(csv(jobqueueImport, "ArchiveJobsBatch-8", "bolt_txns/job")), ShouldEqual,
+				"MISSING ArchiveJobsBatch-8 bolt_txns/job: base reports it, head does not\n")
+			So(judged(csv(jobqueueImport, "ArchiveJobs-8", "bolt_txns/jobs")), ShouldEqual,
+				"MISSING ArchiveJobs-8 bolt_txns/jobs: base reports it, head does not\n")
+		})
+	})
+
+	Convey("Given a figure both trees report that benchstat did not compare (no p-value)", t, func() {
+		csv := "pkg: x\n" + benchstatTable("Kept-8", "sec/op", "1", "1", "p=1.000 n=6") +
+			",base,,head,,,\n,sec/op,CI,sec/op,CI,vs base,P\nBoth-8,5,1%,5,1%,~,\n\n"
+
+		var out strings.Builder
+
+		So(run(strings.NewReader(csv), noTolerant(), &out, testThreshold, testAlpha), ShouldBeNil)
+
+		Convey("head reports it, so it is not missing", func() {
+			So(out.String(), ShouldBeEmpty)
+		})
+	})
+
+	Convey("Given round 4's recorded run against d1a4b6d7, whose base reports bbolt counts", t, func() {
+		lines := judgeCase("item15-r4")
+
+		Convey("nothing is missing, and each count is noted as retired", func() {
+			So(withPrefix(lines, "MISSING "), ShouldBeEmpty)
+
+			notes := withPrefix(lines, "NOTE ")
+			retiredUnits := make([]string, 0, len(notes))
+
+			for _, l := range notes {
+				So(l, ShouldEndWith, ": base reports it, head does not; retired: "+boltCountsWhy)
+				retiredUnits = append(retiredUnits, strings.Join(strings.Fields(l)[1:3], " "))
+			}
+
+			So(retiredUnits, ShouldResemble, []string{
+				"AddJobs-8 bolt_pages/job:", "UpdateJobState-8 bolt_pages/job:", "ArchiveJobs-8 bolt_pages/job:",
+				"AddJobs-8 bolt_writes/job:", "UpdateJobState-8 bolt_writes/job:", "ArchiveJobs-8 bolt_writes/job:",
+				"ArchiveJobs-8 bolt_txns/job:",
+			})
+		})
+	})
+
+	Convey("Given both trees report slow reserves but head lacks their wait", t, func() {
+		lines := judgeCase("head-without-slow-wait")
+
+		Convey("the window-aware rule, not a missing line, fails it", func() {
+			So(withPrefix(lines, "MISSING "), ShouldBeEmpty)
+			So(withPrefix(lines, "REGRESSION "), ShouldHaveLength, 1)
+		})
+	})
+}
+
+func TestNothingComparedIsAnError(t *testing.T) {
+	for name, csv := range map[string]string{
+		"empty":     "",
+		"base only": "pkg: x\n,base,\n,sec/op,CI\nX-8,1,1%\n",
+		"head only": "pkg: x\n,head,\n,sec/op,CI\nX-8,1,1%\n",
+		"no p":      "pkg: x\n,base,,head,,,\n,sec/op,CI,sec/op,CI,vs base,P\nX-8,1,1%,1,1%,~,\n",
+	} {
+		Convey("Given a benchstat CSV that compares no figure: "+name, t, func() {
+			var out strings.Builder
+
+			err := run(strings.NewReader(csv), noTolerant(), &out, testThreshold, testAlpha)
+
+			Convey("the judge fails rather than passing on nothing", func() {
+				So(err, ShouldWrap, errNothingCompared)
+			})
+		})
+	}
 }
 
 func TestChangeFromZeroIsReadable(t *testing.T) {
@@ -826,6 +947,13 @@ func TestRawRuleWithoutWindowFigures(t *testing.T) {
 			notes := withPrefix(lines, "NOTE ")
 			So(notes, ShouldHaveLength, 1)
 			So(notes[0], ShouldStartWith, "NOTE "+addManyNorc+": head does not report slow-reserves/op")
+		})
+
+		Convey("each window figure head does not report is missing", func() {
+			So(withPrefix(lines, "MISSING "), ShouldContain,
+				"MISSING "+addManyNorc+" slow-reserves/op: base reports it, head does not")
+			So(withPrefix(lines, "MISSING "), ShouldContain,
+				"MISSING "+addManyNorc+" max-qlock-us: base reports it, head does not")
 		})
 	})
 

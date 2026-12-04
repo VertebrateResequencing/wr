@@ -25,21 +25,26 @@
 
 // Command speedjudge reads the CSV benchstat writes comparing a base and a head
 // tree, and prints developers/speed.sh's judgement of it: a "REGRESSION" line
-// for each figure that fails the gate, then a "WINDOW" block for each
-// benchmark judged by the window-aware rule and a "NOTE" for each under-load
-// benchmark that could not be. The rule judges its counts of reserves over
-// each threshold on a second, tolerant CSV, comparing head's counts over 1.1
-// times each threshold with base's (see judge.go). See DEVELOPERS.md
-// "Performance gate". It is developer tooling, not part of the shipped binary.
+// for each figure that fails the gate and a "MISSING" line for each figure
+// base reports and head does not (a "NOTE" instead if limits.go lists it as
+// retired), then a "WINDOW" block for each benchmark judged by the
+// window-aware rule and a "NOTE" for each under-load benchmark that could not
+// be. A CSV with no figure both trees report is an error. The rule judges its
+// counts of reserves over each threshold on a second, tolerant CSV, comparing
+// head's counts over 1.1 times each threshold with base's (see judge.go). See
+// DEVELOPERS.md "Performance gate". It is developer tooling, not part of the
+// shipped binary.
 //
 //	speedjudge [-threshold 10] [-alpha 0.05] benchstat.csv benchstat-tol.csv
 package main
 
 import (
+	"errors"
 	"flag"
 	"fmt"
 	"io"
 	"os"
+	"slices"
 )
 
 const (
@@ -47,6 +52,11 @@ const (
 	defaultAlpha     = 0.05
 	exitUsage        = 2
 )
+
+// errNothingCompared is the judge's error for a CSV with no figure both trees
+// report, such as an empty one: there is nothing to judge, which must not read
+// as a pass.
+var errNothingCompared = errors.New("no figure is compared on both trees")
 
 func main() {
 	threshold := flag.Float64("threshold", defaultThreshold, "percent worsening that fails the gate")
@@ -89,6 +99,10 @@ func run(r, tolerant io.Reader, w io.Writer, threshold, alpha float64) error {
 	figures, err := parseBenchstatCSV(r)
 	if err != nil {
 		return err
+	}
+
+	if !slices.ContainsFunc(figures, func(f figure) bool { return f.compared }) {
+		return errNothingCompared
 	}
 
 	tolerantFigures, err := parseBenchstatCSV(tolerant)

@@ -1136,9 +1136,9 @@ cmd_add_storm_lsf() {  # add-storm-lsf [adders] [preKillSec] [postRestartSec] [l
   # TIER-B (real LSF) validation of the add-path coalescing writer landed in dc54666, which took
   # an add's bolt commit OFF the calling goroutine and onto a shared newJobsWriter. DEVELOPERS.md
   # §3 requires this for a reliability change, on the grounds that "in-process tests have
-  # repeatedly passed while real LSF failed": the in-process gate (add-storm, retired with bbolt) had a real server, a
-  # real socket and real clients but a MOCK scheduler - no bsub, no runner, no command ever ran -
-  # so it could neither watch the new writer compete with archiveWriter/bestEffortWriter under real
+  # repeatedly passed while real LSF failed": the in-process gate (add-storm) has a real server, a
+  # real socket and real clients but a MOCK scheduler - no bsub, no runner, no command ever runs -
+  # so it can neither watch the new writer compete with archiveWriter/bestEffortWriter under real
   # runner traffic, nor kill the manager and ask what it kept.
   #
   # THE LOAD IT RUNS. A fixture from `add-storm-fixture` (see its header) supplies production's

@@ -628,7 +628,7 @@
     (M3 `Exited: true` now caught); farmgate `runs/rbfD` test, race,
     lint, vet PASS and `runs/rbfD2` lint, vet PASS after the test and
     doc edits.
-- [ ] The speed judge passes by omission: `regresses`
+- [x] The speed judge passes by omission: `regresses`
   (developers/speedjudge/judge.go:346-348) only judges `f.compared`
   figures, so a benchmark base ran and head did not (renamed, dropped,
   harness stopped reporting, `SPEED_BENCH` typo) gives no line, and
@@ -637,13 +637,148 @@
   - Source: spec-aware PR review pass 1, developer tooling area.
   - Red: scratch tests TestRedHeadDroppedBenchmarkIsReported and
     TestRedNoFiguresIsNotAPass fail ("speed.sh would print PASS").
-- [ ] `soakgate.py --source wait` (developers/soak/soakgate.py ~205)
+  - Red (regression tests, HEAD's judge with only the tests and stub
+    `errNothingCompared`/`boltCountsWhy` declarations added):
+    `go test -count 1 ./developers/speedjudge/` FAILs
+    TestAFigureHeadDroppedIsMissing (`Expected: "MISSING Dropped-8
+    sec/op: base reports it, head does not\n" Actual: ""`),
+    TestNothingComparedIsAnError (nil error for empty, base-only,
+    head-only and p-less CSVs), TestOneTreeBenchmarksInASharedTable
+    (`Old-8` base-only gives no line), TestNoNoteForABenchmarkOneTreeLacks
+    and TestRawRuleWithoutWindowFigures (head lacking the window figures
+    gives no MISSING line).
+  - Real gate checked first: rev15b's `make speed` run against
+    d1a4b6d7's speed base (this branch's harness) has exactly 7 figures
+    base reports and head does not, all bbolt counts: `bolt_pages/job` and
+    `bolt_writes/job` of AddJobs, UpdateJobState and ArchiveJobs, and
+    ArchiveJobs' `bolt_txns/job` (d1a4b6d7's db_bench_test.go; the log
+    store has none). No whole benchmark is base-only. Head-only rows
+    (RepGroupStatusDetails' two zone rows) stay no failure.
+  - Regression tests: TestAFigureHeadDroppedIsMissing and
+    TestNothingComparedIsAnError (developers/speedjudge/judge_test.go);
+    TestOneTreeBenchmarksInASharedTable keeps its REGRESSION assertion and
+    now also requires `MISSING Old-8 sec/op` and no line for the head-only
+    `New-8`; TestNoNoteForABenchmarkOneTreeLacks gains a compared row
+    (an input with nothing compared is now an error) and requires MISSING
+    for the base-only case, nothing for head-only;
+    TestRawRuleWithoutWindowFigures' head-without-window case requires
+    MISSING for the window figures head lacks.
+  - Approach: `missingFigures` (judge.go) prints `MISSING <bench> <unit>:
+    base reports it, head does not` for each primary-CSV figure with a
+    base and no head value, except a windowed benchmark's window units
+    (the window-aware rule already fails a criterion head does not
+    report, so no double line) and figures matching `retiredFigures`
+    (limits.go), which print `NOTE ...; retired: <why>`. The one retired
+    entry is jobqueue's AddJobs/UpdateJobState/ArchiveJobs
+    `bolt_(pages|writes|txns)/job`, scoped by package, benchmark and unit.
+    The tolerant CSV is not checked: base's raw `-tol/op` units are
+    base-only there by construction. `run` returns `errNothingCompared`
+    when the primary CSV has no figure with a p-value (empty, one tree
+    only, or a `SPEED_BENCH` matching nothing), so speedjudge exits 1 and
+    speed.sh dies with FAIL. speed.sh collects `^(REGRESSION|MISSING) `
+    into its failures and keeps MISSING out of the notes block, whose
+    heading now reads "notes, and the window-aware rule ...". DEVELOPERS.md
+    (Performance gate) describes both directions: a baseline lacking a
+    benchmark is not a failure; the tree under test lacking a baseline
+    figure is, unless retired; a CSV comparing nothing is an error.
+  - Files: developers/speedjudge/judge.go, limits.go, main.go,
+    judge_test.go; developers/speed.sh; DEVELOPERS.md.
+  - End to end: HEAD's and the new judge give byte-identical output on
+    testdata 1g4-run3-scenarios, addmany-hold-5pc-longer and slower-op;
+    on rev15b's real CSVs the new output adds only the 7 retired NOTE
+    lines, and speed.sh's verdict block (extracted) still prints PASS;
+    on one-tree-benchmarks it prints the MISSING line and FAIL (rc 1);
+    an empty CSV gives `speedjudge: no figure is compared on both
+    trees`, rc 1.
+  - Mutants (scratch copy, `go test ./developers/speedjudge/`): 14
+    KILLED, 1 SURVIVED. KILLED: compared figures flagged; window units not
+    excluded; MISSING lines dropped; retired note printed as MISSING;
+    retired note dropped; retired never matching; every missing figure
+    retired; retired ignoring package; retired any benchmark; retired any
+    `bolt_` unit; no nothing-compared check; both-trees instead of
+    p-value; any figure; non-empty only. SURVIVED, equivalent: dropping
+    `!f.hasBase` from the skip (a figure with neither tree's value is
+    never produced from benchstat's CSV, and a head-only one is skipped
+    by `f.hasHead` anyway).
+  - Review fixes (cycle 1): TestAFigureHeadDroppedIsMissing now requires
+    MISSING, not a retired NOTE, for jobqueue's base-only `BulkAddJobs-8
+    bolt_txns/job`, `ArchiveJobsBatch-8 bolt_txns/job` and `ArchiveJobs-8
+    bolt_txns/jobs`, and a new Convey requires no line for a both-tree row
+    with an empty P column (`Both-8,5,1%,5,1%,~,`). Reviewer's surviving
+    mutants now KILLED (scratch copy): M3 bench regex without `^`, M4
+    without `(-[0-9]+)?$`, M5 unit regex without `$`, M9 skipping on
+    `f.compared` instead of `f.hasHead`. `missingFigures`' comment and
+    DEVELOPERS.md now say a window-judged benchmark's window figures are
+    not checked for presence, its informational ones included (they never
+    gate); DEVELOPERS.md's Performance gate paragraph is rewrapped.
+    `go test -tags netgo ./developers/speedjudge/` ok; farmgate runs/bfE2
+    lint PASS (0 issues).
+  - Gates (items 1 to 3 together): `go test -tags netgo ./developers/...`
+    with an empty HOME ok; soakgate run.sh PASS (38 cases); lint on
+    developers/speedjudge 0 issues; farmgate runs/bfE test PASS (1364
+    passed), lint PASS (0 issues), vet PASS (5 tag sets) and speed PASS
+    against d1a4b6d7's speed base: no MISSING line, the 7 retired bbolt
+    counts printed as NOTE, the 4 cold full-details rows ACCEPTED.
+- [x] `soakgate.py --source wait` (developers/soak/soakgate.py ~205)
   cannot tell "no non-durable hand-outs" from "no reservation wait
   lines": a manager log with none still prints `inside=0 outside=0` and
   `abandoned ... ok`.
   - Source: spec-aware PR review pass 1, developer tooling area.
   - Red: soakgate case 34 with its two wait lines deleted gives output
     identical to the original, rc=0.
-- [ ] developers/wrdev.sh:1139 says add-storm was "retired with bbolt",
+  - Red (regression case): `bash developers/soak/testdata/soakgate/run.sh`
+    with case 37 added and soakgate.py unchanged: `FAIL 37-wait-no-lines`,
+    got `inside=0 outside=0 ... outsidePct=0.0000` and `abandoned n=0
+    stalls=1 NONE`, rc 0.
+  - Consumers checked: no script parses soakgate's output; the soak
+    README and spec F5's crash-soak criteria are read by a person
+    (`nondurable source=wait inside=0 outside=0`, abandoned line ending
+    `ok`), and the 1g3run3 analyse scripts redirect it to soakgate.txt and
+    record `soakgate rc=$?` (using their own src-5404c706 copy, so this
+    change does not reach them).
+  - Approach: with `--source wait`, runs above 0 and no wait line in any
+    manager segment, soakgate prints `inside=nan outside=nan` and
+    `outsidePct=nan` (as for no runs: unmeasured, fails any bound), ends
+    the abandoned line `NOWAIT` (ahead of NONE), prints the rest, then
+    exits 1. Every printed criterion and the exit status fail. run.sh
+    expects exit 1 for a case whose abandoned line ends NOWAIT.
+  - Regression cases: 37-wait-no-lines (a pre-start wait line, an
+    "add wait" and a D1 line, one stall, runs=10000: NOWAIT, nan, rc 1)
+    and 38-wait-no-runs (no wait lines and runs=0: counts 0,
+    `outsidePct=nan`, `ok`, rc 0; pins the runs-above-0 condition).
+  - Files: developers/soak/soakgate.py (docstring too),
+    developers/soak/testdata/soakgate/run.sh,
+    developers/soak/testdata/soakgate/37-wait-no-lines/,
+    developers/soak/testdata/soakgate/38-wait-no-runs/,
+    developers/soak/README.md, .docs/customdb/spec.md (F4).
+  - Mutants (scratch copy, run.sh): 9 KILLED, 0 SURVIVED (after case 38;
+    before it, dropping `runs_total > 0` SURVIVED). KILLED: no runs>0
+    condition; any source; segments instead of hand-outs; counts not nan;
+    only outsidePct nan; NONE before NOWAIT; no NOWAIT; no exit 1; exit
+    before printing the rest.
+  - Gates (items 1 to 3 together): `go test -tags netgo ./developers/...`
+    with an empty HOME ok; soakgate run.sh PASS (38 cases); lint on
+    developers/speedjudge 0 issues; farmgate runs/bfE test PASS (1364
+    passed), lint PASS (0 issues), vet PASS (5 tag sets) and speed PASS
+    against d1a4b6d7's speed base: no MISSING line, the 7 retired bbolt
+    counts printed as NOTE, the 4 cold full-details rows ACCEPTED.
+- [x] developers/wrdev.sh:1139 says add-storm was "retired with bbolt",
   but `cmd_add_storm` exists and `make speed-full` runs it.
   - Source: spec-aware PR review pass 1, developer tooling area.
+  - Approach: the comment now says the in-process gate (add-storm) has
+    a real server, socket and clients but a mock scheduler, so it can
+    neither watch the writer under real runner traffic nor kill the
+    manager; "retired with bbolt" is gone and the tense is present.
+    Comment only: no behaviour changed, so no test; `bash -n` passes.
+  - Files: developers/wrdev.sh.
+  - Gates (items 1 to 3 together): `go test -tags netgo ./developers/...`
+    with an empty HOME ok; soakgate run.sh PASS (38 cases); lint on
+    developers/speedjudge 0 issues; farmgate runs/bfE test PASS (1364
+    passed), lint PASS (0 issues), vet PASS (5 tag sets) and speed PASS
+    against d1a4b6d7's speed base: no MISSING line, the 7 retired bbolt
+    counts printed as NOTE, the 4 cold full-details rows ACCEPTED.
+  - Batch E reviewed (clean context, cycle 2): PASS. 19 of 20 valid
+    mutants KILLED (N9 equivalent: moves NOTE lines between sections);
+    `make speed-full` inputs from 2g.4/2g.8 judged with the new judge
+    give no MISSING; farmgate `runs/rbfE` test, lint, vet and
+    `runs/rbfE2` lint, vet PASS; `runs/bfE` speed PASS.

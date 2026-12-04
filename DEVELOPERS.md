@@ -233,9 +233,10 @@ any regression the change accepts.
     `BenchmarkBuildSchedulerGroupsBacklog`, `BenchmarkRACCycleCounted`,
     `BenchmarkRepGroupStatusDetails`, `BenchmarkRepGroupFullDetails`,
     `BenchmarkJobKey`, `BenchmarkModifyLiveJobsReverseLookup`,
-    `BenchmarkJobCleanup*` and `BenchmarkAddDepGroupMember` (a tree
+    `BenchmarkJobCleanup*` and `BenchmarkAddDepGroupMember` (a baseline
     without a benchmark, such as an older release, just reports nothing
-    for it)
+    for it, which is not a failure; the tree under test must report every
+    figure the baseline does, below)
   - `queue`: `BenchmarkQueueLifecycle`
   - `limiter`: its benchmarks
 - the local, farm-safe `wrdev.sh` scenarios `report-storm` and
@@ -243,13 +244,27 @@ any regression the change accepts.
 
 benchstat compares the two trees. The gate fails when any time, allocation or
 scenario figure gets more than 10% worse at p < 0.05, unless the row has its
-own limit (below) and stays within it. It also fails when a
-scenario misses its own thresholds on the tree under test. With about 30
-comparisons per run, a lone benchmark can cross the line by chance: confirm a
-failure with a re-run of just that one
-(`SPEED_BENCH='^BenchmarkName$' SPEED_COUNT=18 make speed`) before acting on it.
-The baseline defaults to the merge-base with `origin/develop`,
-built in a temporary worktree.
+own limit (below) and stays within it. It also fails when a scenario misses
+its own thresholds on the tree under test, and when the baseline reports a
+figure the tree under test does not: the judge prints a `MISSING` line for
+it, so a renamed or dropped benchmark, or a harness that stopped reporting a
+figure, cannot pass by omission. A figure dropped on purpose is listed as
+retired in `developers/speedjudge/limits.go`, with its reason, and gets a
+`NOTE` line instead. The one retired set is `d1a4b6d7`'s bbolt page, write
+and transaction counts per job (`bolt_pages/job`, `bolt_writes/job`,
+`bolt_txns/job`) from `BenchmarkAddJobs`, `BenchmarkUpdateJobState` and
+`BenchmarkArchiveJobs`, which the log store (spec F5) has none of. For a
+benchmark the window-aware rule judges (below), its window figures are not
+checked for presence: the rule fails a criterion the tree under test does
+not report, and its informational figures (`reserve-p99-us`,
+`reserve-max-us`, `reserves/op`, `slow-reserve-p50-us` and the plain
+`reserves-over-*` counts) never gate. A benchstat CSV that compares no
+figure at all, such as an empty one, is a judge error, which fails the gate.
+With about 30 comparisons per run, a lone benchmark can cross the line by
+chance: confirm a failure with a re-run of just that one
+(`SPEED_BENCH='^BenchmarkName$' SPEED_COUNT=18 make speed`) before acting on
+it. The baseline defaults to the merge-base with `origin/develop`, built in a
+temporary worktree.
 
 **Rows with their own limit.** Speed only has to be fast enough (the
 owner's rule, 2026-12-03): a CLI response under about 100ms is not

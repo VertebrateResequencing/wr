@@ -142,6 +142,36 @@ var windowCriteria = slices.Concat([]criterion{
 	{"(e)", "median reserve wait", "reserve-p50-us", false},
 })
 
+// missingFigures returns a MISSING line for each figure base reports and head
+// does not, and a NOTE line instead for each that is a retiredFigure. For a
+// benchmark the window-aware rule judges, it does not check any window unit's
+// presence: the rule fails a criterion head does not report itself, and its
+// informational figures (informationalUnits and the plain counts of reserves
+// over each threshold) never gate, so a missing one is not reported either. A
+// figure only head reports is not missing: head gained a benchmark base, an
+// older tree, lacks.
+func missingFigures(figures []figure, benches map[string]benchmark) ([]string, []string) {
+	var missing, retired []string
+
+	for _, f := range figures {
+		if !f.hasBase || f.hasHead || (benches[f.key()].windowed() && isWindowUnit(f.unit)) {
+			continue
+		}
+
+		line := fmt.Sprintf("%s %s: base reports it, head does not", f.bench, f.unit)
+
+		if r, ok := retiredFor(f); ok {
+			retired = append(retired, "NOTE "+line+"; retired: "+r.why)
+
+			continue
+		}
+
+		missing = append(missing, "MISSING "+line)
+	}
+
+	return missing, retired
+}
+
 // tailCriteria returns (d)'s count criterion for each of tailThresholds,
 // judged on the tolerant CSV.
 func tailCriteria() []criterion {
@@ -251,15 +281,20 @@ func describeChange(f figure) string {
 	return fmt.Sprintf("%+.2f%%", c)
 }
 
-// judge returns the judgement of figures: a REGRESSION line per failure, then
-// an ACCEPTED line per figure that failed the raw rule within its limit
-// (limits.go), a WINDOW block per benchmark under the window-aware rule and a
-// NOTE per under-load benchmark that is not. The rule judges (d)'s counts on
-// tolerant, the figures of the tolerant CSV.
+// judge returns the judgement of figures: a REGRESSION line per failure and a
+// MISSING line per figure base reports and head does not, then an ACCEPTED
+// line per figure that failed the raw rule within its limit (limits.go), a
+// NOTE per missing figure that is retired (limits.go), a WINDOW block per
+// benchmark under the window-aware rule and a NOTE per under-load benchmark
+// that is not. The rule judges (d)'s counts on tolerant, the figures of the
+// tolerant CSV.
 func judge(figures, tolerant []figure, threshold, alpha float64) string {
 	benches := groupBenchmarks(figures)
 	tolerantBenches := groupBenchmarks(tolerant)
 	regressions, details := rawRegressions(figures, benches, threshold, alpha)
+	missing, retired := missingFigures(figures, benches)
+	regressions = append(regressions, missing...)
+	details = append(details, retired...)
 
 	for _, key := range benchmarkOrder(figures) {
 		b := benches[key]

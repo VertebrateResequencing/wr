@@ -74,9 +74,9 @@ Every psimjob (kind, id) with an S marker must be in dbstart.tsv, except a put o
 last run's E status is not 0 or which has no E marker (prodsim may have removed it).
 
 It prints:
-  nondurable source=<wait|d1|warning> inside=<n> outside=<n> runs=<runs> outsidePct=<x.xxxx|nan>
+  nondurable source=<wait|d1|warning> inside=<n|nan> outside=<n|nan> runs=<runs> outsidePct=<x.xxxx|nan>
   totals <ok|GAP pid <pid> after <n>|n/a>
-  abandoned n=<n> stalls=<k> <ok|NONE>   (--source wait only; k is the number of stall windows,
+  abandoned n=<n> stalls=<k> <ok|NONE|NOWAIT>   (--source wait only; k is the number of stall windows,
                                           and NONE, when k > 0 and n is 0, says no reservation
                                           was abandoned in a soak that stalled commits)
   doubles inside=<n> outside=<n> acknowledged=<n>   (killed rows are in none of these)
@@ -87,6 +87,11 @@ per killed row ("killed <kind> <id> <inside|outside> reserved=<t>"), in doubles.
 "absent" line per absent job, sorted by kind then id. outsidePct is nan when runs is 0: such a soak
 measured nothing, and nan compares false with any bound, so it fails a gate on outsidePct
 instead of passing as 0.
+
+With --source wait, runs above 0 and no "reservation wait" line in any segment, the manager
+reported no reservation, so the hand-outs were not measured, not 0: inside, outside and
+outsidePct print nan, the abandoned line ends NOWAIT instead of ok or NONE, and it exits 1 after
+printing everything else.
 """
 import argparse
 import collections
@@ -379,11 +384,14 @@ def main() -> None:
     n_out = sum(1 if a.source == 'd1' else n for t, n, _ in handouts if not inside(t, windows))
     runs_total = first_line_runs(a.outdir)
     pct = f'{100 * n_out / runs_total:.4f}' if runs_total else 'nan'
+    no_wait = a.source == 'wait' and runs_total > 0 and not handouts
+    if no_wait:
+        n_in = n_out = pct = 'nan'
     print(f'nondurable source={a.source} inside={n_in} outside={n_out} runs={runs_total} outsidePct={pct}')
     print('totals ' + (totals_verdict(segments) if a.source == 'd1' else 'n/a'))
     if a.source == 'wait':
         abandoned = sum(n for _, _, n in handouts)
-        verdict = 'NONE' if windows and not abandoned else 'ok'
+        verdict = 'NOWAIT' if no_wait else 'NONE' if windows and not abandoned else 'ok'
         print(f'abandoned n={abandoned} stalls={len(windows)} {verdict}')
 
     runs = marker_runs(a.outdir)
@@ -403,6 +411,8 @@ def main() -> None:
             print(f'killed {kind} {jid} {where} reserved={res}')
     for kind, jid, status in absent:
         print(f'absent {kind} {jid} last={status}')
+    if no_wait:
+        sys.exit(1)
 
 
 if __name__ == '__main__':

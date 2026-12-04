@@ -36,11 +36,19 @@ import (
 const (
 	unitSecPerOp = "sec/op"
 
+	// jobqueueSuffix ends jobqueue's import path.
+	jobqueueSuffix = "/jobqueue"
+
 	coldDetailsMaxTimeRatio  = 1.75
 	coldDetailsMaxSecPerOp   = 0.005
 	coldDetailsMaxBytesRatio = 3.5
 	coldDetailsWhy           = "cold full-details read, bugfix 261130 item 15"
 )
+
+// boltCountsWhy is why head does not report the bbolt page, write and
+// transaction counts per job of d1a4b6d7's add, update and archive benchmarks.
+const boltCountsWhy = "bbolt's page, write and transaction counts per job; " +
+	"the log store that replaced bbolt (spec F5) has none to count"
 
 var coldDetailsBench = regexp.MustCompile(`^RepGroupFullDetails/[0-9]+/cold(-[0-9]+)?$`)
 
@@ -88,8 +96,31 @@ type limit struct {
 
 //nolint:gochecknoglobals // A fixed table.
 var limits = []limit{
-	{"/jobqueue", coldDetailsBench, unitSecPerOp, coldDetailsMaxTimeRatio, coldDetailsMaxSecPerOp, coldDetailsWhy},
-	{"/jobqueue", coldDetailsBench, "B/op", coldDetailsMaxBytesRatio, math.Inf(1), coldDetailsWhy},
+	{jobqueueSuffix, coldDetailsBench, unitSecPerOp, coldDetailsMaxTimeRatio, coldDetailsMaxSecPerOp, coldDetailsWhy},
+	{jobqueueSuffix, coldDetailsBench, "B/op", coldDetailsMaxBytesRatio, math.Inf(1), coldDetailsWhy},
+}
+
+// A retiredFigure is a figure base reports that head stopped reporting on
+// purpose. The judge notes it, where it reports any other figure base has and
+// head lacks as MISSING, which fails the gate: a renamed or dropped benchmark,
+// or a harness that stopped reporting a figure, must not pass by omission.
+type retiredFigure struct {
+	pkgSuffix   string
+	bench, unit *regexp.Regexp
+	why         string
+}
+
+// retiredFigures are the figures the gate's base, d1a4b6d7, reports and head
+// no longer does.
+//
+//nolint:gochecknoglobals // A fixed table.
+var retiredFigures = []retiredFigure{
+	{
+		jobqueueSuffix,
+		regexp.MustCompile(`^(AddJobs|UpdateJobState|ArchiveJobs)(-[0-9]+)?$`),
+		regexp.MustCompile(`^bolt_(pages|writes|txns)/job$`),
+		boltCountsWhy,
+	},
 }
 
 // limitFor returns the limit for f's benchmark and unit, if it has one.
@@ -128,4 +159,15 @@ func formatHead(unit string, v float64) string {
 	}
 
 	return fmt.Sprintf("%g %s", v, unit)
+}
+
+// retiredFor returns the retiredFigure f is, if it is one.
+func retiredFor(f figure) (retiredFigure, bool) {
+	for _, r := range retiredFigures {
+		if strings.HasSuffix(f.pkg, r.pkgSuffix) && r.bench.MatchString(f.bench) && r.unit.MatchString(f.unit) {
+			return r, true
+		}
+	}
+
+	return retiredFigure{}, false
 }
