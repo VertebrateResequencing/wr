@@ -628,3 +628,22 @@
     (M3 `Exited: true` now caught); farmgate `runs/rbfD` test, race,
     lint, vet PASS and `runs/rbfD2` lint, vet PASS after the test and
     doc edits.
+- [ ] The speed judge passes by omission: `regresses`
+  (developers/speedjudge/judge.go:346-348) only judges `f.compared`
+  figures, so a benchmark base ran and head did not (renamed, dropped,
+  harness stopped reporting, `SPEED_BENCH` typo) gives no line, and
+  empty benchstat CSVs give no output and no error; speed.sh (~414-420)
+  then prints PASS.
+  - Source: spec-aware PR review pass 1, developer tooling area.
+  - Red: scratch tests TestRedHeadDroppedBenchmarkIsReported and
+    TestRedNoFiguresIsNotAPass fail ("speed.sh would print PASS").
+- [ ] `soakgate.py --source wait` (developers/soak/soakgate.py ~205)
+  cannot tell "no non-durable hand-outs" from "no reservation wait
+  lines": a manager log with none still prints `inside=0 outside=0` and
+  `abandoned ... ok`.
+  - Source: spec-aware PR review pass 1, developer tooling area.
+  - Red: soakgate case 34 with its two wait lines deleted gives output
+    identical to the original, rc=0.
+- [ ] developers/wrdev.sh:1139 says add-storm was "retired with bbolt",
+  but `cmd_add_storm` exists and `make speed-full` runs it.
+  - Source: spec-aware PR review pass 1, developer tooling area.
