@@ -445,6 +445,14 @@ func (g *rerunGuard) atRiskKeys() []string {
 	return keys
 }
 
+// unkeep forgets that an archive kept the keyed job live because of g.
+func (g *rerunGuard) unkeep(key string) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+
+	delete(g.kept, key)
+}
+
 // keptLive reports whether an archive kept the keyed job live because of g.
 func (g *rerunGuard) keptLive(key string) bool {
 	if g == nil {
@@ -532,6 +540,21 @@ func (r *rerunGuards) archiving(txID int, addStored func(member []byte) bool, ke
 	}
 
 	return false
+}
+
+// archiveFailed is called by an archive of the keyed job once it has failed to
+// write, so that no guard reports the job kept live (keptLive): it is still live
+// with its item in the run queue, and the guard's add has nothing to queue
+// again. A guard's note that the job was archived stays, as it is harmless: the
+// add's write puts back only a key that is no longer live but complete, as an
+// add that read its dependents after whatever made it so would.
+func (r *rerunGuards) archiveFailed(key string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	for g := range r.guards {
+		g.unkeep(key)
+	}
 }
 
 // archiveOutcomeLocked is archiveOutcome for a caller holding at least the

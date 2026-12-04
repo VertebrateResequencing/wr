@@ -3203,3 +3203,15 @@ func recordLoggedArgs(lines *[]string, msg string) func(string, ...any) {
 		*lines = append(*lines, line.String())
 	}
 }
+
+// lookedUp calls fn with each key a history read of x alone gives as looked
+// up under repGroup (see historyRead.eachRepGroupKey).
+func (x *histIndex) lookedUp(repGroup string, fn func(k logKey)) error {
+	r := &historyRead{segs: x, repGroup: repGroup}
+
+	return r.eachRepGroupKey(func(k logKey) error {
+		fn(k)
+
+		return nil
+	})
+}

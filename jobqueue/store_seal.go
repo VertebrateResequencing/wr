@@ -243,8 +243,8 @@ func (d *histFoldDelta) parse(r *flatReader) {
 // parseHistFoldJob reads a fold frame's completed-job entry.
 func parseHistFoldJob(r *flatReader) histFoldJob {
 	j := histFoldJob{key: histKey(r), seq: r.uvarint()}
-	j.block = uint32(r.uvarint()) //nolint:gosec // checked against the blocks (see blocksExist)
-	j.idx = uint32(r.uvarint())   //nolint:gosec // an index in a block
+	j.block = r.u32() // checked against the blocks (see blocksExist)
+	j.idx = r.u32()
 	j.repGroup = r.str()
 	j.endSec, j.endNano = r.varint(), r.varint()
 	j.deps = r.stringSlice(nil)
@@ -287,7 +287,7 @@ func parseHistFoldFrame(rec []byte) (histFoldFrame, bool) {
 
 	var f histFoldFrame
 
-	f.mark.folded = historyPos{file: uint32(r.uvarint()), off: r.uvarint()} //nolint:gosec // a file number
+	f.mark.folded = historyPos{file: r.u32(), off: r.uvarint()}
 	f.started = time.Unix(0, r.varint())
 	f.mark.raw = int64(r.uvarint()) //nolint:gosec // a size
 

@@ -636,8 +636,13 @@ func (r *logRecord) parseEnv(body []byte) error {
 func (r *logRecord) parseLimit(body []byte) error {
 	fr := flatReader{b: body}
 	r.name = fr.str()
-	r.removed = fr.u8() == limitRemovedFlag
+	removed := fr.u8()
+	r.removed = removed == limitRemovedFlag
 	r.limit = fr.varint()
+
+	if removed > limitRemovedFlag {
+		return fmt.Errorf("%w: limit record removed byte %d", errLogRecordMalformed, removed)
+	}
 
 	return fr.end()
 }

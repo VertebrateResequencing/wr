@@ -63,6 +63,9 @@ const (
 	segmentPerm = 0o600
 )
 
+// HeaderLen's 8 is len(headerMagic): this does not compile if they differ.
+var _ = [1]struct{}{}[HeaderLen-len(headerMagic)-4-8]
+
 // ErrClosed is the error of an append made after Close.
 var ErrClosed = errors.New("wal: writer closed")
 

@@ -125,7 +125,7 @@ const (
 	crashStoreFile   = "queue.db"
 	crashBackupExt   = ".bak"
 	crashRecoveredAt = "recovered"
-	crashWalSuffix   = ".wal"
+	crashWalSuffix   = wal.SegmentExt
 	crashFileMode    = 0o600
 	crashDirMode     = 0o700
 	crashFieldCount  = 3

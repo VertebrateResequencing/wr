@@ -906,25 +906,6 @@ func (x *histIndex) posting(n uint32, section histSection, name string) ([]logKe
 	return footer.revDeps[i].keys, nil
 }
 
-// lookedUp calls fn with the key of each rglookup under repGroup in x's
-// segments, sealed or open, that no modify has dropped since, as the bbolt
-// store's repgroupToKey would have held it: whichever segment holds its key's
-// record, if any. A key looked up in more than one segment is given more than
-// once.
-func (x *histIndex) lookedUp(repGroup string, fn func(k logKey)) error {
-	if err := x.validPostings(x.repGroups[repGroup], histSectionRepGroups, repGroup, fn); err != nil {
-		return err
-	}
-
-	if x.open != nil {
-		for _, k := range x.open.lookedUp(repGroup) {
-			fn(k)
-		}
-	}
-
-	return nil
-}
-
 // reverseDeps calls fn with the key of each reverse dep group posting under
 // depGroup in x's segments that no modify has dropped since, as bbolt's
 // reverseDepgroupToKey would have held it: valid as an rglookup is (spec D2),

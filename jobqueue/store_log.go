@@ -513,6 +513,15 @@ func (s *logStore) deleteRedundantAtOpen() error {
 	return s.deleteRedundant(s.ckptFrom)
 }
 
+// failedArchive is what archiveCompletion returns of the keyed job's
+// archive that failed with err: no guard is left reporting the job kept live
+// by it (see rerunGuards.archiveFailed).
+func (s *logStore) failedArchive(key string, err error) (archiveOutcome, error) {
+	s.rerunGuards.archiveFailed(key)
+
+	return archiveNotWritten, err
+}
+
 // jobOfFlat returns the job of a flat spec, decoded with ch, and a flat run
 // state.
 func jobOfFlat(spec, state []byte, ch codec.Handle) (*Job, error) {
@@ -2796,7 +2805,7 @@ func (s *logStore) archiveCompletion(key string, job *Job) (archiveOutcome, erro
 
 	a, err := s.appendArchiveOpen(k, key, job)
 	if err != nil {
-		return archiveNotWritten, err
+		return s.failedArchive(key, err)
 	}
 
 	if a.w == nil {
@@ -2806,7 +2815,7 @@ func (s *logStore) archiveCompletion(key string, job *Job) (archiveOutcome, erro
 	defer s.settleArchive(k, a.settled)
 
 	if err = a.w.wait(); err != nil {
-		return archiveNotWritten, err
+		return s.failedArchive(key, err)
 	}
 
 	job.Lock()

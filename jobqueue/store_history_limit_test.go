@@ -35,6 +35,7 @@ import (
 	"fmt"
 	"math"
 	"os"
+	"runtime"
 	"slices"
 	"testing"
 	"time"
@@ -51,6 +52,22 @@ const (
 	histGrowOtherRepGroup = "grow-other"
 	histGrowSmall         = 300
 	histGrowFactor        = 10
+)
+
+const (
+	// histTiedJobs is how many completions the tied starts test has, started
+	// at histTiedTimes different times, and histTiedLimit its query's limit, big enough that the selector's sort of
+	// twice it is not an insertion sort, which is stable whatever it is asked.
+	histTiedJobs  = 200
+	histTiedLimit = 40
+	histTiedTimes = 3
+)
+
+const (
+	// histAllocSmall is how many completions the allocation test's smaller
+	// rep group has, and histAllocRuns how many queries it measures of each.
+	histAllocSmall = 2000
+	histAllocRuns  = 5
 )
 
 const (
@@ -183,6 +200,58 @@ func TestHistoryLimitQueryZeroStarts(t *testing.T) {
 				}
 			})
 		})
+}
+
+func TestHistoryLimitQueryTiedStarts(t *testing.T) {
+	if runnermode || servermode {
+		return
+	}
+
+	ctx := context.Background()
+
+	Convey(fmt.Sprintf("Given %d completions, each started and ended at the same times as every %dth other, "+
+		"folded and sealed", histTiedJobs, histTiedTimes), t, func() {
+		s, _ := openTestLogStore(t, ctx)
+
+		started := time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
+		jobs := make([]*Job, histTiedJobs)
+
+		for i := range jobs {
+			jobs[i] = testDBJob(fmt.Sprintf("echo tied %d", i), histEqRepGroup)
+			jobs[i].StartTime = started.Add(time.Duration(i%histTiedTimes) * time.Second)
+		}
+
+		_, err := s.storeNewJobsGuarded(ctx, jobs, false, nil)
+		So(err, ShouldBeNil)
+
+		for _, job := range jobs {
+			job.State, job.Exited = JobStateComplete, true
+			job.EndTime = job.StartTime.Add(time.Minute)
+		}
+
+		So(archiveJobsInStore(s, jobs), ShouldBeNil)
+		foldOverlay(s)
+
+		Convey("a limited query returns the first in key order of those that started first, as the full "+
+			"answer's stable sort puts them", func() {
+			var keys []string
+
+			for i, job := range jobs {
+				if i%histTiedTimes == 0 {
+					keys = append(keys, job.Key())
+				}
+			}
+
+			slices.Sort(keys)
+
+			page, errq := s.retrieveOldestCompleteJobsByRepGroup(histEqRepGroup, completeJobsQuery{
+				group: func(*archivedJobFacets) (string, bool) { return allCompleteGroup, true },
+				limit: func(string) int { return histTiedLimit },
+			})
+			So(errq, ShouldBeNil)
+			So(jobKeys(page.jobs), ShouldResemble, keys[:histTiedLimit])
+		})
+	})
 }
 
 // histLimitCost is what one limited query of histGrowRepGroup read: the record
@@ -406,6 +475,47 @@ func writeSpreadSegments(dir string) {
 		So(failed, ShouldEqual, 0)
 		So(w.seal(historyPos{}), ShouldBeNil)
 	}
+}
+
+// histLimitQueryBytes returns the fewest bytes any of histAllocRuns limit 1
+// queries of s allocated, after one that warms s's caches: the fewest, as the
+// store's background goroutines allocate too.
+func histLimitQueryBytes(s *logStore) uint64 {
+	histLimitQuery(s, 1, false)
+
+	least := uint64(math.MaxUint64)
+
+	for range histAllocRuns {
+		var before, after runtime.MemStats
+
+		runtime.ReadMemStats(&before)
+		histLimitQuery(s, 1, false)
+		runtime.ReadMemStats(&after)
+
+		least = min(least, after.TotalAlloc-before.TotalAlloc)
+	}
+
+	return least
+}
+
+func TestHistoryLimitQueryAllocationIndependentOfHistory(t *testing.T) {
+	if runnermode || servermode {
+		return
+	}
+
+	ctx := context.Background()
+
+	Convey(fmt.Sprintf("Given sealed rep group %s with %d completions, then %d times as many",
+		histGrowRepGroup, histAllocSmall, histGrowFactor), t, func() {
+		// reopened, as every history read copies the overlay, whose map
+		// keeps the size it grew to as the jobs were archived
+		small := reopenLogStore(ctx, histGrowStore(ctx, t, histAllocSmall, true))
+		big := reopenLogStore(ctx, histGrowStore(ctx, t, histAllocSmall*histGrowFactor, true))
+
+		Convey("a limit 1 query allocates less than twice as much at the bigger size", func() {
+			So(histLimitQueryBytes(big), ShouldBeLessThan, 2*histLimitQueryBytes(small))
+		})
+	})
 }
 
 func TestHistoryLimitQueryMatchesBolt(t *testing.T) {

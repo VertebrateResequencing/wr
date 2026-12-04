@@ -30,11 +30,10 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"slices"
 	"sort"
 	"strings"
 	"time"
-
-	"github.com/ugorji/go/codec"
 )
 
 // This file pages and budgets the complete jobs a history query returns.
@@ -118,7 +117,7 @@ type completeJobsPage struct {
 // archivedJobCandidate is an archived job a bounded page might contain: its key,
 // its group, and the times it is ordered by.
 type archivedJobCandidate struct {
-	key   []byte
+	key   logKey
 	group string
 	start time.Time
 	end   time.Time
@@ -154,7 +153,7 @@ func newOldestArchivedJobs(limit int) *oldestArchivedJobs {
 }
 
 // offer gives the selector another of the group's archived jobs to consider.
-func (o *oldestArchivedJobs) offer(key []byte, group string, facets *archivedJobFacets) {
+func (o *oldestArchivedJobs) offer(key logKey, group string, facets *archivedJobFacets) {
 	// NOTE: this early-out is a memory optimisation, NOT a protected guarantee: with
 	// limit 0 pruneAt is 0 too, so without it every offer would append and then
 	// immediately have oldest() truncate back to nothing, returning the same (empty)
@@ -180,9 +179,15 @@ func (o *oldestArchivedJobs) offer(key []byte, group string, facets *archivedJob
 // oldest sorts the candidates offered so far oldest-started first, drops any
 // beyond the limit, and returns what is left.
 func (o *oldestArchivedJobs) oldest() []archivedJobCandidate {
-	sort.SliceStable(o.candidates, func(i, j int) bool {
-		return startedBefore(o.candidates[i].start, o.candidates[i].end,
-			o.candidates[j].start, o.candidates[j].end)
+	slices.SortStableFunc(o.candidates, func(a, b archivedJobCandidate) int {
+		switch {
+		case startedBefore(a.start, a.end, b.start, b.end):
+			return -1
+		case startedBefore(b.start, b.end, a.start, a.end):
+			return 1
+		default:
+			return 0
+		}
 	})
 
 	if len(o.candidates) > o.limit {
@@ -206,7 +211,7 @@ func startedBefore(aStart, aEnd, bStart, bEnd time.Time) bool {
 
 // offer counts the archived job of key, whose facets are a.facets, and offers
 // it to its group's selector, if the query keeps it.
-func (a *archivedScan) offer(key []byte) {
+func (a *archivedScan) offer(key logKey) {
 	if group, keep := a.query.group(&a.facets); keep {
 		a.offerIn(key, group)
 	}
@@ -214,20 +219,19 @@ func (a *archivedScan) offer(key []byte) {
 
 // offerIn counts the archived job of key, of a.facets, in group and offers it
 // to group's selector.
-func (a *archivedScan) offerIn(key []byte, group string) {
+func (a *archivedScan) offerIn(key logKey, group string) {
 	a.counted[group]++
 	a.selector(group).offer(key, group, &a.facets)
 }
 
-// archivedScan is the state selectOldestArchivedJobs carries across the records it
-// walks: the caller's query, the per-group counts and selections being built, and
-// a decoder and facets buffer reused for every record so that walking a whole
-// history allocates nothing per record.
+// archivedScan is the state historyRead.selectOldest carries across the keys it
+// offers: the caller's query, the per-group counts and selections being built,
+// and a facets buffer reused for every key so that offering a whole history
+// allocates nothing per key.
 type archivedScan struct {
 	query     completeJobsQuery
 	counted   map[string]int
 	selectors map[string]*oldestArchivedJobs
-	decoder   *codec.Decoder
 	facets    archivedJobFacets
 }
 

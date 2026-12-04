@@ -404,6 +404,69 @@ func receiveAdded(ch <-chan error) error {
 	}
 }
 
+func TestLogStoreRerunGuardFailedArchive(t *testing.T) {
+	if runnermode || servermode {
+		return
+	}
+
+	ctx := context.Background()
+
+	Convey("Given running job d depending on dep group g, and a guarded add of new member m that has written, "+
+		"with its guard still held", t, func() {
+		hold := newLogSyncFailHold()
+		s, _ := openTestLogStore(t, ctx)
+		d, m := guardTestJobs(ctx, s)
+
+		guard := s.registerRerunGuard()
+
+		Reset(func() { s.releaseRerunGuard(guard) })
+
+		_, err := s.storeNewJobsGuarded(ctx, []*Job{m}, false, guard)
+		So(err, ShouldBeNil)
+		So(guard.keptLive(d.Key()), ShouldBeFalse)
+
+		Convey("an archive of d whose write fails does not have the guard report d kept live, and d stays live, "+
+			"also after reopen", func() {
+			errBlocks := failArchiveWrites(d.Key())
+
+			outcome, erra := s.archiveCompletion(d.Key(), d)
+			So(erra, ShouldWrap, errBlocks)
+			So(outcome, ShouldEqual, archiveNotWritten)
+			So(guard.keptLive(d.Key()), ShouldBeFalse)
+
+			eachReopen(ctx, &s, func(st *logStore) { soLive(st, d.Key(), true) })
+		})
+
+		Convey("an archive of d whose batch fails with EIO does not have the guard report d kept live, and d stays "+
+			"live, also after reopen", func() {
+			hold.arm()
+
+			archived := make(chan archivedResult, 1)
+
+			go func() {
+				outcome, erra := s.archiveCompletion(d.Key(), d)
+				archived <- archivedResult{outcome, erra}
+			}()
+
+			hold.awaitEntered()
+			hold.Release(syscall.EIO)
+
+			r := receiveArchived(archived, logSyncHoldWait)
+			So(r.err, ShouldWrap, syscall.EIO)
+			So(r.outcome, ShouldEqual, archiveNotWritten)
+			So(guard.keptLive(d.Key()), ShouldBeFalse)
+
+			eachReopen(ctx, &s, func(st *logStore) { soLive(st, d.Key(), true) })
+		})
+
+		Convey("an archive of d that writes keeps d live for the add to run again", func() {
+			archiveOrPanic(s, d)
+			So(guard.keptLive(d.Key()), ShouldBeTrue)
+			soLive(s, d.Key(), true)
+		})
+	})
+}
+
 // archiveAsync archives job in s on another goroutine, returning where its
 // result arrives.
 func archiveAsync(s *logStore, job *Job) <-chan archivedResult {

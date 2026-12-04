@@ -2588,6 +2588,49 @@ func TestSortByLogKey(t *testing.T) {
 	})
 }
 
+func TestHistFoldFrameWideFields(t *testing.T) {
+	Convey("Given a fold frame of a commit in wal file 1 with one completed job, in block 1 at index 0", t, func() {
+		job := histFoldJob{key: spreadLogKeys(1, false)[0], seq: 1, block: 1, repGroup: "rg"}
+		delta := histFoldDelta{complete: []histFoldJob{job}}
+		frame := delta.encode(historyPos{file: 1, off: 2}, time.Unix(0, 0), 3)
+
+		parsed, ok := parseHistFoldFrame(frame)
+		So(ok, ShouldBeTrue)
+		So(parsed.mark.folded, ShouldResemble, historyPos{file: 1, off: 2})
+		So(parsed.delta.complete, ShouldHaveLength, 1)
+		So(parsed.delta.complete[0].block, ShouldEqual, 1)
+
+		blockAt := bytes.Index(frame, job.append(nil)) + logKeyLen + 1
+		So(blockAt, ShouldBeGreaterThan, logKeyLen)
+
+		// widened replaces the 1-byte uvarint at i in frame with one of v.
+		widened := func(i int, v uint64) []byte {
+			wide := slices.Clone(frame[:i])
+			wide = binary.AppendUvarint(wide, v)
+
+			return append(wide, frame[i+1:]...)
+		}
+
+		Convey("one whose wal file number, block or index is 2^32 or more is not a whole one", func() {
+			for _, v := range []uint64{math.MaxUint32 + 1, math.MaxUint32 + 2, math.MaxUint64} {
+				for _, i := range []int{1, blockAt, blockAt + 1} {
+					_, ok = parseHistFoldFrame(widened(i, v))
+					So(ok, ShouldBeFalse)
+				}
+			}
+		})
+
+		Convey("one whose values are as wide as 32 bits still parses", func() {
+			_, ok = parseHistFoldFrame(widened(1, math.MaxUint32))
+			So(ok, ShouldBeTrue)
+
+			parsed, ok = parseHistFoldFrame(widened(blockAt, math.MaxUint32))
+			So(ok, ShouldBeTrue)
+			So(parsed.delta.complete[0].block, ShouldEqual, uint32(math.MaxUint32))
+		})
+	})
+}
+
 // spreadLogKeys returns n log keys, the first bytes of the sha256 sums of 0
 // to n-1, so spread evenly as job keys, md5 sums, are; or, if samePrefix,
 // with their first two bytes all the same, so that one bucket of sortByLogKey

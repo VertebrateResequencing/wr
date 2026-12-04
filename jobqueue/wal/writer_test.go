@@ -850,7 +850,17 @@ func TestWriterAppendBlocks(t *testing.T) {
 
 	Convey("AppendBlocks panics, before queueing anything, given", t, func() {
 		dir := t.TempDir()
-		w := newTestWriter(dir, testSegmentSize, nil)
+
+		// not newTestWriter, whose unbounded Close would hang the test if a
+		// panic left the writer locked
+		w, err := NewWriter(dir, 1, testSegmentSize, nil)
+		So(err, ShouldBeNil)
+
+		Reset(func() {
+			returned, errc := closesWithin(w)
+			So(returned, ShouldBeTrue)
+			So(errc, ShouldBeNil)
+		})
 
 		a, b := mustBlock("a"), mustBlock("b")
 
@@ -859,7 +869,9 @@ func TestWriterAppendBlocks(t *testing.T) {
 		}
 
 		appendsNothing := func() {
-			So(w.Close(), ShouldBeNil)
+			returned, errc := closesWithin(w)
+			So(returned, ShouldBeTrue)
+			So(errc, ShouldBeNil)
 			So(w.Stats().Records, ShouldEqual, 0)
 		}
 
@@ -888,6 +900,20 @@ func TestWriterAppendBlocks(t *testing.T) {
 			appendsPanic([][]byte{a, b}, []int{1, 1}, []func(error){nil})
 		})
 	})
+}
+
+// closesWithin closes w on a goroutine, reporting whether Close returned
+// within testTimeout and, if so, its error.
+func closesWithin(w *Writer) (bool, error) {
+	closed := make(chan error, 1)
+	go func() { closed <- w.Close() }()
+
+	select {
+	case err := <-closed:
+		return true, err
+	case <-time.After(testTimeout):
+		return false, nil
+	}
 }
 
 // syncRecorder is a sync hook that records the paths synced.

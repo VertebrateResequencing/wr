@@ -301,6 +301,41 @@ func TestLogLiveDropBefore(t *testing.T) {
 	})
 }
 
+func TestLogLimitRecordRemovedByte(t *testing.T) {
+	Convey("Given a limit record of group lg, whose removed byte is followed by its limit", t, func() {
+		const limit = 3
+
+		rec := appendLimitRecord(nil, 1, "lg", limit, false)
+		removedAt := len(rec) - len(binary.AppendVarint(nil, limit)) - 1
+
+		withRemoved := func(b byte) []byte {
+			changed := slices.Clone(rec)
+			changed[removedAt] = b
+
+			return changed
+		}
+
+		Convey("a removed byte of 0 or 1 parses as the group's limit or its removal", func() {
+			parsed, err := parseLogRecord(withRemoved(0))
+			So(err, ShouldBeNil)
+			So(parsed.name, ShouldEqual, "lg")
+			So(parsed.removed, ShouldBeFalse)
+			So(parsed.limit, ShouldEqual, limit)
+
+			parsed, err = parseLogRecord(withRemoved(limitRemovedFlag))
+			So(err, ShouldBeNil)
+			So(parsed.removed, ShouldBeTrue)
+		})
+
+		Convey("a removed byte above 1 is malformed", func() {
+			for _, b := range []byte{limitRemovedFlag + 1, 0xff} {
+				_, err := parseLogRecord(withRemoved(b))
+				So(err, ShouldWrap, errLogRecordMalformed)
+			}
+		})
+	})
+}
+
 // reducerWrite is one write's ops, which apply together in order, and what
 // the store guarantees about when it applies relative to the key's other
 // writes (see allowedWriteOrder).

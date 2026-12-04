@@ -153,12 +153,28 @@
 - Gates for items 2-4 together (farmgate runs/bf234): test, race, lint
   and vet PASS. Speed not run: none touches a hot path; item 4 adds two
   length compares per AppendBlocks call.
-- [ ] Small follow-ups from the items 2-4 review: tie `wal.HeaderLen`
+- [x] Small follow-ups from the items 2-4 review: tie `wal.HeaderLen`
   to `len(headerMagic)` with a compile-time assertion (wal/writer.go:49);
   use `wal.SegmentExt` for `crashWalSuffix` (store_crash_test.go:128);
   make the item 4 Convey's Close fail fast with a bounded wait instead of
   hanging to the binary timeout (wal/writer_test.go ~851).
   - Source: items 2-4 reviewer, incidental.
+  - Red: none (no behaviour changes); each is proven by a mutant.
+  - Approach: wal/writer.go has
+    `var _ = [1]struct{}{}[HeaderLen-len(headerMagic)-4-8]`, which does
+    not compile unless HeaderLen is the magic's length plus a u32 and a
+    u64 (HeaderLen stays untyped); `crashWalSuffix` is
+    `wal.SegmentExt`; TestWriterAppendBlocks' panic Convey makes its
+    writer with NewWriter, not newTestWriter (whose Reset Close is
+    unbounded), and both `appendsNothing` and its Reset close it through
+    closesWithin, which gives up after testTimeout (10s).
+  - Mutants (scratch copy, covering tests only): a headerMagic one byte
+    longer does not compile (`index ... (constant -1 of type int) must
+    not be negative`); checkBlocksArgs not checking ns now FAILs in 20s
+    (it ran to the 10 minute binary timeout with only appendsNothing
+    bounded, as newTestWriter's Reset Close hung).
+  - Files: jobqueue/wal/writer.go, jobqueue/wal/writer_test.go,
+    jobqueue/store_crash_test.go.
 - [x] An archive whose `s.write` fails returns its decided outcome (e.g.
   `archiveRemovedLive`) with the error: `archiveCompletion`
   (jobqueue/store_log.go ~2771-2774) returns `a.outcome, err` when
@@ -187,20 +203,45 @@
     result answers ErrDBError and keeps the job's queue item in run.
   - Files: jobqueue/store_log.go, jobqueue/store_records.go,
     jobqueue/store_log_ops_test.go.
-- [ ] `parseLimit` reads its removed byte as `fr.u8() == limitRemovedFlag`
+- [x] `parseLimit` reads its removed byte as `fr.u8() == limitRemovedFlag`
   (jobqueue/store_records.go:639), so a byte other than 0 or 1 is read
   as "not removed" instead of malformed, unlike the file's other
   parsers. Reject values above `limitRemovedFlag` with
   `errLogRecordMalformed`.
   - Source: PR review pass 1, records area reviewer (smell; wal CRCs
     keep disk damage out, so only a writer bug could produce it).
-- [ ] Fold-frame parsing narrows two fields to 32 bits without a range
+  - Red command: `go test -tags netgo --count 1 ./jobqueue -run
+    '^TestLogLimitRecordRemovedByte$'` FAILs on HEAD: a removed byte of 2
+    parses with a nil error (`ShouldWrap` given `<nil>`).
+  - Approach: parseLimit keeps the byte and returns errLogRecordMalformed
+    (with the byte) when it is above limitRemovedFlag.
+  - Regression test: TestLogLimitRecordRemovedByte
+    (jobqueue/store_log_test.go): bytes 0 and 1 parse as the limit and the
+    removal; 2 and 0xff are malformed.
+  - Mutants (covering test only), both KILLED: the check dropped; `>=`
+    for `>`.
+  - Files: jobqueue/store_records.go, jobqueue/store_log_test.go.
+- [x] Fold-frame parsing narrows two fields to 32 bits without a range
   check (jobqueue/store_seal.go:246 `j.block = uint32(r.uvarint())`,
   :290 `historyPos{file: uint32(r.uvarint()), ...}`), so a value of 2^32
   or more wraps and can pass `blocksExist`; the footer parser uses
   `r.u32()` for the same fields. Use `r.u32()`.
   - Source: PR review pass 1, segments area reviewer (smell; needs a
     CRC-valid frame with wrong contents).
+  - Red command: `go test -tags netgo --count 1 ./jobqueue -run
+    '^TestHistFoldFrameWideFields$'` FAILs on HEAD: a frame whose wal file
+    number, block or index is 2^32 or more parses (`Expected: false
+    Actual: true`).
+  - Approach: parseHistFoldFrame reads the folded position's file, and
+    parseHistFoldJob the block and the index (which narrowed the same
+    way), with `r.u32()`, which marks the reader bad above MaxUint32, so
+    the frame is not a whole one.
+  - Regression test: TestHistFoldFrameWideFields
+    (jobqueue/store_segment_test.go): 2^32, 2^32+1 and MaxUint64 in each
+    of the three fields are refused; MaxUint32 still parses.
+  - Mutants (covering test only), all 3 KILLED: each field narrowed back
+    with `uint32(r.uvarint())`.
+  - Files: jobqueue/store_seal.go, jobqueue/store_segment_test.go.
 - [x] A segment seal whose `os.Rename(path+".tmp", path)` reports an error
   after actually renaming (an NFS retry can do this) leaves the writer
   reopening the missing `.tmp` on every later fold, so history stops
@@ -274,7 +315,7 @@
     as bbolt did" (a nil Behaviour) keeps the skip.
   - Files: jobqueue/store_history_read.go,
     jobqueue/store_history_blocks_test.go, jobqueue/store_jobs_test.go.
-- [ ] A `--limit 1` history query allocates in proportion to the rep
+- [x] A `--limit 1` history query allocates in proportion to the rep
   group's history: `repGroupKeys` (store_history_read.go ~209-224)
   builds a map and sorted slice of every key, and `selectOldest` (~346)
   allocates `[]byte(k.String())` for every offered key. Measured ~430
@@ -287,6 +328,54 @@
   ~230, set at store_history_read.go ~296) and fix the stale
   `selectOldestArchivedJobs` comment (store_history_page.go ~222-225).
   - Source: PR review pass 1, history-read area reviewer (measured).
+  - Red command: `go test -tags netgo --count 1 ./jobqueue -run
+    '^TestHistoryLimitQueryAllocationIndependentOfHistory$'` FAILs on
+    HEAD: `Expected '6776864' to be less than '1350640'` (a limit 1 query
+    allocates 675KB at 2,000 completions and 6.78MB at 20,000). After the
+    fix: about 6.6KB and 7.4KB.
+  - Approach: historyRead.eachRepGroupKey merges, through a heap of
+    cursors, the sealed segments' rglookup postings (sorted already, read
+    through the footer cache, filtered per key by `unlooked` and
+    droppedSince as before) with the overlay's and the open segment's
+    keys, which it sorts; equal keys from several sources are given once,
+    in key order. selectOldest offers each key as it comes; candidates
+    carry a logKey, so decodeSelected parses nothing and only the
+    selected are decoded. oldest() uses slices.SortStableFunc
+    (sort.SliceStable allocated a swapper on every prune, every 2 offers
+    at limit 1). repGroupKeys, for the other rep group queries, collects
+    eachRepGroupKey. archivedScan.decoder is gone and its comment names
+    historyRead.selectOldest. histIndex.lookedUp, then used only by
+    store_convert_test.go, moved there as a test helper over
+    eachRepGroupKey, so the conversion test now checks the merge against
+    bbolt's bucket.
+  - Regression test: TestHistoryLimitQueryAllocationIndependentOfHistory
+    (jobqueue/store_history_limit_test.go): sealed histGrowStore stores of
+    2,000 and 20,000 completions, reopened, and a limit 1 query's fewest
+    bytes over 5 runs (MemStats TotalAlloc, after a warming query) at
+    20,000 is under twice that at 2,000. TestHistoryLimitQueryTiedStarts
+    (same file): of 200 completions started at 3 different times, a limit
+    40 query returns the first 40 in key order of those started first, as
+    the full answer's stable sort does. The existing limit, order and
+    equivalence tests pass unchanged.
+  - Mutants (scratch copy, the history tests `-run
+    'Hist|RepGroup|StatusSummary|Convert|Oldest'`), all 11 KILLED: no
+    dedupe of a key in several sources; `unlooked` ignored; droppedSince
+    ignored; heap descending; overlay keys dropped; open keys unsorted;
+    open keys dropped; a cursor's first key not checked; selectOldest
+    collecting every key first; each offered key stringified; and
+    oldest() with slices.SortFunc (it SURVIVED until
+    TestHistoryLimitQueryTiedStarts was added, as was sort.Slice for
+    sort.SliceStable before).
+  - Found, not fixed (routed to the caller): viewHistory's
+    `maps.Clone(s.state.overlay)` copies the overlay map at the size it
+    grew to, as Go maps never shrink, so every history query pays for the
+    overlay's peak, not what it holds: without the reopen, the 20,000
+    store's (60,000 archived before one fold) costs about 1.7MB a query
+    with an empty overlay. The test reopens its stores to measure history
+    alone.
+  - Files: jobqueue/store_history_read.go, jobqueue/store_history_page.go,
+    jobqueue/store_history.go, jobqueue/store_history_limit_test.go,
+    jobqueue/store_convert_test.go.
 - [x] `ExportStore`/`ReadStore` (jobqueue/store_export.go ~101) open the
   store with backups off (`openLogStore` -> `openBackedLogStore(ctx, dir,
   nil)`), so `deleteRedundantAtOpen` (store_log.go ~486-492) deletes wal
@@ -322,7 +411,7 @@
   retrieval 4/4 KILLED; archive outcome 2/2 KILLED; rename helper 5/5
   KILLED, and `storeRename` calling `os.Rename` directly SURVIVES (no
   seam fakes a misreporting rename at the sites); export 4/4 KILLED.
-- [ ] When an archive's write fails, rerun guards have already noted it:
+- [x] When an archive's write fails, rerun guards have already noted it:
   `appendArchive` -> `decideArchive` -> `archiveOutcomeLocked`
   (jobqueue/running_dependent.go ~546) calls `guards.archiving`, which
   calls `noteArchived(key)` on every guard before the write. Check
@@ -330,3 +419,60 @@
   skip or wrongly rerun a dependent; fix if so (note only after the write
   succeeds, or un-note on failure).
   - Source: batch A reviewer, incidental (predates the fix; untested).
+  - Finding: two parts, one a defect. (1) An archive a guard KEPT live
+    (rerunGuards.archiving -> keeps, as the add had written) whose write
+    then fails leaves `kept[key]` set, so `guard.keptLive(key)`, and so
+    the add's `wasPutBack(key)`, reports the job put back live to run
+    again when nothing was written: a misreport. The server consults
+    wasPutBack only for a dependent that has left the queue
+    (resurrectArchivedDependents), which a failed archive does not cause
+    (finishArchive keeps the item in run), so it acts on it only if the
+    job is also released and removed in the add's window; it would then
+    queue the job as already live with no live record. (2) A guard that
+    NOTED an archive that never landed is harmless: the add's write
+    (addGuardPutBack) puts back only a noted key that is no longer live
+    and is complete; after a failed archive the key is live, and if
+    something else (a delete) makes it not live, putting a complete
+    dependent back is what an add that read its dependents after the
+    delete does too (the delete keeps its reverse dep group postings), so
+    no add skips a rerun or wrongly reruns one.
+  - Red command: `go test -tags netgo --count 1 ./jobqueue -run
+    '^TestLogStoreRerunGuardFailedArchive$'` FAILs on HEAD: after the
+    archive's write fails (logBlocksHook) and after its batch fails with
+    EIO, `guard.keptLive(d)` is `true` (`Expected: false Actual: true`).
+  - Approach: un-keep on failure. archiveCompletion's two failure paths
+    (appendArchiveOpen's error, the batch's) return through
+    logStore.failedArchive, which calls rerunGuards.archiveFailed to drop
+    the key from every registered guard's kept set. The claim on the key
+    holds until archiveCompletion returns, so no other archive of it
+    keeps it meanwhile. Notes stay as they are, so the ordering guarantee
+    (an archive notes under guardMu before it appends) is untouched.
+  - Regression test: TestLogStoreRerunGuardFailedArchive
+    (jobqueue/store_log_guard_test.go): with a guarded add written and its
+    guard held, an archive of d whose write fails, or whose batch fails
+    with EIO, leaves keptLive false and d live across reopen; one that
+    writes keeps d live for the add.
+  - Mutants (covering test only), all 4 KILLED: archiveFailed never
+    called; the write failure path not un-keeping; the batch failure path
+    not un-keeping; unkeep a no-op.
+  - Files: jobqueue/running_dependent.go, jobqueue/store_log.go,
+    jobqueue/store_log_guard_test.go.
+- Gates for the last five items together (farmgate runs/bfB): test
+  (1360 passed), race (1360 passed), lint (0 issues), vet and speed PASS
+  (speed: no benchmark or scenario worse by more than 10% beyond its
+  limit; the rep group reads are faster or within their accepted
+  limits). No benchmark covers the limited query alone; its cost is
+  pinned by TestHistoryLimitQueryAllocationIndependentOfHistory.
+  - Reviewed (clean context): PASS on items 1-5 of batch B; reds fail on
+    HEAD and pass with the fixes, 20 of 20 mutants KILLED, farmgate
+    `runs/rbfB` test, race, lint, vet and speed PASS.
+- [ ] Every history query pays for the overlay map's peak size:
+  `viewHistory` (jobqueue/store_history_read.go ~919) does
+  `r.overlay = maps.Clone(s.state.overlay)` (and clones `unlooked` at
+  ~922). Go maps never shrink and `maps.Clone` copies every group of the
+  source table, so after a big archive burst or a startup replay of the
+  overlay, each later history query copies that peak until restart
+  (about 1.7MB a query with an empty overlay in a 20,000-job store that
+  archived 60,000 jobs before one fold).
+  - Source: found by the batch B implementor, confirmed by its reviewer
+    (go1.27.1 internal/runtime/maps/table.go `table.clone`).

@@ -40,6 +40,7 @@ package jobqueue
 
 import (
 	"bytes"
+	"container/heap"
 	"errors"
 	"fmt"
 	"maps"
@@ -47,7 +48,6 @@ import (
 	"time"
 
 	"github.com/VertebrateResequencing/wr/jobqueue/wal"
-	"github.com/ugorji/go/codec"
 )
 
 // historyBoltFile names history.bolt, the history of a store converted, or
@@ -180,6 +180,71 @@ func (s *logStore) retrieveCompleteJobsRecent(cutoff time.Time) ([]*Job, error) 
 	return jobs, err
 }
 
+// keyCursorHeap is a heap of keyCursors, by their keys.
+type keyCursorHeap struct {
+	keyCursors []*keyCursor
+}
+
+// start adds c, moved to its first valid key, unless it has none.
+func (h *keyCursorHeap) start(r *historyRead, c *keyCursor) {
+	if len(c.keys) == 0 {
+		return
+	}
+
+	if c.valid(r) || c.next(r) {
+		h.keyCursors = append(h.keyCursors, c)
+	}
+}
+
+// take returns the smallest key of h's cursors, moving on each cursor at it,
+// or false once every cursor is spent.
+func (h *keyCursorHeap) take(r *historyRead) (logKey, bool) {
+	if h.Len() == 0 {
+		return logKey{}, false
+	}
+
+	k := h.key()
+
+	for h.Len() > 0 && h.key() == k {
+		if h.keyCursors[0].next(r) {
+			heap.Fix(h, 0)
+		} else {
+			heap.Pop(h)
+		}
+	}
+
+	return k, true
+}
+
+// key returns the smallest key of h's cursors, of which it has at least one.
+func (h *keyCursorHeap) key() logKey {
+	c := h.keyCursors[0]
+
+	return c.keys[c.i]
+}
+
+func (h *keyCursorHeap) Len() int { return len(h.keyCursors) }
+
+func (h *keyCursorHeap) Less(i, j int) bool {
+	a, b := h.keyCursors[i], h.keyCursors[j]
+
+	return compareLogKeys(a.keys[a.i], b.keys[b.i]) < 0
+}
+
+func (h *keyCursorHeap) Swap(i, j int) {
+	h.keyCursors[i], h.keyCursors[j] = h.keyCursors[j], h.keyCursors[i]
+}
+
+// Push is never called: start adds cursors before heap.Init.
+func (h *keyCursorHeap) Push(any) {}
+
+func (h *keyCursorHeap) Pop() any {
+	last := h.keyCursors[len(h.keyCursors)-1]
+	h.keyCursors = h.keyCursors[:len(h.keyCursors)-1]
+
+	return last
+}
+
 // historyRead is one history query's view: a copy of the overlay (of its
 // entries' pointers, as entries are replaced, never changed), of the
 // overlay's rglookups of repGroup, and of the keys whose folded rglookups a
@@ -203,25 +268,66 @@ type historyRead struct {
 	unread  map[wal.Ref]map[uint32]bool
 }
 
-// repGroupKeys returns, in key order as bbolt's repgroupToKey walk gave
-// them, the keys looked up under r's rep group, skipping those r's segments
-// hold of a key a modify not yet folded dropped.
+// repGroupKeys returns, in key order, the keys eachRepGroupKey gives.
 func (r *historyRead) repGroupKeys() ([]logKey, error) {
-	keys := make(map[logKey]struct{}, len(r.lookups))
-	for k := range r.lookups {
-		keys[k] = struct{}{}
-	}
+	var keys []logKey
 
-	err := r.segs.lookedUp(r.repGroup, func(k logKey) {
-		if _, dropped := r.unlooked[k]; !dropped {
-			keys[k] = struct{}{}
-		}
+	err := r.eachRepGroupKey(func(k logKey) error {
+		keys = append(keys, k)
+
+		return nil
 	})
+
+	return keys, err
+}
+
+// eachRepGroupKey calls fn with each key looked up under r's rep group, once,
+// in key order as bbolt's repgroupToKey walk gave them, skipping those r's
+// segments hold of a key a modify not yet folded dropped, until fn returns an
+// error. It merges the sealed segments' postings, sorted already, with the
+// overlay's and the open segment's keys, which it sorts, so it allocates
+// nothing per key of a sealed segment.
+func (r *historyRead) eachRepGroupKey(fn func(k logKey) error) error {
+	cursors, err := r.repGroupKeyCursors()
 	if err != nil {
-		return nil, err
+		return err
 	}
 
-	return slices.SortedFunc(maps.Keys(keys), func(a, b logKey) int { return bytes.Compare(a[:], b[:]) }), nil
+	for k, ok := cursors.take(r); ok; k, ok = cursors.take(r) {
+		if err = fn(k); err != nil {
+			return err
+		}
+	}
+
+	return nil
+}
+
+// repGroupKeyCursors returns a heap of a cursor over each source of
+// eachRepGroupKey's keys, each at its first key.
+func (r *historyRead) repGroupKeyCursors() (*keyCursorHeap, error) {
+	cursors := &keyCursorHeap{}
+
+	overlay := slices.SortedFunc(maps.Keys(r.lookups), compareLogKeys)
+	cursors.start(r, &keyCursor{keys: overlay})
+
+	for _, n := range r.segs.repGroups[r.repGroup] {
+		keys, err := r.segs.repGroupPosting(n, r.repGroup)
+		if err != nil {
+			return nil, err
+		}
+
+		cursors.start(r, &keyCursor{keys: keys, seg: n, sealed: true, segKeys: true})
+	}
+
+	if r.segs.open != nil {
+		open := r.segs.open.lookedUp(r.repGroup)
+		slices.SortFunc(open, compareLogKeys)
+		cursors.start(r, &keyCursor{keys: open, segKeys: true})
+	}
+
+	heap.Init(cursors)
+
+	return cursors, nil
 }
 
 // job returns k's history entry's job, from the overlay, else r's segments
@@ -284,24 +390,19 @@ func (r *historyRead) archivedJob(k logKey) (*Job, error) {
 // segments from their segments' facets, not their records (see
 // store_facets.go), so it reads no record of them.
 func (r *historyRead) selectOldest(query completeJobsQuery, counted map[string]int) ([]archivedJobCandidate, error) {
-	keys, err := r.repGroupKeys()
-	if err != nil {
-		return nil, err
-	}
-
 	scan := &archivedScan{
 		query:     query,
 		counted:   counted,
 		selectors: make(map[string]*oldestArchivedJobs),
-		decoder:   codec.NewDecoderBytes(nil, r.s.ch),
 	}
 
 	facets := newHistFacetReader(r.segs)
 
-	for _, k := range keys {
-		if err = r.offerArchived(scan, k, facets); err != nil {
-			return nil, err
-		}
+	err := r.eachRepGroupKey(func(k logKey) error {
+		return r.offerArchived(scan, k, facets)
+	})
+	if err != nil {
+		return nil, err
 	}
 
 	return mergeOldestArchivedJobs(scan.selectors), nil
@@ -313,12 +414,7 @@ func (r *historyRead) decodeSelected(selected []archivedJobCandidate, page *comp
 	keys := make([]logKey, len(selected))
 
 	for i := range selected {
-		k, err := parseLogKey(string(selected[i].key))
-		if err != nil {
-			return err
-		}
-
-		keys[i] = k
+		keys[i] = selected[i].key
 	}
 
 	jobs, err := r.jobs(keys)
@@ -343,10 +439,8 @@ func (r *historyRead) offerArchived(scan *archivedScan, k logKey, facets *histFa
 		return nil
 	}
 
-	key := []byte(k.String())
-
 	if ref, ok := r.segRef(k); ok {
-		return offerSegmentEntry(scan, key, ref, facets)
+		return offerSegmentEntry(scan, k, ref, facets)
 	}
 
 	if _, ok := r.overlay[k]; !ok {
@@ -359,14 +453,14 @@ func (r *historyRead) offerArchived(scan *archivedScan, k logKey, facets *histFa
 	}
 
 	scan.facets = facetsOf(job)
-	scan.offer(key)
+	scan.offer(k)
 
 	return nil
 }
 
 // offerSegmentEntry offers scan the history entry ref names, of key, reading
 // its facets with facets.
-func offerSegmentEntry(scan *archivedScan, key []byte, ref histRef, facets *histFacetReader) error {
+func offerSegmentEntry(scan *archivedScan, key logKey, ref histRef, facets *histFacetReader) error {
 	f, err := facets.facets(ref)
 	if err != nil {
 		return err
@@ -836,6 +930,43 @@ func (s *logStore) viewHistory(repGroup string, fn func(r *historyRead) error) e
 	r.segs = s.segs()
 
 	return s.closedOr(fn(r))
+}
+
+// keyCursor walks sorted keys of one source of eachRepGroupKey's: those of
+// r's segments (segKeys) skip a key a modify not yet folded dropped, and
+// those of sealed segment seg also one a modify in a later segment dropped
+// (see histIndex.droppedSince).
+type keyCursor struct {
+	keys    []logKey
+	i       int
+	seg     uint32
+	sealed  bool
+	segKeys bool
+}
+
+// valid reports whether the cursor's key is one eachRepGroupKey gives.
+func (c *keyCursor) valid(r *historyRead) bool {
+	if !c.segKeys {
+		return true
+	}
+
+	k := c.keys[c.i]
+	if _, dropped := r.unlooked[k]; dropped {
+		return false
+	}
+
+	return !c.sealed || !r.segs.droppedSince(k, c.seg)
+}
+
+// next moves the cursor to its next valid key, reporting whether it has one.
+func (c *keyCursor) next(r *historyRead) bool {
+	for c.i++; c.i < len(c.keys); c.i++ {
+		if c.valid(r) {
+			return true
+		}
+	}
+
+	return false
 }
 
 // unsealedSamples returns how many of values, samples of kind of reqGroup,
