@@ -1509,3 +1509,36 @@
     (torn file 1, spent numbers, conversion, restores, compact, crash
     orderings around the first checkpoint) is rejected; 6 own mutants
     KILLED. Spec wrap nit fixed by the orchestrator.
+
+- [x] `parseHistFoldFrame` narrows the fold frame's raw byte count with
+  `int64(r.uvarint())` (jobqueue/store_seal.go:292): a CRC-valid frame with
+  raw ≥ 2^63 parses as whole with a negative raw, so the open segment then
+  seals only by age, never by size. The only unchecked decode narrowing
+  left (grep of non-test code).
+  - Source: spec-aware PR review pass 3, area A3 (smell).
+  - Red: scratch `TestZZFoldFrameRawWide` (empty delta, raw uvarint
+    replaced by MaxUint64): `ok=true raw=-1`, FAIL.
+  - Red (committed test): `TestHistFoldFrameWideFields` gains two Conveys
+    that widen the frame's raw uvarint (byte 4) in place. On HEAD,
+    `CGO_ENABLED=1 go test -tags netgo --count 1 ./jobqueue -run
+    'TestHistFoldFrameWideFields$'` failed at the 2^63 case with
+    `Expected: false Actual: true` (the frame parsed as whole).
+  - Approach: new `flatReader.size()` beside `u32` in
+    jobqueue/store_flat.go reads a uvarint byte count and marks the reader
+    bad above math.MaxInt64, so `r.end()` refuses the frame.
+    `parseHistFoldFrame` reads raw with it; the `//nolint:gosec` is gone.
+    It is used only there, so no farmgate.
+  - Tests: raw 2^63 and MaxUint64 are refused; raw math.MaxInt64 parses
+    with `mark.raw == math.MaxInt64`. Mutants in a scratch copy: bound
+    removed (`false && v > math.MaxInt64`) fails the 2^63 case; off by
+    one (`v >= math.MaxInt64`) fails the MaxInt64 case. Both KILLED.
+  - Files: jobqueue/store_flat.go, jobqueue/store_seal.go,
+    jobqueue/store_segment_test.go.
+  - Gates: `-race -count 2` (CGO_ENABLED=1) of `-run
+    '(?i)segment|seal|fold'` (105 tests): ok (79s), 0 FAIL. `go vet
+    ./...` is clean with tags netgo, netgo,race, netgo,reliability,
+    netgo,reliability_repro and netgo,reliability_repro,reliability.
+    golangci-lint ./jobqueue/: 0 issues. cleanorder: no change. go.sum
+    unchanged.
+  - Review: orchestrator read the diff (bounded flatReader.size, used
+    once); boundary tests kill the no-bound and off-by-one mutants.

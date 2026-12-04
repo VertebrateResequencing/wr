@@ -472,6 +472,18 @@ func (r *flatReader) u32() uint32 {
 	return uint32(v)
 }
 
+// size reads a uvarint byte count, marking r bad if it is wider than an int64.
+func (r *flatReader) size() int64 {
+	v := r.uvarint()
+	if v > math.MaxInt64 {
+		r.bad = true
+
+		return 0
+	}
+
+	return int64(v)
+}
+
 func (r *flatReader) uvarint() uint64 {
 	if r.bad {
 		return 0

@@ -289,7 +289,7 @@ func parseHistFoldFrame(rec []byte) (histFoldFrame, bool) {
 
 	f.mark.folded = historyPos{file: r.u32(), off: r.uvarint()}
 	f.started = time.Unix(0, r.varint())
-	f.mark.raw = int64(r.uvarint()) //nolint:gosec // a size
+	f.mark.raw = r.size()
 
 	f.delta.parse(&r)
 

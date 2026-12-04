@@ -2628,6 +2628,24 @@ func TestHistFoldFrameWideFields(t *testing.T) {
 			So(ok, ShouldBeTrue)
 			So(parsed.delta.complete[0].block, ShouldEqual, uint32(math.MaxUint32))
 		})
+
+		// rawAt is the raw byte count's, after the 1-byte tag, wal file,
+		// offset and start time.
+		rawAt := 4
+		So(frame[rawAt], ShouldEqual, 3)
+
+		Convey("one whose raw byte count is 2^63 or more is not a whole one", func() {
+			for _, v := range []uint64{math.MaxInt64 + 1, math.MaxUint64} {
+				_, ok = parseHistFoldFrame(widened(rawAt, v))
+				So(ok, ShouldBeFalse)
+			}
+		})
+
+		Convey("one whose raw byte count is as wide as 63 bits still parses", func() {
+			parsed, ok = parseHistFoldFrame(widened(rawAt, math.MaxInt64))
+			So(ok, ShouldBeTrue)
+			So(parsed.mark.raw, ShouldEqual, int64(math.MaxInt64))
+		})
 	})
 }
 
