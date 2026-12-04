@@ -64,6 +64,9 @@ lets every live job's spec be addressed by file and offset.
   - `store_stats.go`: per-writer and wait-distribution stats.
   - `store_flat.go`: the flat spec and run-state codec.
   - `store_log.go`: `logStore`, its write path and in-memory indexes.
+    Amended 2026-12-04: its change queue moved to `store_log_changes.go`,
+    its batched reads of live jobs to `store_log_read.go`, and the steps of
+    recovery it ran to `store_recover.go`.
   - `store_records.go`: record types and their encoding.
   - `store_recover.go`, `store_checkpoint.go`, `store_fold.go`.
   - `store_history_bolt.go` (Phase 1 only), `store_history.go` and

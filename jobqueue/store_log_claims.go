@@ -76,7 +76,7 @@ type logClaim struct {
 }
 
 // noteReviving notes each of keys in reviving, as being made live by c's
-// write, until unnoteReviving. The write calls it before taking its seqs.
+// write, until unnoteRevived. The write calls it before taking its seqs.
 func (c *logClaim) noteReviving(keys ...logKey) {
 	c.s.stateMu.Lock()
 	defer c.s.stateMu.Unlock()
@@ -92,7 +92,7 @@ func (c *logClaim) noteRevivingLocked(k logKey) {
 }
 
 // noteReaddingLocked notes k in readding, as re-added by c's add, until
-// unnoteReviving. The add calls it, holding stateMu, before taking k's seqs.
+// unnoteRevived. The add calls it, holding stateMu, before taking k's seqs.
 func (c *logClaim) noteReaddingLocked(k logKey) {
 	c.revived = append(c.revived, c.s.notePending(c.s.readding, k))
 }
@@ -113,12 +113,12 @@ func (c *logClaim) tryClaim(k logKey) bool {
 	return true
 }
 
-// unnoteReviving unnotes the keys noted in reviving for c's write. A guarded
-// add's write calls it once it has finished, as its after func, so a
+// unnoteRevived unnotes the keys noted in reviving or readding for c's write.
+// A guarded add's write calls it once it has finished, as its after func, so a
 // transition or put-back waiting for one goes on as soon as it has applied or
 // failed, not once the add's deferred put-backs are made and c is released;
 // release calls it for any other write.
-func (c *logClaim) unnoteReviving() {
+func (c *logClaim) unnoteRevived() {
 	for _, unnote := range c.revived {
 		unnote()
 	}
@@ -128,7 +128,7 @@ func (c *logClaim) unnoteReviving() {
 
 // release unnotes any keys c's write was making live and unclaims c's keys.
 func (c *logClaim) release() {
-	c.unnoteReviving()
+	c.unnoteRevived()
 
 	c.s.claimMu.Lock()
 	for k := range c.keys {

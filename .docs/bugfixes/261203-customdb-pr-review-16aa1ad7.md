@@ -1358,3 +1358,58 @@
   - Review (all four): orchestrator checked the diffs: tooling/comment
     changes, MODES entries use each mode's real fixture and work-dir
     vars, and the test kills the decrement mutant 6/6.
+
+- [x] `logClaim.unnoteReviving` (jobqueue/store_log_claims.go ~116-127)
+  also unnotes `readding` keys since the re-add fix, but its name and doc
+  say only reviving.
+  - Source: spec-aware PR review pass 3, area A1 (smell).
+  - Fix (rename only): `unnoteReviving` is now `unnoteRevived`, matching
+    the `revived` field it walks. All 7 references renamed: its definition
+    and `release` call, the doc comments of `noteReviving` and
+    `noteReaddingLocked` (store_log_claims.go), `appendGuardedAdd`'s
+    `s.write(f, claim.unnoteRevived)` and `putBack`'s doc comment
+    (store_log.go). Its doc comment now says it unnotes the keys noted in
+    reviving or readding. The spec's "Write path" text and other docs never
+    named the method, so they needed no change.
+  - Gates: shared with the store_log.go split below.
+- [x] jobqueue/store_log.go (3539 lines) mixes the change queue, recovery,
+  batched job reads and every write kind, against go-conventions' one
+  responsibility per file.
+  - Source: spec-aware PR review pass 3, area A1 (smell).
+  - Fix (pure moves, no code changes): whole top-level declarations, with
+    their doc comments, moved out of store_log.go (3539 to 2830 lines) by a
+    script, then goimports and `cleanorder -min-diff` on each file.
+    - New jobqueue/store_log_changes.go (342 lines), the change queue:
+      `logQueuedChange`, `appendChange`, `queueJobChange`,
+      `queueRevivingChange`, `changePanicked`, `logChangeQueue` and its
+      methods, `drainChanges`, `appendQueuedChanges`,
+      `failQueuedChanges`.
+    - New jobqueue/store_log_read.go (223 lines), batched reads of live
+      jobs: `readBufsMax`, `jobRecordTypes`, `jobRecord`, `liveJobsOf`,
+      `liveRefsOf`, `readJobBodies`, `frameRun`, `readFrameJobBodies`,
+      `takeJobBodies`, `takeReadBufs`, `putReadBufs`.
+    - Recovery joined the existing jobqueue/store_recover.go (714 to 925
+      lines), already the replay half of spec "Recovery", rather than a
+      second recovery file: `recoverLogStore`, `recover`, `startRecovery`,
+      `loadHistory`, `loadCheckpointAfter`, `replayFromCheckpoint`,
+      `rewindFoldedTo`, `deleteRedundantAtOpen`, `recoverIncompleteJobs`.
+      Its file comment now covers loading history and the checkpoint, not
+      only replay.
+    - Kept in store_log.go: the test-seam `var` block (splitting it would
+      add lines), `takeStateLocked` (transitions use it too), `keyedBody`
+      (history reads use it), and the open/start funcs.
+    - Both new files have the copyright header and a one-paragraph file
+      comment. The spec's file list (amended 2026-12-04) and DEVELOPERS.md's
+      code map name the new files.
+  - Pure-move proof (a throwaway Python script): the multiset of
+    non-blank lines after each file's import block, old store_log.go plus
+    store_recover.go against the four new files, matches exactly (3308
+    lines each side, nothing only in either). `git diff --stat -M`:
+    store_log.go -713, store_recover.go +218, two new files.
+  - Gates: `go build ./...` ok; `go vet ./...` clean with tags netgo,
+    netgo,race, netgo,reliability, netgo,reliability_repro and
+    netgo,reliability_repro,reliability. farmgate (runs/split/summary.txt):
+    test PASS (1367 passed, 26 skipped, 37 packages), race PASS (1367
+    passed, 25 skipped), lint PASS (0 issues).
+  - Review (both): orchestrator checked the rename and the scripted
+    pure-move proof (3308 lines each side); farmgate test/race/lint PASS.

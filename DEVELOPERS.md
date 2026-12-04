@@ -585,10 +585,11 @@ file.
 
 **Code.** `jobqueue/wal/` frames, scans and group-commits the log and knows
 nothing of jobs. In `jobqueue/`, `store.go` is the `store` interface the
-server calls, `store_log.go` the log store and its in-memory indexes,
-`store_records.go` and `store_flat.go` the records and their codec,
-`store_recover.go`, `store_checkpoint.go`, `store_fold.go`, `store_seal.go`
-and `store_segment.go` recovery, checkpoints and history, `store_history*.go`
+server calls, `store_log.go` the log store and its in-memory indexes
+(`store_log_changes.go` its change queue, `store_log_read.go` its batched
+reads of live jobs), `store_records.go` and `store_flat.go` the records and
+their codec, `store_recover.go`, `store_checkpoint.go`, `store_fold.go`,
+`store_seal.go` and `store_segment.go` recovery, checkpoints and history, `store_history*.go`
 the history queries, `store_open.go` the lock, restore and development wipe,
 `store_backup*.go` the backups, `store_compact.go` `wr manager compact` and
 `store_export.go` the read-only API for tools such as

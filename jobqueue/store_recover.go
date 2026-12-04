@@ -25,9 +25,10 @@
 
 package jobqueue
 
-// This file replays the log store's wal files into memory when it opens (spec
-// "Recovery", steps 3 to 6), from the walFrom of the checkpoint it loaded
-// (store_checkpoint.go).
+// This file recovers the log store when it opens (spec "Recovery"): it loads
+// the index of its history segments and its newest checkpoint
+// (store_checkpoint.go), then replays its wal files into memory from the
+// checkpoint's walFrom.
 
 import (
 	"bytes"
@@ -425,6 +426,36 @@ func refFrames(refs map[wal.Ref]bool) map[uint32]map[uint64]bool {
 	return frames
 }
 
+// recoverLogStore is openBackedLogStore without starting the store's
+// background goroutines, which the caller then starts (see startBackground),
+// doing with redundant files as redundant says.
+func recoverLogStore(ctx context.Context, dir string, inc *incBackup, redundant redundantFiles) (*logStore, error) {
+	identity, err := prepareStoreDir(dir)
+	if err != nil {
+		return nil, err
+	}
+
+	s := newLogStore(ctx, dir)
+	s.inc = inc
+	s.redundant = redundant
+	s.identity = identity
+
+	next, err := s.recover(ctx)
+	if err != nil {
+		return nil, errors.Join(err, s.closeFiles(), s.closeOpen())
+	}
+
+	if s.w, err = wal.NewWriter(dir, next, walSegmentSize, s.writeFailed); err != nil {
+		return nil, errors.Join(err, s.closeFiles(), s.closeOpen())
+	}
+
+	s.openNext = next
+	s.foldTo = s.state.folded
+	s.noteWALFilesTo(next)
+
+	return s, nil
+}
+
 // walValidEnd returns the durable end of wal file files[i] that the first
 // later file with a whole header records: the end it gives if it names
 // files[i], or 0 if it names an earlier file, skipping files[i] as one a failed
@@ -711,4 +742,185 @@ func (s *logStore) replayAt(ctx context.Context, files []uint32, i int) (bool, i
 	}
 
 	return s.replayFile(ctx, files[i], limit, i == len(files)-1, whole)
+}
+
+// loadHistory loads the index of the sealed history segments and the
+// folder's open segment, kept to its last commit (see loadHistOpen), returning
+// the folded position, the open segment's if it has one, else the last sealed
+// segment's if there is one, else the log's start, and the highest complete
+// seq history holds.
+func (s *logStore) loadHistory() (historyPos, uint64, error) {
+	segments, err := loadHistIndex(s.dir)
+	if err != nil {
+		return historyPos{}, 0, err
+	}
+
+	var (
+		folded historyPos
+		n      uint32 = 1
+	)
+
+	if len(segments.segs) > 0 {
+		folded, n = segments.folded, segments.segs[len(segments.segs)-1].n+1
+	}
+
+	if s.open, err = loadHistOpen(s.dir, n, s.ch); err != nil {
+		return historyPos{}, 0, err
+	}
+
+	if s.open != nil {
+		segments.open, folded = s.open.open, s.open.open.folded
+		s.publishLoadedOpenSamples()
+	}
+
+	s.segments.Store(segments)
+
+	return folded, segments.highestSeq(), nil
+}
+
+// deleteRedundantAtOpen lists the store's wal and checkpoint files (see
+// listRecordFiles), then deletes those its checkpoint, if any, made
+// redundant.
+func (s *logStore) deleteRedundantAtOpen() error {
+	if err := s.listRecordFiles(); err != nil || s.ckptFrom == 0 {
+		return err
+	}
+
+	return s.deleteRedundant(s.ckptFrom)
+}
+
+// replayFromCheckpoint replays the log from the checkpoint's walFrom (see
+// replay), drops the live entries the log's lost deletes would have ended (see
+// dropFoldedLive), noting their keys, and moves the folded position back to
+// the log's end if it is past it (see rewindFoldedTo). Only then does it
+// remove a last wal file with a torn header, so that a crash in between never
+// leaves history's folded position past a log that no longer has the file
+// (see replay). It returns the number the next wal file must have.
+func (s *logStore) replayFromCheckpoint(ctx context.Context) (uint32, error) {
+	next, logEnd, torn, err := s.replay(ctx, s.ckptFrom)
+	if err != nil {
+		return 0, err
+	}
+
+	s.droppedLive = s.state.dropFoldedLive()
+
+	if err = s.rewindFoldedTo(ctx, logEnd, len(s.droppedLive)); err != nil || torn == 0 {
+		return next, err
+	}
+
+	if err = os.Remove(wal.SegmentPath(s.dir, torn)); err != nil {
+		return 0, err
+	}
+
+	if hook := logTornRemovedHook.Load(); hook != nil {
+		return 0, (*hook)()
+	}
+
+	return next, nil
+}
+
+// rewindFoldedTo deals with damage that left the log's valid end, logEnd,
+// before the folded position F: history then holds completions whose records
+// the log has lost, as have the delete records that ended their jobs' live
+// entries, which recovery has dropped (dropped of them, see dropFoldedLive),
+// so no job recovers both complete and live. F is moved back to logEnd,
+// durably, by sealing the open segment, or an empty one if there is none, as
+// covering the log to logEnd, as a sealed segment is never changed, so that
+// what is written from here on, which a folded position past it would take
+// for folded, is folded. logEnd is never before the checkpoint's walFrom file:
+// replay starts there, the file must exist, and if it is removed as torn the
+// log ends at its start.
+func (s *logStore) rewindFoldedTo(ctx context.Context, logEnd historyPos, dropped int) error {
+	if !s.state.folded.after(logEnd) {
+		return nil
+	}
+
+	clog.Warn(ctx, walFoldedRewoundLogMsg, "from_file", s.state.folded.file, "from_offset", s.state.folded.off,
+		"to_file", logEnd.file, "to_offset", logEnd.off, "dropped", dropped)
+
+	s.state.folded = logEnd
+
+	if _, err := s.openSegmentFor(); err != nil {
+		return err
+	}
+
+	return s.sealOpen()
+}
+
+// startRecovery deletes files left being written and loads the wal file cuts
+// an earlier recovery noted for the backup (see readRecoveryCuts).
+func (s *logStore) startRecovery() error {
+	if err := errors.Join(removeTmpFiles(s.dir), removeConvertSource(s.dir)); err != nil {
+		return err
+	}
+
+	cuts, err := readRecoveryCuts(s.dir)
+	if err == nil {
+		s.recoveryCuts = cuts
+	}
+
+	return err
+}
+
+// recover deletes files left being written, loads the wal file cuts an earlier
+// recovery noted for the backup (see readRecoveryCuts), the index of the
+// history segments and their folded position and the newest checkpoint, replays
+// the log from the checkpoint's walFrom, resumes the seq counter above every
+// seq the checkpoint, the log and the segments hold (spec "Recovery", steps 1
+// to 5), and deletes the files the checkpoint made redundant that are left. It
+// returns the number the next wal file must have.
+func (s *logStore) recover(ctx context.Context) (uint32, error) {
+	if err := s.startRecovery(); err != nil {
+		return 0, err
+	}
+
+	folded, historySeq, err := s.loadHistory()
+	if err != nil {
+		return 0, err
+	}
+
+	s.state.folded = folded
+
+	if s.ckptFrom, err = s.loadCheckpointAfter(folded); err != nil {
+		return 0, err
+	}
+
+	next, err := s.replayFromCheckpoint(ctx)
+	if err != nil {
+		return 0, err
+	}
+
+	s.seq.Store(max(s.state.maxSeq, historySeq))
+
+	s.state.dropped = s.state.folded
+	s.delFrom = s.ckptFrom
+
+	return next, s.deleteRedundantAtOpen()
+}
+
+// loadCheckpointAfter is loadCheckpoint, refusing as errStoreCorrupt a
+// checkpoint whose cut is after folded, history's folded position, and whose
+// backlog starts after it too: the wal from folded to the backlog's start is
+// gone, and with it complete, rglookup and modify records history does not
+// hold. A checkpoint's backlog starts at or before the
+// folded position when it was made, which never moves back but for damage
+// (see rewindFoldedTo), which leaves it at or after the newest checkpoint's
+// cut. It returns the checkpoint's walFrom, 0 if there is none.
+func (s *logStore) loadCheckpointAfter(folded historyPos) (uint32, error) {
+	header, err := s.loadCheckpoint()
+	if err == nil && header.walFrom != 0 && folded.file < header.walFrom && header.histFrom.after(folded) {
+		err = fmt.Errorf("%w: history's folded position, in wal file %08x at %d, is before checkpoint %08x and its "+
+			"backlog, from wal file %08x at %d", errStoreCorrupt, folded.file, folded.off,
+			header.walFrom, header.histFrom.file, header.histFrom.off)
+	}
+
+	return header.walFrom, err
+}
+
+// recoverIncompleteJobs returns every live job, as its latest durable spec and
+// state; every one has its latest state record applied.
+func (s *logStore) recoverIncompleteJobs() ([]*Job, runStateRecovery, error) {
+	jobs, err := s.liveJobs()
+
+	return jobs, runStateRecovery{applied: len(jobs)}, err
 }

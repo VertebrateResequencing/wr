@@ -33,13 +33,11 @@ package jobqueue
 
 import (
 	"bytes"
-	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"maps"
 	"os"
-	"runtime/debug"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -78,12 +76,6 @@ const (
 // worst-case expansion. A var so tests can shrink it.
 var logBlockMaxFrames = wal.MaxFrameLen / 2 //nolint:gochecknoglobals // tuning knob, varied by tests
 
-// readBufsMax is the most storage the store keeps in its read buffers for
-// reuse (see putReadBufs): those grown past it to read a bigger frame are
-// dropped, so that one huge frame does not pin its size for good. A var so
-// tests can shrink it.
-var readBufsMax = 64 << 20 //nolint:gochecknoglobals // tuning knob, varied by tests
-
 // walSegmentSize is the size log segments rotate at. A var so tests can shrink
 // it.
 var walSegmentSize int64 = 256 << 20 //nolint:gochecknoglobals // tuning knob, varied by tests
@@ -95,9 +87,6 @@ var (
 )
 
 var _ store = (*logStore)(nil)
-
-// jobRecordTypes are the types of the records a jobRecord's which names.
-var jobRecordTypes = [2]logRecordType{logRecSpec, logRecState} //nolint:gochecknoglobals // a constant table
 
 // Test seams, nil outside tests.
 var (
@@ -252,164 +241,6 @@ func (a *logAdd) keep(job *Job, key string) string {
 	return job.RepGroup
 }
 
-// jobRecord is a record readJobBodies reads: the spec (which 0) or state
-// (which 1) record of its job'th job, at ref.
-type jobRecord struct {
-	ref   wal.Ref
-	job   int
-	which int
-}
-
-// logQueuedChange is a state record of k, with seq and run state rs, whose
-// write calls finished once it has finished or failed to append.
-type logQueuedChange struct {
-	k        logKey
-	seq      uint64
-	rs       logRunState
-	finished func()
-}
-
-// appendChange encodes and appends c, without waiting for it; the caller holds
-// closeMu's read lock and the change queue's appendMu. A panic doing so
-// is logged with its stack and treated as a failed append, as the store treats
-// a failed write: the record is lost, its key is no longer noted as written
-// (finished), and the drain goes on to the next, so the store is never left
-// with records it will not write, a writing count that never falls, or a drain
-// that close waits for in vain.
-func (s *logStore) appendChange(c *logQueuedChange) {
-	finished := sync.OnceFunc(c.finished)
-
-	var counted, returned bool
-
-	defer func() {
-		if r := recover(); r != nil {
-			s.changePanicked(r, finished, counted && !returned)
-		}
-	}()
-
-	if fn := logChangeAppendHook.Load(); fn != nil {
-		(*fn)(s)
-	}
-
-	var f logFrames
-
-	s.addStateAt(&f, logRecState, c.seq, c.k, &c.rs)
-
-	_, err := s.writeFramesCounted(&f, finished, &counted)
-	returned = true
-
-	if err != nil {
-		finished()
-
-		clog.Error(s.ctx, "Database operation updateJobAfterChange failed", "err", err)
-	}
-}
-
-// queueJobChange makes change to job under its write lock, then takes the seq
-// of job's state record and the run state it records, under job's read lock,
-// so a later change of job, or its next reservation, takes a later seq, and
-// recovery sees whichever was made last. It leaves the record to be encoded and
-// appended by the store's change appender (see logChangeQueue), without waiting
-// for it.
-//
-// The server calls it with its queue locked: once per job of a kick, resume or
-// suspend, and in releaseAbandonedItem, under ReleaseWith. The less it does
-// there, the sooner a reserve waiting on the queue gets in.
-func (s *logStore) queueJobChange(ctx context.Context, job *Job, change func(*Job)) {
-	job.Lock()
-	change(job)
-	job.Unlock()
-
-	k, err := parseLogKey(job.Key())
-	if err != nil {
-		clog.Error(ctx, "Database operation updateJobAfterChange failed", "err", err)
-
-		return
-	}
-
-	if s.lockIfNotReviving(job, k) != nil {
-		s.changes.startReviving()
-
-		go s.queueRevivingChange(job, k)
-
-		return
-	}
-
-	c := logQueuedChange{k: k}
-	c.rs, c.seq, c.finished = s.takeStateLocked(job, k)
-
-	s.changes.push(s, c)
-}
-
-// queueRevivingChange is queueJobChange of job, as k, for a key a write in
-// flight is making live: once no write is, it takes the record's seq and run
-// state, as queueJobChange does, and pushes it to the change queue, before the
-// change stops counting in the queue's reviving, so close waits for it.
-func (s *logStore) queueRevivingChange(job *Job, k logKey) {
-	defer s.changes.endReviving()
-
-	s.lockUnlessReviving(job, k)
-
-	c := logQueuedChange{k: k}
-	c.rs, c.seq, c.finished = s.takeStateLocked(job, k)
-
-	if logRevivingPushHook != nil {
-		logRevivingPushHook()
-	}
-
-	s.changes.push(s, c)
-}
-
-// recoverLogStore is openBackedLogStore without starting the store's
-// background goroutines, which the caller then starts (see startBackground),
-// doing with redundant files as redundant says.
-func recoverLogStore(ctx context.Context, dir string, inc *incBackup, redundant redundantFiles) (*logStore, error) {
-	identity, err := prepareStoreDir(dir)
-	if err != nil {
-		return nil, err
-	}
-
-	s := newLogStore(ctx, dir)
-	s.inc = inc
-	s.redundant = redundant
-	s.identity = identity
-
-	next, err := s.recover(ctx)
-	if err != nil {
-		return nil, errors.Join(err, s.closeFiles(), s.closeOpen())
-	}
-
-	if s.w, err = wal.NewWriter(dir, next, walSegmentSize, s.writeFailed); err != nil {
-		return nil, errors.Join(err, s.closeFiles(), s.closeOpen())
-	}
-
-	s.openNext = next
-	s.foldTo = s.state.folded
-	s.noteWALFilesTo(next)
-
-	return s, nil
-}
-
-// changePanicked handles a panic, r, appending a queued change: it logs it with
-// its stack, gives back the write's count in writing if the write had counted
-// itself and could not finish (uncounted), and calls finished, recovering a
-// panic of its own, so the panic never escapes the drain.
-func (s *logStore) changePanicked(r any, finished func(), uncounted bool) {
-	clog.Crit(s.ctx, "jobqueue log store change appender panic", "err", r, "panic_stack", string(debug.Stack()))
-
-	if uncounted {
-		s.writing.Add(-1)
-	}
-
-	defer func() {
-		if rf := recover(); rf != nil {
-			clog.Crit(s.ctx, "jobqueue log store change appender panic finishing a change", "err", rf)
-		}
-	}()
-
-	finished()
-}
-
 // undone returns, sorted, the keys of the jobs depending on depGroup not
 // already done, marking them done.
 func (d *logDependentsScan) undone(depGroup string) ([]logKey, error) {
@@ -441,40 +272,6 @@ func (d *logDependentsScan) notLive(keys []logKey, live []*Job) []logKey {
 	return others
 }
 
-// loadHistory loads the index of the sealed history segments and the
-// folder's open segment, kept to its last commit (see loadHistOpen), returning
-// the folded position, the open segment's if it has one, else the last sealed
-// segment's if there is one, else the log's start, and the highest complete
-// seq history holds.
-func (s *logStore) loadHistory() (historyPos, uint64, error) {
-	segments, err := loadHistIndex(s.dir)
-	if err != nil {
-		return historyPos{}, 0, err
-	}
-
-	var (
-		folded historyPos
-		n      uint32 = 1
-	)
-
-	if len(segments.segs) > 0 {
-		folded, n = segments.folded, segments.segs[len(segments.segs)-1].n+1
-	}
-
-	if s.open, err = loadHistOpen(s.dir, n, s.ch); err != nil {
-		return historyPos{}, 0, err
-	}
-
-	if s.open != nil {
-		segments.open, folded = s.open.open, s.open.open.folded
-		s.publishLoadedOpenSamples()
-	}
-
-	s.segments.Store(segments)
-
-	return folded, segments.highestSeq(), nil
-}
-
 // liveDepDeps returns the dep groups the live spec of each of keys, claimed,
 // depends on, nil for one not live.
 func (s *logStore) liveDepDeps(keys []logKey) [][]string {
@@ -500,17 +297,6 @@ func (s *logStore) addRemovedDeps(f *logFrames, k logKey, depDeps []string) {
 	seq := s.nextSeq()
 	f.add(appendRemovedDepsRecord(f.rec, seq, k, depDeps),
 		logOp{typ: logRecRemovedDeps, seq: seq, key: k, index: logSpecIndex{depDeps: depDeps}})
-}
-
-// deleteRedundantAtOpen lists the store's wal and checkpoint files (see
-// listRecordFiles), then deletes those its checkpoint, if any, made
-// redundant.
-func (s *logStore) deleteRedundantAtOpen() error {
-	if err := s.listRecordFiles(); err != nil || s.ckptFrom == 0 {
-		return err
-	}
-
-	return s.deleteRedundant(s.ckptFrom)
 }
 
 // failedArchive is what archiveCompletion returns of the keyed job's
@@ -557,125 +343,6 @@ func jobOfFlat(spec, state []byte, ch codec.Handle) (*Job, error) {
 	return job, nil
 }
 
-// logChangeQueue holds the state records queueJobChange has taken the
-// seqs and run states of, until one goroutine at a time, started by the push
-// that finds none running, encodes and appends them. A record appended after
-// a later seq's is no different from one appended before it: recovery and the
-// store's state rank a key's state records by seq. Any other write appends
-// the records queued before it first (see write), so it is durable no earlier
-// than they are. Each pushed record counts in the store's writing until it has
-// been appended, so flush waits for it, and close waits for the queue to be
-// drained, and for the changes queueJobChange queues from goroutines of their
-// own (see queueRevivingChange), before it closes the writer.
-type logChangeQueue struct {
-	mu      sync.Mutex
-	pending []logQueuedChange
-	drained chan struct{} // closed once the running drain stops; nil if none
-
-	// appendMu is held by whoever appends queued records, for as long as it
-	// appends a batch it has taken, so a write that appends those queued
-	// before it (see logStore.write) waits for a batch being appended.
-	appendMu sync.Mutex
-
-	// queued counts the records pushed and not yet appended (or failed).
-	queued atomic.Int64
-
-	// reviving counts the changes queueRevivingChange has yet to push;
-	// revived is closed once it falls to zero, and nil while it is.
-	reviving int
-	revived  chan struct{}
-}
-
-// push queues c, starting a drain of s's queue if none is running.
-func (q *logChangeQueue) push(s *logStore, c logQueuedChange) {
-	s.writing.Add(1)
-	q.queued.Add(1)
-
-	q.mu.Lock()
-	defer q.mu.Unlock()
-
-	q.pending = append(q.pending, c)
-
-	if q.drained == nil {
-		q.drained = make(chan struct{})
-
-		go s.drainChanges()
-	}
-}
-
-// take returns the queued records, leaving none queued.
-func (q *logChangeQueue) take() []logQueuedChange {
-	q.mu.Lock()
-	defer q.mu.Unlock()
-
-	pending := q.pending
-	q.pending = nil
-
-	return pending
-}
-
-// endDrainIfEmpty ends the running drain and returns true if no records are
-// queued.
-func (q *logChangeQueue) endDrainIfEmpty() bool {
-	q.mu.Lock()
-	defer q.mu.Unlock()
-
-	if len(q.pending) != 0 {
-		return false
-	}
-
-	close(q.drained)
-	q.drained = nil
-
-	return true
-}
-
-// startReviving counts a change queueRevivingChange will push.
-func (q *logChangeQueue) startReviving() {
-	q.mu.Lock()
-	defer q.mu.Unlock()
-
-	if q.reviving == 0 {
-		q.revived = make(chan struct{})
-	}
-
-	q.reviving++
-}
-
-// endReviving uncounts a change queueRevivingChange has pushed.
-func (q *logChangeQueue) endReviving() {
-	q.mu.Lock()
-	defer q.mu.Unlock()
-
-	q.reviving--
-
-	if q.reviving == 0 {
-		close(q.revived)
-		q.revived = nil
-	}
-}
-
-// wait returns once the count of reviving changes, if not zero when called,
-// next falls to zero, which can include changes counted after the call, and
-// then the drain running, if any, has stopped.
-func (q *logChangeQueue) wait() {
-	q.mu.Lock()
-	revived := q.revived
-	q.mu.Unlock()
-
-	if revived != nil {
-		<-revived
-	}
-
-	q.mu.Lock()
-	drained := q.drained
-	q.mu.Unlock()
-
-	if drained != nil {
-		<-drained
-	}
-}
-
 // openBackedLogStore is openLogStore with inc, if not nil, making the store's
 // incremental backups (spec E4) from before recovery, so that recovery keeps
 // the wal files the backup may still need, and its ticker started if periodic.
@@ -698,319 +365,6 @@ func (s *logStore) startBackground() {
 	s.startFolder()
 	s.startCheckpointer()
 	s.startBackupTicker()
-}
-
-// replayFromCheckpoint replays the log from the checkpoint's walFrom (see
-// replay), drops the live entries the log's lost deletes would have ended (see
-// dropFoldedLive), noting their keys, and moves the folded position back to
-// the log's end if it is past it (see rewindFoldedTo). Only then does it
-// remove a last wal file with a torn header, so that a crash in between never
-// leaves history's folded position past a log that no longer has the file
-// (see replay). It returns the number the next wal file must have.
-func (s *logStore) replayFromCheckpoint(ctx context.Context) (uint32, error) {
-	next, logEnd, torn, err := s.replay(ctx, s.ckptFrom)
-	if err != nil {
-		return 0, err
-	}
-
-	s.droppedLive = s.state.dropFoldedLive()
-
-	if err = s.rewindFoldedTo(ctx, logEnd, len(s.droppedLive)); err != nil || torn == 0 {
-		return next, err
-	}
-
-	if err = os.Remove(wal.SegmentPath(s.dir, torn)); err != nil {
-		return 0, err
-	}
-
-	if hook := logTornRemovedHook.Load(); hook != nil {
-		return 0, (*hook)()
-	}
-
-	return next, nil
-}
-
-// rewindFoldedTo deals with damage that left the log's valid end, logEnd,
-// before the folded position F: history then holds completions whose records
-// the log has lost, as have the delete records that ended their jobs' live
-// entries, which recovery has dropped (dropped of them, see dropFoldedLive),
-// so no job recovers both complete and live. F is moved back to logEnd,
-// durably, by sealing the open segment, or an empty one if there is none, as
-// covering the log to logEnd, as a sealed segment is never changed, so that
-// what is written from here on, which a folded position past it would take
-// for folded, is folded. logEnd is never before the checkpoint's walFrom file:
-// replay starts there, the file must exist, and if it is removed as torn the
-// log ends at its start.
-func (s *logStore) rewindFoldedTo(ctx context.Context, logEnd historyPos, dropped int) error {
-	if !s.state.folded.after(logEnd) {
-		return nil
-	}
-
-	clog.Warn(ctx, walFoldedRewoundLogMsg, "from_file", s.state.folded.file, "from_offset", s.state.folded.off,
-		"to_file", logEnd.file, "to_offset", logEnd.off, "dropped", dropped)
-
-	s.state.folded = logEnd
-
-	if _, err := s.openSegmentFor(); err != nil {
-		return err
-	}
-
-	return s.sealOpen()
-}
-
-// startRecovery deletes files left being written and loads the wal file cuts
-// an earlier recovery noted for the backup (see readRecoveryCuts).
-func (s *logStore) startRecovery() error {
-	if err := errors.Join(removeTmpFiles(s.dir), removeConvertSource(s.dir)); err != nil {
-		return err
-	}
-
-	cuts, err := readRecoveryCuts(s.dir)
-	if err == nil {
-		s.recoveryCuts = cuts
-	}
-
-	return err
-}
-
-// liveJobsOf returns the job of each of keys, as its latest durable spec and
-// state, or nil for one that is not live. It reads each frame holding their
-// records once (see readJobBodies), since a block's records can only be read
-// by decompressing the whole block: reading each through its Ref would cost a
-// block per record, quadratic in the jobs one add stored in one block.
-func (s *logStore) liveJobsOf(keys []logKey) ([]*Job, error) {
-	refs, live, gen := s.liveRefsOf(keys)
-	defer s.releaseRefs(gen)
-
-	bodies, err := s.readJobBodies(refs, live)
-	if err != nil {
-		return nil, err
-	}
-
-	jobs := make([]*Job, len(keys))
-
-	for i := range keys {
-		if !live[i] {
-			continue
-		}
-
-		b := bodies[i]
-		if b[0] == nil || b[1] == nil {
-			return nil, fmt.Errorf("%w: live job %s has no record", errStoreCorrupt, keys[i])
-		}
-
-		if jobs[i], err = s.jobOf(b[0], b[1]); err != nil {
-			return nil, err
-		}
-	}
-
-	return jobs, nil
-}
-
-// liveRefsOf returns the Refs of the spec and state records of each of keys,
-// and whether it is live (its Refs are zero if not), with the hold (see
-// holdRefs) the caller releases once it has read them.
-func (s *logStore) liveRefsOf(keys []logKey) ([][2]wal.Ref, []bool, uint64) {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-
-	refs := make([][2]wal.Ref, len(keys))
-	live := make([]bool, len(keys))
-
-	for i, k := range keys {
-		if e := s.state.live[k]; e != nil {
-			refs[i], live[i] = [2]wal.Ref{e.spec, e.state}, true
-		}
-	}
-
-	return refs, live, s.holdRefs()
-}
-
-// readJobBodies returns a copy of the body after the key of the spec and state
-// records at each of refs whose live is true, nil for one not read. It reads
-// the frames holding them in file and offset order, each once.
-func (s *logStore) readJobBodies(refs [][2]wal.Ref, live []bool) ([][2][]byte, error) {
-	recs := make([]jobRecord, 0, 2*len(refs)) //nolint:mnd // a spec and a state each
-
-	for i, r := range refs {
-		if live[i] {
-			recs = append(recs, jobRecord{ref: r[0], job: i}, jobRecord{ref: r[1], job: i, which: 1})
-		}
-	}
-
-	slices.SortFunc(recs, func(a, b jobRecord) int {
-		return cmp.Or(cmp.Compare(a.ref.File, b.ref.File), cmp.Compare(a.ref.Off, b.ref.Off),
-			cmp.Compare(a.ref.Idx, b.ref.Idx))
-	})
-
-	bodies := make([][2][]byte, len(refs))
-
-	for len(recs) > 0 {
-		n := frameRun(recs)
-		if err := s.readFrameJobBodies(recs[:n], bodies); err != nil {
-			return nil, err
-		}
-
-		recs = recs[n:]
-	}
-
-	return bodies, nil
-}
-
-// frameRun returns how many of recs, sorted by Ref, from the first are of the
-// first's frame.
-func frameRun(recs []jobRecord) int {
-	n := 1
-	for n < len(recs) && recs[n].ref.File == recs[0].ref.File && recs[n].ref.Off == recs[0].ref.Off {
-		n++
-	}
-
-	return n
-}
-
-// readFrameJobBodies sets in bodies a copy of the body after the key of each
-// of recs, records of one frame in index order, reading the frame once. One
-// the frame does not hold is left nil.
-func (s *logStore) readFrameJobBodies(recs []jobRecord, bodies [][2][]byte) error {
-	f, err := s.segmentFile(recs[0].ref.File)
-	if err != nil {
-		return err
-	}
-
-	bufs := s.takeReadBufs()
-	defer s.putReadBufs(bufs)
-
-	return wal.ReadFrameInto(f, recs[0].ref.Off, bufs, func(ref wal.Ref, rec []byte) error {
-		var errt error
-
-		recs, errt = takeJobBodies(recs, ref.Idx, rec, bodies)
-
-		return errt
-	})
-}
-
-// takeJobBodies sets in bodies a copy of the body after the key of rec, the
-// record at index idx of its frame, for each of recs, in index order, at idx,
-// and returns those after idx: those before it the frame does not hold, so they
-// are left nil. A copy, as rec is only valid until wal.ReadFrame's fn returns.
-func takeJobBodies(recs []jobRecord, idx uint32, rec []byte, bodies [][2][]byte) ([]jobRecord, error) {
-	for ; len(recs) > 0 && recs[0].ref.Idx <= idx; recs = recs[1:] {
-		if recs[0].ref.Idx < idx {
-			continue
-		}
-
-		body, err := keyedBody(rec, recs[0].ref, jobRecordTypes[recs[0].which])
-		if err != nil {
-			return recs, err
-		}
-
-		bodies[recs[0].job][recs[0].which] = slices.Clone(body)
-	}
-
-	return recs, nil
-}
-
-// takeReadBufs returns the store's kept read buffers, for the caller alone
-// until it gives them back with putReadBufs, or new ones if another reader has
-// them. Reading a frame into kept buffers saves allocating storage as big as
-// the frame and its decompressed block on every read, which for an add's
-// dependents is a block holding all of them.
-func (s *logStore) takeReadBufs() *wal.FrameBuffers {
-	s.readBufsMu.Lock()
-	defer s.readBufsMu.Unlock()
-
-	bufs := s.readBufs
-	s.readBufs = nil
-
-	if bufs == nil {
-		bufs = new(wal.FrameBuffers)
-	}
-
-	return bufs
-}
-
-// putReadBufs keeps bufs, which takeReadBufs returned and the caller no longer
-// uses, for the next reader, unless the store already keeps some, or they have
-// grown past readBufsMax, when they are dropped.
-func (s *logStore) putReadBufs(bufs *wal.FrameBuffers) {
-	if bufs.Size() > readBufsMax {
-		return
-	}
-
-	s.readBufsMu.Lock()
-	defer s.readBufsMu.Unlock()
-
-	if s.readBufs == nil {
-		s.readBufs = bufs
-	}
-}
-
-// drainChanges appends the records queued in s's change queue until it is
-// empty.
-//
-// It takes closeMu's read lock before the queue's appendMu, as a write that
-// appends the queued records itself does, so it never holds appendMu while
-// waiting behind a close for closeMu. Once the store is closed, the records
-// it finds are failed, as an append after close is.
-func (s *logStore) drainChanges() {
-	if fn := logChangeDrainHook.Load(); fn != nil {
-		(*fn)(s)
-	}
-
-	for {
-		s.closeMu.RLock()
-
-		if s.closed.Load() {
-			s.failQueuedChanges()
-		} else {
-			s.appendQueuedChanges()
-		}
-
-		s.closeMu.RUnlock()
-
-		if s.changes.endDrainIfEmpty() {
-			return
-		}
-	}
-}
-
-// appendQueuedChanges appends the records queued in s's change queue, in the
-// order they were queued, once any batch being appended has been. The caller
-// holds closeMu's read lock and the store is not closed.
-func (s *logStore) appendQueuedChanges() {
-	q := &s.changes
-
-	q.appendMu.Lock()
-	defer q.appendMu.Unlock()
-
-	pending := q.take()
-	for i := range pending {
-		s.appendChange(&pending[i])
-		s.writing.Add(-1)
-		q.queued.Add(-1)
-	}
-}
-
-// failQueuedChanges drops the records queued in s's change queue, as an append
-// after close fails, finishing each, and logs how many it dropped: one line,
-// not one per record, as one drain can drop many.
-func (s *logStore) failQueuedChanges() {
-	q := &s.changes
-
-	q.appendMu.Lock()
-	defer q.appendMu.Unlock()
-
-	pending := q.take()
-	for _, c := range pending {
-		c.finished()
-		s.writing.Add(-1)
-		q.queued.Add(-1)
-	}
-
-	if len(pending) != 0 {
-		clog.Error(s.ctx, "Database operation updateJobAfterChange failed",
-			"err", errDBClosed, "changes", len(pending))
-	}
 }
 
 // takeStateLocked takes job's run state and the seq of its state record, as
@@ -1678,61 +1032,6 @@ func (s *logStore) addTransitionLocked(job *Job, k logKey, build func() bool) fu
 	}
 
 	return s.notePending(s.stateWrites, k)
-}
-
-// recover deletes files left being written, loads the wal file cuts an earlier
-// recovery noted for the backup (see readRecoveryCuts), the index of the
-// history segments and their folded position and the newest checkpoint, replays
-// the log from the checkpoint's walFrom, resumes the seq counter above every
-// seq the checkpoint, the log and the segments hold (spec "Recovery", steps 1
-// to 5), and deletes the files the checkpoint made redundant that are left. It
-// returns the number the next wal file must have.
-func (s *logStore) recover(ctx context.Context) (uint32, error) {
-	if err := s.startRecovery(); err != nil {
-		return 0, err
-	}
-
-	folded, historySeq, err := s.loadHistory()
-	if err != nil {
-		return 0, err
-	}
-
-	s.state.folded = folded
-
-	if s.ckptFrom, err = s.loadCheckpointAfter(folded); err != nil {
-		return 0, err
-	}
-
-	next, err := s.replayFromCheckpoint(ctx)
-	if err != nil {
-		return 0, err
-	}
-
-	s.seq.Store(max(s.state.maxSeq, historySeq))
-
-	s.state.dropped = s.state.folded
-	s.delFrom = s.ckptFrom
-
-	return next, s.deleteRedundantAtOpen()
-}
-
-// loadCheckpointAfter is loadCheckpoint, refusing as errStoreCorrupt a
-// checkpoint whose cut is after folded, history's folded position, and whose
-// backlog starts after it too: the wal from folded to the backlog's start is
-// gone, and with it complete, rglookup and modify records history does not
-// hold. A checkpoint's backlog starts at or before the
-// folded position when it was made, which never moves back but for damage
-// (see rewindFoldedTo), which leaves it at or after the newest checkpoint's
-// cut. It returns the checkpoint's walFrom, 0 if there is none.
-func (s *logStore) loadCheckpointAfter(folded historyPos) (uint32, error) {
-	header, err := s.loadCheckpoint()
-	if err == nil && header.walFrom != 0 && folded.file < header.walFrom && header.histFrom.after(folded) {
-		err = fmt.Errorf("%w: history's folded position, in wal file %08x at %d, is before checkpoint %08x and its "+
-			"backlog, from wal file %08x at %d", errStoreCorrupt, folded.file, folded.off,
-			header.walFrom, header.histFrom.file, header.histFrom.off)
-	}
-
-	return header.walFrom, err
 }
 
 // takeSeqs takes the next n records' seqs, returning the first.
@@ -2968,14 +2267,6 @@ func (s *logStore) settleArchive(k logKey, settled chan struct{}) {
 	close(settled)
 }
 
-// recoverIncompleteJobs returns every live job, as its latest durable spec and
-// state; every one has its latest state record applied.
-func (s *logStore) recoverIncompleteJobs() ([]*Job, runStateRecovery, error) {
-	jobs, err := s.liveJobs()
-
-	return jobs, runStateRecovery{applied: len(jobs)}, err
-}
-
 // storeNewJobsGuarded stores jobs live in one s2 block, as the bbolt store's
 // storeNewJobsGuarded did: with ignoreAdded, ones already complete are counted
 // and not stored; a key already live and handed out keeps its record; every
@@ -3222,7 +2513,7 @@ func (s *logStore) addPutBack(f *logFrames, job *Job, k logKey, claim *logClaim)
 
 // putBack adds to f, as a group, the spec and state records putting job back
 // live as k, noting k in reviving for claim's write (see
-// logClaim.unnoteReviving), and reports true, unless k is live by now, when it
+// logClaim.unnoteRevived), and reports true, unless k is live by now, when it
 // adds nothing, or another write in flight is making it live (in reviving or
 // readding), when it adds nothing and returns that write's idle channel: the
 // caller decides again once it is closed, so an add's claimed put-back and a
@@ -3374,7 +2665,7 @@ func (s *logStore) appendGuardedAdd(f *logFrames, guard *rerunGuard, atRisk func
 		return nil, pb, err
 	}
 
-	w, err := s.write(f, claim.unnoteReviving)
+	w, err := s.write(f, claim.unnoteRevived)
 	if err == nil && guard != nil {
 		s.guardAdds[guard] = w
 	}
