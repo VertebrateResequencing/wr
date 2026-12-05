@@ -4743,3 +4743,68 @@
     read, no DATA RACE, FAIL or panic, then pruned to summary.txt): test
     PASS (1389 passed, 26 skipped, 37 packages), race PASS (1389 passed,
     25 skipped). go.sum unchanged.
+
+- [x] `retrieveCompleteJobsByKeys` (via `historyRead.decodableJobs`,
+  store_history_read.go ~769) reads each folded key through `r.job` ->
+  `histIndex.record`: one segment-file open/close plus a whole 64KiB block
+  decompress per key, never batching by block, so 9,000 keys in 37 blocks
+  cost 9,000 block reads (562ms on local disk vs 17ms / 31 reads for
+  `historyJobs` on the same store), linear in keys and an NFS round trip
+  each. Callers: completeJobsByKeys (server.go), subscriptionCatchUpByKeys
+  (serverCLI.go), running_dependent.go.
+  - Source: PR review pass 6, area A4.
+  - Red: scratchpad probe `p6-a4/zz_p6a4_probe_test.go`
+    (`TestZZP6A4ByKeysPerKeyBlockReads`): `keys=9000 segment blocks=37
+    byKeys: reads=9000 took=562.342657ms; historyJobs: reads=31
+    took=17.02151ms` / `Expected '9000' to be less than or equal to '37'`.
+  - Red (test): `TestRetrieveCompleteJobsByKeysBlockReads`
+    (jobqueue/store_history_blocks_test.go) on HEAD's code (scratch copy):
+    `Expected '3000' to be less than or equal to '13'` (3,000 sealed keys,
+    13 blocks); its other Conveys pass on HEAD, pinning today's results.
+  - Approach: `decodableJobs` first reads every key's segment entry (sealed
+    or open, not in the overlay copy) through `histIndex.eachRecord`, each
+    block once (`decodableSegJobs`), decoding one job per occurrence of the
+    key in keys (`addDecodableSegJobs`, `decodableSegJob`), from cloned
+    bytes, as the per-key read did; only errFlatMalformed is skipped, every
+    other decode or read error is returned (eachRecord/blockRecords map
+    ErrBadRef to errStoreCorrupt). It then walks keys in order: an overlay
+    key reads through `r.job` as before (errFlatMalformed skipped), a
+    segment key takes its next decoded job, a key with no entry is skipped
+    (`decodableJob`). Repeated keys still give one distinct job per
+    occurrence; unlooked keys are untouched, as `r.job` ignored them.
+  - Tests (`TestRetrieveCompleteJobsByKeysBlockReads`, histGrowStore of
+    1,000 plus 20 folded into the open segment and 20 unfolded): block
+    reads <= the sealed segment's blocks for all 3,000 sealed keys, in
+    shuffled order, results equal to a rep-group read's in keys' order;
+    sealed, open, unfolded, missing and repeated keys mixed (two distinct
+    jobs per repeat); a sealed record planted with flat version 0
+    (`plantRecordVersion`, block recompressed with zstd to fit) skipped,
+    the others returned; one planted with flatVersion+1 fails with
+    errStoreVersionTooNew; an EIO (wal.SetTestReadHook) on .hist reads,
+    and separately on the log files the unfolded entry is read from, is
+    returned, not errStoreCorrupt, with no jobs.
+  - Timing (probe scenario, 9,000 keys in 37 blocks, local disk, 3 runs
+    each): before 558-608ms, 9,000 block reads; after 26-32ms, 31 block
+    reads (historyJobs on the same store 15-19ms, 31 reads).
+  - Mutants (scratch copy `<scratchpad>/bykeys/mut`, removed; tests
+    TestRetrieveCompleteJobsByKeysBlockReads, TestStoreCheckIfComplete,
+    TestHistoryBlockReads, TestHistoryMixedCodecs): per-key reads for
+    segment keys KILLED; callback swallowing non-decode errors KILLED;
+    segment read error ignored KILLED; malformed segment record not
+    skipped KILLED; one decode per key not per occurrence KILLED; repeated
+    key reusing its first job KILLED; overlay malformed not skipped
+    KILLED; overlay keys taken from segment jobs KILLED; overlay read
+    error swallowed KILLED; nil jobs appended KILLED. Survivor, equivalent
+    in results: decoding from the cached block's bytes without cloning
+    (the cache's blocks are never changed; the clone stops jobs pinning
+    them, as segJobs does).
+  - Gates: `go vet ./...` clean with tags netgo; netgo,race;
+    netgo,reliability; netgo,reliability_repro;
+    netgo,reliability_repro,reliability. `make lint` 3 times, each with a
+    fresh GOLANGCI_LINT_CACHE: 0, 0, 0 issues (after splitting two
+    gocognit hits). cleanorder on both edited .go files. farmgate
+    (runs/bykeys/summary.txt; race.log read, no DATA RACE, FAIL or panic,
+    then pruned to summary.txt): test PASS (1390 passed, 26 skipped, 37
+    packages), race PASS (1390 passed, 25 skipped). go.sum unchanged.
+  - Files: jobqueue/store_history_read.go,
+    jobqueue/store_history_blocks_test.go.

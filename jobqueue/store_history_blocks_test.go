@@ -39,7 +39,9 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -67,6 +69,13 @@ const (
 	eachInOrderCount  = 200
 	eachInOrderAhead  = 8
 	eachInOrderFailAt = 57
+
+	// byKeysSealedJobs is the histGrowStore size of
+	// TestRetrieveCompleteJobsByKeysBlockReads, enough for its sealed segment
+	// to hold several blocks, and byKeysFewJobs how many more it archives at a
+	// time.
+	byKeysSealedJobs = 1000
+	byKeysFewJobs    = 20
 )
 
 var (
@@ -710,6 +719,247 @@ func reopenDamaged(ctx context.Context, dir string) *logStore {
 	return s
 }
 
+func TestRetrieveCompleteJobsByKeysBlockReads(t *testing.T) {
+	if runnermode || servermode {
+		return
+	}
+
+	ctx := context.Background()
+
+	Convey(fmt.Sprintf("Given %d completions sealed in a segment of several blocks, %d more folded into "+
+		"the open segment, and %d not yet folded", 3*byKeysSealedJobs, byKeysFewJobs, byKeysFewJobs), t, func() {
+		pauseLogFolder()
+
+		s := histGrowStore(ctx, t, byKeysSealedJobs, true)
+		openKeys := byKeysArchive(ctx, s, "bykeys-open", byKeysFewJobs)
+
+		So(s.foldNow(), ShouldBeNil)
+
+		overlayKeys := byKeysArchive(ctx, s, "bykeys-overlay", byKeysFewJobs)
+
+		var sealedKeys []string
+
+		want := make(map[string]*Job)
+
+		for _, rg := range []string{histGrowRepGroup, histGrowOtherRepGroup, "bykeys-open", "bykeys-overlay"} {
+			jobs, err := s.retrieveCompleteJobsByRepGroup(rg)
+			So(err, ShouldBeNil)
+
+			// keyed by a second read's Keys, as a job holds its Key once that
+			// has been called, and the jobs read by key have not had it called
+			keyed, err := s.retrieveCompleteJobsByRepGroup(rg)
+			So(err, ShouldBeNil)
+			So(keyed, ShouldHaveLength, len(jobs))
+
+			for i, job := range jobs {
+				key := keyed[i].Key()
+				want[key] = job
+
+				if rg == histGrowRepGroup || rg == histGrowOtherRepGroup {
+					sealedKeys = append(sealedKeys, key)
+				}
+			}
+		}
+
+		x := s.segs()
+		So(x.segs, ShouldHaveLength, 1)
+		So(x.open, ShouldNotBeNil)
+		So(sealedKeys, ShouldHaveLength, 3*byKeysSealedJobs)
+		So(openKeys, ShouldHaveLength, byKeysFewJobs)
+		So(overlayKeys, ShouldHaveLength, byKeysFewJobs)
+
+		blocks := int64(len(x.segs[0].blocks))
+		So(blocks, ShouldBeGreaterThan, 1)
+
+		rng := rand.New(rand.NewPCG(1, 2)) //nolint:gosec // a deterministic test order
+
+		Convey("reading every sealed key reads each block of the sealed segment at most once, giving each "+
+			"key's job in the keys' order", func() {
+			rng.Shuffle(len(sealedKeys), func(i, j int) { sealedKeys[i], sealedKeys[j] = sealedKeys[j], sealedKeys[i] })
+			dropHistBlocks(s)
+
+			before := x.blockReads.Load()
+
+			got, err := s.retrieveCompleteJobsByKeys(sealedKeys)
+			So(err, ShouldBeNil)
+			So(x.blockReads.Load()-before, ShouldBeLessThanOrEqualTo, blocks)
+			soByKeys(got, want, sealedKeys)
+		})
+
+		Convey("keys of sealed, open and unfolded entries, keys with no entry, and repeated keys, in mixed "+
+			"order, give the job of each key with an entry, each time it is given, in the keys' order", func() {
+			never := testDBJob("echo never archived", "bykeys-never").Key()
+			keys := slices.Concat(sealedKeys[:byKeysFewJobs], openKeys, overlayKeys,
+				[]string{never, sealedKeys[0], openKeys[0], overlayKeys[0], never})
+			rng.Shuffle(len(keys), func(i, j int) { keys[i], keys[j] = keys[j], keys[i] })
+
+			got, err := s.retrieveCompleteJobsByKeys(keys)
+			So(err, ShouldBeNil)
+			soByKeys(got, want, keys)
+			So(got, ShouldHaveLength, len(keys)-2)
+
+			for _, key := range []string{sealedKeys[0], openKeys[0], overlayKeys[0]} {
+				var twice []*Job
+
+				for _, job := range got {
+					if job.Key() == key {
+						twice = append(twice, job)
+					}
+				}
+
+				So(twice, ShouldHaveLength, 2)
+				So(twice[0], ShouldNotPointTo, twice[1])
+			}
+		})
+
+		plant := func(key string, version byte) {
+			k, err := parseLogKey(key)
+			So(err, ShouldBeNil)
+
+			ref, found := x.lookup(k)
+			So(found, ShouldBeTrue)
+			So(ref.seg.open, ShouldBeNil)
+
+			plantRecordVersion(x, ref, version)
+			dropHistBlocks(s)
+		}
+
+		Convey("a sealed entry that cannot be decoded is skipped, the others returned", func() {
+			plant(sealedKeys[1], 0)
+
+			keys := []string{sealedKeys[0], sealedKeys[1], openKeys[0], overlayKeys[0], sealedKeys[2]}
+
+			got, err := s.retrieveCompleteJobsByKeys(keys)
+			So(err, ShouldBeNil)
+			soByKeys(got, want, slices.Delete(slices.Clone(keys), 1, 2))
+		})
+
+		Convey("a sealed entry written by a newer release fails the read, not skipped", func() {
+			plant(sealedKeys[1], flatVersion+1)
+
+			got, err := s.retrieveCompleteJobsByKeys([]string{sealedKeys[0], sealedKeys[1], overlayKeys[0]})
+			So(err, ShouldWrap, errStoreVersionTooNew)
+			So(got, ShouldBeEmpty)
+		})
+
+		Convey("a failure to read a block or an unfolded entry is returned, not taken for the key having no "+
+			"entry or one that cannot be decoded", func() {
+			dropHistBlocks(s)
+
+			var inHistory atomic.Bool
+
+			restore := wal.SetTestReadHook(func(name string) error {
+				history := strings.HasSuffix(name, histFileExt) || strings.HasSuffix(name, histFileExt+storeTmpExt)
+				if history == inHistory.Load() {
+					return syscall.EIO
+				}
+
+				return nil
+			})
+
+			Reset(restore)
+
+			for _, history := range []bool{true, false} {
+				inHistory.Store(history)
+
+				got, err := s.retrieveCompleteJobsByKeys([]string{sealedKeys[0], overlayKeys[0], openKeys[0]})
+				So(err, ShouldWrap, syscall.EIO)
+				So(errors.Is(err, errStoreCorrupt), ShouldBeFalse)
+				So(got, ShouldBeEmpty)
+			}
+		})
+	})
+}
+
+// byKeysArchive adds and archives n jobs of repGroup in s, returning their
+// keys.
+func byKeysArchive(ctx context.Context, s *logStore, repGroup string, n int) []string {
+	jobs := make([]*Job, n)
+	keys := make([]string, n)
+	end := time.Date(2026, 12, 5, 10, 0, 0, 0, time.UTC)
+
+	for i := range jobs {
+		jobs[i] = testDBJob(fmt.Sprintf("echo %s %d", repGroup, i), repGroup)
+		keys[i] = jobs[i].Key()
+	}
+
+	_, err := s.storeNewJobsGuarded(ctx, jobs, false, nil)
+	So(err, ShouldBeNil)
+
+	for i, job := range jobs {
+		job.State, job.Exited = JobStateComplete, true
+		job.EndTime = end.Add(time.Duration(i) * time.Second)
+		job.StartTime = job.EndTime.Add(-time.Minute)
+	}
+
+	So(archiveJobsInStore(s, jobs), ShouldBeNil)
+
+	return keys
+}
+
+// soByKeys asserts that got are the jobs in want of each of keys that has one,
+// in keys' order.
+func soByKeys(got []*Job, want map[string]*Job, keys []string) {
+	var wantKeys []string
+
+	var wantJobs []*Job
+
+	for _, key := range keys {
+		if job, ok := want[key]; ok {
+			wantKeys = append(wantKeys, key)
+			wantJobs = append(wantJobs, job)
+		}
+	}
+
+	// asserted first, as a job holds its Key once that has been called
+	So(got, ShouldResemble, wantJobs)
+	So(jobKeys(got), ShouldResemble, wantKeys)
+}
+
+// plantRecordVersion rewrites the block of x's sealed segment holding the
+// record ref names, with that record's flat spec cut to a version byte and its
+// run state dropped: version 0 makes a record that parses but whose job cannot
+// be decoded, and a version above flatVersion one written by a newer release.
+// It recompresses the block with zstd, which compresses these records much
+// smaller than S2, the default, so that it fits where the block was.
+func plantRecordVersion(x *histIndex, ref histRef, version byte) {
+	path := histSegmentPath(x.dir, ref.seg.n)
+
+	data, err := os.ReadFile(path)
+	So(err, ShouldBeNil)
+
+	off := ref.seg.blockOff(ref.entry.block)
+	frameLen := wal.FrameHeader + uint64(binary.LittleEndian.Uint32(data[off:])&^(1<<31))
+	payload := data[off+wal.FrameHeader : off+frameLen]
+	So(payload[0], ShouldEqual, wal.CodecS2)
+
+	plain, err := decompressedBlock(payload[0], payload[1:])
+	So(err, ShouldBeNil)
+
+	var frames []byte
+
+	So(wal.EachRecord(plain, wal.Ref{}, func(r wal.Ref, rec []byte) error {
+		if r.Idx == ref.entry.idx {
+			parsed, errp := parseHistJobRecord(rec)
+			So(errp, ShouldBeNil)
+			So(parsed.key, ShouldEqual, ref.entry.key)
+
+			rec = append(binary.AppendUvarint(slices.Clone(rec[:histRecHeader]), 1), version)
+		}
+
+		frames = wal.AppendFrame(frames, rec)
+
+		return nil
+	}), ShouldBeNil)
+
+	block, err := wal.AppendBlock(nil, wal.CodecZstd, frames)
+	So(err, ShouldBeNil)
+	So(uint64(len(block)), ShouldBeLessThanOrEqualTo, frameLen)
+
+	copy(data[off:], block)
+	So(os.WriteFile(path, data, dbFilePermission), ShouldBeNil)
+}
+
 // damageCompressedLength damages the start of compressed bytes, where both
 // codecs say how long their contents are, so that they do not decompress.
 func damageCompressedLength(codec byte, compressed []byte) {
@@ -739,10 +989,15 @@ func damageDecompressedRecords(codec byte, compressed []byte) {
 
 // decompressBlock returns the error of decompressing compressed with codec.
 func decompressBlock(codec byte, compressed []byte) error {
-	if codec == wal.CodecS2 {
-		_, err := s2.Decode(nil, compressed)
+	_, err := decompressedBlock(codec, compressed)
 
-		return err
+	return err
+}
+
+// decompressedBlock returns compressed decompressed with codec.
+func decompressedBlock(codec byte, compressed []byte) ([]byte, error) {
+	if codec == wal.CodecS2 {
+		return s2.Decode(nil, compressed)
 	}
 
 	dec, err := zstd.NewReader(nil)
@@ -750,7 +1005,5 @@ func decompressBlock(codec byte, compressed []byte) error {
 
 	defer dec.Close()
 
-	_, err = dec.DecodeAll(compressed, nil)
-
-	return err
+	return dec.DecodeAll(compressed, nil)
 }

@@ -180,6 +180,83 @@ func (s *logStore) retrieveCompleteJobsRecent(cutoff time.Time) ([]*Job, error) 
 	return jobs, err
 }
 
+// decodableSegJobs returns, by key, a job of the history entry in r's segments
+// of each of keys for each time keys holds its key, reading each segment block
+// once (see histIndex.eachRecord), and none of an entry that cannot be decoded.
+func (r *historyRead) decodableSegJobs(keys []logKey) (map[logKey][]*Job, error) {
+	wanted := make(map[logKey]int)
+
+	var refs []histRef
+
+	for _, k := range keys {
+		if ref, ok := r.segRef(k); ok {
+			refs = append(refs, ref)
+			wanted[k]++
+		}
+	}
+
+	jobs := make(map[logKey][]*Job, len(wanted))
+
+	err := r.segs.eachRecord(refs, func(rec histJobRecord) error {
+		return r.addDecodableSegJobs(jobs, rec, wanted[rec.key])
+	})
+
+	return jobs, err
+}
+
+// addDecodableSegJobs adds to jobs, under rec's key, n jobs of rec, a record of
+// r's segments, each decoded on its own, or none if it cannot be decoded.
+func (r *historyRead) addDecodableSegJobs(jobs map[logKey][]*Job, rec histJobRecord, n int) error {
+	for range n {
+		job, err := r.decodableSegJob(rec)
+		if err != nil {
+			return err
+		}
+
+		if job != nil {
+			jobs[rec.key] = append(jobs[rec.key], job)
+		}
+	}
+
+	return nil
+}
+
+// decodableSegJob returns the job of rec, a record of r's segments, counting it
+// in s.archivedDecodes, or nil if it cannot be decoded.
+func (r *historyRead) decodableSegJob(rec histJobRecord) (*Job, error) {
+	r.s.archivedDecodes.Add(1)
+
+	job, err := jobOfFlat(slices.Clone(rec.spec), slices.Clone(rec.state), r.s.ch)
+	if errors.Is(err, errFlatMalformed) {
+		return nil, nil //nolint:nilnil // an entry that cannot be decoded is skipped, not an error
+	}
+
+	return job, err
+}
+
+// decodableJob returns the job of k's history entry, taking it from segJobs,
+// the next of those decodableSegJobs gave, unless k is in r's overlay copy, or
+// nil if k has no entry or its entry cannot be decoded.
+func (r *historyRead) decodableJob(k logKey, segJobs map[logKey][]*Job) (*Job, error) {
+	if _, ok := r.overlay[k]; !ok {
+		got := segJobs[k]
+		if len(got) == 0 {
+			return nil, nil //nolint:nilnil // no decodable entry is skipped, not an error
+		}
+
+		segJobs[k] = got[1:]
+
+		return got[0], nil
+	}
+
+	job, err := r.job(k)
+	if errors.Is(err, errFlatMalformed) {
+		return nil, nil //nolint:nilnil // an entry that cannot be decoded is skipped, not an error
+	}
+
+	return job, err
+}
+
 // keyCursorHeap is a heap of keyCursors, by their keys.
 type keyCursorHeap struct {
 	keyCursors []*keyCursor
@@ -765,16 +842,19 @@ func (s *logStore) retrieveCompleteJobsByKeys(keys []string) ([]*Job, error) {
 }
 
 // decodableJobs returns the job of each of keys' history entries, in keys'
-// order, skipping a key with no entry or one whose entry cannot be decoded.
+// order, skipping a key with no entry or one whose entry cannot be decoded. It
+// reads the entries in r's segments first, each block once, decoding a job for
+// each time keys holds a key, as a read of each would.
 func (r *historyRead) decodableJobs(keys []logKey) ([]*Job, error) {
+	segJobs, err := r.decodableSegJobs(keys)
+	if err != nil {
+		return nil, err
+	}
+
 	var jobs []*Job
 
 	for _, k := range keys {
-		job, err := r.job(k)
-		if errors.Is(err, errFlatMalformed) {
-			continue
-		}
-
+		job, err := r.decodableJob(k, segJobs)
 		if err != nil {
 			return nil, err
 		}
