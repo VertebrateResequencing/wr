@@ -498,7 +498,7 @@ func prepareStoreDir(dir, name string) (string, error) {
 		}
 
 		if !errors.Is(err, errNotStoreOrFile) {
-			err = errors.Join(err, refuseHistoryBolt(dir, name))
+			err = historyBoltOr(dir, name, err)
 		}
 	case errors.Is(err, fs.ErrNotExist):
 		err = createStoreDir(dir, name)
@@ -530,6 +530,19 @@ func checkStoreVersion(name string, version []byte) error {
 	}
 
 	return nil
+}
+
+// historyBoltOr returns refuseHistoryBolt's error for the store directory dir,
+// named as name, in place of err, the error of checking dir's VERSION, if
+// there is one: a store holding history.bolt is refused even if its VERSION
+// is damaged, never restored over as errStoreCorrupt, which would delete
+// history.bolt. Else it returns err.
+func historyBoltOr(dir, name string, err error) error {
+	if refusal := refuseHistoryBolt(dir, name); refusal != nil {
+		return refusal
+	}
+
+	return err
 }
 
 // refuseHistoryBolt returns errStoreHistoryBolt, naming dir as name and the

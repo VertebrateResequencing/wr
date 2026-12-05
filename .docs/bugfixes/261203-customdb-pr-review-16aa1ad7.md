@@ -3791,3 +3791,49 @@
   hist.tmp/SOURCE directories); round 3 made exactly the prescribed
   changes, checked by the orchestrator; all mutants KILLED; farmgate a5p5d
   test/race PASS.
+
+- [x] A store holding `history.bolt` whose VERSION names no format is
+  restored from backup, deleting `history.bolt`, instead of refused:
+  `prepareStoreDir` (store_open.go ~494-502) joins `refuseHistoryBolt`'s
+  error to `checkStoreVersion`'s errStoreCorrupt, and `openDBFileForm`
+  tests errStoreCorrupt first.
+  - Source: spec-aware PR review pass 5, area A6 (low).
+  - Red: scratch `TestA6ProbeHistoryBoltDamagedVersion`: open succeeds,
+    "recreated corrupt (?) db file ... holds history.bolt; convert ...",
+    history.bolt gone, FAIL.
+  - Red (ported): new leaf of `TestStoreOpenRefusesHistoryBolt` (VERSION
+    "wr-store x\n" written into the store holding history.bolt, backup
+    directory present; `openStoreBounded`): FAIL at the first assertion,
+    `So(result.s, ShouldBeNil)` got an open store (restored from backup).
+    The leaf also asserts the error wraps errStoreHistoryBolt and not
+    errStoreCorrupt, a blank restore message, the store directory
+    (history.bolt and damaged VERSION) and the backup directory unchanged,
+    and no restore leftovers.
+  - Fix: `prepareStoreDir` now calls the new `historyBoltOr`, which returns
+    `refuseHistoryBolt`'s error alone in place of the VERSION check's when
+    there is one, instead of `errors.Join`ing them, so a damaged VERSION's
+    errStoreCorrupt never reaches `openDBFileForm`'s restore branch. An
+    Lstat error on history.bolt now also wins, so an unreadable store
+    directory is refused rather than restored over. The other
+    errStoreCorrupt branches checked: `openLogStoreAt` tests it on
+    `convertOnOpen`'s error, which comes only from validating a bbolt
+    source, not from a store directory; `openDBFileForm`'s second test
+    receives `prepareStoreDir`'s error through `recoverLogStore`, its only
+    caller, so it is covered by the fix; `isStoreVersion` only classifies
+    VERSION content and never restores.
+  - Files: jobqueue/store_open.go, jobqueue/store_open_test.go.
+  - Mutants (scratch copy `<scratchpad>/hbolt/mut`, removed): original
+    `errors.Join(err, refuseHistoryBolt(...))` KILLED; `historyBoltOr`
+    returning `errors.Join(refusal, err)` KILLED; refusal only when the
+    VERSION check passed KILLED; history.bolt check skipped for
+    errStoreCorrupt KILLED (all by `TestStoreOpenRefusesHistoryBolt`).
+  - Gates: `-race -count 2` (CGO_ENABLED=1) of `./jobqueue -run
+    'TestStoreConvert|TestStoreOpen|TestStoreDowngraded|Restore|TestStoreNotStore|TestStoreRefuse|Recover'`:
+    ok (418.6s). `go vet ./...` clean with all 5 tag sets.
+    `golangci-lint fmt --diff` clean; `golangci-lint run ./jobqueue/...`
+    and `--build-tags race`: 0 issues; cleanorder on both edited .go
+    files (no change). farmgate (runs/hbolt/summary.txt): test PASS (1383
+    passed, 26 skipped, 37 packages), race PASS (1383 passed, 25 skipped).
+    go.sum unchanged.
+  - Review: orchestrator read the fix (the refusal replaces, not joins,
+    the VERSION error); 4 mutants KILLED; farmgate hbolt test/race PASS.

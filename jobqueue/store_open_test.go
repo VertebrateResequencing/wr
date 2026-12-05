@@ -3075,6 +3075,26 @@ func TestStoreOpenRefusesHistoryBolt(t *testing.T) {
 			So(storeDirIdentity(t, cfg.dbFile), ShouldResemble, before)
 			soNoRestoreLeftovers(cfg.dbFile)
 		})
+
+		Convey("whose VERSION names no format, an open still fails with errStoreHistoryBolt, not as a corrupt "+
+			"store, and restores nothing over history.bolt", func() {
+			So(os.WriteFile(filepath.Join(cfg.dbFile, storeVersionFile), []byte("wr-store x\n"),
+				dbFilePermission), ShouldBeNil)
+
+			damaged := storeDirIdentity(t, cfg.dbFile)
+			backup := storeDirIdentity(t, cfg.dbBkFile)
+
+			result := openStoreBounded(ctx, cfg)
+			closeOpenResult(ctx, result)
+
+			So(result.s, ShouldBeNil)
+			So(result.err, ShouldWrap, errStoreHistoryBolt)
+			So(errors.Is(result.err, errStoreCorrupt), ShouldBeFalse)
+			So(result.msg, ShouldBeBlank)
+			So(storeDirIdentity(t, cfg.dbFile), ShouldResemble, damaged)
+			So(storeDirIdentity(t, cfg.dbBkFile), ShouldResemble, backup)
+			soNoRestoreLeftovers(cfg.dbFile)
+		})
 	})
 }
 
