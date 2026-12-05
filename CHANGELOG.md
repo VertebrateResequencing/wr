@@ -59,6 +59,20 @@ project adheres to [Semantic Versioning](http://semver.org/).
   raised it.
 - The manager creates the lock file `db.lock` beside its database directory,
   so the directory holding `managerdbfile` must be writable.
+- The manager deletes or overwrites only files it wrote. `wr manager start`
+  refuses a `managerdbfile` directory that holds files wr did not write and
+  none of its own, naming one of them. It also refuses to restore a damaged
+  database directory from backup while the directory holds a file wr did not
+  write. In both cases it leaves everything in place: move the file out and
+  start the manager again. A restore leaves out the files in the backup that
+  wr did not write, and the development wipe deletes only the files wr wrote;
+  each names the rest in a warning. Recovery and backups keep `.tmp` files wr
+  did not write, and name them in a warning. While a backup directory or S3
+  prefix holds a `VERSION` or `IDENTITY` that wr did not write, every backup
+  fails, with an error logged at most once a minute, until that file is
+  moved. A start that resumes an interrupted conversion refuses, changing
+  nothing, when the kept `db.bolt-pre-<version>` file is gone or something
+  else is at `managerdbfile`, and says what to move or put back.
 - `wr manager compact` now merges the files holding completed commands and
   deletes log files whose changes it has folded in, instead of copying the
   whole database, so it no longer needs twice the database's size in free

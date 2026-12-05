@@ -611,7 +611,8 @@ API for tools such as `developers/soak/dbstart`.
 | `NNNNNNNN.ckpt` | a checkpoint of every live job, numbered by the first log file it does not hold; one is made every 5 minutes or 256MiB of log, and log files no checkpoint or backup needs are then deleted |
 | `NNNNNNNN.hist` | a sealed history segment of completed jobs, sealed at 256MiB of records or after an hour |
 | `NNNNNNNN.hist.tmp` | the open history segment, which recovery keeps |
-| other `*.tmp` | output a crash cut short; an open deletes it |
+| a store file's name plus `.tmp` (such as `VERSION.tmp` or `NNNNNNNN.ckpt.tmp`), or a backup staging name (`backup-upload.tmp`, `backup-pre.tmp`, `backup.tmp`, `backup-identity.tmp`) | output a crash cut short; an open deletes it |
+| any other `*.tmp` | not the store's; an open keeps it and names it in a warning |
 | `backup-cuts` | wal files recovery cut, which the next backup tick must match |
 
 Beside the directory are `db.lock` (the `flock` every manager and

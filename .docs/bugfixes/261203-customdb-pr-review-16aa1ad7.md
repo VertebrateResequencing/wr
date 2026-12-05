@@ -2403,3 +2403,50 @@
     were exactly the reviewer's prescription, checked by the orchestrator
     (resume refuses before building; M_i and new-check mutants KILLED;
     farmgate cvfix2 test/race/lint PASS).
+
+- [x] CHANGELOG.md does not mention the operator-visible foreign-file
+  behaviours (start/restore refused over a `managerdbfile` directory
+  holding a file wr did not write; backups fail at error while a backup
+  location's VERSION or IDENTITY is not a store's; foreign `.tmp` files
+  kept with a warning; resumed conversion refusals), and DEVELOPERS.md:614
+  still says an open deletes any other `*.tmp`.
+  - Source: spec-aware PR review pass 3, area A9.
+  - Red: none; a docs-only change with no behaviour to test.
+  - Approach: CHANGELOG.md gained one `### Changed` entry, after the
+    `db.lock` entry, so with the other entries about the new database
+    format, above the compact and config removals. It covers: the refusal
+    of a `managerdbfile` directory holding files wr did not write and none
+    of its own (`createStoreDir`, `notStoreDirError`); the refusal to
+    restore a damaged store holding such a file
+    (`refuseRestoringOverForeign`); a restore leaving out a backup's
+    foreign files (`partitionBackupFiles`); the dev wipe deleting only
+    store files and warning about the rest (`removeStoreDirFiles`,
+    `warnWipeKept`); recovery and backup ticks keeping foreign `.tmp`
+    files with a warning (`removeTmpFiles`, `warnForeignTmps`); every
+    backup failing at error, at most once a minute (`noteFailure`), while
+    the backup's `VERSION` or `IDENTITY` is not a store's
+    (`refuseForeignBackupFiles`); and a resumed conversion refusing when
+    the kept `db.bolt-pre-<version>` file is gone or something is at
+    `managerdbfile` (`checkKeptBolt`, `checkDBFileFree`).
+  - Left out on purpose: "Previously wr could restore over such a
+    directory and delete what it held." That held only for this branch
+    before 6a34cd46. Released wr (master `initDB`) failed to open a
+    directory at `managerdbfile` as bbolt, and `os.Remove` cannot delete
+    a non-empty directory, so no release deleted such files. The entry
+    also says "holds files wr did not write and none of its own", not
+    "any file": a healthy store holding a foreign file opens, and
+    recovery keeps the file.
+  - DEVELOPERS.md: the `other *.tmp` row of the on-disk table became two
+    rows. A store file's name plus `.tmp`, or a backup staging name
+    (`isStoreTmpName`), is output a crash cut short, which an open
+    deletes. Any other `.tmp` is kept and named in a warning. The other
+    rows match the code: `wr-store 1` (`storeVersionPrefix`,
+    `storeVersion`), 16 random bytes as 32 hex digits
+    (`storeIdentityBytes`), wal rotation at each checkpoint and at 256MiB
+    (`walSegmentSize`), a checkpoint every 5 minutes or 256MiB
+    (`checkpointInterval`, `checkpointLogBytes`) named by its `walFrom`,
+    segments sealed at 256MiB or an hour (`histSegmentBytes`,
+    `histSegmentAge`), and `backup-cuts` (`recoveryCutsFile`).
+  - Files: CHANGELOG.md, DEVELOPERS.md.
+  - Review: orchestrator read both texts; each claim was checked against
+    the code by the writer, who also corrected two claims in the brief.
