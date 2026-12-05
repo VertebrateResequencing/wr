@@ -112,6 +112,17 @@ var (
 	// under.
 	errBadConvertSource = errors.New("an interrupted database conversion names no bbolt file it kept")
 
+	// errConvertKeptBoltGone is the error of a start finding an interrupted
+	// conversion whose kept bbolt file, named by SOURCE, is gone while
+	// dbFile is no bbolt file.
+	errConvertKeptBoltGone = errors.New("the bbolt file an interrupted database conversion kept is gone")
+
+	// errConvertDBFileTaken is the error of an interrupted conversion whose
+	// bbolt file is at its pre name while something the store did not write
+	// is at dbFile, which neither the store nor the bbolt file can be renamed
+	// over.
+	errConvertDBFileTaken = errors.New("something a database conversion did not write is at the database's path")
+
 	// errBoltPanicked is the cause of an errConvertSourceRead that was a
 	// panic of bbolt's reading the bbolt file being converted.
 	errBoltPanicked = errors.New("bbolt panicked")
@@ -261,8 +272,11 @@ func pendingConversion(dbFile string) (*boltConversion, error) {
 }
 
 // resume sets c to resume the interrupted conversion whose SOURCE names name:
-// its bbolt file is at dbFile if step 3 did not run, else at name. It removes
-// everything else in c's ".converting", to build afresh.
+// its bbolt file is at dbFile if step 3 did not run, else at name. If it is at
+// neither, it returns errConvertKeptBoltGone; if it is at name while something
+// is at dbFile, errConvertDBFileTaken, as step 3 leaves nothing there and no
+// store built could be renamed over it (see checkResumableFromPre). Otherwise
+// it removes everything else in c's ".converting", to build afresh.
 func (c *boltConversion) resume(name string) (*boltConversion, error) {
 	kept := strings.HasPrefix(name, filepath.Base(c.dbFile)+storeBoltPreInfix)
 	if !kept || strings.ContainsRune(name, os.PathSeparator) {
@@ -275,16 +289,18 @@ func (c *boltConversion) resume(name string) (*boltConversion, error) {
 	c.source = c.pre
 	c.resumed = true
 
-	if err := clearConverting(c.converting); err != nil {
+	isBolt, err := isBoltFile(c.dbFile)
+	if err != nil {
 		return nil, err
 	}
 
-	isBolt, err := isBoltFile(c.dbFile)
 	if isBolt {
 		c.source = c.dbFile
+	} else if err = c.checkResumableFromPre(); err != nil {
+		return nil, err
 	}
 
-	return c, err
+	return c, clearConverting(c.converting)
 }
 
 // clearConverting removes every file in dir but SOURCE.
@@ -320,6 +336,55 @@ func isBoltFile(path string) (bool, error) {
 	}
 
 	return hasBoltMagic(path)
+}
+
+// checkResumableFromPre returns checkKeptBolt's error, or else
+// checkDBFileFree's: a conversion whose bbolt file is at its pre name resumes
+// only if it is there and nothing is at dbFile.
+func (c *boltConversion) checkResumableFromPre() error {
+	if err := c.checkKeptBolt(); err != nil {
+		return err
+	}
+
+	return c.checkDBFileFree()
+}
+
+// checkDBFileFree returns errConvertDBFileTaken, naming dbFile, the pre name
+// and ".converting", if anything is at dbFile, which step 3 left empty, so
+// that the store did not put there.
+func (c *boltConversion) checkDBFileFree() error {
+	_, err := os.Lstat(c.dbFile)
+	if err == nil {
+		return fmt.Errorf("%w: %s; the bbolt file is left at %s and the conversion in %s, to resume once "+
+			"whatever is at %s is moved away", errConvertDBFileTaken, c.dbFile, c.pre, c.converting, c.dbFile)
+	}
+
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+
+	return err
+}
+
+// checkKeptBolt returns errConvertKeptBoltGone, naming what is missing and
+// what to do, if nothing is at c's pre name, where the conversion's bbolt
+// file must be when it is not at dbFile. Whatever is at dbFile, it is no file
+// the conversion wrote, so it is not taken for a corrupt database to restore
+// over: the start fails, leaving it, ".converting" and SOURCE as they are.
+func (c *boltConversion) checkKeptBolt() error {
+	_, err := os.Lstat(c.pre)
+	if err == nil {
+		return nil
+	}
+
+	if !errors.Is(err, fs.ErrNotExist) {
+		return unreadableOr(err, c.pre)
+	}
+
+	return fmt.Errorf("%w: %s names %s, which is not there, and %s is not a bbolt file; put the bbolt file "+
+		"back at %s to resume converting it, or remove %s if %s is the database to use; %s, %s and %s are left "+
+		"as they are", errConvertKeptBoltGone, filepath.Join(c.converting, storeConvertSourceFile), c.pre,
+		c.dbFile, c.pre, c.converting, c.dbFile, c.converting, storeConvertSourceFile, c.dbFile)
 }
 
 // validate is step 0: it opens the bbolt file read-only, which checks its
@@ -430,10 +495,19 @@ func callConvertHook(at convertPoint) error {
 }
 
 // renameBack renames the bbolt file back to dbFile, durably, if step 3 moved
-// it to its pre name.
+// it to its pre name. Step 3 left nothing at dbFile, so if something is there
+// the store did not put it there: it returns errConvertDBFileTaken (see
+// checkDBFileFree), renaming nothing over it. resume has refused that case
+// already; this keeps it refused should something appear at dbFile since.
+// The check also means storeRename cannot take a missing bbolt file for one
+// renamed already, as it would with something at dbFile.
 func (c *boltConversion) renameBack() error {
 	if c.source != c.pre {
 		return nil
+	}
+
+	if err := c.checkDBFileFree(); err != nil {
+		return err
 	}
 
 	if err := storeRename(c.pre, c.dbFile); err != nil {

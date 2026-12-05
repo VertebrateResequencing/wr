@@ -2884,6 +2884,18 @@ failure in steps 3 to 5, such as a write error on the new store, a
 cancelled context or a panic in the converter's own code, is returned as it
 is, leaving `.converting` and `SOURCE` for the next start to resume.
 
+Amended 2026-12-04: a resumed conversion whose `dbFile` is not a bbolt
+file and whose pre name, named by `SOURCE`, has nothing at it fails every
+start with `errConvertKeptBoltGone`, naming the pre name and saying to put
+the bbolt file back there or remove `.converting`. It renames, removes and
+restores nothing, as whatever is at `dbFile` is no file the conversion
+wrote, so it is not a corrupt source. When the bbolt file is at the pre
+name, step 3 left `dbFile` empty, so anything there is not the store's:
+a resumed conversion fails every start with `errConvertDBFileTaken`, not
+as corrupt and before building anything, and undoing a conversion never
+renames the pre name over it. Either way the pre name, `.converting` and
+`SOURCE` are left to resume once whatever is at `dbFile` is moved away.
+
 Accepts bbolt schema 0, 1 and 2. In step 0 it reads the stamp as
 `readOnlyDBFileSchemaVersion` does and refuses, renaming nothing and creating no
 `.converting`, a malformed stamp (`errBadDBSchemaVersion`) or a newer schema
@@ -2982,6 +2994,16 @@ func buildStoreFromBolt(ctx context.Context, boltFile, dir string,
    manager starts, then the error wraps `errBoltPreExists` and names
    `dbFile.bolt-pre-dev`, both files are byte-identical to before, no
    `.converting` exists and no restore ran.
+9. Given a conversion that crashed after step 3, its pre name moved away
+   and a non-bbolt file at `dbFile`, with or without a store backup, when
+   the manager starts twice, then each error wraps
+   `errConvertKeptBoltGone`, not `errStoreCorrupt`, and names the pre
+   name; `dbFile` is unchanged and `.converting` holds only `SOURCE`.
+   Given instead a valid or a corrupt source at the pre name and a file,
+   or an empty directory, at `dbFile`, each error wraps
+   `errConvertDBFileTaken`, not `errStoreCorrupt`, and names `dbFile`; no
+   build ran, `.converting` holds only `SOURCE`, and the pre name and
+   `dbFile` are unchanged.
 
 ### E2: Open, restore and corruption
 

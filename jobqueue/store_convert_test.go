@@ -113,6 +113,10 @@ const (
 	// tests' dbFile's pre name and lock.
 	convertPreName  = convertDBName + convertPreSuffix
 	convertLockName = convertDBName + storeLockSuffix
+
+	// convertForeignContent is what tests put at dbFile as a file the store
+	// never wrote.
+	convertForeignContent = "precious user data\n"
 )
 
 const (
@@ -607,6 +611,151 @@ func TestStoreConvert(t *testing.T) {
 			source, err := os.ReadFile(filepath.Join(dbFile+storeConvertingSuffix, storeConvertSourceFile))
 			So(err, ShouldBeNil)
 			So(string(source), ShouldEqual, convertPreName)
+		})
+
+		Convey("when the conversion crashes after step 3 and a corrupt source would be renamed back over a file "+
+			"the store never wrote at dbFile, starting fails, not as corrupt, and renames nothing over it "+
+			"(E1 test 9)", func() {
+			zeroBoltBucketRoot(dbFile, bucketStdO)
+
+			damaged := sha256Of(dbFile)
+
+			crashConvertAt(convertAtRenamed, 1)
+
+			_, _, err := openStore(ctx, convertStoreConfig(dbFile))
+			So(err, ShouldWrap, errConvertTestCrash)
+
+			logConvertHook.Store(nil)
+
+			So(os.WriteFile(dbFile, []byte(convertForeignContent), dbFilePermission), ShouldBeNil)
+
+			for range 2 {
+				_, _, err = openStore(ctx, convertStoreConfig(dbFile))
+				So(err, ShouldWrap, errConvertDBFileTaken)
+				So(errors.Is(err, errStoreCorrupt), ShouldBeFalse)
+				So(err.Error(), ShouldContainSubstring, "is at the database's path: "+dbFile)
+				So(sha256Of(dbFile+convertPreSuffix), ShouldEqual, damaged)
+				So(dirEntryNames(dbFile+storeConvertingSuffix), ShouldResemble, []string{storeConvertSourceFile})
+
+				content, errr := os.ReadFile(dbFile)
+				So(errr, ShouldBeNil)
+				So(string(content), ShouldEqual, convertForeignContent)
+
+				source, errr := os.ReadFile(filepath.Join(dbFile+storeConvertingSuffix, storeConvertSourceFile))
+				So(errr, ShouldBeNil)
+				So(string(source), ShouldEqual, convertPreName)
+			}
+		})
+
+		for _, occupant := range []struct {
+			name  string
+			place func(path string) error
+		}{
+			{"a file", func(path string) error {
+				return os.WriteFile(path, []byte(convertForeignContent), dbFilePermission)
+			}},
+			{"an empty directory", func(path string) error { return os.Mkdir(path, logStoreDirPerm) }},
+		} {
+			Convey("when the conversion crashes after step 3 and "+occupant.name+" the store never wrote is put "+
+				"at dbFile, every start fails with errConvertDBFileTaken before building, not as corrupt, and "+
+				"changes nothing (E1 test 9)", func() {
+				crashConvertAt(convertAtRenamed, 1)
+
+				_, _, err := openStore(ctx, convertStoreConfig(dbFile))
+				So(err, ShouldWrap, errConvertTestCrash)
+
+				logConvertHook.Store(nil)
+
+				So(occupant.place(dbFile), ShouldBeNil)
+
+				info, err := os.Lstat(dbFile)
+				So(err, ShouldBeNil)
+
+				built := false
+
+				setConvertHook(func(at convertPoint) error {
+					if at == convertAtCounting {
+						built = true
+					}
+
+					return nil
+				})
+
+				for range 2 {
+					_, _, err = openStore(ctx, convertStoreConfig(dbFile))
+					So(err, ShouldWrap, errConvertDBFileTaken)
+					So(errors.Is(err, errStoreCorrupt), ShouldBeFalse)
+					So(err.Error(), ShouldContainSubstring, "is at the database's path: "+dbFile)
+					So(built, ShouldBeFalse)
+					So(sha256Of(dbFile+convertPreSuffix), ShouldEqual, original)
+					So(dirEntryNames(dbFile+storeConvertingSuffix), ShouldResemble,
+						[]string{storeConvertSourceFile})
+
+					now, errl := os.Lstat(dbFile)
+					So(errl, ShouldBeNil)
+					So(now.Mode(), ShouldEqual, info.Mode())
+
+					if !info.IsDir() {
+						content, errr := os.ReadFile(dbFile)
+						So(errr, ShouldBeNil)
+						So(string(content), ShouldEqual, convertForeignContent)
+					} else {
+						So(dirEntryNames(dbFile), ShouldBeEmpty)
+					}
+				}
+			})
+		}
+
+		Convey("when the kept bbolt file of a conversion that crashed after step 3 is gone and a file the store "+
+			"never wrote is at dbFile (E1 test 9)", func() {
+			crashConvertAt(convertAtRenamed, 1)
+
+			_, _, err := openStore(ctx, convertStoreConfig(dbFile))
+			So(err, ShouldWrap, errConvertTestCrash)
+
+			logConvertHook.Store(nil)
+
+			So(os.Rename(dbFile+convertPreSuffix, filepath.Join(dir, "moved-aside")), ShouldBeNil)
+			So(os.WriteFile(dbFile, []byte(convertForeignContent), dbFilePermission), ShouldBeNil)
+
+			soKeptBoltGoneRefused := func(beside []string) {
+				for range 2 {
+					_, _, err = openStore(ctx, convertStoreConfig(dbFile))
+					So(err, ShouldWrap, errConvertKeptBoltGone)
+					So(errors.Is(err, errStoreCorrupt), ShouldBeFalse)
+					So(err.Error(), ShouldContainSubstring, dbFile+convertPreSuffix)
+
+					content, errr := os.ReadFile(dbFile)
+					So(errr, ShouldBeNil)
+					So(string(content), ShouldEqual, convertForeignContent)
+					So(besideDBFile(dbFile), ShouldResemble, beside)
+					So(dirEntryNames(dbFile+storeConvertingSuffix), ShouldResemble,
+						[]string{storeConvertSourceFile})
+
+					source, errr := os.ReadFile(filepath.Join(dbFile+storeConvertingSuffix, storeConvertSourceFile))
+					So(errr, ShouldBeNil)
+					So(string(source), ShouldEqual, convertPreName)
+				}
+			}
+
+			Convey("every start fails with errConvertKeptBoltGone naming it, not as corrupt, and changes "+
+				"nothing", func() {
+				soKeptBoltGoneRefused([]string{convertDBName, convertDBName + storeConvertingSuffix,
+					convertLockName})
+			})
+
+			Convey("and a store backup, every start fails the same way and restores nothing over dbFile", func() {
+				other := filepath.Join(t.TempDir(), convertDBName)
+				writeConvertFixture(other)
+				So(openStoreOf(ctx, other).close(ctx), ShouldBeNil)
+				So(os.Rename(other, dbFile+".bk"), ShouldBeNil)
+
+				backup := dirEntryNames(dbFile + ".bk")
+
+				soKeptBoltGoneRefused([]string{convertDBName, convertDBName + ".bk",
+					convertDBName + storeConvertingSuffix, convertLockName})
+				So(dirEntryNames(dbFile+".bk"), ShouldResemble, backup)
+			})
 		})
 
 		Convey("when a live job's record cannot be decoded, the source is not corrupt but cannot be converted: "+

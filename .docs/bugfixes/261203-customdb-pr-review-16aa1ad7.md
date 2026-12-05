@@ -2241,3 +2241,165 @@
   - Review: orchestrator checked the scripted pure-move proof (2958 lines
     each side) and that the G703 exclusion only follows the moved code;
     farmgate test/race PASS, lint PASS after the exclusion update.
+
+- [x] A resumed conversion whose kept bbolt file (`.bolt-pre-*`, named by
+  `.converting/SOURCE`) has gone, with a non-bbolt file at dbFile, fails
+  validation with ENOENT; `failed` abandons, `renameBack`'s
+  `storeRename(pre, dbFile)` reports success via `renameChecked` (src
+  gone, dst present), `.converting` is removed and the error says "store is
+  corrupt: bbolt database <dbFile>", so open restores over dbFile from a
+  backup, deleting a file the store did not write
+  (jobqueue/store_convert.go ~282-287, ~375-388, ~434-443).
+  - Source: spec-aware PR review pass 3, area A7.
+  - Red: scratch `TestP3A7...` (crash at `convertAtRenamed`, move the pre
+    file aside, write "precious user data\n" to dbFile, reopen with a
+    store backup): `open err: <nil>`, then `read .../queue.db: is a
+    directory`, FAIL.
+  - Red, run before the fix with only the two new sentinels declared:
+    `CGO_ENABLED=1 go test -tags netgo -count 1 -run 'TestStoreConvert$'
+    ./jobqueue` FAILed with 3 failures, one per new Convey leaf in
+    TestStoreConvert:
+    - "the kept bbolt file ... is gone ... every start fails with
+      errConvertKeptBoltGone" (no backup), line 663: `Expected error("store
+      is corrupt: bbolt database .../queue.db: could not read the bbolt
+      database being converted: .../queue.db.bolt-pre-dev: open ...: no
+      such file or directory") to wrap error("the bbolt file an interrupted
+      database conversion kept is gone")`.
+    - "... and a store backup, every start fails the same way and restores
+      nothing over dbFile", line 663: `you provided: '<nil>'`, so the open
+      succeeded, having restored the backup over dbFile.
+    - "a corrupt source would be renamed back over a file the store never
+      wrote at dbFile", line 633: `Expected error("store is corrupt: bbolt
+      database .../queue.db: ... bbolt panicked: ...") to wrap
+      error("cannot put the bbolt file back: something is at the
+      database's path")`. This variant is new: with the pre file there
+      but corrupt, `renameBack` renamed it over the foreign file at
+      dbFile (os.Rename replaces a file), and the open then restored.
+  - Approach (jobqueue/store_convert.go):
+    - `resume` now checks dbFile with `isBoltFile` before
+      `clearConverting`; when dbFile is not a bbolt file, the new
+      `checkKeptBolt` Lstats the pre name. If nothing is there it returns
+      the new `errConvertKeptBoltGone` (not wrapping `errStoreCorrupt`),
+      naming SOURCE, the pre name and dbFile, and saying to put the bbolt
+      file back at the pre name or remove `.converting` if dbFile is the
+      database to use. `.converting`, SOURCE and dbFile are left as they
+      are, so every start fails the same way. Another Lstat error goes
+      through `unreadableOr`. `errBadConvertSource` did not fit: it means
+      SOURCE names something other than a pre name, which needs a
+      different remedy.
+    - `renameBack` now Lstats dbFile first. Step 3 left dbFile empty, so
+      anything there is not the store's: it returns the new
+      `errConvertDBFileTaken`, naming dbFile, the pre name and
+      `.converting`, and renames nothing. `abandon` then returns the
+      cause joined with it, not as corrupt, and keeps `.converting`.
+      This also covers the suggested "check `c.pre` exists" guard:
+      `renameChecked` can only report a rename it did not do when dst
+      exists, and dst is now checked absent first. A separate pre check
+      would be redundant and no test could kill its removal, so it was
+      not added.
+    - Other `renameChecked` callers: none can misreport. `putBack` and
+      `setAside` (store_restore.go) Lstat their dst/src first;
+      `replaceWithRestored` renames a directory restore just built after
+      setting dbFile aside; `moveAside` (store_backup.go) checks the pre
+      name is free and the source is bbolt; convert's `setAside` and
+      `publish` rename a source checked present; every other caller
+      renames a `.tmp` it just wrote.
+  - Mutation (scratch copy scratchpad/cvfix/mut, `-run 'TestStoreConvert$'`,
+    baseline passes): `checkKeptBolt` not called (2 failures); it always
+    returns nil (2); a missing pre name treated as present (2);
+    `renameBack`'s dbFile check removed (2). All KILLED.
+  - Spec: E1 has a 2026-12-04 amendment after the `errBadConvertSource`
+    rule, and new acceptance test 9 (the three leaves above are tagged
+    "E1 test 9").
+  - Files: jobqueue/store_convert.go, jobqueue/store_convert_test.go,
+    .docs/customdb/spec.md.
+  - Gates (with the item below):
+    - `-race -count 2` (CGO_ENABLED=1) of `-run
+      'TestStoreConvert|TestStoreDowngraded|TestStoreOpen|TestStoreRestore|Restore'`
+      (33 tests): ok (259s), 66 PASS, 0 DATA RACE.
+    - `go vet ./...` is clean with all 5 tag sets (netgo; netgo,race;
+      netgo,reliability; netgo,reliability_repro;
+      netgo,reliability_repro,reliability).
+    - `golangci-lint run ./jobqueue/`: 0 issues.
+    - cleanorder ran on every edited .go file.
+    - farmgate (runs/cvfix/summary.txt): test PASS (1370 passed, 26
+      skipped, 37 packages), race PASS (1370 passed, 25 skipped), lint
+      PASS (0 issues).
+    - go.sum unchanged.
+  - Round 2 (review FAIL, one gap). A valid kept bbolt file with a foreign
+    file or an empty directory at dbFile passed `resume`, so every start
+    rebuilt the whole store and step 5 then failed with a raw rename
+    error.
+    - Red: two new TestStoreConvert leaves ("when the conversion crashes
+      after step 3 and <a file|an empty directory> the store never wrote is
+      put at dbFile, every start fails with errConvertDBFileTaken before
+      building ..."). `go test -run 'TestStoreConvert$'` FAILed both at
+      line 685: `Expected error("rename .../queue.db.converting
+      .../queue.db: not a directory") to wrap error(...)` and the same with
+      `file exists`.
+    - Approach: the dbFile check moved into the new `checkDBFileFree`.
+      When dbFile is not a bbolt file, `resume` calls the new
+      `checkResumableFromPre`, which runs `checkKeptBolt` and then it, so a
+      missing kept file still gets `errConvertKeptBoltGone` (a helper
+      rather than an else-if chain, for nestif and funlen).
+      Anything at dbFile then fails the start with `errConvertDBFileTaken`
+      before `clearConverting` or any build. `renameBack` keeps the same
+      check as defence in depth. The sentinel now reads "something a
+      database conversion did not write is at the database's path", since
+      it is no longer only about renaming back. The message names dbFile,
+      the pre name and `.converting`, "to resume once whatever is at
+      <dbFile> is moved away".
+    - Tests: the two leaves assert the error wraps
+      `errConvertDBFileTaken`, is not corrupt, and contains "is at the
+      database's path: <dbFile>". They also assert that a hook saw no
+      `convertAtCounting`, so no build ran, that `.converting` holds only
+      SOURCE, and that the kept file and dbFile are unchanged. The
+      corrupt-source leaf now asserts the same text and that
+      `.converting` holds only SOURCE.
+    - Point 3: `removeOwned` (store_wipe.go) now removes the suffixed
+      paths (`.converting` first) before the `.bolt-pre-*` siblings, so a
+      crash mid-wipe cannot leave SOURCE naming a removed kept file. It
+      is a reorder only. No test was added: the order shows only under a
+      crash between removals, and the wipe has no seam to inject one.
+      TestStoreDevWipe still passes.
+    - Spec: the E1 2026-12-04 amendment and acceptance test 9 now cover a
+      valid or corrupt source with a file or empty directory at dbFile,
+      and say "once whatever is at `dbFile` is moved away".
+    - Mutation (scratch copy scratchpad/cvfix2/mut, `-run
+      'TestStoreConvert$'`, baseline passes):
+      - M_i, dbFile dropped from the message: KILLED (3 failures).
+      - `resume`'s `checkDBFileFree` call removed: KILLED (3).
+      - Both dbFile checks removed: KILLED (3).
+      - `checkKeptBolt` not called (2), always nil (2), and a missing pre
+        treated as present (2): all KILLED.
+      - `renameBack`'s check removed alone SURVIVES, as expected. `resume`
+        now refuses every state that check guards, so no open reaches it.
+        It is kept only as defence in depth, as the review asked.
+    - Files: jobqueue/store_convert.go, jobqueue/store_convert_test.go,
+      jobqueue/store_wipe.go, .docs/customdb/spec.md.
+    - Gates:
+      - `-race -count 2` (CGO_ENABLED=1) of `-run
+        'TestStoreConvert|TestStoreDowngraded|TestStoreOpen|Restore|Wipe'`:
+        34 tests, ok (260s), 68 PASS, 0 DATA RACE.
+      - `go vet ./...` is clean with all 5 tag sets.
+      - `golangci-lint run ./jobqueue/`: 0 issues.
+      - cleanorder ran on every edited .go file.
+      - farmgate (runs/cvfix2/summary.txt): test PASS (1370 passed, 26
+        skipped, 37 packages), race PASS (1370 passed, 25 skipped), lint
+        PASS (0 issues).
+      - go.sum unchanged.
+- [x] reqstat_cache.go:44's nolint comment compares with
+  `jobExitSnapshotHook`, deleted with db.go.
+  - Source: spec-aware PR review pass 3, area A7 (smell).
+  - Red: none; a comment-only change with no behaviour to test.
+    `grep -rn jobExitSnapshotHook --include=*.go` found only this comment.
+  - Approach: dropped the comparison. The comment now reads
+    `//nolint:gochecknoglobals // a test seam, nil in production`, as
+    other seams' do (for example `logConvertHook`).
+  - Files: jobqueue/reqstat_cache.go.
+  - Gates: those of the item above.
+  - Review: round 1 FAIL (valid kept file + foreign dbFile rebuilt the
+    store each start, raw rename error; M_i survived); round 2 changes
+    were exactly the reviewer's prescription, checked by the orchestrator
+    (resume refuses before building; M_i and new-check mutants KILLED;
+    farmgate cvfix2 test/race/lint PASS).

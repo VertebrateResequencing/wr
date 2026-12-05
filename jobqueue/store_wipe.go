@@ -90,23 +90,28 @@ func wipesDevStore(cfg storeConfig) bool {
 	return cfg.wipeDevDB && cfg.deployment == internal.Development
 }
 
-// removeOwned removes path (see removeStoreFiles), path + each of suffixes,
-// and every sibling of path whose name is path's followed by
-// storeBoltPreInfix, returning the names of the files it kept in a path that
-// is a directory. An empty path owns nothing, so nothing is removed.
+// removeOwned removes path + each of suffixes, every sibling of path whose
+// name is path's followed by storeBoltPreInfix, then path (see
+// removeStoreFiles), returning the names of the files it kept in a path that
+// is a directory. An empty path owns nothing, so nothing is removed. The
+// suffixed paths go first, so that a crash part way never leaves a
+// ".converting" whose SOURCE names a bbolt file already removed.
 func removeOwned(path string, suffixes ...string) ([]string, error) {
 	if path == "" {
 		return nil, nil
 	}
 
-	paths, err := boltPreSiblings(path)
+	siblings, err := boltPreSiblings(path)
 	if err != nil {
 		return nil, err
 	}
 
+	paths := make([]string, 0, len(suffixes)+len(siblings))
 	for _, suffix := range suffixes {
 		paths = append(paths, path+suffix)
 	}
+
+	paths = append(paths, siblings...)
 
 	for _, p := range paths {
 		if err = os.RemoveAll(p); err != nil {

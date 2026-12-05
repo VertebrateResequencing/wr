@@ -41,7 +41,7 @@ import (
 // ReqGroup's learned requirements; a non-nil error fails the load. It is a test
 // seam, nil in production.
 //
-//nolint:gochecknoglobals // prod-inert test seam, like jobExitSnapshotHook.
+//nolint:gochecknoglobals // a test seam, nil in production
 var reqStatLoadHook func(reqGroup string) error
 
 // reqStatValueDigits is the width of the value in a sample's key (see
