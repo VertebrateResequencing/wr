@@ -57,7 +57,8 @@ type jobRecord struct {
 // readJobBodies returns a copy of the body after the key of the spec and state
 // records at each of refs whose live is true, nil for one not read. It reads
 // the frames holding them in file and offset order, each once. It returns
-// errDBClosed once s is closed (see isClosed).
+// errDBClosed once s is closed (see isClosed), including when a close closes
+// a file under it (see closedOr).
 func (s *logStore) readJobBodies(refs [][2]wal.Ref, live []bool) ([][2][]byte, error) {
 	if s.isClosed() {
 		return nil, errDBClosed
@@ -81,7 +82,7 @@ func (s *logStore) readJobBodies(refs [][2]wal.Ref, live []bool) ([][2][]byte, e
 	for len(recs) > 0 {
 		n := frameRun(recs)
 		if err := s.readFrameJobBodies(recs[:n], bodies); err != nil {
-			return nil, err
+			return nil, s.closedOr(err)
 		}
 
 		recs = recs[n:]
@@ -109,6 +110,8 @@ func (s *logStore) readFrameJobBodies(recs []jobRecord, bodies [][2][]byte) erro
 	if err != nil {
 		return err
 	}
+
+	callHook(&logFrameReadHook)
 
 	bufs := s.takeReadBufs()
 	defer s.putReadBufs(bufs)

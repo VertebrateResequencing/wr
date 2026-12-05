@@ -3162,3 +3162,59 @@
   for; reviewer mutants M1, M2b, M4-M6 KILLED; farmgate p4batch2 test/race
   PASS; the race-only allocation failure did not reproduce in a
   load-matched A/B (0/16 each side), recorded as incidental.
+
+- [x] Live reads racing close (`readStd`, `readJobBodies`) check
+  `isClosed` once, then can have their file closed under them by
+  `closeFiles`, failing with "file already closed" instead of
+  `errDBClosed`; history reads map this via `closedOr`
+  (store_history_read.go ~985), the live reads added in 03b95513 do not.
+  - Source: spec-aware PR review pass 5, area A1 (minor).
+  - Red: scratch `TestP5A1LiveRead*` (8 goroutines reading while close
+    runs, 200 rounds): 5 (readStd) and 14 (liveJob) errors not wrapping
+    `errDBClosed`, e.g. `wal: read ... file already closed`, FAIL.
+  - Deterministic red: no hook sat between `segmentFile` and the read on
+    the live paths (`logSegmentFileHook` fires before the file is taken,
+    where segmentFile already refuses), so `logFrameReadHook` is now also
+    called by `readRecord` (readStd's path) and `readFrameJobBodies`
+    (liveJob's), after `segmentFile` and before the read. New leaves in
+    `TestLogStoreLiveReadsAfterClose` use `closeOnFrameRead` to run close
+    (through `closeFiles`) in that window, then assert `liveJob` and
+    `readStd` return exactly `errDBClosed` and leave no store file open.
+    `ShouldEqual`, not `ShouldWrap`: readStd's second stream reaches
+    segmentFile after close, so the pre-fix `errors.Join` already wraps
+    errDBClosed and `ShouldWrap` would pass. Red before the fix (`go test
+    -run TestLogStoreLiveReadsAfterClose`): line 2330 liveJob got `wal:
+    read frame at 28: read .../00000001.wal: file already closed`; line
+    2339 readStd got a joinError of `wal: read {File:1 Off:230 Idx:2}:
+    ... file already closed` and `database closed`; FAIL.
+  - Fix: `readJobBodies` returns `s.closedOr(err)` on a frame read error;
+    `readStd` returns `s.closedOr(errors.Join(errs...))`. `closedOr` maps
+    a non-nil error to `errDBClosed` only once `isClosed`, so an open
+    store's real read error passes through; its doc now names live reads
+    too. Added a leaf to `TestLogStoreRecoverMissingWAL`: with wal file 1
+    deleted on an open store, `liveJob` fails wrapping `os.ErrNotExist`
+    (the existing readStd leaf already guards that path).
+  - Files: jobqueue/store_log.go, jobqueue/store_log_read.go,
+    jobqueue/store_history_read.go (doc), jobqueue/store_log_test.go,
+    jobqueue/store_checkpoint_test.go.
+  - Mutants (scratch copy: git archive HEAD plus this diff), run against
+    TestLogStoreLiveReadsAfterClose, TestHistoryQueriedWhileClosing,
+    TestHistoryQueriesAfterClose and TestLogStoreRecoverMissingWAL:
+    readStd without closedOr KILLED; readJobBodies without closedOr
+    KILLED; closedOr never mapping KILLED; closedOr mapping every error
+    even while open KILLED (readStd and the new liveJob leaf);
+    readJobBodies always returning errDBClosed KILLED (new liveJob leaf).
+    Unmutated ok.
+  - Gates: `CGO_ENABLED=1 go test -race -tags netgo -count 3 ./jobqueue
+    -run 'TestLogStoreLiveReadsAfterClose|Clos|TestHistory|
+    TestLogStoreFrameRead|TestLogStoreStd'`: ok (295s); `-race -count 3`
+    of TestLogStoreRecoverMissingWAL and TestLogStoreLiveReadsAfterClose
+    after the last test edit: ok. `go vet ./jobqueue/` clean with netgo,
+    +reliability, +reliability_repro, +both, +race. `golangci-lint run
+    ./jobqueue/` (and `--build-tags race`): 0 issues. cleanorder (no
+    change). farmgate (runs/closerace/summary.txt): test PASS (1379
+    passed, 26 skipped, 37 packages), race PASS (1379 passed, 25
+    skipped). go.sum unchanged.
+  - Review: orchestrator read the diff (the reviewer's prescribed closedOr
+    mapping, plus logFrameReadHook calls on the live read paths, nil in
+    production); 5 mutants KILLED; farmgate closerace test/race PASS.

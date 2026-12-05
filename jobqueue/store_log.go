@@ -107,8 +107,8 @@ var (
 	// first.
 	logAppendedHook func() //nolint:gochecknoglobals // a test seam
 
-	// logFrameReadHook is called by readFrameRecords between taking the file
-	// it reads and reading it.
+	// logFrameReadHook is called by every read of a record file, history or
+	// live, between taking the file it reads (see segmentFile) and reading it.
 	logFrameReadHook atomic.Pointer[func()] //nolint:gochecknoglobals // a test seam
 
 	// logSegmentFileHook is called by every read of a record file through
@@ -767,7 +767,8 @@ func (s *logStore) liveStds(keys []logKey) ([][2][]byte, error) {
 }
 
 // readStd returns k's std, empty for a stream it has none of, or errDBClosed
-// once s is closed (see isClosed).
+// once s is closed (see isClosed), including when a close closes its file
+// under it (see closedOr).
 func (s *logStore) readStd(k logKey) ([2][]byte, error) {
 	if s.isClosed() {
 		return [2][]byte{}, errDBClosed
@@ -796,7 +797,7 @@ func (s *logStore) readStd(k logKey) ([2][]byte, error) {
 		errs = append(errs, err)
 	}
 
-	return std, errors.Join(errs...)
+	return std, s.closedOr(errors.Join(errs...))
 }
 
 // addModifies adds to f the records of each of mods, then a depgroup record of
@@ -1677,6 +1678,8 @@ func (s *logStore) readRecord(ref wal.Ref) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
+
+	callHook(&logFrameReadHook)
 
 	return wal.ReadAt(f, ref)
 }

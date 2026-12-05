@@ -2320,6 +2320,27 @@ func TestLogStoreLiveReadsAfterClose(t *testing.T) {
 
 			soNoFileOpen()
 		})
+
+		Convey("a live read that a close overtakes once it has opened its file, closing the file under it, "+
+			"fails with errDBClosed alone and leaves no store file open", func() {
+			Convey("for a live job", func() {
+				closeOnFrameRead(ctx, s)
+
+				_, _, errl := s.liveJob(job.Key())
+				So(errl, ShouldEqual, errDBClosed)
+
+				soNoFileOpen()
+			})
+
+			Convey("for its std", func() {
+				closeOnFrameRead(ctx, s)
+
+				_, errl := s.readStd(k)
+				So(errl, ShouldEqual, errDBClosed)
+
+				soNoFileOpen()
+			})
+		})
 	})
 }
 

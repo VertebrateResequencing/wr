@@ -126,6 +126,13 @@ func TestLogStoreRecoverMissingWAL(t *testing.T) {
 				So(errr, ShouldWrap, os.ErrNotExist)
 			})
 
+			Convey("deleting wal file 1 makes reading a live job fail with its own error, not errDBClosed", func() {
+				So(os.Remove(wal.SegmentPath(dir, files[0])), ShouldBeNil)
+
+				_, _, errr := s.liveJob(jobs[0].Key())
+				So(errr, ShouldWrap, os.ErrNotExist)
+			})
+
 			Convey("the recovered live jobs are in key order", func() {
 				recovered, _, errr := s.recoverIncompleteJobs()
 				So(errr, ShouldBeNil)

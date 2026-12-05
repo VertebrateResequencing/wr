@@ -983,9 +983,10 @@ func unsealedSamples(segs *histIndex, reqGroup string, kind histSampleKind, valu
 	return n
 }
 
-// closedOr returns errDBClosed in place of err, a history read's error, once s
-// is closed: the read checked isClosed before it began, but takes no closeMu
-// (see isClosed), so a close can overtake it and close the file it reads.
+// closedOr returns errDBClosed in place of err, a history or live read's
+// error, once s is closed: the read checked isClosed before it began, but takes
+// no closeMu (see isClosed), so a close can overtake it and close the file it
+// reads.
 func (s *logStore) closedOr(err error) error {
 	if err != nil && s.isClosed() {
 		return errDBClosed
