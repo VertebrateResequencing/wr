@@ -4216,3 +4216,85 @@
   data-safe; store-dir lost+found and symlink-only restore unpinned);
   round 2 test-only as prescribed, checked by the orchestrator; all
   mutants KILLED; farmgate freshbk test/race and freshbk2 test PASS.
+
+- [x] With no checkpoint, a store whose wal files are all gone opens and
+  silently drops every live job: `replay` (store_recover.go ~774) returns
+  the log's end as {0,0} when no wal file exists, `rewindFoldedTo` moves F
+  back with a warn, and no backup is restored; the store cannot produce
+  this state (only a checkpoint deletes wal files), and losing only file 1
+  is already `errStoreCorrupt` (`checkLogStart`).
+  - Source: spec-aware PR review pass 6, area A2.
+  - Red: scratch `TestPRRP6A2AllWALMissingNoCheckpoint` (3 jobs in file 1,
+    rotate, archive in file 2, fold, close, delete every wal file, reopen):
+    open returns nil, "live jobs of the 2 unarchived: 0", FAIL.
+  - Red (ported): `TestLogStoreRecoveryLogStart` leaves "with no
+    checkpoint, losing every wal file once history has folded past file
+    1's start, into file 1/2, is corrupt": job a in file 1, b added,
+    (rotate,) a archived and folded, close, every wal file removed. Before
+    the fix both leaves fail: open returns nil (`ShouldWrap` given
+    `<nil>`), after warning "recovery moved history's folded position back
+    to the log's damaged end ... to_file=0 to_offset=0". The legitimate
+    leaf "a torn last file 1 whose removal moved history's folded position
+    back to its start, then an open that dies once it has removed the
+    file" is red too: a second, spurious move back (from {1,0} to {0,0},
+    sealing an empty segment) was logged.
+  - Approach: `replay` hands a store with no checkpoint and no wal file to
+    new `emptyLogEnd`: F after {1,0} is `errStoreCorrupt` ("wal file
+    00000001 is missing, and history has folded the log to wal file N at
+    O with no checkpoint"); otherwise the log ends at {1,0} (not {0,0}),
+    so F at {1,0} is not moved back again. This mirrors `walFromAbsent`.
+    The legitimate states with no checkpoint and no wal file:
+    - Fresh store: the writer makes file 1 and syncs its header at open
+      (`wal.NewWriter` -> `openSegment`), so a closed fresh store has file
+      1. Without it, F is {0,0}: opens.
+    - Crash between store-directory creation and the first wal file:
+      nothing folded, F {0,0}: opens (new leaf, kills "always corrupt").
+    - Torn file 1 removed: torn means no record in it was durable, so
+      nothing legitimately folded past {1,0}; if damage left F past it,
+      `rewindFoldedTo` durably moves F to {1,0} before the file is
+      removed. The writer remakes file 1 at once (`recoverLogStore`), so
+      only a crash between removal and `NewWriter` leaves no wal file,
+      with F {0,0} or {1,0}: opens (new leaf, F {1,0} by damage + the
+      `logTornRemovedHook` death; kills "corrupt when F after {0,0}").
+    - Conversion and a self-contained backup always hold a checkpoint
+      (`backup` makes one if there is none), so `from != 0`.
+    - Restore from an incremental backup with no checkpoint: `VERSION` is
+      shipped by a tick only after its history and wal steps
+      (`shipBackup`), with `neededFrom` 0 so every local wal file up to
+      the durable end is shipped; file 1's header is durable from the
+      writer's start, so the tick that ships `VERSION` ships a part of
+      file 1, and `dropUnneededParts` drops nothing before a checkpoint.
+      A restorable backup with no checkpoint therefore always holds file
+      1. (A later tick whose wal step fails after its history step leaves
+      parts ending before F_b: that is the existing log-end-before-F
+      damage, rewound with a warn, not this path.)
+    So F is never past {1,0} in a legitimate no-checkpoint, no-wal state,
+    and the suggested rule needed no refining, only the log end of {1,0}.
+    No checkpoint, no wal, F at {0,0} with history holding folded jobs:
+    only the pre-fix code could make it (its rewind to {0,0}); after the
+    fix every log end is at or after {1,0}, so no rewind targets {0,0}.
+    History holding completions with F at {1,0} arises only after a
+    recovery already accepted (and warned of) a torn file 1 holding
+    folded records, which this state cannot be told apart from, so it
+    opens, consistent with that earlier open. The branch is unreleased,
+    so no store was opened by the pre-fix code in production.
+    The probe's third shape (only the last file, 2, lost) still opens with
+    a warn: it is the spec's accepted "log's valid end before F" damage,
+    unchanged and left untested here.
+  - Spec: Recovery step 4 amended 2026-12-05 (PR review pass 6, A2).
+  - Files: jobqueue/store_recover.go, jobqueue/store_log_test.go,
+    .docs/customdb/spec.md.
+  - Mutants (scratch `<scratchpad>/nowal/mut`, removed): check dropped
+    KILLED; F after {0,0} KILLED; always corrupt KILLED; log end {0,0}
+    KILLED (warn count); only F past file 1 corrupt (`folded.file > 1`)
+    KILLED (file-1 leaf).
+  - Gates: `-race -count 2` (CGO_ENABLED=1) of `./jobqueue -run
+    '(?i)Recover|LogStart|Checkpoint|Convert|Restore|Backup'`: ok
+    (818.0s). `go vet ./...` clean with tags none, netgo, reliability,
+    reliability_repro and race; `make lint` 0 issues; cleanorder on both
+    edited .go files (no change). farmgate (runs/nowal/summary.txt): test
+    PASS (1384 passed, 26 skipped, 37 packages), race PASS (1384 passed,
+    25 skipped). go.sum unchanged.
+  - Review: PASS. Every no-checkpoint, no-wal state derived from the code
+    leaves F at or before {1,0}; log end {1,0} is right for its only
+    consumer; 8 reviewer mutants KILLED.

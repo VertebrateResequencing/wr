@@ -32,6 +32,7 @@ import (
 	"context"
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"math/rand/v2"
 	"os"
 	"path/filepath"
@@ -1865,6 +1866,84 @@ func TestLogStoreRecoveryLogStart(t *testing.T) {
 
 			So(os.Remove(wal.SegmentPath(dir, 1)), ShouldBeNil)
 			corrupt()
+		})
+
+		for _, lastFile := range []uint32{1, 2} {
+			Convey(fmt.Sprintf("with no checkpoint, losing every wal file once history has folded past file 1's "+
+				"start, into file %d, is corrupt, not a store without its live jobs", lastFile), func() {
+				_, err = s.storeNewJobsGuarded(ctx, []*Job{b}, false, nil)
+				So(err, ShouldBeNil)
+
+				for range lastFile - 1 {
+					_, err = s.w.Rotate()
+					So(err, ShouldBeNil)
+				}
+
+				start := time.Now()
+				archiveTestJob(s, a, start, start.Add(time.Second))
+				So(s.foldNow(), ShouldBeNil)
+				So(s.checkpointFrom(), ShouldEqual, 0)
+				So(s.state.folded.file, ShouldEqual, lastFile)
+				So(s.state.folded.after(historyPos{file: 1}), ShouldBeTrue)
+				So(s.close(ctx), ShouldBeNil)
+
+				for n := range lastFile {
+					So(os.Remove(wal.SegmentPath(dir, n+1)), ShouldBeNil)
+				}
+
+				files, errw := walFileNumbers(dir)
+				So(errw, ShouldBeNil)
+				So(files, ShouldBeEmpty)
+
+				corrupt()
+			})
+		}
+
+		Convey("with no checkpoint and nothing folded, a store with no wal file, as a crash between making the "+
+			"store directory and its first wal file leaves, opens and makes wal file 1", func() {
+			fresh := filepath.Join(t.TempDir(), "fresh")
+			first := openLogStoreIn(ctx, fresh)
+			So(first.close(ctx), ShouldBeNil)
+			So(os.Remove(wal.SegmentPath(fresh, 1)), ShouldBeNil)
+
+			reopened := openLogStoreIn(ctx, fresh)
+
+			Reset(func() { So(reopened.close(ctx), ShouldBeNil) })
+
+			files, errw := walFileNumbers(fresh)
+			So(errw, ShouldBeNil)
+			So(files, ShouldResemble, []uint32{1})
+		})
+
+		Convey("with no checkpoint, a torn last file 1 whose removal moved history's folded position back to "+
+			"its start, then an open that dies once it has removed the file, leaves a store the next open "+
+			"opens, with no second move back", func() {
+			logPath, logCtx := managerLogContext(t, ctx)
+
+			start := time.Now()
+			archiveTestJob(s, a, start, start.Add(time.Second))
+			So(s.foldNow(), ShouldBeNil)
+			So(s.state.folded.after(historyPos{file: 1}), ShouldBeTrue)
+			So(s.close(ctx), ShouldBeNil)
+
+			So(os.Truncate(wal.SegmentPath(dir, 1), int64(wal.LenFlagsLen+1)), ShouldBeNil)
+
+			died := func() error { return errRecoverRun }
+			logTornRemovedHook.Store(&died)
+			Reset(func() { logTornRemovedHook.Store(nil) })
+
+			_, err = openLogStore(logCtx, dir)
+			So(err, ShouldWrap, errRecoverRun)
+			So(wal.SegmentPath(dir, 1), shouldNotExist)
+
+			logTornRemovedHook.Store(nil)
+
+			reopened := openLogStoreIn(logCtx, dir)
+
+			Reset(func() { So(reopened.close(ctx), ShouldBeNil) })
+
+			So(wal.SegmentPath(dir, 1), shouldExist)
+			So(logLinesContaining(readLogFile(t, logPath), walFoldedRewoundLogMsg), ShouldHaveLength, 1)
 		})
 
 		Convey("with no checkpoint, a checkpoint made after wal file 1 is lost fails as corrupt, and publishes "+

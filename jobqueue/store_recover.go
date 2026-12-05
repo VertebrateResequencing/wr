@@ -763,6 +763,9 @@ func (s *logStore) jobsOf(keys []logKey, refs [][2]wal.Ref, found map[wal.Ref][]
 // checkpoint's backlog holds what history has yet to fold before it, before
 // its start with that note. The log
 // then ends at walFrom's start, and it is the next file.
+//
+// With no checkpoint and no wal file, the log ends at file 1's start, unless
+// history has folded past it (see emptyLogEnd).
 func (s *logStore) replay(ctx context.Context, from uint32) (uint32, historyPos, uint32, error) {
 	files, err := walFilesFrom(s.dir, from)
 	if s.walFromAbsent(err, files, from) {
@@ -771,8 +774,12 @@ func (s *logStore) replay(ctx context.Context, from uint32) (uint32, historyPos,
 		return from, historyPos{file: from}, 0, nil
 	}
 
-	if err != nil || len(files) == 0 {
-		return 1, historyPos{}, 0, err
+	if err != nil {
+		return 0, historyPos{}, 0, err
+	}
+
+	if len(files) == 0 {
+		return s.emptyLogEnd()
 	}
 
 	logEnd := historyPos{file: files[0]}
@@ -791,6 +798,25 @@ func (s *logStore) replay(ctx context.Context, from uint32) (uint32, historyPos,
 	}
 
 	return files[len(files)-1] + 1, logEnd, 0, nil
+}
+
+// emptyLogEnd is replay's result for a store with no checkpoint and no wal
+// file: the log ends at file 1's start, the next file, as for a fresh store,
+// one a crash left before its writer made file 1, or one whose recovery
+// removed a torn file 1, having first moved history's folded position back to
+// its start if it was past it (see rewindFoldedTo), and that closed before its
+// writer made the file again. A folded position past file 1's start is
+// errStoreCorrupt: history folded records of a file 1 that is gone, and only
+// a checkpoint deletes wal files (spec "Recovery", step 4), so the live jobs
+// those files held are lost.
+func (s *logStore) emptyLogEnd() (uint32, historyPos, uint32, error) {
+	start := historyPos{file: 1}
+	if s.state.folded.after(start) {
+		return 0, historyPos{}, 0, fmt.Errorf("%w: wal file %08x is missing, and history has folded the log "+
+			"to wal file %08x at %d with no checkpoint", errStoreCorrupt, 1, s.state.folded.file, s.state.folded.off)
+	}
+
+	return 1, start, 0, nil
 }
 
 // walFromAbsent reports whether err, walFilesFrom's of files from walFrom

@@ -837,6 +837,21 @@ whether `openStore` (including E2's recovery of `.restoring`), E6 compact,
    `errStoreCorrupt` when no wal file from it on exists and F is at its start,
    or before it with the removal noted in `backup-cuts` (a cut at 0) (logged
    at warn): the log ends there, and the writer makes that file next.
+   Amended 2026-12-05 (PR review pass 6, A2): with no checkpoint and no
+   wal file at all, F past file 1's start is a missing file number, so
+   `errStoreCorrupt`: history folded records of a file 1 that is gone,
+   which held the specs of jobs still live. Before this, the log's end
+   was taken as the log's start, F was moved back to it, and the store
+   opened with every live job gone. F at or before file 1's start opens,
+   and the log ends at file 1's start, which the writer makes next: a new
+   store, one a crash left before its first wal file, and one whose
+   recovery removed a torn file 1 (moving F back to its start first) and
+   closed before the writer made it again. No other state has neither a
+   checkpoint nor a wal file: conversion and a self-contained backup always
+   hold a checkpoint, and an incremental backup with none ships a part of
+   file 1 (its header is durable from the writer's start) in the tick
+   that ships `VERSION`, before it, and drops no part of a wal file until
+   it holds a checkpoint.
 5. Set the seq counter to 1 + the maximum seq seen in the checkpoint
    header, the scanned wal records and history (Phase 1: `history.bolt`
    `meta`'s highest folded `complete` seq; Phase 2: the highest in the
