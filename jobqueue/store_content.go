@@ -150,15 +150,16 @@ func backupContentOf(entries []backupEntry, files map[string][]byte) (storeDirCo
 	})
 }
 
-// refuseNotStoreDir returns errNotStoreOrFile if dir is a directory holding
-// files no store writes and none of a store's (see storeDirContentOf).
-func refuseNotStoreDir(dir string) error {
+// refuseNotStoreDir returns errNotStoreOrFile, naming dir as name, if dir is a
+// directory holding files no store writes and none of a store's (see
+// storeDirContentOf).
+func refuseNotStoreDir(dir, name string) error {
 	content, foreign, err := storeDirContentAt(dir)
 	if err != nil || content != storeDirForeign {
 		return err
 	}
 
-	return notStoreDirError(dir, foreign)
+	return notStoreDirError(name, foreign)
 }
 
 // notStoreDirError is the errNotStoreOrFile of the directory dir, which holds
@@ -172,9 +173,10 @@ func notStoreDirError(dir, foreign string) error {
 
 // notStoreDirOr returns, for the directory dir, whose VERSION names no store
 // format, err, which says so, if dir holds a store's files, else the error of
-// a directory that is not a store's (see notStoreDirError), so that a
-// directory holding a VERSION of other software's is not restored over.
-func notStoreDirOr(dir string, err error) error {
+// a directory that is not a store's (see notStoreDirError), naming dir as
+// name, so that a directory holding a VERSION of other software's is not
+// restored over.
+func notStoreDirOr(dir, name string, err error) error {
 	content, foreign, errc := storeDirContentAt(dir)
 
 	switch {
@@ -184,7 +186,7 @@ func notStoreDirOr(dir string, err error) error {
 		return err
 	}
 
-	return notStoreDirError(dir, foreign)
+	return notStoreDirError(name, foreign)
 }
 
 // refuseNotStoreBackup returns errNotABackup if backup is a directory or S3

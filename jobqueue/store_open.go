@@ -191,7 +191,7 @@ func dbFileFormOf(dbFile, name string) (dbFileForm, error) {
 			"untouched", errNotStoreOrFile, name)
 	}
 
-	isTar, err := hasTarMagic(dbFile)
+	isTar, err := hasTarMagic(dbFile, name)
 	if err != nil || isTar {
 		return dbFileSelfContained, err
 	}
@@ -263,14 +263,15 @@ func openLogStoreFor(ctx context.Context, cfg storeConfig) (*logStore, error) {
 		return nil, err
 	}
 
-	return openBackedLogStore(ctx, cfg.dbFile, inc)
+	return openBackedLogStore(ctx, cfg.dbFile, cfg.configuredDBFile, inc)
 }
 
 // hasTarMagic reports whether the regular file at path holds a tar header's
 // magic. A read error that openErrorThatIsNotCorruption claims is returned as
-// it words it; a file too short to hold the magic is not a tar.
-func hasTarMagic(path string) (bool, error) {
-	magic, err := readFileAt(path, storeTarMagicOffset, len(storeTarMagic))
+// it words it, naming path as name; a file too short to hold the magic is not
+// a tar.
+func hasTarMagic(path, name string) (bool, error) {
+	magic, err := readFileAt(path, name, storeTarMagicOffset, len(storeTarMagic))
 	if err != nil || magic == nil {
 		return false, err
 	}
@@ -280,11 +281,12 @@ func hasTarMagic(path string) (bool, error) {
 
 // readFileAt returns n bytes of the file at path from offset off, or nil if
 // it ends before them. Any other error is returned as
-// openErrorThatIsNotCorruption words it, if it claims it.
-func readFileAt(path string, off int64, n int) ([]byte, error) {
+// openErrorThatIsNotCorruption words it, if it claims it, naming path as name:
+// dbFile as configured when path is the target of a link at it.
+func readFileAt(path, name string, off int64, n int) ([]byte, error) {
 	f, err := os.Open(path)
 	if err != nil {
-		return nil, unreadableOr(err, path)
+		return nil, unreadableOr(err, name)
 	}
 
 	buf := make([]byte, n)
@@ -298,7 +300,7 @@ func readFileAt(path string, off int64, n int) ([]byte, error) {
 	case errors.Is(err, io.EOF):
 		return nil, nil
 	case err != nil:
-		return nil, unreadableOr(err, path)
+		return nil, unreadableOr(err, name)
 	}
 
 	return buf, nil
@@ -480,22 +482,23 @@ func lockFailure(err error, path, dbFile string) error {
 // prepareStoreDir makes sure dir is a store this wr can read before anything
 // in it is read or changed: its VERSION is checked, or, for an absent or
 // empty dir, written, making a new store. It returns the store's identity
-// (see storeIdentity).
-func prepareStoreDir(dir string) (string, error) {
+// (see storeIdentity). Its errors name dir as name: dbFile as configured when
+// dir is the target of a link at it.
+func prepareStoreDir(dir, name string) (string, error) {
 	version, err := os.ReadFile(filepath.Join(dir, storeVersionFile))
 
 	switch {
 	case err == nil:
-		err = checkStoreVersion(dir, version)
+		err = checkStoreVersion(name, version)
 		if errors.Is(err, errStoreCorrupt) {
-			err = notStoreDirOr(dir, err)
+			err = notStoreDirOr(dir, name, err)
 		}
 
 		if !errors.Is(err, errNotStoreOrFile) {
-			err = errors.Join(err, refuseHistoryBolt(dir))
+			err = errors.Join(err, refuseHistoryBolt(dir, name))
 		}
 	case errors.Is(err, fs.ErrNotExist):
-		err = createStoreDir(dir)
+		err = createStoreDir(dir, name)
 	}
 
 	if err != nil {
@@ -506,8 +509,9 @@ func prepareStoreDir(dir string) (string, error) {
 }
 
 // checkStoreVersion returns errStoreVersionTooNew for a VERSION naming a
-// format after storeVersion, and errStoreCorrupt for one that names none.
-func checkStoreVersion(dir string, version []byte) error {
+// format after storeVersion, and errStoreCorrupt for one that names none,
+// naming the store directory as name.
+func checkStoreVersion(name string, version []byte) error {
 	line, ok := bytes.CutSuffix(version, []byte("\n"))
 	number, hasPrefix := strings.CutPrefix(string(line), storeVersionPrefix)
 
@@ -516,27 +520,28 @@ func checkStoreVersion(dir string, version []byte) error {
 	switch {
 	case !ok || !hasPrefix || err != nil || v == 0:
 		return fmt.Errorf("%w: %s starts %q, not a store version", errStoreCorrupt,
-			filepath.Join(dir, storeVersionFile), version[:min(len(version), storeVersionQuoted)])
+			filepath.Join(name, storeVersionFile), version[:min(len(version), storeVersionQuoted)])
 	case v > storeVersion:
-		return fmt.Errorf("store %s is format %d, but this wr reads up to %d: %w", dir, v,
+		return fmt.Errorf("store %s is format %d, but this wr reads up to %d: %w", name, v,
 			storeVersion, errStoreVersionTooNew)
 	}
 
 	return nil
 }
 
-// refuseHistoryBolt returns errStoreHistoryBolt if the store directory dir
-// holds history.bolt, which only a wr built from this branch before
-// 2026-11-29 wrote: this wr reads history from segments alone, so opening the
-// store would lose the history history.bolt holds.
-func refuseHistoryBolt(dir string) error {
+// refuseHistoryBolt returns errStoreHistoryBolt, naming dir as name and the
+// bbolt file kept beside dir, if the store directory dir holds history.bolt,
+// which only a wr built from this branch before 2026-11-29 wrote: this wr
+// reads history from segments alone, so opening the store would lose the
+// history history.bolt holds.
+func refuseHistoryBolt(dir, name string) error {
 	_, err := os.Lstat(filepath.Join(dir, historyBoltFile))
 
 	switch {
 	case err == nil:
-		return fmt.Errorf("%w: %s holds %s; convert the bbolt file kept beside it (%s%s*) again, after "+
-			"moving the store aside", errStoreHistoryBolt, dir, historyBoltFile, filepath.Base(dir),
-			storeBoltPreInfix)
+		return fmt.Errorf("%w: %s holds %s; convert the bbolt file kept beside %s (%s%s*) again, after "+
+			"moving the store aside", errStoreHistoryBolt, name, historyBoltFile, besideWhat(dir, name),
+			filepath.Base(dir), storeBoltPreInfix)
 	case errors.Is(err, fs.ErrNotExist):
 		return nil
 	}
@@ -544,13 +549,25 @@ func refuseHistoryBolt(dir string) error {
 	return err
 }
 
+// besideWhat is how a message that has named the store directory dir as name
+// refers to dir: "it" when name is dir, else dir itself, the target of a link
+// at name.
+func besideWhat(dir, name string) string {
+	if dir == name {
+		return "it"
+	}
+
+	return dir
+}
+
 // createStoreDir makes dir, creating it if it is absent, a new store by
 // durably writing its VERSION and dir's entry in its parent, if it holds
 // nothing but files a store was writing. A dir holding a store's files has
 // lost its VERSION, which is errStoreCorrupt; one holding only files no store
 // writes, besides any a store was writing, is not a store, which is
-// errNotStoreOrFile, and it is left untouched (see storeDirContentOf).
-func createStoreDir(dir string) error {
+// errNotStoreOrFile, and it is left untouched (see storeDirContentOf). Its
+// errors name dir as name.
+func createStoreDir(dir, name string) error {
 	if err := os.MkdirAll(dir, logStoreDirPerm); err != nil {
 		return err
 	}
@@ -561,9 +578,9 @@ func createStoreDir(dir string) error {
 	case err != nil:
 		return err
 	case content == storeDirStore:
-		return fmt.Errorf("%w: %s has no %s", errStoreCorrupt, dir, storeVersionFile)
+		return fmt.Errorf("%w: %s has no %s", errStoreCorrupt, name, storeVersionFile)
 	case content == storeDirForeign:
-		return notStoreDirError(dir, foreign)
+		return notStoreDirError(name, foreign)
 	}
 
 	if err = writeStoreVersion(dir); err != nil {

@@ -64,7 +64,7 @@ func wipeDevStore(ctx context.Context, cfg storeConfig) error {
 
 	var kept []string
 
-	err := refuseNotStoreDir(cfg.dbFile)
+	err := refuseNotStoreDir(cfg.dbFile, cfg.configuredDBFile)
 	if err == nil {
 		kept, err = removeOwned(cfg.dbFile, storeConvertingSuffix, storeRestoringSuffix, storeCorruptSuffix,
 			SyncedDBSuffix)

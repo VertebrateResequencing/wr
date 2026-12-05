@@ -232,35 +232,36 @@ var (
 	storeFreeSpaceHook atomic.Pointer[func(dir string) (uint64, error)] //nolint:gochecknoglobals // a test seam
 )
 
-// boltConversion is one conversion of a bbolt file at dbFile: where it
-// builds the store, the pre name it keeps the bbolt file under, where the
-// bbolt file is now, and whether it resumes one a crash interrupted.
+// boltConversion is one conversion of a bbolt file at dbFile: the name an
+// unreadable dbFile's error gives it (see readFileAt), where it builds the
+// store, the pre name it keeps the bbolt file under, where the bbolt file is
+// now, and whether it resumes one a crash interrupted.
 type boltConversion struct {
-	dbFile, converting, pre, source string
-	resumed                         bool
+	dbFile, name, converting, pre, source string
+	resumed                               bool
 }
 
 // pendingConversion returns the conversion to make at open, or nil if there
 // is none: a resumed one if dbFile + ".converting" holds SOURCE, whose other
 // files it removes, else one of dbFile if it is a bbolt file. A
 // ".converting" without SOURCE, left by a crash before SOURCE was written, is
-// removed.
-func pendingConversion(dbFile string) (*boltConversion, error) {
-	c := &boltConversion{dbFile: dbFile, converting: dbFile + storeConvertingSuffix}
+// removed. An unreadable dbFile's error names it as name.
+func pendingConversion(dbFile, name string) (*boltConversion, error) {
+	c := &boltConversion{dbFile: dbFile, name: name, converting: dbFile + storeConvertingSuffix}
 
-	name, err := os.ReadFile(filepath.Join(c.converting, storeConvertSourceFile))
+	source, err := os.ReadFile(filepath.Join(c.converting, storeConvertSourceFile))
 	switch {
 	case err == nil:
-		return c.resume(string(name))
+		return c.resume(string(source))
 	case !errors.Is(err, fs.ErrNotExist) && !errors.Is(err, syscall.ENOTDIR):
-		return nil, unreadableOr(err, dbFile)
+		return nil, unreadableOr(err, name)
 	}
 
 	if err = os.RemoveAll(c.converting); err != nil {
 		return nil, err
 	}
 
-	isBolt, err := isBoltFile(dbFile)
+	isBolt, err := isBoltFile(dbFile, name)
 	if err != nil || !isBolt {
 		return nil, err
 	}
@@ -289,7 +290,7 @@ func (c *boltConversion) resume(name string) (*boltConversion, error) {
 	c.source = c.pre
 	c.resumed = true
 
-	isBolt, err := isBoltFile(c.dbFile)
+	isBolt, err := isBoltFile(c.dbFile, c.name)
 	if err != nil {
 		return nil, err
 	}
@@ -324,18 +325,18 @@ func clearConverting(dir string) error {
 }
 
 // isBoltFile reports whether path is a regular file starting with a bbolt
-// meta page's magic. An absent path is not.
-func isBoltFile(path string) (bool, error) {
+// meta page's magic. An absent path is not. Its errors name path as name.
+func isBoltFile(path, name string) (bool, error) {
 	info, err := os.Stat(path)
 	if errors.Is(err, fs.ErrNotExist) || (err == nil && !info.Mode().IsRegular()) {
 		return false, nil
 	}
 
 	if err != nil {
-		return false, unreadableOr(err, path)
+		return false, unreadableOr(err, name)
 	}
 
-	return hasBoltMagic(path)
+	return hasBoltMagic(path, name)
 }
 
 // checkResumableFromPre returns checkKeptBolt's error, or else
@@ -1093,9 +1094,10 @@ func removeConvertSource(dir string) error {
 // keeping the bbolt file at its pre name, or resumes a conversion a crash
 // interrupted (spec E1). It does nothing if dbFile is not a bbolt file and no
 // conversion was interrupted. A corrupt bbolt file is put back at dbFile, and
-// the error wraps errStoreCorrupt.
-func convertBoltDB(ctx context.Context, dbFile string, upgrade *dbUpgradeReporter) error {
-	c, err := pendingConversion(dbFile)
+// the error wraps errStoreCorrupt. An unreadable dbFile's error names it as
+// name.
+func convertBoltDB(ctx context.Context, dbFile, name string, upgrade *dbUpgradeReporter) error {
+	c, err := pendingConversion(dbFile, name)
 	if err != nil || c == nil {
 		return err
 	}
@@ -1708,10 +1710,10 @@ func recoverSourcePanic(err *error) {
 // meta page holding its magic, or, as bbolt falls back to its second meta page
 // when the first is damaged, holds that page's magic and page size at one of
 // the page sizes bbolt tries. A read error that openErrorThatIsNotCorruption
-// claims, such as EIO, is returned as it words it, rather than taking the file
-// for one that is not bbolt and so restoring over it.
-func hasBoltMagic(path string) (bool, error) {
-	meta, err := readFileAt(path, boltMetaMagicOffset, 4) //nolint:mnd // the magic's 4 bytes
+// claims, such as EIO, is returned as it words it, naming path as name, rather
+// than taking the file for one that is not bbolt and so restoring over it.
+func hasBoltMagic(path, name string) (bool, error) {
+	meta, err := readFileAt(path, name, boltMetaMagicOffset, 4) //nolint:mnd // the magic's 4 bytes
 	if err != nil || meta == nil {
 		return false, err
 	}
@@ -1724,26 +1726,27 @@ func hasBoltMagic(path string) (bool, error) {
 	// of the offsets where hasSecondBoltMeta looks, as history.bolt's did
 	// when the checkpoint before it was small, and hold anything; a bbolt
 	// file's first page holds no tar magic.
-	if isTar, errt := hasTarMagic(path); errt != nil || isTar {
+	if isTar, errt := hasTarMagic(path, name); errt != nil || isTar {
 		return false, errt
 	}
 
-	return hasSecondBoltMeta(path)
+	return hasSecondBoltMeta(path, name)
 }
 
 // hasSecondBoltMeta reports whether the file at path holds a bbolt meta page,
 // with the magic and its own page size, as its second page at one of the page
-// sizes bbolt tries, as bbolt looks for it when the first is damaged.
-func hasSecondBoltMeta(path string) (bool, error) {
+// sizes bbolt tries, as bbolt looks for it when the first is damaged. Its
+// errors name path as name.
+func hasSecondBoltMeta(path, name string) (bool, error) {
 	info, err := os.Stat(path)
 	if err != nil {
-		return false, unreadableOr(err, path)
+		return false, unreadableOr(err, name)
 	}
 
 	last := min(int64(boltMaxPageSize), info.Size()-boltMinPageSize-1)
 
 	for pageSize := int64(boltMinPageSize); pageSize <= last; pageSize <<= 1 {
-		found, err := boltMetaAt(path, pageSize)
+		found, err := boltMetaAt(path, name, pageSize)
 		if err != nil || found {
 			return found, err
 		}
@@ -1753,9 +1756,10 @@ func hasSecondBoltMeta(path string) (bool, error) {
 }
 
 // boltMetaAt reports whether the file at path holds, as its second page at
-// pageSize, a bbolt meta page with the magic and that page size.
-func boltMetaAt(path string, pageSize int64) (bool, error) {
-	meta, err := readFileAt(path, pageSize+boltMetaMagicOffset, boltMetaPageSizeEnd)
+// pageSize, a bbolt meta page with the magic and that page size. Its errors
+// name path as name.
+func boltMetaAt(path, name string, pageSize int64) (bool, error) {
+	meta, err := readFileAt(path, name, pageSize+boltMetaMagicOffset, boltMetaPageSizeEnd)
 	if err != nil || meta == nil {
 		return false, err
 	}
@@ -1771,7 +1775,7 @@ func boltMetaAt(path string, pageSize int64) (bool, error) {
 // it converted.
 func convertOnOpen(ctx context.Context, cfg storeConfig) (bool, error) {
 	upgrade := newDBUpgradeReporter(ctx, cfg.configuredDBFile)
-	err := convertBoltDB(ctx, cfg.dbFile, upgrade)
+	err := convertBoltDB(ctx, cfg.dbFile, cfg.configuredDBFile, upgrade)
 	converted := upgrade.active() && err == nil
 
 	upgrade.finish(err)

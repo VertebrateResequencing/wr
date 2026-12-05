@@ -131,7 +131,7 @@ func openLogBackupFileInspector(path string) (storeInspector, func() error, erro
 
 	isTar := false
 	if !info.IsDir() {
-		if isTar, err = hasTarMagic(path); err != nil {
+		if isTar, err = hasTarMagic(path, path); err != nil {
 			return nil, nil, err
 		}
 	}

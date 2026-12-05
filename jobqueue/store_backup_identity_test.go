@@ -615,7 +615,7 @@ func TestLogStoreIncrementalBackupIdentityEachTick(t *testing.T) {
 		Convey("when the backup's IDENTITY names another store, then this one again, then another again, its "+
 			"ticks fail, ship, then fail, logging at warn each time it finds another's", func() {
 			otherDir := filepath.Join(t.TempDir(), "other")
-			So(createStoreDir(otherDir), ShouldBeNil)
+			So(createStoreDir(otherDir, otherDir), ShouldBeNil)
 
 			other, err := storeIdentity(otherDir)
 			So(err, ShouldBeNil)
@@ -638,7 +638,7 @@ func TestLogStoreIncrementalBackupIdentityEachTick(t *testing.T) {
 		Convey("when another store's identity replaces the backup's, as that store's first tick ships it, its "+
 			"next ticks fail with errBackupClaimed, logging at warn once, and change nothing in the backup", func() {
 			otherDir := filepath.Join(t.TempDir(), "other")
-			So(createStoreDir(otherDir), ShouldBeNil)
+			So(createStoreDir(otherDir, otherDir), ShouldBeNil)
 
 			other, err := storeIdentity(otherDir)
 			So(err, ShouldBeNil)
@@ -668,7 +668,7 @@ func TestLogStoreIncrementalBackupIdentityEachTick(t *testing.T) {
 		Convey("when the backup names another store, then is removed and made again, then names another store "+
 			"again, its ticks fail, ship, then fail, logging at warn each time it finds another's", func() {
 			otherDir := filepath.Join(t.TempDir(), "other")
-			So(createStoreDir(otherDir), ShouldBeNil)
+			So(createStoreDir(otherDir, otherDir), ShouldBeNil)
 
 			other, err := storeIdentity(otherDir)
 			So(err, ShouldBeNil)
@@ -1001,7 +1001,7 @@ func addUnsealedUntilWritingPast(ctx context.Context, s *logStore, n uint32) []*
 func TestStoreIdentity(t *testing.T) {
 	Convey("Given a new store directory", t, func() {
 		dir := filepath.Join(t.TempDir(), "store")
-		So(createStoreDir(dir), ShouldBeNil)
+		So(createStoreDir(dir, dir), ShouldBeNil)
 
 		id, err := storeIdentity(dir)
 		So(err, ShouldBeNil)
@@ -1015,7 +1015,7 @@ func TestStoreIdentity(t *testing.T) {
 
 		Convey("another store gets another identity", func() {
 			otherDir := filepath.Join(t.TempDir(), "other")
-			So(createStoreDir(otherDir), ShouldBeNil)
+			So(createStoreDir(otherDir, otherDir), ShouldBeNil)
 
 			other, errs := storeIdentity(otherDir)
 			So(errs, ShouldBeNil)

@@ -2844,3 +2844,126 @@
   gaps; CHANGELOG wrap; compact rationale); round 2 made exactly those
   changes (N12, N13 KILLED), checked by the orchestrator; farmgate a5p4
   test/race/lint PASS on the product code.
+
+- [x] Opening through a symlinked `dbFile` names the link's target, not
+  `dbFile` as configured (spec 2d.2; develop named the configured path), in
+  (a) `ErrDBUnreadable` from `readFileAt`/`hasTarMagic`
+  (store_open.go ~284-302, store_convert.go ~1714, ~1758) for an
+  unreadable linked regular file, and (b) `prepareStoreDir`'s
+  `errStoreVersionTooNew`, `errStoreHistoryBolt` and `notStoreDirError`
+  texts (store_open.go ~491-566), so a foreign linked directory's message
+  names the target and then advises moving the link.
+  - Source: spec-aware PR review pass 4, area A6.
+  - Red: scratch `TestP4A6LinkedUnreadableFile` (error starts with the
+    target's path) and `TestP4A6LinkedErrorsNameConfigured` (foreign-dir
+    and too-new errors contain the target's path), FAIL.
+  - Regression test: TestStoreOpenSymlinkedDBFileErrors
+    (jobqueue/store_open_test.go, beside TestStoreOpenSymlinkedDBFile), a
+    db file linked to a path in another directory. Leaves: a mode-000
+    regular file at the target (ErrDBUnreadable starts "could not open the
+    database <configured> ("; the errno in brackets still names the file
+    it failed on); a target directory holding only `notes.txt`, for an
+    open and for a wiping development open; a target holding only a
+    foreign VERSION; a target whose VERSION is "wr-store 99", for an open,
+    CompactDBFileStats and ReadStore; a store at the target holding
+    history.bolt, for an open and CompactDBFileStats. Each asserts the
+    whole message.
+  - Red (before the fix): 8 failures. The unreadable file gave "could not
+    open the database <target>/target.db (open ...: permission denied)";
+    the foreign, wipe and foreign-VERSION leaves gave "<target> is not a
+    store directory: it holds ..."; the too-new leaves (open, compact)
+    gave "store <target> is format 99"; the history.bolt leaves (open,
+    compact) gave "<target> holds history.bolt; convert the bbolt file
+    kept beside it (target.db.bolt-pre-*)".
+  - Approach: following `dbFileFormOf(dbFile, name)`, the functions that
+    word these errors take the name to report separately from the path
+    they read: `readFileAt`, `hasTarMagic`, `hasBoltMagic`,
+    `hasSecondBoltMeta`, `boltMetaAt`, `isBoltFile`, `pendingConversion`
+    (and a `name` field on `boltConversion` for `resume`), `convertBoltDB`,
+    `prepareStoreDir`, `checkStoreVersion` (whose dir argument only named
+    the store, so it is now name), `refuseHistoryBolt`, `createStoreDir`,
+    `notStoreDirOr`, `refuseNotStoreDir`, `recoverLogStore` and
+    `openBackedLogStore`. The open passes `cfg.configuredDBFile`
+    (`openLogStoreFor`, `convertOnOpen`, `dbFileFormOf`, `wipeDevStore`);
+    compact passes `cfg.configuredDBFile`, the path it was given, so it
+    names the link; export and read (`openStoppedStore`) resolve no link
+    and already name the path they were given (dbDir, dbDir); backup and
+    restore probes of backup files pass the path twice. The history.bolt
+    hint keeps develop's shape but names where the bbolt file really is:
+    "<configured> holds history.bolt; convert the bbolt file kept beside
+    <target> (<target base>.bolt-pre-*) again, after moving the store
+    aside" (for an unlinked store the two paths are the same). Messages
+    from inside a conversion about the files it moves (errBadConvertSource,
+    errConvertDBFileTaken, errConvertKeptBoltGone) still name the real
+    paths beside the target, as they must to be acted on.
+  - Files: jobqueue/store_open.go, store_content.go, store_convert.go,
+    store_recover.go, store_log.go, store_compact.go, store_export.go,
+    store_wipe.go, store_backup.go, store_restore.go; tests
+    store_open_test.go (new test), store_backup_identity_test.go,
+    store_log_inspect_test.go, store_magic_test.go (signature updates).
+  - Mutation (scratch copy under the scratchpad's cfgname/mut, `-run`
+    TestStoreOpenSymlinkedDBFile|TestStoreOpenRefusesHistoryBolt|
+    TestStoreNotStoreDirectoryAdvice|TestStoreMagic): readFileAt naming
+    path, createStoreDir naming dir, notStoreDirOr naming dir,
+    checkStoreVersion given dir, history.bolt naming dir, history.bolt's
+    pre hint beside name, compact/wipe/open/convert passing the target as
+    name: all 10 KILLED. `dbFileFormOf`'s `hasTarMagic(dbFile, name)` →
+    `(dbFile, dbFile)` SURVIVED: unreachable, as an unreadable regular
+    file always fails the conversion's bbolt probe first, which reads the
+    same file; kept for consistency.
+  - Gates: `-race -count 2` (CGO_ENABLED=1) of TestStoreOpen.*,
+    TestStoreConvert.*, TestStoreLongConvertReportsProgress,
+    TestStoreCompact.*, TestCompactRuns, TestStoreRestoreRemoves,
+    TestStoreCorruptRestoredFromBackup,
+    TestLogStoreIncrementalBackupAfterRestore,
+    TestLogStoreRestoreAfterCrashMidSegmentPut, TestStoreDevWipe,
+    TestExportStore, TestReadStore, TestStoreNotStoreDirectoryAdvice,
+    TestLogStoreIncrementalBackupIdentity,
+    TestLogStoreIncrementalBackupForeignLocation and
+    TestStoreRefuseNotStoreBackup: ok (315s), 0 DATA RACE. `go vet ./...`
+    clean with all 5 tag sets. cleanorder ran on every edited .go file.
+    farmgate (runs/cfgname/summary.txt): test PASS (1376 passed, 26
+    skipped, 37 packages), race PASS (1376 passed, 25 skipped), lint PASS
+    (0 issues). go.sum unchanged.
+  - Review round 1 (FAIL; product correct, swap mutants killed):
+    - M15 survived (`createStoreDir`'s "has no VERSION" errStoreCorrupt
+      naming dir). New leaf: a store at the target that lost its VERSION,
+      with no backup; the open fails with exactly "store is corrupt:
+      <configured> has no VERSION".
+    - M12/M13 gaps. New leaves: an unreadable (mode 000) `.converting/SOURCE`
+      beside the target (pendingConversion), and a `.converting/SOURCE`
+      naming `<target base>.bolt-pre-dev` with a mode-000 regular file at
+      the target (resume's isBoltFile); both fail with ErrDBUnreadable
+      starting "could not open the database <configured> (".
+    - Ruling applied: an unlinked store's history.bolt message is
+      byte-identical to before. `refuseHistoryBolt` says "beside it" when
+      name is dir (`besideWhat`), else "beside <target>".
+      TestStoreOpenRefusesHistoryBolt now asserts the whole message.
+    - ExportStore/ReadStore: `openStoppedStore` now resolves a linked dbDir
+      with `resolveDBFile` after taking the lock beside it, as a manager
+      start and compact do, and recovers the store there, naming dbDir; so
+      the history.bolt hint points beside the target. The history.bolt
+      leaf now also covers ExportStore and ReadStore.
+    - `jobqueue/jobqueue_cwd` (untracked, not ignored, dated 2026-08-29):
+      job working directories left by an old jobqueue_test run, not by
+      this item's runs; removed.
+    - Mutation (fresh scratch copy, `-run`
+      TestStoreOpenSymlinkedDBFile|TestStoreOpenRefusesHistoryBolt|
+      TestStoreNotStoreDirectoryAdvice|TestStoreMagic|TestExportStore|
+      TestReadStore): M12, M13, M15 KILLED; also killed: export/read
+      not resolving the link, `besideWhat` always the dir, `besideWhat`
+      always "it".
+    - Gates: `-race -count 2` (CGO_ENABLED=1) of TestStoreOpen.*,
+      TestStoreConvert.*, TestStoreLongConvertReportsProgress,
+      TestStoreCompact.*, TestCompactRuns, TestExportStore, TestReadStore
+      and TestStoreNotStoreDirectoryAdvice: ok (284s), 0 DATA RACE.
+      `go vet ./...` clean with all 5 tag sets; `golangci-lint run
+      ./jobqueue/`: 0 issues; cleanorder ran on the edited .go files.
+      farmgate (runs/cfgname2/summary.txt): test PASS (1376 passed, 26
+      skipped, 37 packages), race PASS (1376 passed, 25 skipped). go.sum
+      unchanged.
+  - Review: round 1 FAIL (code correct, all swap mutants killed; M15/M12/
+    M13 unasserted; unlinked history.bolt wording changed); round 2 made
+    exactly those changes (M12/M13/M15 KILLED, unlinked wording restored,
+    export/read resolve the link like start), checked by the orchestrator;
+    farmgate cfgname2 test/race PASS.

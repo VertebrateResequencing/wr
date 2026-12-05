@@ -345,9 +345,10 @@ func jobOfFlat(spec, state []byte, ch codec.Handle) (*Job, error) {
 
 // openBackedLogStore is openLogStore with inc, if not nil, making the store's
 // incremental backups (spec E4) from before recovery, so that recovery keeps
-// the wal files the backup may still need, and its ticker started if periodic.
-func openBackedLogStore(ctx context.Context, dir string, inc *incBackup) (*logStore, error) {
-	s, err := recoverLogStore(ctx, dir, inc, deleteRedundantFiles)
+// the wal files the backup may still need, and its ticker started if periodic,
+// and with errors naming dir as name (see prepareStoreDir).
+func openBackedLogStore(ctx context.Context, dir, name string, inc *incBackup) (*logStore, error) {
+	s, err := recoverLogStore(ctx, dir, name, inc, deleteRedundantFiles)
 	if err != nil {
 		return nil, err
 	}
@@ -1492,7 +1493,7 @@ type logStore struct {
 // starts a writer on a new segment. The caller holds the store's lock (see
 // openLogStoreInOrder). It makes no incremental backups.
 func openLogStore(ctx context.Context, dir string) (*logStore, error) {
-	return openBackedLogStore(ctx, dir, nil)
+	return openBackedLogStore(ctx, dir, dir, nil)
 }
 
 // newLogStore returns a log store of dir with empty state and no writer.

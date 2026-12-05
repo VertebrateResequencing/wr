@@ -490,8 +490,9 @@ func refFrames(refs map[wal.Ref]bool) map[uint32]map[uint64]bool {
 // recoverLogStore is openBackedLogStore without starting the store's
 // background goroutines, which the caller then starts (see startBackground),
 // doing with redundant files as redundant says.
-func recoverLogStore(ctx context.Context, dir string, inc *incBackup, redundant redundantFiles) (*logStore, error) {
-	identity, err := prepareStoreDir(dir)
+func recoverLogStore(ctx context.Context, dir, name string, inc *incBackup,
+	redundant redundantFiles) (*logStore, error) {
+	identity, err := prepareStoreDir(dir, name)
 	if err != nil {
 		return nil, err
 	}

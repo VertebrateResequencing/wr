@@ -2145,6 +2145,167 @@ func (f restoreFixture) corrupt() {
 		ShouldBeNil)
 }
 
+func TestStoreOpenSymlinkedDBFileErrors(t *testing.T) {
+	if runnermode || servermode {
+		return
+	}
+
+	ctx := context.Background()
+
+	Convey("Given a db file that is a symbolic link to a path in another directory", t, func() {
+		cfg, _ := logStoreOpenConfig(t)
+		target := filepath.Join(t.TempDir(), "target.db")
+		So(os.Symlink(target, cfg.dbFile), ShouldBeNil)
+
+		conveyUnlessRoot("with an unreadable regular file at the target, an open fails with ErrDBUnreadable "+
+			"naming the db file as configured", func() {
+			So(os.WriteFile(target, []byte("not readable"), dbFilePermission), ShouldBeNil)
+			Reset(func() { So(os.Chmod(target, dbFilePermission), ShouldBeNil) })
+			So(os.Chmod(target, 0), ShouldBeNil)
+
+			_, _, err := openStore(ctx, cfg)
+			So(err, ShouldWrap, ErrDBUnreadable)
+			So(err.Error(), ShouldStartWith, ErrDBUnreadable.Error()+" "+cfg.dbFile+" (")
+			soLinkTo(cfg.dbFile, target)
+		})
+
+		conveyUnlessRoot("with an unreadable SOURCE in the conversion directory beside the target, an open "+
+			"fails with ErrDBUnreadable naming the db file as configured", func() {
+			source := filepath.Join(target+storeConvertingSuffix, storeConvertSourceFile)
+			So(os.Mkdir(target+storeConvertingSuffix, logStoreDirPerm), ShouldBeNil)
+			So(os.WriteFile(source, []byte(filepath.Base(target)+storeBoltPreInfix+convertDevVersion),
+				dbFilePermission), ShouldBeNil)
+			Reset(func() { So(os.Chmod(source, dbFilePermission), ShouldBeNil) })
+			So(os.Chmod(source, 0), ShouldBeNil)
+
+			_, _, err := openStore(ctx, cfg)
+			So(err, ShouldWrap, ErrDBUnreadable)
+			So(err.Error(), ShouldStartWith, ErrDBUnreadable.Error()+" "+cfg.dbFile+" (")
+		})
+
+		conveyUnlessRoot("with an interrupted conversion of the target and an unreadable regular file at the "+
+			"target, an open fails with ErrDBUnreadable naming the db file as configured", func() {
+			So(os.Mkdir(target+storeConvertingSuffix, logStoreDirPerm), ShouldBeNil)
+			So(os.WriteFile(filepath.Join(target+storeConvertingSuffix, storeConvertSourceFile),
+				[]byte(filepath.Base(target)+storeBoltPreInfix+convertDevVersion), dbFilePermission), ShouldBeNil)
+			So(os.WriteFile(target, []byte("not readable"), dbFilePermission), ShouldBeNil)
+			Reset(func() { So(os.Chmod(target, dbFilePermission), ShouldBeNil) })
+			So(os.Chmod(target, 0), ShouldBeNil)
+
+			_, _, err := openStore(ctx, cfg)
+			So(err, ShouldWrap, ErrDBUnreadable)
+			So(err.Error(), ShouldStartWith, ErrDBUnreadable.Error()+" "+cfg.dbFile+" (")
+		})
+
+		Convey("with a store at the target that has lost its VERSION, and no backup, an open fails with "+
+			"errStoreCorrupt naming the db file as configured, not the target", func() {
+			s, _ := seededLogStore(ctx, cfg)
+			So(s.close(ctx), ShouldBeNil)
+			So(os.Remove(filepath.Join(target, storeVersionFile)), ShouldBeNil)
+
+			_, _, err := openStore(ctx, cfg)
+			So(err, ShouldWrap, errStoreCorrupt)
+			So(err.Error(), ShouldEqual, errStoreCorrupt.Error()+": "+cfg.dbFile+" has no "+storeVersionFile)
+		})
+
+		Convey("with a directory at the target holding only a file no store writes", func() {
+			So(os.Mkdir(target, logStoreDirPerm), ShouldBeNil)
+			So(os.WriteFile(filepath.Join(target, "notes.txt"), []byte("notes"), dbFilePermission), ShouldBeNil)
+
+			refusal := errNotStoreOrFile.Error() + ": " + cfg.dbFile + " is not a store directory: it holds " +
+				"notes.txt and none of a store's files; it has been left untouched"
+			advice := "; move " + cfg.dbFile + " aside or configure another managerdbfile, and start wr again"
+
+			Convey("an open refuses it, naming the db file as configured, not the target", func() {
+				_, _, err := openStore(ctx, cfg)
+				So(err, ShouldWrap, errNotStoreOrFile)
+				So(err.Error(), ShouldEqual, refusal+advice)
+			})
+
+			Convey("a development open that wipes refuses it, naming the db file as configured, not the target",
+				func() {
+					cfg.wipeDevDB = true
+					_, _, err := openStore(ctx, cfg)
+					So(err, ShouldWrap, errNotStoreOrFile)
+					So(err.Error(), ShouldEqual, "wipe development db "+cfg.dbFile+": "+refusal+advice)
+				})
+		})
+
+		Convey("with a directory at the target holding only a VERSION that names no store format, an open "+
+			"refuses it, naming the db file as configured, not the target", func() {
+			So(os.Mkdir(target, logStoreDirPerm), ShouldBeNil)
+			So(os.WriteFile(filepath.Join(target, storeVersionFile), []byte("other software\n"), dbFilePermission),
+				ShouldBeNil)
+
+			_, _, err := openStore(ctx, cfg)
+			So(err, ShouldWrap, errNotStoreOrFile)
+			So(err.Error(), ShouldEqual, errNotStoreOrFile.Error()+": "+cfg.dbFile+" is not a store directory: "+
+				"it holds "+storeVersionFile+" and none of a store's files; it has been left untouched; move "+
+				cfg.dbFile+" aside or configure another managerdbfile, and start wr again")
+		})
+
+		Convey("with a store of a newer format at the target", func() {
+			So(os.Mkdir(target, logStoreDirPerm), ShouldBeNil)
+			So(os.WriteFile(filepath.Join(target, storeVersionFile), []byte(storeVersionPrefix+"99\n"),
+				dbFilePermission), ShouldBeNil)
+
+			tooNew := fmt.Sprintf("store %s is format 99, but this wr reads up to %d: %s", cfg.dbFile,
+				storeVersion, errStoreVersionTooNew)
+
+			Convey("an open fails with errStoreVersionTooNew naming the db file as configured, not the target",
+				func() {
+					_, _, err := openStore(ctx, cfg)
+					So(err, ShouldWrap, errStoreVersionTooNew)
+					So(err.Error(), ShouldEqual, tooNew)
+				})
+
+			Convey("CompactDBFileStats and ReadStore fail with it naming the db file as given, not the target",
+				func() {
+					_, err := CompactDBFileStats(cfg.dbFile)
+					So(err, ShouldWrap, errStoreVersionTooNew)
+					So(err.Error(), ShouldEqual, tooNew)
+
+					err = ReadStore(cfg.dbFile, func(bool, *Job) error { return nil })
+					So(err, ShouldWrap, errStoreVersionTooNew)
+					So(err.Error(), ShouldEqual, tooNew)
+				})
+		})
+
+		Convey("with a store holding history.bolt at the target", func() {
+			s, _ := seededLogStore(ctx, cfg)
+			So(s.close(ctx), ShouldBeNil)
+			So(os.WriteFile(filepath.Join(target, historyBoltFile), []byte("old history"), dbFilePermission),
+				ShouldBeNil)
+
+			refusal := errStoreHistoryBolt.Error() + ": " + cfg.dbFile + " holds " + historyBoltFile +
+				"; convert the bbolt file kept beside " + target + " (" + filepath.Base(target) +
+				storeBoltPreInfix + "*) again, after moving the store aside"
+
+			Convey("an open fails with errStoreHistoryBolt naming the db file as configured, and the bbolt file "+
+				"kept beside the target", func() {
+				_, _, err := openStore(ctx, cfg)
+				So(err, ShouldWrap, errStoreHistoryBolt)
+				So(err.Error(), ShouldEqual, refusal)
+			})
+
+			Convey("CompactDBFileStats, ExportStore and ReadStore fail with it naming the db file as given, and "+
+				"the bbolt file kept beside the target", func() {
+				_, err := CompactDBFileStats(cfg.dbFile)
+				So(err, ShouldWrap, errStoreHistoryBolt)
+				So(err.Error(), ShouldEqual, refusal)
+
+				err = ExportStore(cfg.dbFile, io.Discard)
+				So(err, ShouldWrap, errStoreHistoryBolt)
+				So(err.Error(), ShouldEqual, refusal)
+
+				err = ReadStore(cfg.dbFile, func(bool, *Job) error { return nil })
+				So(err, ShouldWrap, errStoreHistoryBolt)
+				So(err.Error(), ShouldEqual, refusal)
+			})
+		})
+	})
+}
+
 // TestStoreOpenDirectoryWithoutVersion proves that a directory at dbFile that
 // holds no VERSION is taken for a store that lost it, and restored, only if it
 // holds a store's file; one holding only files no store writes is refused and
@@ -2328,7 +2489,9 @@ func TestStoreOpenRefusesHistoryBolt(t *testing.T) {
 			_, _, err := openStore(ctx, cfg)
 			So(err, ShouldWrap, errStoreHistoryBolt)
 			So(errors.Is(err, errStoreCorrupt), ShouldBeFalse)
-			So(err.Error(), ShouldContainSubstring, historyBoltFile)
+			So(err.Error(), ShouldEqual, errStoreHistoryBolt.Error()+": "+cfg.dbFile+" holds "+historyBoltFile+
+				"; convert the bbolt file kept beside it ("+filepath.Base(cfg.dbFile)+storeBoltPreInfix+
+				"*) again, after moving the store aside")
 			So(storeDirIdentity(t, cfg.dbFile), ShouldResemble, before)
 			soNoRestoreLeftovers(cfg.dbFile)
 		})

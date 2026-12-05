@@ -82,11 +82,11 @@ func TestStoreTarWithBoltAtPageOffsetIsNotBolt(t *testing.T) {
 		So(got, ShouldResemble, history[boltMetaMagicOffset:boltMetaMagicOffset+4])
 
 		Convey("it is a tar and not a bbolt file", func() {
-			isTar, errt := hasTarMagic(tarPath)
+			isTar, errt := hasTarMagic(tarPath, tarPath)
 			So(errt, ShouldBeNil)
 			So(isTar, ShouldBeTrue)
 
-			isBolt, errb := hasBoltMagic(tarPath)
+			isBolt, errb := hasBoltMagic(tarPath, tarPath)
 			So(errb, ShouldBeNil)
 			So(isBolt, ShouldBeFalse)
 		})

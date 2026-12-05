@@ -376,7 +376,7 @@ func (t s3Target) moveAside(dir string) error {
 // the object key it was downloaded from. A file that is not bbolt is
 // errNotABackup.
 func uploadBolt(objects s3Objects, path, pre, key string) error {
-	isBolt, err := hasBoltMagic(path)
+	isBolt, err := hasBoltMagic(path, path)
 	if err != nil {
 		return err
 	}
@@ -692,7 +692,7 @@ func (t dirTarget) moveAside(string) error {
 		return err
 	}
 
-	isBolt, err := hasBoltMagic(t.path)
+	isBolt, err := hasBoltMagic(t.path, t.path)
 	if err != nil {
 		return err
 	}

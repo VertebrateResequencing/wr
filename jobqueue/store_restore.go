@@ -414,7 +414,7 @@ func partitionBackupFiles(entries []backupEntry) ([]backupEntry, []string) {
 // cfg.dbFile's filesystem is known to have room for it, reporting the build's
 // progress in the upgrade sidecar of cfg.configuredDBFile.
 func fillFromFile(ctx context.Context, cfg storeConfig, restoring, path string) error {
-	isTar, err := hasTarMagic(path)
+	isTar, err := hasTarMagic(path, path)
 	if err != nil {
 		return err
 	}
@@ -423,7 +423,7 @@ func fillFromFile(ctx context.Context, cfg storeConfig, restoring, path string) 
 		return extractStoreBackup(path, restoring)
 	}
 
-	isBolt, err := hasBoltMagic(path)
+	isBolt, err := hasBoltMagic(path, path)
 	if err != nil {
 		return err
 	}

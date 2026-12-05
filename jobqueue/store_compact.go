@@ -606,7 +606,7 @@ func compactStoreDir(ctx context.Context, cfg storeConfig) error {
 		return err
 	}
 
-	s, err := recoverLogStore(ctx, cfg.dbFile, nil, deleteRedundantFiles)
+	s, err := recoverLogStore(ctx, cfg.dbFile, cfg.configuredDBFile, nil, deleteRedundantFiles)
 	if err != nil {
 		return err
 	}

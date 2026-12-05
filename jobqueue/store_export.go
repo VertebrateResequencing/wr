@@ -84,7 +84,9 @@ func ReadStore(dbDir string, fn func(live bool, job *Job) error) error {
 // incremental backup of the manager that runs on dbDir may still need (see
 // keepRedundantFiles). A dbDir that is missing is os.Stat's error, with
 // nothing created; one that is not a directory is errNotStoreDir, as is one
-// with no VERSION, rather than becoming a new, empty store.
+// with no VERSION, rather than becoming a new, empty store. A dbDir that is a
+// symbolic link is opened at the path resolveDBFile gives it, as a manager
+// start's is, and its errors name dbDir.
 func openStoppedStore(dbDir string) (*logStore, error) {
 	if err := checkStoreDir(dbDir, dbDir); err != nil {
 		return nil, err
@@ -97,7 +99,12 @@ func openStoppedStore(dbDir string) (*logStore, error) {
 		return nil, err
 	}
 
-	s, err := recoverLogStore(ctx, dbDir, nil, keepRedundantFiles)
+	dir, err := resolveDBFile(dbDir)
+	if err != nil {
+		return nil, errors.Join(err, lock.release())
+	}
+
+	s, err := recoverLogStore(ctx, dir, dbDir, nil, keepRedundantFiles)
 	if err != nil {
 		return nil, errors.Join(err, lock.release())
 	}
