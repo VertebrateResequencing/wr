@@ -2544,3 +2544,69 @@
   - Review: PASS. Close unaffected (folder, checkpointer, backups stop
     before closeFiles; nothing in close reaches readJobBodies/readStd);
     develop-equivalent retrieveJobStd; reviewer mutants R1-R4 KILLED.
+
+- [x] `removeTmpFiles` (jobqueue/store_checkpoint.go ~314) builds a
+  `filepath.Glob` pattern from the store directory's path: a `managerdbfile`
+  path containing `[` stops every open with "syntax error in pattern"
+  (`wr manager start` cannot start; develop opened any path), and one
+  containing a matched pattern (`[x]`, `*`, `?`, `\`) never deletes the
+  store's leftover `.tmp` files or warns about foreign ones. Also, it is
+  Recovery step 1 but lives in store_checkpoint.go.
+  - Source: spec-aware PR review pass 4, area A2.
+  - Red: scratch `TestPRRA2P4GlobMetaDir` / `...OpenStore`
+    (`<tmp>/a[b/store`; `<tmp>/a[x]/store` with a planted
+    `00000009.ckpt.tmp`; `openStore` of `<tmp>/wr[prod/queue.db`):
+    `Expected: nil Actual: 'syntax error in pattern'` and the tmp
+    surviving, FAIL.
+  - Regression test (ported from the scratch red):
+    `TestLogStoreRecoverTmpFilesUnderGlobMetaDir` (store_recover_test.go,
+    beside `TestLogStoreRecoverKeepsOneForeignTmp`, where cleanorder put
+    it). (1) `openLogStore` of `<tmp>/a[b/store`. (2) A closed store in
+    `<tmp>/a[x]/store` with `00000009.ckpt.tmp` and `x.tmp` planted: the
+    reopen deletes the first, keeps `x.tmp`, warns once naming it, and the
+    warning names none of the directory's non-.tmp files. (3) `openStore`
+    of a production dbFile `<tmp>/wr[prod/queue.db`.
+  - Red at HEAD: (1) and (3) `Expected: nil Actual: 'syntax error in
+    pattern'`; (2) `expected .../a[x]/store/00000009.ckpt.tmp not to
+    exist, but Lstat gave error <nil>`; `--- FAIL`.
+  - Fix: `removeTmpFiles` lists the directory with `readStoreDir(dir)`, as
+    `walFileNumbers` and `removeOtherHistTmps` do, skips names without the
+    `storeTmpExt` suffix and the open history segment's tmp in one switch
+    case, then keeps the existing `isStoreTmpName` / foreign switch, so no
+    path is read as a pattern. Moved from store_checkpoint.go to
+    store_recover.go beside `startRecovery`, its only caller. The doc
+    comment is unchanged. `readStoreDir` errors on a missing directory
+    where Glob did not, but `prepareStoreDir` has made it before recovery.
+  - Other pattern uses: no `filepath.Glob`, `filepath.Match`, `path.Match`
+    or `fs.Glob` in non-test jobqueue or jobqueue/wal code. Outside the
+    store, `stageBackup` (client.go) passes `filepath.Base(path)+".tmp."`
+    to `os.CreateTemp`, which reads a `*` in it as the random part. The
+    name stays unique and the rename still works, and master has the same
+    code, so it is left.
+  - Mutants (scratch copy, the new test plus
+    `TestLogStoreRecoverRemovesTmpFiles` and
+    `TestLogStoreRecoverKeepsOneForeignTmp`): revert to Glob KILLED (Lines
+    607, 631, 645); drop the suffix filter (every non-.tmp file warned
+    about as foreign) KILLED (Line 656, `Expected: 0 Actual: 3`) once the
+    test checked the warning's names (it SURVIVED before); `os.Remove` of
+    the bare name KILLED (Line 276); drop the open history segment's keep
+    KILLED by the history, segment and recover tests
+    (`TestHistSegmentTmpRefolded` and 7 others).
+  - Files: jobqueue/store_recover.go, jobqueue/store_checkpoint.go,
+    jobqueue/store_recover_test.go.
+  - Gates:
+    - `-race -count 2` (CGO_ENABLED=1) of `-run
+      'Recover|Tmp|Open|Checkpoint'`: ok (459s), 234 PASS, 0 FAIL, 0 DATA
+      RACE.
+    - `go vet ./...` clean with tags `netgo`, `reliability`,
+      `reliability_repro`, `race`, and `netgo reliability
+      reliability_repro`.
+    - `golangci-lint run ./jobqueue/`: 0 issues; cleanorder ran on every
+      edited .go file.
+    - farmgate (runs/globfix/summary.txt): test PASS (1372 passed, 26
+      skipped, 37 packages), race PASS (1372 passed, 25 skipped), lint
+      PASS (0 issues).
+    - go.sum unchanged.
+  - Review: orchestrator read the fix (the reviewer's prescription: list
+    the dir, filter by suffix, same switch; pure move to store_recover.go);
+    4 mutants KILLED; farmgate globfix test/race/lint PASS.

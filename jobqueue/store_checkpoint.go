@@ -304,43 +304,6 @@ func checkpointNumber(name string) (uint32, bool) {
 	return uint32(n), err == nil
 }
 
-// removeTmpFiles deletes every file being written in dir, as one left by a
-// crash is never used (spec "Recovery", step 1), but the folder's open history
-// segment, NNNNNNNN.hist.tmp, which recovery keeps to its last commit (see
-// loadHistOpen).
-//
-// Only a store's .tmp files are deleted (see isStoreTmpName): any other .tmp
-// file is not the store's, so it is left and its name logged at warn.
-func removeTmpFiles(ctx context.Context, dir string) error {
-	tmps, err := filepath.Glob(filepath.Join(dir, "*"+storeTmpExt))
-	if err != nil {
-		return err
-	}
-
-	var (
-		errs    []error
-		foreign []string
-	)
-
-	for _, tmp := range tmps {
-		name := filepath.Base(tmp)
-
-		switch {
-		case isHistSegmentTmp(name):
-		case isStoreTmpName(name):
-			errs = append(errs, os.Remove(tmp))
-		default:
-			foreign = append(foreign, name)
-		}
-	}
-
-	if len(foreign) > 0 {
-		clog.Warn(ctx, storeForeignTmpKeptLogMsg, "dir", dir, "files", foreign)
-	}
-
-	return errors.Join(errs...)
-}
-
 // previousMaxSeq returns the max seq of checkpoint prev's header, or 0 if prev
 // is 0, there being no previous checkpoint.
 func previousMaxSeq(dir string, prev uint32) (uint64, error) {

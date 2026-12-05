@@ -593,6 +593,80 @@ func TestLogStoreRecoverKeepsOneForeignTmp(t *testing.T) {
 	})
 }
 
+func TestLogStoreRecoverTmpFilesUnderGlobMetaDir(t *testing.T) {
+	if runnermode || servermode {
+		return
+	}
+
+	ctx := context.Background()
+
+	Convey("A log store opens in a directory whose path holds an unmatched [", t, func() {
+		dir := filepath.Join(t.TempDir(), "a[b", "store")
+
+		s, err := openLogStore(ctx, dir)
+		So(err, ShouldBeNil)
+		So(s.close(ctx), ShouldBeNil)
+	})
+
+	Convey("Given a closed log store in a directory whose path holds [x], with a checkpoint's .tmp and an "+
+		"x.tmp in it, a reopen removes the first, keeps the other and warns that it did", t, func() {
+		dir := filepath.Join(t.TempDir(), "a[x]", "store")
+		So(openLogStoreIn(ctx, dir).close(ctx), ShouldBeNil)
+
+		tmp := filepath.Join(dir, "00000009"+checkpointFileExt+storeTmpExt)
+		foreign := filepath.Join(dir, "x"+storeTmpExt)
+
+		for _, path := range []string{tmp, foreign} {
+			So(os.WriteFile(path, []byte("partial"), dbFilePermission), ShouldBeNil)
+		}
+
+		capture := captureLogsAtLevel("warn")
+
+		Reset(clog.ToDefault)
+
+		reopened := openLogStoreIn(ctx, dir)
+
+		Reset(func() { So(reopened.close(ctx), ShouldBeNil) })
+
+		So(tmp, shouldNotExist)
+		So(foreign, shouldExist)
+
+		kept := logLinesContaining(capture.String(), storeForeignTmpKeptLogMsg)
+		So(kept, ShouldHaveLength, 1)
+		So(kept[0], ShouldContainSubstring, "x"+storeTmpExt)
+
+		entries, err := os.ReadDir(dir)
+		So(err, ShouldBeNil)
+
+		var others, warned int
+
+		for _, entry := range entries {
+			if strings.HasSuffix(entry.Name(), storeTmpExt) {
+				continue
+			}
+
+			others++
+
+			if strings.Contains(kept[0], entry.Name()) {
+				warned++
+			}
+		}
+
+		So(others, ShouldBeGreaterThan, 0)
+		So(warned, ShouldEqual, 0)
+	})
+
+	Convey("A production store opens with its dbFile in a directory whose path holds an unmatched [", t, func() {
+		parent := filepath.Join(t.TempDir(), "wr[prod")
+		So(os.MkdirAll(parent, logStoreDirPerm), ShouldBeNil)
+
+		db, _, err := openStore(ctx, storeConfig{dbFile: filepath.Join(parent, "queue.db"),
+			deployment: internal.Production})
+		So(err, ShouldBeNil)
+		So(db.close(ctx), ShouldBeNil)
+	})
+}
+
 // TestLogStoreRecoverReopenedRelease covers spec C5 test 8: a release made
 // after a reopen outranks the reservation recovered by it at the next reopen,
 // with or without a checkpoint between the two reopens, and when the first

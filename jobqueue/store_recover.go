@@ -41,6 +41,7 @@ import (
 	"maps"
 	"math"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 
@@ -360,6 +361,43 @@ func walFileNumbers(dir string) ([]uint32, error) {
 	slices.Sort(numbers)
 
 	return numbers, nil
+}
+
+// removeTmpFiles deletes every file being written in dir, as one left by a
+// crash is never used (spec "Recovery", step 1), but the folder's open history
+// segment, NNNNNNNN.hist.tmp, which recovery keeps to its last commit (see
+// loadHistOpen).
+//
+// Only a store's .tmp files are deleted (see isStoreTmpName): any other .tmp
+// file is not the store's, so it is left and its name logged at warn.
+func removeTmpFiles(ctx context.Context, dir string) error {
+	entries, err := readStoreDir(dir)
+	if err != nil {
+		return err
+	}
+
+	var (
+		errs    []error
+		foreign []string
+	)
+
+	for _, entry := range entries {
+		name := entry.Name()
+
+		switch {
+		case !strings.HasSuffix(name, storeTmpExt), isHistSegmentTmp(name):
+		case isStoreTmpName(name):
+			errs = append(errs, os.Remove(filepath.Join(dir, name)))
+		default:
+			foreign = append(foreign, name)
+		}
+	}
+
+	if len(foreign) > 0 {
+		clog.Warn(ctx, storeForeignTmpKeptLogMsg, "dir", dir, "files", foreign)
+	}
+
+	return errors.Join(errs...)
 }
 
 // readStoreDir is os.ReadDir, after calling logDirReadHook.
