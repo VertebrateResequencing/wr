@@ -2450,3 +2450,97 @@
   - Files: CHANGELOG.md, DEVELOPERS.md.
   - Review: orchestrator read both texts; each claim was checked against
     the code by the writer, who also corrected two claims in the brief.
+
+- [x] Live reads (`liveJobsOf`, `liveRefsOf`, `readStd`, via
+  `segmentFile`) answer after the store has closed and reopen a wal file
+  that is then never closed, against the store's own rule (`isClosed`,
+  store_history_read.go) that a closed store must not answer as if open;
+  develop's bbolt View errored after Close.
+  - Source: spec-aware PR review pass 4, area A1 (minor).
+  - Red: scratch `TestP4A1LiveReadAfterClose` (store one job, close,
+    `s.liveJob(key)`): `after close: live=true job!=nil=true err=<nil>
+    open files=1`, FAIL.
+  - Red: `TestLogStoreLiveReadsAfterClose` (jobqueue/store_log_test.go)
+    against HEAD's store_log.go and store_log_read.go, in a scratch copy:
+    3 Conveys, each FAIL. "once it is closed" and "while a close waits
+    for a backup" fail at Line 2265 (`liveJob`'s err `ShouldWrap
+    errDBClosed`: "you provided: '<nil>'"). "a live read that a close
+    overtakes before it opens its file" fails at Line 2332 (same, nil
+    err). A debug run of the same steps on HEAD printed: `liveJob:
+    live=true job!=nil=true err=<nil>`, `readStd: std=["o" "e"]
+    err=<nil>`, `retrieveJobStd: "o" "e"`, `modifyLiveJobs: database
+    closed` (its write refused, after its std read reopened the wal), and
+    `open files under store dir: [".../store/00000001.wal"]`.
+  - Approach: two guards, because the bare suggestion (`segmentFile`
+    refusing once `isClosed`) breaks close itself. Close sets `closed`
+    first and then stops the checkpointer and the folder, which both still
+    read through `segmentFile` (`scanFile`, `readBacklog`,
+    `readRecordBodies`, `readFrameRecords`) until they stop. With that
+    mutant `TestStoreFoldStopsAtClose` FAILs at Line 3265 (a failed fold
+    is logged at close). The final backup tick does not use
+    `segmentFile`; nothing else in close does.
+    - The live entry points refuse as history queries do: `readJobBodies`
+      (so `liveJobsOf`, and the `liveJob` test helper) and `readStd` (so
+      `liveStds`, `writeModifies`, `retrieveJobStd`) return
+      `errDBClosed` once `s.isClosed()`. They are not reached from close.
+      The check is in `readJobBodies`, not `liveJobsOf`, which was then
+      over gocognit's limit. `liveRefsOf` only takes Refs from memory and
+      opens nothing, so it needs no check.
+    - `segmentFile` returns `errDBClosed` once `closeFiles` has run (a new
+      `filesClosed`, set under `filesMu` by `closeFiles`). This closes the
+      race where a read passes the `isClosed` check, close completes,
+      and the read then reopens a wal file that nothing closes again. It
+      also stops a history overlay read that close overtakes from
+      reopening one. Close runs `closeFiles` last, after the folder,
+      checkpointer and backups have stopped, so no internal reader hits it.
+      The failed-open paths in `openLogStore` discard the store.
+  - Test: `TestLogStoreLiveReadsAfterClose`, folder paused, one live
+    buried job with std "o"/"e". (1) After close: `liveJob`, `readStd`
+    wrap `errDBClosed`, `retrieveJobStd` is empty, `modifyLiveJobs` wraps
+    `errDBClosed`, and no descriptor under the store dir is open
+    (`/proc/self/fd`, new helper `filesOpenUnder`). (2) The same reads
+    while close waits for a held backup (`startBackup`, then `Done`),
+    then close returns nil and leaves nothing open. (3) A
+    `logSegmentFileHook` that closes the store as `liveJob` reaches
+    `segmentFile`: `liveJob` wraps `errDBClosed` and nothing is open.
+  - Mutants (scratch copy, `TestLogStoreLiveReadsAfterClose` unless
+    named): drop `segmentFile`'s `filesClosed` check KILLED (Line 2332);
+    `closeFiles` never sets `filesClosed` KILLED (Line 2332); drop
+    `readJobBodies`' `isClosed` check KILLED (Line 2265); drop
+    `readStd`'s `isClosed` check KILLED (Line 2268); `segmentFile`
+    refusing on `isClosed()` instead of `filesClosed` breaks
+    `TestStoreFoldStopsAtClose` (Line 3265), so that placement is wrong.
+  - Tests that relied on the bug: 7 loops of the form `for _, st :=
+    range []*logStore{s, reopenLogStore(ctx, s)}` build the slice first,
+    so `reopenLogStore` closes `s` before the loop reads it: the "before
+    reopen" pass read a closed store. The first farmgate run caught this
+    (`TestLogStoreConcurrentAdds` Lines 146 and 200: `Expected: nil
+    Actual: 'database closed'`). They now use a new helper,
+    `beforeAndAfterReopen(ctx, s, check)` (store_log_inspect_test.go),
+    which checks `s` and only then reopens it. Affected:
+    `TestLogStoreConcurrentAdds`, `TestLogStoreAddRaces`,
+    `TestLogStoreAddDedupAndDependents` (store_log_add_test.go),
+    `TestLogStoreReducerSeqRules` and `TestLogStoreRerunGuard`
+    (store_log_test.go). `soLookedUpLikeReplay`'s loop
+    (store_fold_test.go) reopens a copy, leaving `s` open, so it is
+    correct as it is.
+  - Files: jobqueue/store_log.go, jobqueue/store_log_read.go,
+    jobqueue/store_log_test.go, jobqueue/store_log_add_test.go,
+    jobqueue/store_log_inspect_test.go.
+  - Gates:
+    - `-race -count 2` (CGO_ENABLED=1) of `-run
+      'Close|Reopen|Checkpoint|Backup|Recover|LiveReads'`: 132 tests, ok
+      (554s), 262 PASS, 0 FAIL, 0 DATA RACE. After the loop fix, also
+      `-race -count 2` of the 5 tests above plus
+      `TestLogStoreLiveReadsAfterClose`: ok, 18 PASS, 0 DATA RACE.
+    - `go vet ./...` is clean with all 5 tag sets.
+    - `golangci-lint run ./jobqueue/`: 0 issues.
+    - cleanorder ran on every edited .go file.
+    - farmgate (runs/closedread/summary.txt), second run: test PASS
+      (1371 passed, 26 skipped, 37 packages), race PASS (1371 passed, 25
+      skipped), lint PASS (0 issues). The first run failed test and race
+      only on `TestLogStoreConcurrentAdds`, as above.
+    - go.sum unchanged.
+  - Review: PASS. Close unaffected (folder, checkpointer, backups stop
+    before closeFiles; nothing in close reaches readJobBodies/readStd);
+    develop-equivalent retrieveJobStd; reviewer mutants R1-R4 KILLED.

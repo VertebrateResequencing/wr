@@ -141,13 +141,13 @@ func TestLogStoreConcurrentAdds(t *testing.T) {
 				So(receiveWithin(reserved, logSyncHoldWait), ShouldBeNil)
 				So(receiveStored(added).err, ShouldBeNil)
 
-				for _, st := range []*logStore{s, reopenLogStore(ctx, s)} {
+				beforeAndAfterReopen(ctx, s, func(st *logStore) {
 					got, live, errl := st.liveJob(job.Key())
 					So(errl, ShouldBeNil)
 					So(live, ShouldBeTrue)
 					So(got.State, ShouldEqual, JobStateRunning)
 					So(got.ReservedBy, ShouldEqual, runner)
-				}
+				})
 			})
 		})
 
@@ -195,13 +195,13 @@ func TestLogStoreConcurrentAdds(t *testing.T) {
 				So(receiveWithin(exited, logSyncHoldWait), ShouldBeNil)
 				So(receiveStored(added).err, ShouldBeNil)
 
-				for _, st := range []*logStore{s, reopenLogStore(ctx, s)} {
+				beforeAndAfterReopen(ctx, s, func(st *logStore) {
 					got, live, errl := st.liveJob(job.Key())
 					So(errl, ShouldBeNil)
 					So(live, ShouldBeTrue)
 					So(got.State, ShouldEqual, JobStateBuried)
 					So(got.Exitcode, ShouldEqual, 1)
-				}
+				})
 			})
 	})
 
@@ -395,13 +395,13 @@ func TestLogStoreAddRaces(t *testing.T) {
 			So(err, ShouldBeNil)
 			So(reserveErr, ShouldBeNil)
 
-			for _, st := range []*logStore{s, reopenLogStore(ctx, s)} {
+			beforeAndAfterReopen(ctx, s, func(st *logStore) {
 				got, live, errl := st.liveJob(job.Key())
 				So(errl, ShouldBeNil)
 				So(live, ShouldBeTrue)
 				So(got.State, ShouldEqual, JobStateRunning)
 				So(got.ReservedBy, ShouldEqual, runner)
-			}
+			})
 		})
 	})
 
@@ -455,13 +455,13 @@ func TestLogStoreAddRaces(t *testing.T) {
 					So(jobKeys(stored.jobsToQueue), ShouldResemble, []string{m.Key()})
 					So(jobKeys(stored.dependents.jobs), ShouldResemble, []string{d.Key()})
 
-					for _, st := range []*logStore{s, reopenLogStore(ctx, s)} {
+					beforeAndAfterReopen(ctx, s, func(st *logStore) {
 						got, live, errl := st.liveJob(d.Key())
 						So(errl, ShouldBeNil)
 						So(live, ShouldBeTrue)
 						So(got.State, ShouldEqual, JobStateRunning)
 						So(got.ReservedBy, ShouldEqual, runner)
-					}
+					})
 				})
 		})
 
@@ -505,12 +505,12 @@ func TestLogStoreAddRaces(t *testing.T) {
 				So(jobKeys(stored.jobsToQueue), ShouldResemble, []string{m.Key()})
 				So(jobKeys(stored.dependents.jobs), ShouldResemble, []string{d.Key()})
 
-				for _, st := range []*logStore{s, reopenLogStore(ctx, s)} {
+				beforeAndAfterReopen(ctx, s, func(st *logStore) {
 					got, live, errl := st.liveJob(d.Key())
 					So(errl, ShouldBeNil)
 					So(live, ShouldBeTrue)
 					So(got.Priority, ShouldEqual, 9)
-				}
+				})
 			})
 	})
 

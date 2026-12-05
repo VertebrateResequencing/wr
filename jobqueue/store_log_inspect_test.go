@@ -250,6 +250,13 @@ func openTestLogStore(t *testing.T, ctx context.Context) (*logStore, string) {
 	return s, dir
 }
 
+// beforeAndAfterReopen calls check with s, then with s reopened as a restart
+// would (see reopenLogStore), so that check reads s while it is still open.
+func beforeAndAfterReopen(ctx context.Context, s *logStore, check func(st *logStore)) {
+	check(s)
+	check(reopenLogStore(ctx, s))
+}
+
 // reopenLogStore closes s and opens its directory again, as a restart would,
 // returning the new store, closed when the Convey block ends.
 func reopenLogStore(ctx context.Context, s *logStore) *logStore {

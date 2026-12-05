@@ -623,7 +623,7 @@ func TestLogStoreAddDedupAndDependents(t *testing.T) {
 		}
 
 		Convey("adding it again with ignoreAdded stores nothing and counts it complete in its rep group", func() {
-			for _, st := range []*logStore{s, reopenLogStore(ctx, s)} {
+			beforeAndAfterReopen(ctx, s, func(st *logStore) {
 				stored := readd(st, "a")
 				So(stored.jobsToQueue, ShouldBeEmpty)
 				So(stored.alreadyAdded.Complete, ShouldEqual, 1)
@@ -632,7 +632,7 @@ func TestLogStoreAddDedupAndDependents(t *testing.T) {
 				live, errl := st.checkIfLive(job.Key())
 				So(errl, ShouldBeNil)
 				So(live, ShouldBeFalse)
-			}
+			})
 		})
 
 		Convey("adding it under rep group b says it completed under a", func() {
@@ -966,13 +966,13 @@ func TestLogStoreRerunGuard(t *testing.T) {
 			So(hookErr, ShouldBeNil)
 			So(stored.dependents.putBack, ShouldBeEmpty)
 
-			for _, st := range []*logStore{s, reopenLogStore(ctx, s)} {
+			beforeAndAfterReopen(ctx, s, func(st *logStore) {
 				got, live, errl := st.liveJob(d.Key())
 				So(errl, ShouldBeNil)
 				So(live, ShouldBeTrue)
 				So(got.State, ShouldEqual, JobStateRunning)
 				So(got.ReservedBy, ShouldEqual, runner)
-			}
+			})
 		})
 	})
 
@@ -2214,6 +2214,133 @@ func writeInReverse(s *logStore, earlier, later *logFrames) {
 	So(later.ops[0].seq, ShouldBeGreaterThan, earlier.ops[len(earlier.ops)-1].seq)
 	So(s.writeAndWait(later), ShouldBeNil)
 	So(s.writeAndWait(earlier), ShouldBeNil)
+}
+
+// TestLogStoreLiveReadsAfterClose checks that a closed log store's live reads
+// (a live job, its std, and a modify, which reads the old job's std first) fail
+// with errDBClosed, as history queries do (see isClosed) and bbolt's did after
+// close, rather than answering as if it were open, from the moment close
+// begins; and that they leave no store file open, as a read that reopened a
+// file close had closed would.
+func TestLogStoreLiveReadsAfterClose(t *testing.T) {
+	// liveCloseWait bounds waits for a goroutine to start a close, and for a
+	// close of a store of one job to finish once its backup ends, each well
+	// under a second; generous for a loaded node, it fails a hung close
+	// rather than hanging the test.
+	const liveCloseWait = 30 * time.Second
+
+	ctx := context.Background()
+
+	Convey("Given a log store holding a live job with both std streams", t, func() {
+		pauseLogFolder()
+
+		s, dir := openTestLogStore(t, ctx)
+
+		job := testDBJob("echo live closed", "liveClosed")
+		_, err := s.storeNewJobsGuarded(ctx, []*Job{job}, false, nil)
+		So(err, ShouldBeNil)
+
+		job.State, job.Exited, job.Exitcode = JobStateBuried, true, 1
+		So(s.updateJobAfterExitDurable(job, []byte("o"), []byte("e"), false), ShouldBeNil)
+
+		k, err := parseLogKey(job.Key())
+		So(err, ShouldBeNil)
+
+		soLiveReadsClosed := func() {
+			_, _, errl := s.liveJob(job.Key())
+			So(errl, ShouldWrap, errDBClosed)
+
+			_, errl = s.readStd(k)
+			So(errl, ShouldWrap, errDBClosed)
+
+			stdo, stde := s.retrieveJobStd(ctx, job.Key())
+			So(stdo, ShouldBeEmpty)
+			So(stde, ShouldBeEmpty)
+
+			So(s.modifyLiveJobs(ctx, []string{job.Key()}, []*Job{job}), ShouldWrap, errDBClosed)
+		}
+
+		soNoFileOpen := func() {
+			open, errf := filesOpenUnder(dir)
+			So(errf, ShouldBeNil)
+			So(open, ShouldBeEmpty)
+		}
+
+		Convey("once it is closed, each live read fails with errDBClosed and leaves no store file open", func() {
+			So(s.close(ctx), ShouldBeNil)
+
+			soLiveReadsClosed()
+			soNoFileOpen()
+		})
+
+		Convey("while a close waits for a backup, each live read fails with errDBClosed", func() {
+			So(s.startBackup(), ShouldBeTrue)
+
+			closed := make(chan error, 1)
+
+			go func() { closed <- s.close(ctx) }()
+
+			// close sets closed before it waits for anything, and then waits
+			// for the backup the test holds, so this waits only for the
+			// goroutine to run.
+			So(pollUntilFor(liveCloseWait, s.isClosed), ShouldBeTrue)
+
+			soLiveReadsClosed()
+
+			s.backups.Done()
+
+			select {
+			case errc := <-closed:
+				So(errc, ShouldBeNil)
+			case <-time.After(liveCloseWait):
+				So("close never returned", ShouldBeBlank)
+			}
+
+			soNoFileOpen()
+		})
+
+		Convey("a live read that a close overtakes before it opens its file fails with errDBClosed and "+
+			"leaves no store file open", func() {
+			var armed atomic.Bool
+
+			armed.Store(true)
+
+			hook := func() {
+				if armed.CompareAndSwap(true, false) {
+					So(s.close(ctx), ShouldBeNil)
+				}
+			}
+
+			logSegmentFileHook.Store(&hook)
+			Reset(func() { logSegmentFileHook.Store(nil) })
+
+			_, _, errl := s.liveJob(job.Key())
+			So(errl, ShouldWrap, errDBClosed)
+			So(armed.Load(), ShouldBeFalse)
+
+			soNoFileOpen()
+		})
+	})
+}
+
+// filesOpenUnder returns the paths under dir this process has a descriptor
+// open on.
+func filesOpenUnder(dir string) ([]string, error) {
+	entries, err := os.ReadDir("/proc/self/fd")
+	if err != nil {
+		return nil, err
+	}
+
+	var open []string
+
+	for _, entry := range entries {
+		target, errl := os.Readlink(filepath.Join("/proc/self/fd", entry.Name()))
+		if errl == nil && strings.HasPrefix(target, dir+string(filepath.Separator)) {
+			open = append(open, target)
+		}
+	}
+
+	return open, nil
 }
 
 // archiveFrames returns the records of job's archive of a live key (see

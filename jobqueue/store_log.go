@@ -765,8 +765,13 @@ func (s *logStore) liveStds(keys []logKey) ([][2][]byte, error) {
 	return stds, nil
 }
 
-// readStd returns k's std, empty for a stream it has none of.
+// readStd returns k's std, empty for a stream it has none of, or errDBClosed
+// once s is closed (see isClosed).
 func (s *logStore) readStd(k logKey) ([2][]byte, error) {
+	if s.isClosed() {
+		return [2][]byte{}, errDBClosed
+	}
+
 	s.mu.RLock()
 	refs, has := s.state.stdRefs(k)
 	gen := s.holdRefs()
@@ -1353,8 +1358,11 @@ type logStore struct {
 	writing     atomic.Int64
 	exitUpdates atomic.Int64
 
-	filesMu sync.Mutex
-	files   map[uint32]*os.File
+	// files are the record files opened for reading (see segmentFile), and
+	// filesClosed is set once closeFiles has closed them.
+	filesMu     sync.Mutex
+	files       map[uint32]*os.File
+	filesClosed bool
 
 	// walNums are the numbers of the store's wal files, ascending, which
 	// recovery lists from its directory and the store then keeps (see
@@ -1642,10 +1650,14 @@ func (s *logStore) close(ctx context.Context) error {
 	return errors.Join(err, s.closeFiles(), s.lock.release())
 }
 
-// closeFiles closes the files opened to read records.
+// closeFiles closes the files opened to read records, and makes segmentFile
+// return errDBClosed from then on, so that no read open when it was called
+// opens one again, to be left open.
 func (s *logStore) closeFiles() error {
 	s.filesMu.Lock()
 	defer s.filesMu.Unlock()
+
+	s.filesClosed = true
 
 	errs := make([]error, 0, len(s.files))
 
@@ -1669,12 +1681,18 @@ func (s *logStore) readRecord(ref wal.Ref) ([]byte, error) {
 }
 
 // segmentFile returns the file of Refs with file number n, a wal file or a
-// checkpoint (see recordFilePath), opened for reading.
+// checkpoint (see recordFilePath), opened for reading, or errDBClosed once
+// closeFiles has run. It does not refuse as soon as close begins: until close
+// has stopped them, the checkpointer and the folder still read through it.
 func (s *logStore) segmentFile(n uint32) (*os.File, error) {
 	callHook(&logSegmentFileHook)
 
 	s.filesMu.Lock()
 	defer s.filesMu.Unlock()
+
+	if s.filesClosed {
+		return nil, errDBClosed
+	}
 
 	if f := s.files[n]; f != nil {
 		return f, nil

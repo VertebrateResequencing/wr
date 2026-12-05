@@ -56,8 +56,13 @@ type jobRecord struct {
 
 // readJobBodies returns a copy of the body after the key of the spec and state
 // records at each of refs whose live is true, nil for one not read. It reads
-// the frames holding them in file and offset order, each once.
+// the frames holding them in file and offset order, each once. It returns
+// errDBClosed once s is closed (see isClosed).
 func (s *logStore) readJobBodies(refs [][2]wal.Ref, live []bool) ([][2][]byte, error) {
+	if s.isClosed() {
+		return nil, errDBClosed
+	}
+
 	recs := make([]jobRecord, 0, 2*len(refs)) //nolint:mnd // a spec and a state each
 
 	for i, r := range refs {
@@ -142,7 +147,8 @@ func takeJobBodies(recs []jobRecord, idx uint32, rec []byte, bodies [][2][]byte)
 // state, or nil for one that is not live. It reads each frame holding their
 // records once (see readJobBodies), since a block's records can only be read
 // by decompressing the whole block: reading each through its Ref would cost a
-// block per record, quadratic in the jobs one add stored in one block.
+// block per record, quadratic in the jobs one add stored in one block. It
+// returns errDBClosed once s is closed (see readJobBodies).
 func (s *logStore) liveJobsOf(keys []logKey) ([]*Job, error) {
 	refs, live, gen := s.liveRefsOf(keys)
 	defer s.releaseRefs(gen)
