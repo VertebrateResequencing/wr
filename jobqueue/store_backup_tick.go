@@ -105,10 +105,11 @@ const (
 	backupClaimedLogMsg = "incremental backup refused: another store is shipping to this backup; give each " +
 		"manager its own backup location"
 
-	// backupIdentityDownloadName is the name in a store's directory that a
-	// tick downloads the backup's storeIdentityFile to, to read it; recovery
-	// deletes it, as a .tmp file, if a crash leaves it.
-	backupIdentityDownloadName = "backup-identity" + storeTmpExt
+	// backupCheckDownloadName is the name in a store's directory that a tick
+	// downloads the backup's VERSION or IDENTITY to, to check it; recovery
+	// deletes it, as a .tmp file, if a crash leaves it. The development wipe
+	// downloads an S3 backup's under it too, in a temporary directory.
+	backupCheckDownloadName = "backup-check" + storeTmpExt
 
 	// recoveryCutsFile names the file in a store directory in which recovery
 	// notes, durably and before it cuts a wal file, the end it leaves it at, so
@@ -136,7 +137,7 @@ var errBackupAhead = errors.New("the backup holds a checkpoint, history segment 
 // errBackupForeignFile is a tick's error for a backup holding a VERSION that
 // names no store format or an IDENTITY that holds no store's identity: files
 // of another program's under names the backup needs, which the tick neither
-// deletes nor overwrites (see refuseForeignBackupFiles).
+// deletes nor overwrites (see checkBackupFiles).
 var errBackupForeignFile = errors.New("the backup holds a file no store writes under a name a store backup " +
 	"needs; it has been left untouched, so move it aside")
 
@@ -241,21 +242,37 @@ func splitOtherStoresFiles(entries []backupEntry) (rest, kept []string) {
 	return rest, kept
 }
 
+// backupRead is what a tick read the backup holds: its files, the names of
+// the leftover .tmp files of a store's among them, and of the other .tmp
+// files, which no store writes (see noteEntries), and the identity its
+// IDENTITY holds, "" if it holds none (see checkBackupFiles).
+type backupRead struct {
+	entries     []backupEntry
+	tmps        []string
+	foreignTmps []string
+	identity    string
+}
+
 // readBackupAfresh forgets what the tick noted the backup holds (see
-// forgetBackupContents), then lists the backup's files (see backupEntries) and
-// notes what they are (see noteEntries), returning them and the names of the
-// leftover .tmp files among them.
-func (s *logStore) readBackupAfresh() ([]backupEntry, []string, error) {
+// forgetBackupContents), then lists the backup's files (see backupEntries),
+// notes what they are (see noteEntries) and reads its VERSION and IDENTITY,
+// refusing a backup holding files of another program's (see
+// checkBackupFiles), returning what it read.
+func (s *logStore) readBackupAfresh() (backupRead, error) {
 	if err := s.forgetBackupContents(); err != nil {
-		return nil, nil, err
+		return backupRead{}, err
 	}
 
 	entries, err := s.backupEntries()
 	if err != nil {
-		return nil, nil, err
+		return backupRead{}, err
 	}
 
-	return entries, s.inc.noteEntries(entries), nil
+	read := backupRead{entries: entries}
+	read.tmps, read.foreignTmps = s.inc.noteEntries(entries)
+	read.identity, err = s.checkBackupFiles(entries)
+
+	return read, err
 }
 
 // forgetBackupContents is forgetContents from the store's first local wal
@@ -279,7 +296,9 @@ func (s *logStore) forgetBackupContents() error {
 // prepareBackup reads what the backup holds before the store's first tick, and
 // again before one that finds it holds no identity (see
 // startAgainIfIdentityGone). A one-file bbolt backup is first moved aside (see
-// backupTarget.moveAside), as E1 keeps a converted bbolt file. A backup that
+// backupTarget.moveAside), as E1 keeps a converted bbolt file. A backup
+// location holding files of another program's is refused, changing nothing
+// (see checkBackupFiles). A backup that
 // holds what this store has not reached is errBackupAhead, decided before
 // anything in it is changed. A backup holding another store's identity is
 // deleted, to be made again as a first backup, and one holding none gets this
@@ -293,22 +312,19 @@ func (s *logStore) forgetBackupContents() error {
 func (s *logStore) prepareBackup() error {
 	b := s.inc
 
-	entries, tmps, err := s.readBackupAfresh()
+	read, err := s.readBackupAfresh()
 	if err != nil {
 		return err
 	}
 
-	if err = s.refuseForeignBackupFiles(entries); err != nil {
-		return err
-	}
-
-	s.warnForeignTmps(entries)
+	s.warnForeignTmps(read.foreignTmps)
 
 	if err = s.checkBackupNotAhead(); err != nil {
 		return err
 	}
 
-	if tmps, err = s.claimBackup(entries, tmps); err != nil {
+	tmps, err := s.claimBackup(read)
+	if err != nil {
 		return err
 	}
 
@@ -686,11 +702,9 @@ func (b *incBackup) forgetBelow(n uint32) {
 // noteEntries notes the backup's checkpoints, the parts of each wal file and
 // whether it lacks VERSION or an identity, changing nothing. It returns the
 // names of the leftover .tmp files of a store's it holds (see isStoreTmpName,
-// by their whole names), not those of a .tmp file no store writes, which the
-// backup's location held besides the backup.
-func (b *incBackup) noteEntries(entries []backupEntry) []string {
-	var tmps []string
-
+// by their whole names), and, apart, those of the .tmp files no store writes,
+// which the backup's location held besides the backup.
+func (b *incBackup) noteEntries(entries []backupEntry) (tmps, foreign []string) {
 	b.versionPending, b.hasIdentity = true, false
 
 	for _, entry := range entries {
@@ -698,7 +712,7 @@ func (b *incBackup) noteEntries(entries []backupEntry) []string {
 		case isStoreTmpName(entry.name):
 			tmps = append(tmps, entry.name)
 		case strings.HasSuffix(entry.name, storeTmpExt):
-			// a .tmp file no store writes, which the tick leaves
+			foreign = append(foreign, entry.name)
 		case entry.name == storeVersionFile:
 			b.versionPending = false
 		case entry.name == storeIdentityFile:
@@ -708,7 +722,7 @@ func (b *incBackup) noteEntries(entries []backupEntry) []string {
 		}
 	}
 
-	return tmps
+	return tmps, foreign
 }
 
 // keepAllTiling is keepTiling of every wal file's parts.
@@ -911,18 +925,10 @@ func backupTickInterval() time.Duration {
 	return minimumTimeBetweenBackups
 }
 
-// warnForeignTmps logs at warn the names of entries, the backup's files, that
-// end in .tmp but are not a store's (see isStoreTmpName), which the tick
-// leaves.
-func (s *logStore) warnForeignTmps(entries []backupEntry) {
-	var foreign []string
-
-	for _, entry := range entries {
-		if strings.HasSuffix(entry.name, storeTmpExt) && !isStoreTmpName(entry.name) {
-			foreign = append(foreign, entry.name)
-		}
-	}
-
+// warnForeignTmps logs at warn, if there are any, foreign, the names of the
+// backup's files that end in .tmp but are not a store's (see noteEntries),
+// which the tick leaves.
+func (s *logStore) warnForeignTmps(foreign []string) {
 	if len(foreign) > 0 {
 		clog.Warn(s.ctx, backupForeignTmpKeptLogMsg, "backup", s.inc.target.describe(), "files", foreign)
 	}
@@ -1293,8 +1299,8 @@ func (s *logStore) shipVersion(ckpt uint32) error {
 	return nil
 }
 
-// claimBackup makes the backup, whose files are entries and whose leftover .tmp
-// files are tmps, this store's. One holding another store's identity was not
+// claimBackup makes the backup, read, this store's. One holding another
+// store's identity (see checkBackupFiles) was not
 // made from this store's files, but by another store, or by this one before it
 // was restored from a self-contained backup, which gives it a new identity
 // (see storeIdentity): its wal files, checkpoint and segments may be another
@@ -1304,16 +1310,13 @@ func (s *logStore) shipVersion(ckpt uint32) error {
 // then gets this store's identity, durably, before anything is shipped to it,
 // so a tick that a crash cuts short never leaves this store's files in a
 // backup that names another. It returns the .tmp files left to delete.
-func (s *logStore) claimBackup(entries []backupEntry, tmps []string) ([]string, error) {
+func (s *logStore) claimBackup(read backupRead) ([]string, error) {
 	b := s.inc
-
-	other, err := s.backupOfOtherStore()
+	tmps := read.tmps
 
 	switch {
-	case err != nil:
-		return nil, err
-	case other:
-		if err = s.wipeOtherStoresBackup(entries); err != nil {
+	case read.identity != "" && read.identity != s.identity:
+		if err := s.wipeOtherStoresBackup(read.entries); err != nil {
 			return nil, err
 		}
 
@@ -1322,30 +1325,13 @@ func (s *logStore) claimBackup(entries []backupEntry, tmps []string) ([]string, 
 		return tmps, nil
 	}
 
-	if err = b.target.put(storeIdentityFile, copyFileTo(filepath.Join(s.dir, storeIdentityFile), 0, -1)); err != nil {
+	if err := b.target.put(storeIdentityFile, copyFileTo(filepath.Join(s.dir, storeIdentityFile), 0, -1)); err != nil {
 		return nil, err
 	}
 
 	b.hasIdentity = true
 
 	return tmps, nil
-}
-
-// backupOfOtherStore reports whether the backup holds an identity, in its
-// storeIdentityFile, that is not this store's, read through a download into
-// the store's directory. One that holds no identity, as damage would leave it,
-// is another's.
-func (s *logStore) backupOfOtherStore() (bool, error) {
-	if !s.inc.hasIdentity {
-		return false, nil
-	}
-
-	id, err := s.readBackupIdentity()
-	if err != nil {
-		return false, err
-	}
-
-	return id != s.identity, nil
 }
 
 // readBackupIdentity returns the identity the backup's storeIdentityFile holds,
@@ -1403,43 +1389,45 @@ func (s *logStore) backupContinued(first uint32) (bool, error) {
 }
 
 // readBackupFile returns the content of the backup's file name, read through
-// a download into the store's directory, under backupIdentityDownloadName.
+// a download into the store's directory (see downloadBackupFile).
 func (s *logStore) readBackupFile(name string) ([]byte, error) {
-	local := filepath.Join(s.dir, backupIdentityDownloadName)
-
-	if err := s.inc.target.download(name, local); err != nil {
-		return nil, err
-	}
-
-	data, err := os.ReadFile(local)
-
-	return data, errors.Join(err, os.Remove(local))
+	return downloadBackupFile(s.inc.target, name, s.dir)
 }
 
-// refuseForeignBackupFiles returns errBackupForeignFile, naming the file and
-// the backup, if entries, the backup's files, hold a VERSION that names no
-// store format (see isStoreVersion) or an IDENTITY that holds no store's
-// identity: another program's files under names the backup needs, which the
-// tick must neither delete nor overwrite, nor ship a backup beside that a
-// restore would refuse. The tick fails, changing nothing, until they are
-// moved; a periodic tick's failure is logged at error (see noteFailure).
-func (s *logStore) refuseForeignBackupFiles(entries []backupEntry) error {
+// checkBackupFiles reads the content of the backup's VERSION and IDENTITY,
+// those of entries, its files, it holds, once each (see backupStoreFiles). It
+// returns errBackupForeignFile, naming the file and the backup, if either is
+// not a store's: a VERSION that names no store format (see isStoreVersion), or
+// an IDENTITY that holds no store's identity, is another program's file under
+// a name the backup needs, which the tick must neither delete nor overwrite,
+// nor ship a backup beside that a restore would refuse. Then it returns
+// errNotABackup, naming the backup and a file, if the backup holds files no
+// store writes and none of a store's (see backupContentOf), as the
+// development wipe refuses it (see refuseNotStoreBackup): a location of
+// another program's files, which the tick must not make a backup in, nor
+// delete a .tmp file of. Either way the tick fails, changing nothing, until
+// those files are moved; a periodic tick's failure is logged at error (see
+// noteFailure). Otherwise it returns the identity the backup's IDENTITY holds,
+// "" if it holds none, so that the tick reads it no more (see claimBackup).
+func (s *logStore) checkBackupFiles(entries []backupEntry) (string, error) {
+	files, err := backupStoreFiles(entries, s.readBackupFile)
+	if err != nil {
+		return "", err
+	}
+
 	for _, name := range []string{storeVersionFile, storeIdentityFile} {
-		if !slices.ContainsFunc(entries, func(e backupEntry) bool { return e.name == name }) {
-			continue
-		}
-
-		data, err := s.readBackupFile(name)
-		if err != nil {
-			return err
-		}
-
-		if !isStoreFileContent(name, data) {
-			return fmt.Errorf("%w: %s in %s", errBackupForeignFile, name, s.inc.target.describe())
+		if data, ok := files[name]; ok && !isStoreFileContent(name, data) {
+			return "", fmt.Errorf("%w: %s in %s", errBackupForeignFile, name, s.inc.target.describe())
 		}
 	}
 
-	return nil
+	if content, foreign := backupContentOf(entries, files); content == storeDirForeign {
+		return "", notStoreBackupError(s.inc.target, foreign)
+	}
+
+	id, _ := parseStoreIdentity(files[storeIdentityFile])
+
+	return id, nil
 }
 
 // startBackupAgain makes the backup's next ticks make it again as a first

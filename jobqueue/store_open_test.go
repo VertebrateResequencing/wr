@@ -35,6 +35,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"math/rand/v2"
 	"net/http"
@@ -2084,7 +2085,9 @@ func TestStoreOpenSymlinkedDBFile(t *testing.T) {
 
 		_, _, err := openStore(ctx, cfg)
 		So(err, ShouldWrap, errNotStoreOrFile)
-		So(err.Error(), ShouldEqual, errNotStoreOrFile.Error()+": "+cfg.dbFile+"; it has been left untouched")
+		So(err.Error(), ShouldEqual, errNotStoreOrFile.Error()+": "+cfg.dbFile+" is neither a directory nor a "+
+			"regular file; it has been left untouched; move "+cfg.dbFile+" aside or configure another "+
+			"managerdbfile, and start wr again")
 
 		soLinkTo(cfg.dbFile, target)
 
@@ -2266,7 +2269,7 @@ func TestStoreOpenDirectoryWithoutVersion(t *testing.T) {
 
 	for _, name := range []string{
 		"VERSION.tmp", "IDENTITY.tmp", "00000001.hist.tmp", "00000001.ckpt.tmp", backupUploadName,
-		backupPreDownloadName, backupDownloadName, backupIdentityDownloadName,
+		backupPreDownloadName, backupDownloadName, backupCheckDownloadName,
 	} {
 		Convey("Given a directory at the db file holding only "+name+", as a store writes it, an open creates a "+
 			"store in it", t, func() {
@@ -2328,6 +2331,60 @@ func TestStoreOpenRefusesHistoryBolt(t *testing.T) {
 			So(err.Error(), ShouldContainSubstring, historyBoltFile)
 			So(storeDirIdentity(t, cfg.dbFile), ShouldResemble, before)
 			soNoRestoreLeftovers(cfg.dbFile)
+		})
+	})
+}
+
+func TestStoreNotStoreDirectoryAdvice(t *testing.T) {
+	if runnermode || servermode {
+		return
+	}
+
+	ctx := context.Background()
+
+	Convey("Given a directory holding a VERSION that names no store format and a file no store writes", t, func() {
+		dir := filepath.Join(t.TempDir(), "src")
+		plantFileHolding(filepath.Join(dir, storeVersionFile), storeOpenForeignVersion)
+		plantFile(filepath.Join(dir, "precious.txt"))
+
+		before := storeDirIdentity(t, dir)
+		refusal := dir + " is not a store directory: it holds " + storeVersionFile + " and none of a store's " +
+			"files; it has been left untouched"
+
+		for _, use := range []struct {
+			name string
+			fn   func() error
+		}{
+			{"a compaction", func() error {
+				_, err := CompactDBFileStats(dir)
+
+				return err
+			}},
+			{"an export", func() error { return ExportStore(dir, io.Discard) }},
+			{"a read", func() error { return ReadStore(dir, func(bool, *Job) error { return nil }) }},
+		} {
+			Convey(use.name+" fails saying it is not a store directory, with no advice about starting wr",
+				func() {
+					err := use.fn()
+					So(err, ShouldWrap, errNotStoreOrFile)
+					So(err.Error(), ShouldContainSubstring, refusal)
+					So(err.Error(), ShouldNotContainSubstring, "start wr again")
+					So(err.Error(), ShouldNotContainSubstring, "managerdbfile")
+					So(err.Error(), ShouldNotContainSubstring, "nor a regular file")
+					So(storeDirIdentity(t, dir), ShouldResemble, before)
+				})
+		}
+
+		Convey("a manager start fails saying so, and to move it aside or configure another managerdbfile, "+
+			"and start wr again", func() {
+			result := openStoreBounded(ctx, storeConfig{dbFile: dir, deployment: internal.Development})
+			closeOpenResult(ctx, result)
+
+			So(result.err, ShouldWrap, errNotStoreOrFile)
+			So(result.err.Error(), ShouldContainSubstring, refusal+"; move "+dir+" aside or configure another "+
+				"managerdbfile, and start wr again")
+			So(result.err.Error(), ShouldNotContainSubstring, "nor a regular file")
+			So(storeDirIdentity(t, dir), ShouldResemble, before)
 		})
 	})
 }

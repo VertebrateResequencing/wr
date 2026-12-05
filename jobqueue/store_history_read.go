@@ -1010,12 +1010,14 @@ func (s *logStore) historyJob(k logKey) (*Job, bool, error) {
 	return job, job != nil, err
 }
 
-// isClosed reports whether s has been closed. A history query checks it first,
-// as reading history.bolt failed once close had closed it: what history
-// queries read stays readable after close, but a closed store must not answer
-// as if it were open. It takes no closeMu, as an add's put-back reads history
-// with closeMu's read lock held (appendAdd), and a second read lock would wait
-// behind a close waiting for closeMu, which waits for the first.
+// isClosed reports whether s has been closed. A history query, and a live read
+// of job bodies or std (see readJobBodies and readStd), checks it first and
+// fails with errDBClosed: much of what they read, such as the in-memory
+// indexes and sealed segments, stays readable after close, but a closed store
+// must not answer as if it were open, as develop's closed bbolt database did
+// not. It takes no closeMu, as an add's put-back reads history with closeMu's
+// read lock held (appendAdd), and a second read lock would wait behind a close
+// waiting for closeMu, which waits for the first.
 func (s *logStore) isClosed() bool {
 	return s.closed.Load()
 }

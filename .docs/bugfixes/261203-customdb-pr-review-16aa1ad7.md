@@ -2610,3 +2610,237 @@
   - Review: orchestrator read the fix (the reviewer's prescription: list
     the dir, filter by suffix, same switch; pure move to store_recover.go);
     4 mutants KILLED; farmgate globfix test/race/lint PASS.
+
+- [x] `isClosed`'s doc (jobqueue/store_history_read.go ~1010) still
+  explains itself by `history.bolt`, gone with bbolt.
+  - Source: spec-aware PR review pass 4, area A4 (doc nit).
+  - Red: none; a comment-only change with no behaviour to test.
+  - Approach: the doc now says a history query, and a live read of job
+    bodies or std (`readJobBodies`, `readStd`), checks it first and fails
+    with `errDBClosed`, because much of what they read (in-memory indexes,
+    sealed segments) stays readable after close, but a closed store must not
+    answer as if open, as develop's closed bbolt database did not. The
+    closeMu explanation is unchanged.
+  - Files: jobqueue/store_history_read.go.
+  - Gates: those of the items below.
+
+- [x] The backup tick never classifies the backup location as a whole: in
+  a directory holding only another program's files plus a `VERSION.tmp`
+  (which the open and wipe paths refuse as foreign), the first tick writes
+  IDENTITY, ships the store and deletes the `VERSION.tmp`
+  (`noteEntries`/`prepareBackup`, store_backup_tick.go ~315, ~698).
+  - Source: spec-aware PR review pass 4, area A5.
+  - Red: scratch `TestP4A5TickDeletesForeignTmpInForeignBackup`:
+    `expected .../db_bk/VERSION.tmp to exist`, FAIL.
+  - Red (committed test, before the fix):
+    `TestLogStoreIncrementalBackupForeignLocation`
+    (jobqueue/store_backup_identity_test.go), `CGO_ENABLED=1 go test -tags
+    netgo -count 1 ./jobqueue -run
+    'TestLogStoreIncrementalBackupForeignLocation$'`: FAIL. The directory
+    Given (production store, no backup yet, 3 jobs, `checkpoint()`, then
+    `db_bk/` given `precious.txt` and `VERSION.tmp`) failed at Line 1098,
+    `ShouldWrap errNotABackup`: "you provided: '<nil>'", so the tick
+    succeeded. The S3 Given (the same two objects under the development
+    prefix) failed the same way at Line 1160. The leaves for an own
+    IDENTITY-only backup and another store's IDENTITY with precious.txt
+    passed before and after, as guards.
+  - Approach (jobqueue/store_backup_tick.go, store_content.go):
+    `readBackupAfresh` now returns a `backupRead` (entries, the store's
+    tmps, the foreign tmps, the identity) and ends with the new
+    `checkBackupFiles(entries)`, which replaces
+    `refuseForeignBackupFiles`. It reads VERSION and IDENTITY once each
+    (`backupStoreFiles`, through `readBackupFile`), refuses a foreign one
+    with `errBackupForeignFile` as before, then classifies the whole
+    location with the new `backupContentOf(entries, files)`, the
+    `storeDirContentOf` rule the wipe uses, owning store-only names and a
+    VERSION/IDENTITY whose content is a store's. A foreign location fails
+    the tick with `notStoreBackupError` (`errNotABackup`: "backup <location>
+    holds <file> and none of a store's files; it has been left
+    untouched"), the wipe's own error, now shared. The tick then has
+    written, deleted and shipped nothing; `prepared` stays false so every
+    tick fails the same way; a periodic tick's failure is logged at error
+    by the rate-limited `noteFailure`. Fresh/empty and store locations
+    proceed as before; an IDENTITY-only location (ours or another's) is a
+    store's, so another store's still goes through
+    `wipeOtherStoresBackup`.
+  - The tick classifies by the listed entries for both forms, not by
+    `storeDirContentAt` for a directory: `dirTarget.list` lists regular
+    files only, so a location holding only a symlink, an empty
+    subdirectory or a special file counts as fresh to the tick (the wipe
+    calls it foreign). The tick still never deletes or overwrites such
+    entries, as it only deletes names it listed; using the listing keeps
+    one code path, which also works through the test wrappers
+    (`recordBackupOps`).
+  - Tests: `TestLogStoreIncrementalBackupForeignLocation`. Directory:
+    foreign location (two ticks each wrap `errNotABackup` naming the
+    backup and precious.txt; no backup op recorded; `backupSums`
+    unchanged, so `VERSION.tmp` survives); own IDENTITY only (tick ships,
+    backup restores all 3 jobs); another store's IDENTITY plus precious.txt
+    (one other-store warning, IDENTITY becomes ours, precious.txt kept,
+    restores all jobs). S3: foreign prefix (as the directory case, keys
+    unchanged); own IDENTITY only (one download of IDENTITY, restores all
+    jobs).
+  - Spec: "Store identity" (E4) has a 2026-12-05 amendment.
+  - Files: jobqueue/store_backup_tick.go, jobqueue/store_content.go,
+    jobqueue/store_backup_identity_test.go, .docs/customdb/spec.md,
+    CHANGELOG.md (the backup-failure sentence now also covers a location
+    holding only files wr did not write).
+- [x] `backupContent` classifies an S3 prefix by names alone
+  (`isStoreOnlyName`), so a store's own S3 backup holding only its
+  IDENTITY (a first tick whose next put failed) is called foreign by the
+  dev wipe ("holds IDENTITY and none of a store's files"), while the same
+  backup as a directory counts as the store's.
+  - Source: spec-aware PR review pass 4, area A5.
+  - Red: scratch `TestP4A5WipeS3IdentityOnly`: the fake-S3 target with a
+    valid IDENTITY fails `refuseNotStoreBackup`.
+  - Red (committed test, before the fix): `TestStoreRefuseNotStoreBackup`
+    (jobqueue/store_wipe_test.go), `-run 'TestStoreRefuseNotStoreBackup$'`:
+    FAIL at Line 1209 for the S3 prefix holding only a valid IDENTITY
+    ("Expected: nil Actual: '... backup wr/db_bk.development holds
+    IDENTITY and none of a store's files; ...'") and only a store's
+    VERSION ("... holds VERSION ..."), and at Line 1239 (a failing IDENTITY
+    download was not wrapped, as nothing was downloaded). The directory
+    form passed.
+  - Approach: `backupContent` of an S3 target lists it, then reads VERSION
+    and IDENTITY with `backupStoreFiles` through the new
+    `downloadBackupFile` (shared with the tick's `readBackupFile`) into an
+    `os.MkdirTemp` directory it removes, and classifies with
+    `backupContentOf`, the tick's function. Reads are bounded and few: at
+    most two downloads, each only for an object no longer than
+    `storeVersionQuoted` (64 bytes; no store's VERSION or IDENTITY is
+    longer), a longer one counting as foreign unread. The tick uses the
+    same bound.
+  - Tests: `TestStoreRefuseNotStoreBackup`, the same leaves for a directory
+    and an S3 prefix: only a valid IDENTITY or a store's VERSION passes;
+    a garbage IDENTITY, VERSION "1.2.3\n" and a 704-byte VERSION are
+    refused naming the file (S3: the long one never downloaded); a failing
+    IDENTITY download is wrapped; TMPDIR is left empty after each check.
+  - Spec: E3's S3 sentence has a 2026-12-05 amendment.
+  - Files: jobqueue/store_content.go, jobqueue/store_wipe_test.go,
+    .docs/customdb/spec.md.
+- [x] `notStoreDirError` tells `wr manager compact` and export/read
+  callers to "configure another managerdbfile, and start wr again", and
+  opens with "neither a store directory nor a regular file" for a
+  directory.
+  - Source: spec-aware PR review pass 4, area A5.
+  - Red: scratch `TestP4A5CompactForeignVersionMessage`: the compact error
+    contains "start wr again", FAIL.
+  - Red (committed test, before the fix): `TestStoreNotStoreDirectoryAdvice`
+    (jobqueue/store_open_test.go), `-run 'TestStoreNotStoreDirectoryAdvice$'`:
+    FAIL at Line 2369 for compaction, export and read of a directory holding
+    VERSION "1.2.3\n" and precious.txt: "Expected 'the db file is neither a
+    store directory nor a regular file: .../src is not a store directory: it
+    holds VERSION and none of a store's files; it has been left untouched,
+    so move it aside or configure another managerdbfile, and start wr
+    again' NOT to contain substring 'start wr again'", and at Line 2382 for
+    the manager start, which lacked the new advice wording.
+  - Approach: `notStoreDirError` ends at "it has been left untouched", with
+    no advice. `openStore` (the manager start, store.go) wraps any
+    `errNotStoreOrFile` with the new `adviseStart`: "; move <managerdbfile>
+    aside or configure another managerdbfile, and start wr again". The
+    sentinel `errNotStoreOrFile` now reads "the db file cannot be opened as
+    a store", and `dbFileFormOf`'s non-directory, non-regular case says
+    "<name> is neither a directory nor a regular file; it has been left
+    untouched", so both cases read naturally.
+  - Tests: the new test asserts compaction, export and read wrap
+    `errNotStoreOrFile`, name the directory and VERSION, and contain none
+    of "start wr again", "managerdbfile" or "nor a regular file", and that
+    a manager start contains the advice. The named-pipe exact-text
+    assertion in TestStoreOpenSymlinkedDBFile was updated to the new
+    wording. Other tests assert only "is not a store directory: it holds
+    ...", which is unchanged.
+  - Spec: E2 has a 2026-12-05 amendment saying only a manager start adds
+    the advice.
+  - Files: jobqueue/store_content.go, jobqueue/store_open.go,
+    jobqueue/store.go, jobqueue/store_open_test.go, .docs/customdb/spec.md.
+- [x] Smells left by the fix rounds: `warnForeignTmps` re-runs the
+  predicate `noteEntries` already branches on; a first tick downloads
+  IDENTITY twice (`refuseForeignBackupFiles`, then `readBackupIdentity`);
+  `backupIdentityDownloadName` now also names VERSION's download.
+  - Source: spec-aware PR review pass 4, area A5 (smells).
+  - Red: S2 only, as the others change no behaviour. The S3 own-IDENTITY
+    leaf of `TestLogStoreIncrementalBackupForeignLocation` asserts one
+    download; before the fix it failed at Line 1176: "Expected:
+    []string{\"wr/db_bk.development/IDENTITY\"} Actual:
+    []string{\"wr/db_bk.development/IDENTITY\",
+    \"wr/db_bk.development/IDENTITY\"}".
+  - S1: `noteEntries` returns `(tmps, foreign []string)`, collecting the
+    foreign `.tmp` names in the branch it already had; `warnForeignTmps`
+    takes that list and only logs.
+  - S2: `checkBackupFiles` returns the identity it parsed, kept in
+    `backupRead.identity`; `claimBackup(read)` compares it with the
+    store's, so `backupOfOtherStore` is gone and a first tick downloads
+    IDENTITY once. `readBackupIdentity` remains for later ticks'
+    `checkBackupStillOurs`.
+  - S3: `backupIdentityDownloadName` is now `backupCheckDownloadName`,
+    value `backup-check.tmp` (was `backup-identity.tmp`), still a staging
+    name `isStoreTmpName` owns. DEVELOPERS.md's on-disk table and the
+    spec's E2 staging list name it (the spec notes the old name).
+  - Files: jobqueue/store_backup_tick.go, jobqueue/store_content.go,
+    jobqueue/store_backup_identity_test.go, jobqueue/store_open_test.go,
+    DEVELOPERS.md, .docs/customdb/spec.md.
+  - Mutation, all five items (scratch copy scratchpad/a5p4/mut, `-run`
+    the three new tests plus TestLogStoreIncrementalBackupIdentity,
+    TestLogStoreIncrementalBackup, TestStoreDevWipe,
+    TestStoreOpenDirectoryWithoutVersion; baseline passes): every mutant
+    KILLED (failures in brackets).
+    - M1 tick location check removed (2); M2 `backupContentOf` ignoring
+      VERSION/IDENTITY content (6); M3 no size bound (1); M4 `claimBackup`
+      re-downloading IDENTITY (1); M5 `adviseStart` a no-op (1); M6 advice
+      back in `notStoreDirError` (4); M7 temp stage dir not removed (6);
+      M8 foreign tmps not collected, so no warning (1); M9 IDENTITY not
+      read (13); M10 foreign VERSION/IDENTITY check removed (3); M11 parsed
+      identity dropped (6).
+  - Gates, all five items:
+    - `-race -count 2` (CGO_ENABLED=1) of `-run 'Backup|Tick|Identity|Wipe|Restore|TestStoreOpen|Compact|Export|ReadStore|TestStoreNotStore|TestStoreRefuse|TestLogStoreRecover|TestStoreLock|TestStorePutBack|TestStoreRenameChecked'`
+      (81 tests): ok (374s), 0 DATA RACE.
+    - `go vet ./...` is clean with all 5 tag sets.
+    - `golangci-lint run ./jobqueue/`: 0 issues, after shortening
+      `prepareBackup` (the check moved into `readBackupAfresh`), a test
+      constant `storeTestForeignIdentity` for goconst, and test helpers
+      `refuseTestDirBackup`/`refuseTestS3Backup` for nestif.
+    - cleanorder ran on every edited .go file.
+    - farmgate (runs/a5p4/summary.txt): test PASS (1375 passed, 26
+      skipped, 37 packages), race PASS (1375 passed, 25 skipped), lint
+      PASS (0 issues).
+    - go.sum unchanged.
+  - Review round 1 (FAIL; product logic judged correct, all gates passed):
+    - N13 survived: `backupStoreFiles` skipping a long entry instead of
+      recording it as nil. Fixed in tests only:
+      TestLogStoreIncrementalBackupIdentity's foreign table gains a long
+      VERSION (`strings.Repeat("wr-store 1\n", 64)`) and a long IDENTITY
+      (`strings.Repeat("ab", 64)+"\n"`), each " (long)", and
+      TestLogStoreIncrementalBackupForeignLocation gains an S3 leaf: a
+      704-byte VERSION fails the tick with `errBackupForeignFile`, naming
+      it, with nothing downloaded, recorded or changed.
+    - N12 survived: the foreign VERSION/IDENTITY check removed while the
+      location check stays. New leaf in
+      TestLogStoreIncrementalBackupForeignLocation: a backup directory
+      holding only `storeTestForeignIdentity` fails the tick with
+      `errBackupForeignFile`, naming IDENTITY, changing nothing.
+    - Mutation (scratch copy, `-run` the identity, foreign-location and
+      refuse tests): N12 KILLED (7 failures, both tick tests); N13 KILLED
+      (3 failures: the two long rows at Line 165 and the S3 leaf at Line
+      1196, which got `errNotABackup` instead).
+    - CHANGELOG.md: the 128-column line rewrapped to 80; "until those
+      files are moved".
+    - Rationale corrected: `wr manager compact` is given
+      `config.ManagerDBFile`, so the reason for no advice is that compact,
+      export and read start no manager. Reworded in the `adviseStart` doc
+      and the spec E2 amendment; the ruling is unchanged.
+    - Spec: ragged lines reflowed (E2 "before this"/"amendment", E3
+      "directory or", and the E4 lines after the amendment); E4 now states
+      the 64-byte bound; E2 notes that a leftover `backup-identity.tmp`
+      from an earlier build of this branch is not a store's, so is kept
+      and named in a warning.
+    - Gates: `-race -count 2` of TestLogStoreIncrementalBackupForeignLocation,
+      TestLogStoreIncrementalBackupIdentity, TestStoreRefuseNotStoreBackup
+      and TestStoreNotStoreDirectoryAdvice: ok, 0 DATA RACE. `go vet ./...`
+      clean with all 5 tag sets. `golangci-lint run ./jobqueue/`: 0
+      issues. cleanorder ran on the edited .go files. go.sum unchanged.
+      No farmgate: the only product change is the `adviseStart` comment.
+
+  Review (pass-4 A5 batch and isClosed doc): round 1 FAIL (N13, N12 test
+  gaps; CHANGELOG wrap; compact rationale); round 2 made exactly those
+  changes (N12, N13 KILLED), checked by the orchestrator; farmgate a5p4
+  test/race/lint PASS on the product code.

@@ -1369,17 +1369,31 @@ with `failures`; it never stops the manager.
   the tick fails with `errBackupForeignFile`, naming the file and the
   backup, logged at error as any failed periodic tick is, and deletes,
   overwrites and ships nothing; each tick after it does the same until the
-  file is moved. If the backup's `IDENTITY` names another store, the backup
-  was made from another store's files, or from this store's before a restore
-  from a self-contained backup. The tick logs at warn, deletes `VERSION`,
-  durably, then every other file but `IDENTITY` (amended 2026-12-04: every
-  other file a store writes, by its whole name, as in E2's 2026-12-04 rule;
-  any other file, which the backup's location held besides the backup, is
-  left and named in a warning), durably, then ships the store's `IDENTITY`,
-  and makes the backup again as a first backup. A crash before that ship
-  leaves the other identity, so the next tick deletes what is left. The
-  deleted backup's data is gone, as a bbolt backup was overwritten by the
-  first backup after a restore; a backup holding what the store has not
+  file is moved. Amended 2026-12-05 (PR review pass 4, A5): then the tick
+  judges the backup's location as a whole, as the development wipe does
+  (E3): one holding files no store writes and none of a store's, by E2's
+  2026-12-04 rule, fails the tick with `errNotABackup`, naming the backup
+  and the first such file, logged at error as any failed periodic tick is.
+  The tick writes, deletes and ships nothing there, so it leaves a
+  `VERSION.tmp` in another program's directory too, until the files are
+  moved. A location holding nothing, or only files a store was writing, is
+  a new backup. One holding only an `IDENTITY` holding an identity is a
+  store's, so a first tick cut short after shipping `IDENTITY` continues,
+  and another store's is deleted as below. The tick reads `VERSION` and
+  `IDENTITY` once each, and only if no longer than 64 bytes, as no store's
+  is (a longer one is not a store's, so is foreign unread), and `IDENTITY`
+  is not read again to compare it below. If the backup's `IDENTITY` names
+  another store, the backup was made from another store's files, or from
+  this store's before a restore from a self-contained backup. The tick
+  logs at warn, deletes `VERSION`, durably, then every other file but
+  `IDENTITY` (amended 2026-12-04: every other file a store writes, by its
+  whole name, as in E2's 2026-12-04 rule; any other file, which the
+  backup's location held besides the backup, is left and named in a
+  warning), durably, then ships the store's `IDENTITY`, and makes the
+  backup again as a first backup. A crash before that ship leaves the
+  other identity, so the next tick deletes what is left. The deleted
+  backup's data is gone, as a bbolt backup was overwritten by the first
+  backup after a restore; a backup holding what the store has not
   reached is still refused, as above, and kept for the operator. Refusing
   every backup of another identity was rejected: a cloud teardown and a
   start from a `wr manager backup -p` file each restore from a
@@ -3156,12 +3170,15 @@ replaced that might be the only copy of data:
   store: such a file is `VERSION`, `IDENTITY`, `SOURCE`, `history.bolt`
   or a file only a store writes, followed by `.tmp` (so `VERSION.tmp`),
   or a name a backup's file is staged under (`backup-upload.tmp`,
-  `backup-pre.tmp`, `backup.tmp`, `backup-identity.tmp`). Any other
-  directory is not a store, including one holding only another `.tmp`
-  file, such as `x.tmp`, which wr made into a new store before this
-  amendment: the open fails with `errNotStoreOrFile`, naming the first of
-  its files that is not a store's and saying it has been left untouched,
-  and restores nothing, as develop's bbolt open failed on a directory
+  `backup-pre.tmp`, `backup.tmp`, `backup-check.tmp`, named
+  `backup-identity.tmp` before 2026-12-05; a leftover
+  `backup-identity.tmp` from an earlier build of this branch is now not a
+  store's, so it is kept and named in a warning). Any other directory is
+  not a store, including one holding only another `.tmp` file, such as
+  `x.tmp`, which wr made into a new store before this amendment: the open
+  fails with `errNotStoreOrFile`, naming the first of its files that is
+  not a store's and saying it has been left untouched, and restores
+  nothing, as develop's bbolt open failed on a directory
   (`ErrDBUnreadable`, `EISDIR`) and left it. Before this, such a
   directory was restored over and removed with whatever it held. A store's
   directory that is damaged (step 7's `errStoreCorrupt`) and also holds a
@@ -3175,6 +3192,12 @@ replaced that might be the only copy of data:
   from a store backup copies only the files a store writes, and none of its
   `.tmp` files, as before: any other file the backup's location holds is
   left out and named in a warning, so a restored store never holds one.
+- Amended 2026-12-05 (PR review pass 4, A5): the `errNotStoreOrFile` of a
+  directory that is not a store's names it and its first such file and
+  says it has been left untouched, with no advice. Only a manager start
+  (`openStore`) adds "move `<managerdbfile>` aside or configure another
+  managerdbfile, and start wr again": `wr manager compact`, export and
+  read start no manager, so "start wr again" does not fit them.
 
 **Package:** `jobqueue/`
 **File:** `jobqueue/store_open.go`, `jobqueue/store_restore.go`,
@@ -3260,22 +3283,28 @@ fails the open, as opening a half-removed store would be worse. Failing
 silently stays forbidden. The wipe removes no directory that is not a
 store's by E2's 2026-12-04 rule: such a `dbFile` fails the open with
 `errNotStoreOrFile`, saying it has been left untouched, and such a backup
-directory is a backup the wipe cannot remove. An S3 prefix's `VERSION`
-and `IDENTITY` are not read, so only an object only a store writes, named
-whole under the prefix, makes it a store's. In a store's directory or
-prefix the wipe deletes only the files a store writes, by their whole
-names (`VERSION`, `IDENTITY`, `SOURCE`, `history.bolt`, a file only a
-store writes, any of those followed by `.tmp`, and the staging names), as
-the incremental backup does with another store's backup (E4), and
-removes the directory, or S3 folder markers, only if nothing else is
-left. It keeps any other file, such as a user's subdirectory, and logs
-`development wipe left files no store writes` at warn with the path and
-the names. A `dbFile` directory left holding only such files is not a
-store's, so the open then fails with `errNotStoreOrFile`, naming one and
-leaving them, rather than making a store among them. Whatever else the
-DB owns, the `.converting`, `.restoring` and `.corrupt` leftovers, the
-`.sync` file, a one-file backup at `dbBkFile` and the `.bolt-pre-*` files,
-is removed whole, as before.
+directory is a backup the wipe cannot remove. Amended 2026-12-05 (PR
+review pass 4, A5): an S3 prefix's `VERSION` and `IDENTITY` are read, as
+a directory's are, each downloaded once into a new temporary directory
+that is then removed, so a prefix holding only a store's `IDENTITY`, as
+a first tick cut short leaves, is a store's, as the same files in a
+directory are. One longer than 64 bytes is not a store's, as no store's
+is, and is not downloaded. Before this, only an object only a store
+writes, named whole under the prefix, made it a store's. In a store's
+directory or prefix the wipe deletes only the files a store writes, by
+their whole names (`VERSION`, `IDENTITY`, `SOURCE`, `history.bolt`, a
+file only a store writes, any of those followed by `.tmp`, and the
+staging names), as the incremental backup does with another store's
+backup (E4), and removes the directory, or S3 folder markers, only if
+nothing else is left. It keeps any other file, such as a user's
+subdirectory, and logs `development wipe left files no store writes` at
+warn with the path and the names. A `dbFile` directory left holding only
+such files is not a store's, so the open then fails with
+`errNotStoreOrFile`, naming one and leaving them, rather than making a
+store among them. Whatever else the DB owns, the `.converting`,
+`.restoring` and `.corrupt` leftovers, the `.sync` file, a one-file
+backup at `dbBkFile` and the `.bolt-pre-*` files, is removed whole, as
+before.
 
 ```go
 type backupTarget interface {

@@ -36,11 +36,16 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
+	"github.com/VertebrateResequencing/wr/clog"
 	"github.com/VertebrateResequencing/wr/internal"
 	. "github.com/smartystreets/goconvey/convey"
 )
+
+// storeTestForeignIdentity is the content of an IDENTITY no store writes.
+const storeTestForeignIdentity = "garbage\n"
 
 // identityTestBatch is how many jobs TestLogStoreIncrementalBackupIdentity
 // adds at a time while it waits for a store's writer to pass a wal file.
@@ -135,9 +140,11 @@ func TestLogStoreIncrementalBackupIdentity(t *testing.T) {
 			name, content, how string
 			noVersion          bool
 		}{
-			{storeIdentityFile, "garbage\n", "", false},
-			{storeIdentityFile, "garbage\n", " and no VERSION", true},
+			{storeIdentityFile, storeTestForeignIdentity, "", false},
+			{storeIdentityFile, storeTestForeignIdentity, " and no VERSION", true},
 			{storeVersionFile, storeOpenForeignVersion, "", false},
+			{storeVersionFile, strings.Repeat("wr-store 1\n", 64), " (long)", false},
+			{storeIdentityFile, strings.Repeat("ab", 64) + "\n", " (long)", false},
 		} {
 			Convey("with the backup's "+foreign.name+" one no store writes"+foreign.how+", each tick after it "+
 				"reopens fails naming it, changing nothing in the backup", func() {
@@ -195,7 +202,7 @@ func TestLogStoreIncrementalBackupIdentity(t *testing.T) {
 			So(rec.recorded(), ShouldBeEmpty)
 			So(backupSums(cfg.dbBkFile), ShouldResemble, before)
 
-			_, errs := os.Stat(filepath.Join(cfg.dbFile, backupIdentityDownloadName))
+			_, errs := os.Stat(filepath.Join(cfg.dbFile, backupCheckDownloadName))
 			So(errs, ShouldWrap, fs.ErrNotExist)
 		})
 
@@ -567,7 +574,7 @@ func TestLogStoreIncrementalBackupIdentityEachTick(t *testing.T) {
 			So(rec.recorded(), ShouldBeEmpty)
 			So(backupSums(cfg.dbBkFile), ShouldResemble, before)
 
-			_, errs := os.Stat(filepath.Join(cfg.dbFile, backupIdentityDownloadName))
+			_, errs := os.Stat(filepath.Join(cfg.dbFile, backupCheckDownloadName))
 			So(errs, ShouldWrap, fs.ErrNotExist)
 		})
 
@@ -642,7 +649,7 @@ func TestLogStoreIncrementalBackupIdentityEachTick(t *testing.T) {
 
 		Convey("when the backup's IDENTITY is damaged, its next ticks fail with errBackupClaimed, logging at "+
 			"warn once, and change nothing in the backup", func() {
-			So(os.WriteFile(path, []byte("garbage\n"), dbFilePermission), ShouldBeNil)
+			So(os.WriteFile(path, []byte(storeTestForeignIdentity), dbFilePermission), ShouldBeNil)
 
 			soTicksRefused(s, cfg)
 		})
@@ -1061,6 +1068,158 @@ func TestStoreIdentity(t *testing.T) {
 			So(replaced, ShouldHaveLength, 2*storeIdentityBytes)
 			So(replaced, ShouldNotEqual, id)
 			So(readIdentity(dir), ShouldEqual, replaced)
+		})
+	})
+}
+
+func TestLogStoreIncrementalBackupForeignLocation(t *testing.T) {
+	if runnermode || servermode {
+		return
+	}
+
+	ctx := context.Background()
+
+	Convey("Given a log store in production deployment that has made no backup, with 3 jobs and a checkpoint",
+		t, func() {
+			withManualBackupTicks()
+
+			cfg := incBackupConfig(t, internal.Production)
+			s := openIncBackupStore(ctx, cfg)
+			jobs := addIncTestJobs(ctx, s, "foreign location", 3)
+			So(s.checkpoint(), ShouldBeNil)
+
+			precious := filepath.Join(cfg.dbBkFile, "precious.txt")
+
+			Convey("whose backup directory holds only precious.txt and a VERSION.tmp, each tick fails naming "+
+				"the backup and precious.txt, changing nothing in it", func() {
+				plantFileHolding(precious, "user data\n")
+				plantFileHolding(filepath.Join(cfg.dbBkFile, "VERSION.tmp"), "wr-store 1\n")
+
+				before := backupSums(cfg.dbBkFile)
+				rec := recordBackupOps(s)
+
+				for range 2 {
+					err := s.backupTick()
+					So(err, ShouldWrap, errNotABackup)
+					So(err.Error(), ShouldContainSubstring, cfg.dbBkFile+" holds precious.txt and none of a "+
+						"store's files")
+				}
+
+				So(rec.recorded(), ShouldBeEmpty)
+				So(backupSums(cfg.dbBkFile), ShouldResemble, before)
+			})
+
+			Convey("whose backup directory holds only an IDENTITY no store writes, its tick fails naming it, "+
+				"as that check comes first, changing nothing", func() {
+				plantFileHolding(filepath.Join(cfg.dbBkFile, storeIdentityFile), storeTestForeignIdentity)
+
+				before := backupSums(cfg.dbBkFile)
+				rec := recordBackupOps(s)
+
+				err := s.backupTick()
+				So(err, ShouldWrap, errBackupForeignFile)
+				So(err.Error(), ShouldContainSubstring, storeIdentityFile)
+				So(rec.recorded(), ShouldBeEmpty)
+				So(backupSums(cfg.dbBkFile), ShouldResemble, before)
+			})
+
+			Convey("whose backup directory holds only its own IDENTITY, as a first tick cut short after "+
+				"shipping it leaves, its tick ships the backup, which restores every job", func() {
+				data, err := os.ReadFile(filepath.Join(cfg.dbFile, storeIdentityFile))
+				So(err, ShouldBeNil)
+				plantFileHolding(filepath.Join(cfg.dbBkFile, storeIdentityFile), string(data))
+
+				So(s.backupTick(), ShouldBeNil)
+				So(heldIn(restoredBackup(cfg.dbBkFile), jobs), ShouldResemble, sortedKeys(jobs...))
+			})
+
+			Convey("whose backup directory holds another store's IDENTITY and precious.txt, its tick makes "+
+				"the backup again as a first backup, leaving precious.txt, and it restores every job", func() {
+				plantFileHolding(filepath.Join(cfg.dbBkFile, storeIdentityFile),
+					strings.Repeat("ab", storeIdentityBytes)+"\n")
+				plantFileHolding(precious, "user data\n")
+
+				capture := captureLogsAtLevel("warn")
+
+				Reset(clog.ToDefault)
+
+				So(s.backupTick(), ShouldBeNil)
+				So(logLinesContaining(capture.String(), backupOtherStoreLogMsg), ShouldHaveLength, 1)
+				So(readIdentity(cfg.dbBkFile), ShouldEqual, s.identity)
+				So(precious, shouldExist)
+				So(heldIn(restoredBackup(cfg.dbBkFile), jobs), ShouldResemble, sortedKeys(jobs...))
+			})
+		})
+
+	Convey("Given a log store with forced backups to S3 in development deployment that has made no backup, "+
+		"with 3 jobs and a checkpoint", t, func() {
+		withManualBackupTicks()
+
+		fake := withFakeS3Objects()
+		cfg := incBackupConfig(t, internal.Development)
+		cfg.dbBkFile = storeWipeS3Backup
+		cfg.forceBackups = true
+
+		s := openIncBackupStore(ctx, cfg)
+		jobs := addIncTestJobs(ctx, s, "foreign location s3", 3)
+		So(s.checkpoint(), ShouldBeNil)
+
+		identityKey := storeWipeS3Key + "/" + storeIdentityFile
+
+		Convey("whose prefix holds only precious.txt and a VERSION.tmp, each tick fails naming the backup "+
+			"and precious.txt, changing nothing in it", func() {
+			fake.putData(storeWipeS3Key+"/precious.txt", []byte("user data\n"))
+			fake.putData(storeWipeS3Key+"/VERSION.tmp", []byte("wr-store 1\n"))
+
+			before := fake.keys()
+			rec := recordBackupOps(s)
+
+			for range 2 {
+				err := s.backupTick()
+				So(err, ShouldWrap, errNotABackup)
+				So(err.Error(), ShouldContainSubstring, storeWipeS3Key+" holds precious.txt and none of a "+
+					"store's files")
+			}
+
+			So(rec.recorded(), ShouldBeEmpty)
+			So(fake.keys(), ShouldResemble, before)
+		})
+
+		Convey("whose prefix holds a VERSION longer than any store's, its tick fails naming it without "+
+			"downloading it, changing nothing", func() {
+			fake.putData(storeWipeS3Key+"/"+storeVersionFile, []byte(strings.Repeat("wr-store 1\n", 64)))
+
+			before := fake.keys()
+			rec := recordBackupOps(s)
+
+			err := s.backupTick()
+			So(err, ShouldWrap, errBackupForeignFile)
+			So(err.Error(), ShouldContainSubstring, storeVersionFile)
+			So(fake.downloaded(), ShouldBeEmpty)
+			So(rec.recorded(), ShouldBeEmpty)
+			So(fake.keys(), ShouldResemble, before)
+		})
+
+		Convey("whose prefix holds only its own IDENTITY, its tick downloads it once and ships the backup, "+
+			"which restores every job", func() {
+			data, err := os.ReadFile(filepath.Join(cfg.dbFile, storeIdentityFile))
+			So(err, ShouldBeNil)
+			fake.putData(identityKey, data)
+
+			So(s.backupTick(), ShouldBeNil)
+			So(fake.downloaded(), ShouldResemble, []string{identityKey})
+
+			target, errt := backupTargetAt(storeWipeS3Backup, internal.Development)
+			So(errt, ShouldBeNil)
+
+			dir := filepath.Join(t.TempDir(), "restored")
+			So(restoreLogStore(ctx, storeConfig{dbFile: dir, configuredDBFile: dir}, target), ShouldBeNil)
+
+			restored := openLogStoreIn(ctx, dir)
+
+			Reset(func() { So(restored.close(ctx), ShouldBeNil) })
+
+			So(heldIn(restored, jobs), ShouldResemble, sortedKeys(jobs...))
 		})
 	})
 }

@@ -142,7 +142,7 @@ var (
 	// errNotStoreOrFile is the error of a dbFile that is neither a directory
 	// nor a regular file, or that is a directory holding files no store
 	// writes and none of a store's (see storeDirContentOf).
-	errNotStoreOrFile = errors.New("the db file is neither a store directory nor a regular file")
+	errNotStoreOrFile = errors.New("the db file cannot be opened as a store")
 
 	// errNotSelfContainedBackup is the error of a self-contained backup that
 	// is not a tar of regular files named without a directory.
@@ -187,7 +187,8 @@ func dbFileFormOf(dbFile, name string) (dbFileForm, error) {
 	case info.IsDir():
 		return dbFileStore, nil
 	case !info.Mode().IsRegular():
-		return dbFileAbsent, fmt.Errorf("%w: %s; it has been left untouched", errNotStoreOrFile, name)
+		return dbFileAbsent, fmt.Errorf("%w: %s is neither a directory nor a regular file; it has been left "+
+			"untouched", errNotStoreOrFile, name)
 	}
 
 	isTar, err := hasTarMagic(dbFile)

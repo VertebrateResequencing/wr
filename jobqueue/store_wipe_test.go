@@ -1169,3 +1169,125 @@ func TestStoreRestoreRemoves(t *testing.T) {
 		})
 	})
 }
+
+func TestStoreRefuseNotStoreBackup(t *testing.T) {
+	if runnermode || servermode {
+		return
+	}
+
+	validIdentity := strings.Repeat("ab", storeIdentityBytes) + "\n"
+
+	for _, form := range []struct {
+		name string
+		make func(t *testing.T) refuseTestBackup
+	}{
+		{"directory", refuseTestDirBackup},
+		{"S3 prefix", refuseTestS3Backup},
+	} {
+		Convey("Given a backup "+form.name, t, func() {
+			b := form.make(t)
+
+			for _, store := range []struct{ name, content string }{
+				{storeIdentityFile, validIdentity},
+				{storeVersionFile, "wr-store 1\n"},
+			} {
+				Convey("holding only a "+store.name+" a store writes, as a first tick cut short leaves, it is a "+
+					"store's", func() {
+					b.put(store.name, store.content)
+					So(refuseNotStoreBackup(b.target), ShouldBeNil)
+					b.soLeftNoDownload()
+				})
+			}
+
+			for _, foreign := range []struct{ name, content string }{
+				{storeIdentityFile, storeTestForeignIdentity},
+				{storeVersionFile, storeOpenForeignVersion},
+				{storeVersionFile, strings.Repeat("wr-store 1\n", storeVersionQuoted)},
+			} {
+				Convey(fmt.Sprintf("holding only a %s of %d bytes no store writes, it is refused naming it",
+					foreign.name, len(foreign.content)), func() {
+					b.put(foreign.name, foreign.content)
+
+					err := refuseNotStoreBackup(b.target)
+					So(err, ShouldWrap, errNotABackup)
+					So(err.Error(), ShouldContainSubstring, b.target.location()+" holds "+foreign.name+
+						" and none of a store's files")
+					b.soLeftNoDownload()
+
+					if b.fake != nil && len(foreign.content) > storeVersionQuoted {
+						So(b.fake.downloaded(), ShouldBeEmpty)
+					}
+				})
+			}
+
+			if b.fake != nil {
+				Convey("holding a valid IDENTITY whose download fails, the check fails wrapping the failure",
+					func() {
+						b.put(storeIdentityFile, validIdentity)
+						b.fake.failDownloading(errIdentityTestDownload, storeWipeS3Key+"/"+storeIdentityFile)
+
+						So(refuseNotStoreBackup(b.target), ShouldWrap, errIdentityTestDownload)
+						b.soLeftNoDownload()
+					})
+			}
+		})
+	}
+}
+
+// refuseTestBackup is a backup TestStoreRefuseNotStoreBackup checks: its
+// target, put, which gives it a file, and, for an S3 one, its fake bucket and
+// tmp, the TMPDIR its checks run with.
+type refuseTestBackup struct {
+	target backupTarget
+	put    func(name, content string)
+	fake   *fakeS3Objects
+	tmp    string
+}
+
+// refuseTestDirBackup returns a refuseTestBackup of a backup directory that
+// does not yet exist.
+func refuseTestDirBackup(t *testing.T) refuseTestBackup {
+	t.Helper()
+
+	dir := filepath.Join(t.TempDir(), testStoreBackupFile)
+
+	return refuseTestBackup{
+		target: dirTarget{path: dir},
+		put:    func(name, content string) { plantFileHolding(filepath.Join(dir, name), content) },
+	}
+}
+
+// refuseTestS3Backup returns a refuseTestBackup of an empty S3 prefix in a
+// fake bucket, with TMPDIR a new empty directory until the Convey block ends.
+func refuseTestS3Backup(t *testing.T) refuseTestBackup {
+	t.Helper()
+
+	b := refuseTestBackup{fake: withFakeS3Objects(), tmp: t.TempDir()}
+	b.put = func(name, content string) { b.fake.putData(storeWipeS3Key+"/"+name, []byte(content)) }
+
+	old, had := os.LookupEnv("TMPDIR")
+
+	Reset(func() {
+		if had {
+			So(os.Setenv("TMPDIR", old), ShouldBeNil)
+		} else {
+			So(os.Unsetenv("TMPDIR"), ShouldBeNil)
+		}
+	})
+
+	So(os.Setenv("TMPDIR", b.tmp), ShouldBeNil)
+
+	var err error
+
+	b.target, err = backupTargetAt(storeWipeS3Backup, internal.Development)
+	So(err, ShouldBeNil)
+
+	return b
+}
+
+// soLeftNoDownload asserts that b's checks left nothing in its TMPDIR.
+func (b refuseTestBackup) soLeftNoDownload() {
+	if b.tmp != "" {
+		So(dirEntryNames(b.tmp), ShouldBeEmpty)
+	}
+}

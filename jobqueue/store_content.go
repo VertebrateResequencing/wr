@@ -100,8 +100,8 @@ func storeDirContentOf(names []string, owns func(name string) bool) (storeDirCon
 }
 
 // backupContent is storeDirContentAt of a directory backup, else
-// storeDirContentOf the names of backup's files, owning those only a store
-// writes.
+// backupContentOf backup's files, reading its VERSION and IDENTITY through
+// downloads into a new temporary directory, which it then removes.
 func backupContent(backup backupTarget) (storeDirContent, string, error) {
 	if dir, ok := backup.(dirTarget); ok {
 		return storeDirContentAt(dir.path)
@@ -112,14 +112,42 @@ func backupContent(backup backupTarget) (storeDirContent, string, error) {
 		return storeDirFresh, "", err
 	}
 
+	stage, err := os.MkdirTemp("", "wr-backup-check")
+	if err != nil {
+		return storeDirFresh, "", err
+	}
+
+	files, err := backupStoreFiles(entries, func(name string) ([]byte, error) {
+		return downloadBackupFile(backup, name, stage)
+	})
+	if err = errors.Join(err, os.RemoveAll(stage)); err != nil {
+		return storeDirFresh, "", err
+	}
+
+	content, foreign := backupContentOf(entries, files)
+
+	return content, foreign, nil
+}
+
+// backupContentOf is storeDirContentOf the names of entries, a backup's
+// files, owning those only a store writes (see isStoreOnlyName) and a VERSION
+// or IDENTITY whose content in files (see backupStoreFiles) is a store's (see
+// isStoreFileContent), so that it says of a backup what storeDirContentAt
+// says of a directory holding the same files.
+func backupContentOf(entries []backupEntry, files map[string][]byte) (storeDirContent, string) {
 	names := make([]string, len(entries))
 	for i, entry := range entries {
 		names[i] = entry.name
 	}
 
-	content, foreign := storeDirContentOf(names, isStoreOnlyName)
+	return storeDirContentOf(names, func(name string) bool {
+		data, ok := files[name]
+		if ok {
+			return isStoreFileContent(name, data)
+		}
 
-	return content, foreign, nil
+		return isStoreOnlyName(name)
+	})
 }
 
 // refuseNotStoreDir returns errNotStoreOrFile if dir is a directory holding
@@ -135,11 +163,11 @@ func refuseNotStoreDir(dir string) error {
 
 // notStoreDirError is the errNotStoreOrFile of the directory dir, which holds
 // foreign, the first of its files that is not a store's, and none of a
-// store's (see storeDirContentOf).
+// store's (see storeDirContentOf). It gives no advice, as what to do depends
+// on the caller: a manager start adds its own (see openStore).
 func notStoreDirError(dir, foreign string) error {
 	return fmt.Errorf("%w: %s is not a store directory: it holds %s and none of a store's files; it has been left "+
-		"untouched, so move it aside or configure another managerdbfile, and start wr again",
-		errNotStoreOrFile, dir, foreign)
+		"untouched", errNotStoreOrFile, dir, foreign)
 }
 
 // notStoreDirOr returns, for the directory dir, whose VERSION names no store
@@ -161,9 +189,7 @@ func notStoreDirOr(dir string, err error) error {
 
 // refuseNotStoreBackup returns errNotABackup if backup is a directory or S3
 // prefix holding files no store writes and none of a store's (see
-// storeDirContentOf). A directory's VERSION and IDENTITY are read (see
-// ownedIn); an S3 prefix's are not, so only a name only a store writes makes
-// it a store's.
+// backupContent).
 func refuseNotStoreBackup(backup backupTarget) error {
 	form, err := backup.form()
 	if err != nil || form != backupStore {
@@ -175,8 +201,57 @@ func refuseNotStoreBackup(backup backupTarget) error {
 		return err
 	}
 
+	return notStoreBackupError(backup, foreign)
+}
+
+// notStoreBackupError is the errNotABackup of backup, which holds foreign, the
+// first of its files that is not a store's, and none of a store's (see
+// storeDirContentOf).
+func notStoreBackupError(backup backupTarget, foreign string) error {
 	return fmt.Errorf("%w: backup %s holds %s and none of a store's files; it has been left untouched",
 		errNotABackup, backup.location(), foreign)
+}
+
+// backupStoreFiles returns, by name, the content of each of VERSION and
+// IDENTITY that entries, a backup's files, hold, read with read: nil, unread,
+// for one longer than storeVersionQuoted, which no store's is, so that a
+// backup's big file of another program's is never read.
+func backupStoreFiles(entries []backupEntry, read func(name string) ([]byte, error)) (map[string][]byte, error) {
+	files := make(map[string][]byte)
+
+	for _, entry := range entries {
+		if entry.name != storeVersionFile && entry.name != storeIdentityFile {
+			continue
+		}
+
+		var data []byte
+
+		if entry.size <= storeVersionQuoted {
+			var err error
+			if data, err = read(entry.name); err != nil {
+				return nil, err
+			}
+		}
+
+		files[entry.name] = data
+	}
+
+	return files, nil
+}
+
+// downloadBackupFile returns the content of backup's file name, read through
+// a download into the directory dir, under backupCheckDownloadName, which it
+// then removes.
+func downloadBackupFile(backup backupTarget, name, dir string) ([]byte, error) {
+	local := filepath.Join(dir, backupCheckDownloadName)
+
+	if err := backup.download(name, local); err != nil {
+		return nil, err
+	}
+
+	data, err := os.ReadFile(local)
+
+	return data, errors.Join(err, os.Remove(local))
 }
 
 // isStoreWritten reports whether name, whole, is that of a file a store
@@ -195,7 +270,7 @@ func isStoreTmpName(name string) bool {
 	}
 
 	return isStoreFileName(base) || slices.Contains([]string{
-		backupUploadName, backupPreDownloadName, backupDownloadName, backupIdentityDownloadName,
+		backupUploadName, backupPreDownloadName, backupDownloadName, backupCheckDownloadName,
 	}, name)
 }
 

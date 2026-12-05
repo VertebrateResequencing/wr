@@ -28,6 +28,7 @@ package jobqueue
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"time"
@@ -194,7 +195,8 @@ type store interface {
 // Then it wipes the store if cfg asks for a development wipe (see
 // wipeDevStore). It opens the log store in spec E2's order (see
 // openLogStoreInOrder), converting a bbolt file at dbFile and restoring from
-// backup as that says.
+// backup as that says. An error saying dbFile is not a store says what to do
+// (see adviseStart).
 //
 // If the WR_STORE_RECORD env var names a file, the store returned records every
 // call made to it there (see recordingStore); otherwise it is not wrapped at
@@ -202,7 +204,7 @@ type store interface {
 func openStore(ctx context.Context, cfg storeConfig) (store, string, error) {
 	s, msg, err := openStoreUnwrapped(ctx, cfg)
 	if err != nil {
-		return nil, msg, err
+		return nil, msg, adviseStart(err, cfg.dbFile)
 	}
 
 	path := os.Getenv(storeRecordEnv)
@@ -272,4 +274,16 @@ func lockStoreResolving(ctx context.Context, cfg *storeConfig) (*storeLock, erro
 	}
 
 	return lock, nil
+}
+
+// adviseStart returns err, of a manager start's open of dbFile, as
+// configured, saying what to do if it is errNotStoreOrFile, whose message
+// gives no advice, as other users of a store directory, such as `wr manager
+// compact`, start no manager, so advice to start wr again does not fit them.
+func adviseStart(err error, dbFile string) error {
+	if !errors.Is(err, errNotStoreOrFile) {
+		return err
+	}
+
+	return fmt.Errorf("%w; move %s aside or configure another managerdbfile, and start wr again", err, dbFile)
 }
