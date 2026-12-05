@@ -28,6 +28,7 @@ package jobqueue
 // Tests of the log store's checkpoints (spec C6).
 
 import (
+	"bytes"
 	"context"
 	"encoding/binary"
 	"errors"
@@ -338,6 +339,29 @@ func miscountTrailer(path string) {
 	tail = append(tail, checkpointTrailerMagic...)
 
 	So(os.WriteFile(path, append(b, tail...), dbFilePermission), ShouldBeNil)
+}
+
+// damageTrailerFrame flips a byte of the CRC of the trailer frame of the
+// checkpoint at path, leaving the count and magic that end it whole.
+func damageTrailerFrame(path string) {
+	b, err := os.ReadFile(path)
+	So(err, ShouldBeNil)
+
+	count := int(binary.LittleEndian.Uint32(b[len(b)-checkpointTrailerTail:]))
+	start := len(b) - wal.FrameHeader - checkpointTrailerTail - checkpointOffsetLen*count
+
+	b[start+wal.LenFlagsLen] ^= 0xff
+	So(os.WriteFile(path, b, dbFilePermission), ShouldBeNil)
+}
+
+// damageHeaderFrame flips a byte of the CRC of the header frame, the first, of
+// the checkpoint at path.
+func damageHeaderFrame(path string) {
+	b, err := os.ReadFile(path)
+	So(err, ShouldBeNil)
+
+	b[wal.LenFlagsLen] ^= 0xff
+	So(os.WriteFile(path, b, dbFilePermission), ShouldBeNil)
 }
 
 // checkpointTestReader is a read of records through Refs, named for the
@@ -863,6 +887,39 @@ func TestLogStoreCheckpointKeepsEmptyEnv(t *testing.T) {
 				})
 			})
 	})
+}
+
+// rewriteTrailerOffset sets block offset i of the trailer of the checkpoint at
+// path to off, framing the trailer again, so its CRC still matches.
+func rewriteTrailerOffset(path string, i int, off uint64) {
+	b, err := os.ReadFile(path)
+	So(err, ShouldBeNil)
+
+	start := checkpointTrailerStart(path)
+	payload := slices.Clone(b[start+wal.FrameHeader:])
+	binary.LittleEndian.PutUint64(payload[checkpointOffsetLen*i:], off)
+
+	So(os.WriteFile(path, wal.AppendFrame(b[:start:start], payload), dbFilePermission), ShouldBeNil)
+}
+
+// writeCheckpointAt writes b at off in the checkpoint at path.
+func writeCheckpointAt(path string, off uint64, b []byte) {
+	f, err := os.OpenFile(path, os.O_WRONLY, 0)
+	So(err, ShouldBeNil)
+
+	_, err = f.WriteAt(b, int64(off)) //nolint:gosec // an offset
+	So(errors.Join(err, f.Close()), ShouldBeNil)
+}
+
+// checkpointTrailerStart returns the offset of the trailer frame of the
+// checkpoint at path.
+func checkpointTrailerStart(path string) int {
+	b, err := os.ReadFile(path)
+	So(err, ShouldBeNil)
+
+	count := int(binary.LittleEndian.Uint32(b[len(b)-checkpointTrailerTail:]))
+
+	return len(b) - wal.FrameHeader - checkpointTrailerTail - checkpointOffsetLen*count
 }
 
 // incompleteOf returns the keys of those of jobs s does not find complete.
@@ -1864,6 +1921,37 @@ func TestLogStoreRecoverCheckpointChoice(t *testing.T) {
 		}{
 			{"is torn", truncateLastByte},
 			{"has a whole trailer frame that is not as long as its count of block offsets says", miscountTrailer},
+			{"has a trailer frame failing its CRC", damageTrailerFrame},
+			{"has a header frame failing its CRC", damageHeaderFrame},
+			{"is empty", func(path string) { So(os.Truncate(path, 0), ShouldBeNil) }},
+			{"is cut to half its size", func(path string) {
+				info, errs := os.Stat(path)
+				So(errs, ShouldBeNil)
+				So(os.Truncate(path, info.Size()/2), ShouldBeNil)
+			}},
+			{"has 0xff bytes in place of its header", func(path string) {
+				writeCheckpointAt(path, 0, bytes.Repeat([]byte{0xff}, checkpointHeaderLen))
+			}},
+			{"has a header frame of length 0", func(path string) {
+				writeCheckpointAt(path, 0, binary.LittleEndian.AppendUint32(nil, 0))
+			}},
+			{"has a header frame longer than the file", func(path string) {
+				info, errs := os.Stat(path)
+				So(errs, ShouldBeNil)
+				writeCheckpointAt(path, 0, binary.LittleEndian.AppendUint32(nil, uint32(info.Size())+1)) //nolint:gosec
+			}},
+			{"has a header frame over the frame limit", func(path string) {
+				writeCheckpointAt(path, 0, binary.LittleEndian.AppendUint32(nil, wal.MaxFrameLen+1))
+			}},
+			{"has a count of block offsets larger than the file", func(path string) {
+				info, errs := os.Stat(path)
+				So(errs, ShouldBeNil)
+				writeCheckpointAt(path, uint64(info.Size()-checkpointTrailerTail), //nolint:gosec
+					binary.LittleEndian.AppendUint32(nil, 1<<30))
+			}},
+			{"has zeros in place of its trailer frame's header", func(path string) {
+				writeCheckpointAt(path, uint64(checkpointTrailerStart(path)), make([]byte, wal.FrameHeader)) //nolint:gosec
+			}},
 			{"names another walFrom", func(path string) {
 				So(copyFile(checkpointPath(crashed, first), path), ShouldBeNil)
 			}},
@@ -2145,6 +2233,71 @@ func TestLogStoreRecoverCheckpointBlocks(t *testing.T) {
 				_, erro := openLogStoreWithin(ctx, dir)
 				So(erro, ShouldWrap, errStoreCorrupt)
 			})
+		}
+
+		for _, damage := range []struct {
+			name string
+			fn   func(path string)
+		}{
+			{"has block 1's offset past the file's end", func(path string) {
+				info, errs := os.Stat(path)
+				So(errs, ShouldBeNil)
+				rewriteTrailerOffset(path, 1, uint64(info.Size())+4096) //nolint:gosec // not negative
+			}},
+			{"has block 1's offset over any file's size", func(path string) { rewriteTrailerOffset(path, 1, 1<<63) }},
+			{"has block 1's offset 3 bytes before the file's end", func(path string) {
+				info, errs := os.Stat(path)
+				So(errs, ShouldBeNil)
+				rewriteTrailerOffset(path, 1, uint64(info.Size())-3) //nolint:gosec // not negative
+			}},
+			{"has block 1 of length 0", func(path string) {
+				writeCheckpointAt(path, offsets[1], binary.LittleEndian.AppendUint32(nil, 0))
+			}},
+			{"has block 1 over the frame limit", func(path string) {
+				writeCheckpointAt(path, offsets[1], binary.LittleEndian.AppendUint32(nil, wal.MaxFrameLen+1))
+			}},
+			{"has block 1 longer than the file", func(path string) {
+				info, errs := os.Stat(path)
+				So(errs, ShouldBeNil)
+				writeCheckpointAt(path, offsets[1],
+					binary.LittleEndian.AppendUint32(nil, uint32(info.Size())|1<<31)) //nolint:gosec
+			}},
+			{"has block 1 failing its CRC", func(path string) {
+				writeCheckpointAt(path, offsets[1]+wal.LenFlagsLen, binary.LittleEndian.AppendUint32(nil, 0xdeadbeef))
+			}},
+			{"has block 1 of an unknown codec", func(path string) {
+				writeCheckpointAt(path, offsets[1]+wal.FrameHeader, []byte{0x7f})
+			}},
+		} {
+			Convey("a reopen fails with errStoreCorrupt if its checkpoint "+damage.name, func() {
+				damage.fn(checkpointPath(dir, cut))
+
+				_, erro := openLogStoreWithin(ctx, dir)
+				So(erro, ShouldWrap, errStoreCorrupt)
+			})
+		}
+
+		// Each replaces block 1 with a smaller, undamaged block holding a
+		// record that does not parse; the bytes after it, up to block 2, are
+		// never read.
+		for _, unparsable := range []struct {
+			name string
+			rec  []byte
+		}{
+			{"a record", []byte{0xff}},
+			{"a backlog header", appendRecordHeader(nil, logRecBacklog, 1)},
+		} {
+			Convey("a reopen fails with errStoreCorrupt if block 1 holds "+unparsable.name+" that does not parse",
+				func() {
+					block, errb := wal.AppendBlock(nil, wal.CodecS2, wal.AppendFrame(nil, unparsable.rec))
+					So(errb, ShouldBeNil)
+					So(uint64(len(block)), ShouldBeLessThan, offsets[2]-offsets[1])
+
+					writeCheckpointAt(checkpointPath(dir, cut), offsets[1], block)
+
+					_, erro := openLogStoreWithin(ctx, dir)
+					So(erro, ShouldWrap, errStoreCorrupt)
+				})
 		}
 	})
 }

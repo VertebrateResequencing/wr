@@ -3218,3 +3218,183 @@
   - Review: orchestrator read the diff (the reviewer's prescribed closedOr
     mapping, plus logFrameReadHook calls on the live read paths, nil in
     production); 5 mutants KILLED; farmgate closerace test/race PASS.
+
+- [x] A read error (EIO, ESTALE) while loading the newest checkpoint is
+  reported as damage: `loadCheckpoint` wraps every block-read error as
+  `errStoreCorrupt` (store_checkpoint.go ~1109), and `readCheckpointTrailer`
+  / `readCheckpointMeta` join read errors with `errCheckpointInvalid`
+  (~207, ~932), so `newestCheckpoint` skips the checkpoint and ends in "no
+  checkpoint ... has a valid trailer". `openDBFileForm` then restores the
+  backup over a healthy store, losing every write since the backup, against
+  the branch's own rule (`openErrorThatIsNotCorruption`: EIO/ESTALE are not
+  evidence of damage) and develop's behaviour.
+  - Source: spec-aware PR review pass 5, area A2.
+  - Red: scratch `TestPRRP5A2CheckpointReadEIO` with a scratch wal read-fault
+    seam (transient EIO on `.ckpt` reads): both leaves "recreated corrupt
+    (?) db file ... from backup", the job added after the backup gone
+    (`Expected length 2, was 1`), FAIL.
+  - Red (committed test, before the fix): `go test -run
+    TestStoreOpenCheckpointReadError` with the new wal read hook failing
+    `.ckpt` frame reads of dbFile with EIO: all 3 leaves FAIL at "the open
+    fails" (`Expected: nil`, got the open store). Each open "recreated
+    corrupt (?) db file ... from backup file ...queue.db.bak", the error with
+    the original being "store is corrupt: no checkpoint in ... has a valid
+    trailer" (trailer and header leaves) and "store is corrupt: checkpoint
+    00000003: wal: read frame at 56: read .../00000003.ckpt: input/output
+    error" (blocks leaf).
+  - Fix: a checkpoint is invalid or corrupt only on evidence of damage. The
+    wal readers already tell the two apart: a frame cut short by the file's
+    end (io.EOF / ErrUnexpectedEOF), a bad length or a CRC mismatch is
+    `wal.ErrBadRef`, any other read error is returned wrapped as "wal: read
+    ...". New `invalidIfDamaged` joins `errCheckpointInvalid` only to an
+    error wrapping `wal.ErrBadRef`; `readCheckpointTrailer` and
+    `readCheckpointMeta` use it, and the trailer's wrong length is its own
+    `errCheckpointInvalid` check. `decodeCheckpointBlock` now marks damage
+    itself: a record or backlog header that does not parse is
+    `errStoreCorrupt` (via the existing `corruptAt`), as is a block read
+    failing with `wal.ErrBadRef`; `loadCheckpoint` no longer wraps every
+    error as `errStoreCorrupt`, only naming the checkpoint. A read error now
+    leaves `openDBFileForm` through `unreadableOr` as `ErrDBUnreadable`
+    wrapping the EIO, the store untouched. Spec Recovery step 2 amended
+    (2026-12-05) to state the rule.
+  - Sweep of the other open/recovery sites (no further mislabelling found):
+    - wal replay (`walFileReplay.scan`, `replayFile`): `wal.Scan` returns a
+      read error unchanged (`damageIsEnd` maps only EOF/ErrUnexpectedEOF to
+      the end), and only a record that does not parse is wrapped
+      `errStoreCorrupt`. Confirmed, as the reviewer said.
+    - `settleWALEnd` / `walEndCorrupt` / `checkTornHeader`: corruption only
+      from offsets and a non-zero byte; `io.ReadAll`'s error is returned
+      as it is. `walHeader` / `readWALPrefix`: only EOF/ErrUnexpectedEOF are
+      a short file; other errors returned as they are; corruption only from
+      the length field or `ParseHeader`. `walValidEnd`: passes errors on.
+    - `checkpointTrailerAt`: a stat or tail read error is returned as it is;
+      only a short size, wrong magic or negative start is invalid.
+      `newestCheckpoint` passes on any error not `errCheckpointInvalid`.
+    - `loadHistory` / `loadHistIndex` / `readHistFooter(Of)` /
+      `histFooterOffset` / `histFooterFills` / `readHistSection` /
+      `readHistPosting` / `readHistFacetCluster` / `histIndex.record` /
+      `blockRecords`: `errStoreCorrupt` only for `wal.ErrBadRef`, a bad
+      trailer CRC or magic, a too-short file, a footer not ending at the
+      trailer, or a parse failure; read errors returned as they are.
+      `loadHistOpen` / `readFolds` / `lastFoldRaw`: `wal.ScanFrames` returns
+      read errors; damage is the open segment's end, not corruption.
+    - Backlog reads (`readBacklogBlock`, `firstBacklogPos`, `backlogOf`,
+      `foldRead.backlogRecord`/`record`, `scanFile`), and the checkpoint
+      merge (`eachInPrevious`, `eachInWAL`, `reduce`): run after open, and
+      corruption only from parse errors, ErrBadRef-free end checks, or a
+      short durable end; read errors pass through. `backlogOf` and
+      `eachInPrevious` use the fixed trailer/meta readers, so a read error
+      there no longer carries `errCheckpointInvalid` either.
+    - VERSION / IDENTITY / backup-cuts reads (`prepareStoreDir`,
+      `storeIdentity`, `readRecoveryCuts`): `os.ReadFile` errors returned
+      as they are; corruption only from VERSION's content. `hasTarMagic` /
+      `readFileAt` / `dbFileFormOf` already use `unreadableOr`. bbolt
+      conversion (`boltConversion.failed`) routes through
+      `boltOpenErrorThatIsNotCorruption`.
+    - Restore-time reads (`restoreCorruptLogStore`, `prepareRestore`,
+      `copyStoreBackup`, `fillRestoring`): an error there fails the restore
+      with dbFile untouched; the recovery of `.restoring` now inherits the
+      checkpoint fix. `collectFileRecords` (post-open `liveJobs`) wraps only
+      a missing file.
+  - Seam: `wal.SetTestReadHook(func(name string) error) (restore func())`,
+    an `atomic.Pointer` nil by default, following `SetTestSyncHook`. `ReadAt`
+    and `readFrameAt` (so `ReadFrame`, `ReadFrameInto`, `ReadRecords`) pass
+    their reader through `hookedReaderAt`, which with no hook is one atomic
+    load; with one it calls it with the file's name and, on an error,
+    reads through `faultedReaderAt`, failing as `*os.File` does
+    (`*fs.PathError{Op: "read"}`). Micro-benchmark of `readFrameAt` on a
+    200-byte frame (scratch, -count 5 twice each): HEAD 2175-2240 ns/op,
+    patched 2185-2297 ns/op, no measurable change (pread dominates).
+  - Tests: `TestStoreOpenCheckpointReadError` (store_open_test.go), ported
+    from the reviewer's scratch test: a closed store with 2 jobs, a
+    checkpoint, and a backup directory holding 1; leaves fail with EIO the
+    trailer read (every `.ckpt` read), the header read (2nd only) or the
+    block reads (3rd on), of dbFile's checkpoints only, so the backup stays
+    readable and a regression restores it. Each asserts the open returns no
+    store and an error wrapping both `ErrDBUnreadable` and `syscall.EIO`,
+    not `errStoreCorrupt`, no "corrupt" in its message, the parent holding
+    only dbFile, the backup and the lock (no `.corrupt` or `.restoring`),
+    the store and backup directories' identities (inode, size, mtime of
+    every file) unchanged, and that an open with the hook gone has both
+    jobs. Damage stays damage: `TestLogStoreRecoverCheckpointChoice` gains
+    "has a trailer frame failing its CRC" and "has a header frame failing
+    its CRC" (falls back to the previous checkpoint);
+    `TestLogStoreRecoverCheckpointBlocks` gains block 1 replaced by a
+    smaller valid block holding a record, or a backlog header, that does
+    not parse (`errStoreCorrupt`). The existing torn-trailer, miscounted
+    trailer, other-walFrom, no-valid-checkpoint and damaged-block leaves
+    pass unchanged.
+  - Mutants (scratch copy `<scratchpad>/eiofix/mut`: git archive HEAD plus
+    this diff; run against TestStoreOpenCheckpointReadError,
+    TestLogStoreRecoverCheckpointChoice, TestLogStoreRecoverCheckpointBlocks;
+    unmutated ok): trailer read revert to `errors.Join(errCheckpointInvalid,
+    err)` KILLED (read error test); header read revert KILLED (read error
+    test); `loadCheckpoint` wrapping `errStoreCorrupt` again KILLED (read
+    error test); `invalidIfDamaged` never joining KILLED (Choice, CRC
+    leaves); `invalidIfDamaged` always joining KILLED (read error test);
+    block ErrBadRef not wrapped KILLED (Blocks, damaged block);
+    every block error wrapped `errStoreCorrupt` KILLED (read error test);
+    `r.op` error not wrapped KILLED (Blocks, unparsable record); backlog
+    header error not wrapped KILLED (Blocks, unparsable backlog header);
+    trailer length check dropped KILLED (Choice, miscount); read hook
+    ignoring its error KILLED (read error test). 11/11 KILLED.
+  - Files: jobqueue/wal/scan.go, jobqueue/store_checkpoint.go,
+    jobqueue/store_open_test.go, jobqueue/store_checkpoint_test.go,
+    .docs/customdb/spec.md (Recovery step 2).
+  - Gates: `CGO_ENABLED=1 go test -race -tags netgo -count 2 ./jobqueue/wal
+    ./jobqueue -run 'Recover|Checkpoint|StoreOpen|Restore|History|Backup|
+    ReadAt|ReadFrame'` (180 jobqueue tests): ok (943s), wal ok. `go test
+    ./jobqueue/wal`: ok. `go vet ./jobqueue/...` clean with netgo,
+    +reliability, +reliability_repro, +both, +race. `golangci-lint run
+    ./jobqueue/...` (and `--build-tags race`): 0 issues, after replacing
+    the new test's literal "queue.db" names (goconst) with names from cfg.
+    cleanorder on every edited file (no change). farmgate
+    (runs/eiofix/summary.txt): test PASS (1380 passed, 26 skipped, 37
+    packages), race PASS (1380 passed, 25 skipped), lint PASS (0 issues).
+    go.sum unchanged.
+  - Review (first pass): FAIL on a test gap only, the fix judged correct.
+    The read-error test injected only EIO, so 3 reviewer mutants that
+    special-case EIO survived, each taking ESTALE (prod's NFS case) for
+    damage: A `invalidIfDamaged` joining invalid unless EIO; B every block
+    error but EIO wrapped `errStoreCorrupt`; C `loadCheckpoint` wrapping
+    `errStoreCorrupt` unless EIO.
+  - Follow-up (tests only): `TestStoreOpenCheckpointReadError` now runs
+    {EIO, ESTALE} x {trailer, header, blocks} through
+    `soCheckpointReadErrorUnreadable`; each leaf asserts the error wraps
+    that errno and `ErrDBUnreadable` and not `errStoreCorrupt`, plus the
+    untouched store and backup and the later 2-job open, as before. Ported
+    the reviewer's 16 damage forms as table leaves, with helpers
+    `checkpointTrailerStart`, `writeCheckpointAt` and
+    `rewriteTrailerOffset` (store_checkpoint_test.go):
+    `TestLogStoreRecoverCheckpointChoice` falls back to the previous
+    checkpoint when the newest is empty, cut to half, has 0xff in place of
+    its header, a header frame of length 0, longer than the file or over
+    the frame limit, a block count larger than the file, or zeros in place
+    of its trailer frame's header; `TestLogStoreRecoverCheckpointBlocks`
+    gives `errStoreCorrupt` for block 1's offset past the end, over any
+    file's size or 3 bytes before the end, and block 1 of length 0, over
+    the limit, longer than the file, failing its CRC or of an unknown
+    codec. The unparsable-record leaf now uses `writeCheckpointAt`.
+  - Mutants (scratch copy `<scratchpad>/eiofix2/mut`, the reviewer's
+    mut.py, same 3 tests): A KILLED, B KILLED, C KILLED (all by
+    TestStoreOpenCheckpointReadError); H header ReadAt error returned raw
+    KILLED and I trailer ReadAt error returned raw KILLED (Choice); J
+    `newestCheckpoint` skipping any error KILLED (read error test); E
+    trailer length `!=` to `<` SURVIVED, an equivalent mutant: the trailer
+    frame starts where the count puts it, 8n+12 bytes before the file's
+    end, so a longer frame whose CRC matched would end past the file and
+    is already `wal.ErrBadRef`.
+  - Follow-up gates: `-race -count 2` of TestStoreOpenCheckpointReadError,
+    TestLogStoreRecoverCheckpointChoice and
+    TestLogStoreRecoverCheckpointBlocks: ok. `go vet ./jobqueue/...` clean
+    with all 5 tag sets. `golangci-lint run ./jobqueue/...` (and
+    `--build-tags race`): 0 issues, after dropping 3 unused `mnd` nolint
+    directives. cleanorder (no change). farmgate
+    (runs/eiofix2/summary.txt): test PASS (1380 passed, 26 skipped, 37
+    packages). go.sum
+    unchanged.
+  - Review: round 1 FAIL (fix correct; 16 damage forms still damage;
+    EIO-only leaves let ESTALE mutants survive); round 2 test-only, as
+    prescribed (EIO and ESTALE x trailer/header/blocks, 16 damage forms
+    ported), checked by the orchestrator; farmgate eiofix test/race/lint
+    and eiofix2 test PASS.

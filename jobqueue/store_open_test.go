@@ -44,6 +44,7 @@ import (
 	"runtime/debug"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -2186,6 +2187,129 @@ func (f restoreFixture) corrupt() {
 	So(os.Remove(filepath.Join(f.cfg.dbFile, storeVersionFile)), ShouldBeNil)
 	So(os.WriteFile(filepath.Join(f.cfg.dbFile, storeRestoreMarker), []byte("corrupt"), dbFilePermission),
 		ShouldBeNil)
+}
+
+func TestStoreOpenCheckpointReadError(t *testing.T) {
+	if runnermode || servermode {
+		return
+	}
+
+	ctx := context.Background()
+
+	// Each leaf fails the .ckpt frame reads its pick accepts, by their order
+	// in the open: the trailer is read first, then the header, then the
+	// blocks.
+	leaves := []struct {
+		name string
+		pick func(read int64) bool
+	}{
+		{"its trailer", func(int64) bool { return true }},
+		{"its header", func(read int64) bool { return read == 2 }},
+		{"its blocks", func(read int64) bool { return read > 2 }},
+	}
+
+	// A disk gives EIO, a network filesystem ESTALE: neither is damage.
+	errnos := []struct {
+		name  string
+		errno syscall.Errno
+	}{
+		{"EIO", syscall.EIO},
+		{"ESTALE", syscall.ESTALE},
+	}
+
+	for _, readErr := range errnos {
+		for _, leaf := range leaves {
+			soCheckpointReadErrorUnreadable(ctx, t, readErr.name+" reading "+leaf.name, readErr.errno, leaf.pick)
+		}
+	}
+}
+
+// soCheckpointReadErrorUnreadable checks that an open of a closed log store
+// holding 2 jobs, whose backup holds 1, fails as unreadable when errno fails
+// the reads of its checkpoint frames that pick accepts, by their order in the
+// open, leaving the store and backup untouched, and that an open without the
+// read error has both jobs.
+func soCheckpointReadErrorUnreadable(ctx context.Context, t *testing.T, what string, errno syscall.Errno,
+	pick func(read int64) bool) {
+	t.Helper()
+
+	Convey("Given a closed log store holding 2 jobs whose backup holds 1, and "+what, t,
+		func() {
+			cfg, dir := logStoreOpenConfig(t)
+			closedLogStoreWithBackup(ctx, cfg)
+
+			s, err := openLogStoreLocked(ctx, cfg)
+			So(err, ShouldBeNil)
+			_, err = s.storeNewJobsGuarded(ctx, []*Job{testDBJob("echo second", storeOpenRepGroup)}, false, nil)
+			So(err, ShouldBeNil)
+			So(s.checkpoint(), ShouldBeNil)
+			So(s.close(ctx), ShouldBeNil)
+
+			ckpts, err := filepath.Glob(filepath.Join(cfg.dbFile, "*"+checkpointFileExt))
+			So(err, ShouldBeNil)
+			So(ckpts, ShouldNotBeEmpty)
+
+			storeBefore := storeDirIdentity(t, cfg.dbFile)
+			backupBefore := storeDirIdentity(t, cfg.dbBkFile)
+
+			var reads atomic.Int64
+
+			restore := wal.SetTestReadHook(func(name string) error {
+				if filepath.Dir(name) != cfg.dbFile || !strings.HasSuffix(name, checkpointFileExt) {
+					return nil
+				}
+
+				if pick(reads.Add(1)) {
+					return errno
+				}
+
+				return nil
+			})
+
+			Reset(restore)
+
+			result := openStoreBounded(ctx, cfg)
+			closeOpenResult(ctx, result)
+			restore()
+
+			Convey("the open fails as unreadable with the "+errno.Error()+", leaving the store and backup untouched",
+				func() {
+					So(result.s, ShouldBeNil)
+					So(result.err, ShouldWrap, ErrDBUnreadable)
+					So(result.err, ShouldWrap, errno)
+					So(errors.Is(result.err, errStoreCorrupt), ShouldBeFalse)
+					So(result.msg, ShouldNotContainSubstring, "corrupt")
+
+					entries, err := os.ReadDir(dir)
+					So(err, ShouldBeNil)
+
+					names := make([]string, 0, len(entries))
+					for _, entry := range entries {
+						names = append(names, entry.Name())
+					}
+
+					db := filepath.Base(cfg.dbFile)
+					So(names, ShouldResemble, []string{db, filepath.Base(cfg.dbBkFile), db + storeLockSuffix})
+					So(storeDirIdentity(t, cfg.dbFile), ShouldResemble, storeBefore)
+					So(storeDirIdentity(t, cfg.dbBkFile), ShouldResemble, backupBefore)
+
+					Convey("and once the read error is gone, an open has both jobs", func() {
+						again := openStoreBounded(ctx, cfg)
+
+						defer closeOpenResult(ctx, again)
+
+						So(again.err, ShouldBeNil)
+						So(again.s, ShouldNotBeNil)
+
+						ls, ok := again.s.(*logStore)
+						So(ok, ShouldBeTrue)
+
+						jobs, _, err := ls.recoverIncompleteJobs()
+						So(err, ShouldBeNil)
+						So(jobs, ShouldHaveLength, 2)
+					})
+				})
+		})
 }
 
 func TestStoreOpenSymlinkedDBFileErrors(t *testing.T) {

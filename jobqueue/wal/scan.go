@@ -32,8 +32,10 @@ import (
 	"fmt"
 	"hash/crc32"
 	"io"
+	"io/fs"
 	"math"
 	"slices"
+	"sync/atomic"
 )
 
 const (
@@ -48,6 +50,26 @@ const (
 
 // ErrBadRef is the error of ReadAt given a Ref that names no undamaged record.
 var ErrBadRef = errors.New("wal: ref names no undamaged record")
+
+// testReadHook is the hook SetTestReadHook sets, a test seam.
+var testReadHook atomic.Pointer[func(name string) error] //nolint:gochecknoglobals // a test seam
+
+// SetTestReadHook is for tests only. It makes h, until restore is called, be
+// called before each read of a frame by ReadAt, ReadFrame, ReadFrameInto and
+// ReadRecords from a file with a name, as an *os.File has, with that name. An
+// error h returns is the read's, as *os.File gives a read error, so the frame
+// is not read: it stands for the disk or network filesystem failing the read.
+// A nil h removes the hook.
+func SetTestReadHook(h func(name string) error) (restore func()) {
+	var p *func(name string) error
+	if h != nil {
+		p = &h
+	}
+
+	old := testReadHook.Swap(p)
+
+	return func() { testReadHook.Store(old) }
+}
 
 // FrameBuffers is storage ReadFrameInto reads a frame's payload into and
 // decompresses a block into, growing each as it needs to. Its zero value is
@@ -133,7 +155,8 @@ func readFrameAt(f io.ReaderAt, off uint64, bufs *FrameBuffers) (bool, error) {
 		return false, fmt.Errorf("%w: offset %d", ErrBadRef, off)
 	}
 
-	payload, isBlock, ok, err := readFrame(io.NewSectionReader(f, int64(off), FrameHeader+MaxFrameLen), bufs.payload)
+	payload, isBlock, ok, err := readFrame(io.NewSectionReader(hookedReaderAt(f), int64(off), FrameHeader+MaxFrameLen),
+		bufs.payload)
 	bufs.payload = payload
 
 	if err != nil {
@@ -145,6 +168,37 @@ func readFrameAt(f io.ReaderAt, off uint64, bufs *FrameBuffers) (bool, error) {
 	}
 
 	return isBlock, nil
+}
+
+// hookedReaderAt returns f, unless SetTestReadHook's hook is set and returns an
+// error for f's name: then a reader whose every read fails with that error, as
+// f's would.
+func hookedReaderAt(f io.ReaderAt) io.ReaderAt {
+	hook := testReadHook.Load()
+	if hook == nil {
+		return f
+	}
+
+	named, ok := f.(interface{ Name() string })
+	if !ok {
+		return f
+	}
+
+	if err := (*hook)(named.Name()); err != nil {
+		return faultedReaderAt{err: &fs.PathError{Op: "read", Path: named.Name(), Err: err}}
+	}
+
+	return f
+}
+
+// faultedReaderAt is a reader whose every read fails with err.
+type faultedReaderAt struct {
+	err error
+}
+
+// ReadAt returns r's error, reading nothing.
+func (r faultedReaderAt) ReadAt([]byte, int64) (int, error) {
+	return 0, r.err
 }
 
 // Scan reads frames from r, calling fn with each record and its Ref, until the
@@ -233,7 +287,8 @@ func ReadAt(f io.ReaderAt, ref Ref) ([]byte, error) {
 		return nil, fmt.Errorf("%w: %+v", ErrBadRef, ref)
 	}
 
-	payload, isBlock, ok, err := readFrame(io.NewSectionReader(f, int64(ref.Off), FrameHeader+MaxFrameLen), nil)
+	payload, isBlock, ok, err := readFrame(io.NewSectionReader(hookedReaderAt(f), int64(ref.Off), FrameHeader+MaxFrameLen),
+		nil)
 	if err != nil {
 		return nil, fmt.Errorf("wal: read %+v: %w", ref, err)
 	}

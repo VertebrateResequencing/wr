@@ -198,6 +198,7 @@ func parseCheckpointHeader(rec []byte) (checkpointHeader, error) {
 
 // readCheckpointMeta returns the header and block offsets of the checkpoint in
 // f, or errCheckpointInvalid if its trailer or header is not whole and valid.
+// An error reading f is returned as it is (see invalidIfDamaged).
 func readCheckpointMeta(f *os.File) (checkpointHeader, []uint64, error) {
 	offsets, err := readCheckpointTrailer(f)
 	if err != nil {
@@ -206,7 +207,7 @@ func readCheckpointMeta(f *os.File) (checkpointHeader, []uint64, error) {
 
 	rec, err := wal.ReadAt(f, wal.Ref{})
 	if err != nil {
-		return checkpointHeader{}, nil, errors.Join(errCheckpointInvalid, err)
+		return checkpointHeader{}, nil, invalidIfDamaged(err)
 	}
 
 	header, err := parseCheckpointHeader(rec)
@@ -922,7 +923,7 @@ func (c *checkpointFailures) note(ctx context.Context, err error) {
 
 // readCheckpointTrailer returns the block offsets the trailer of checkpoint f,
 // its last frame, holds, or errCheckpointInvalid if it has none whole and
-// valid.
+// valid. An error reading f is returned as it is (see invalidIfDamaged).
 func readCheckpointTrailer(f *os.File) ([]uint64, error) {
 	start, n, err := checkpointTrailerAt(f)
 	if err != nil {
@@ -930,8 +931,12 @@ func readCheckpointTrailer(f *os.File) ([]uint64, error) {
 	}
 
 	trailer, err := wal.ReadAt(f, wal.Ref{Off: uint64(start)}) //nolint:gosec // not negative
-	if err != nil || int64(len(trailer)) != checkpointOffsetLen*n+checkpointTrailerTail {
-		return nil, errors.Join(errCheckpointInvalid, err)
+	if err != nil {
+		return nil, invalidIfDamaged(err)
+	}
+
+	if int64(len(trailer)) != checkpointOffsetLen*n+checkpointTrailerTail {
+		return nil, errCheckpointInvalid
 	}
 
 	offsets := make([]uint64, n)
@@ -969,6 +974,20 @@ func checkpointTrailerAt(f *os.File) (int64, int64, error) {
 	}
 
 	return start, n, nil
+}
+
+// invalidIfDamaged returns err, the error of reading a checkpoint's frame,
+// joined with errCheckpointInvalid if it is wal.ErrBadRef: no whole, undamaged
+// frame there, as a torn or cut short checkpoint has. Any other error is from
+// reading the file, such as EIO or ESTALE, which is no evidence of damage, so
+// it is returned as it is: an open then fails, leaving the store as it is,
+// rather than restoring a backup over it (see openErrorThatIsNotCorruption).
+func invalidIfDamaged(err error) error {
+	if errors.Is(err, wal.ErrBadRef) {
+		return errors.Join(errCheckpointInvalid, err)
+	}
+
+	return err
 }
 
 // recordFilePath returns the path of the file holding the records whose Refs
@@ -1099,7 +1118,9 @@ func (e *logLive) swapRefs(swapped func(wal.Ref) wal.Ref) {
 // 2), decoding its blocks with checkpointReaders goroutines, and returns its
 // header, a zero one if there is no checkpoint. Its backlog's records rebuild
 // the overlay from the folded position, which the caller has set (see
-// applyBacklog). Checkpoint files with none valid is errStoreCorrupt.
+// applyBacklog). Checkpoint files with none valid is errStoreCorrupt, as is a
+// block that is damaged or holds a record that does not parse; an error
+// reading the checkpoint is returned as it is.
 func (s *logStore) loadCheckpoint() (checkpointHeader, error) {
 	n, header, offsets, f, err := newestCheckpoint(s.dir)
 	if err != nil || f == nil {
@@ -1108,7 +1129,7 @@ func (s *logStore) loadCheckpoint() (checkpointHeader, error) {
 
 	err = s.applyCheckpoint(f, offsets, n|checkpointRefFlag)
 	if err = errors.Join(err, f.Close()); err != nil {
-		return checkpointHeader{}, fmt.Errorf("%w: checkpoint %08x: %w", errStoreCorrupt, n, err)
+		return checkpointHeader{}, fmt.Errorf("checkpoint %08x: %w", n, err)
 	}
 
 	s.state.maxSeq = max(s.state.maxSeq, header.maxSeq)
@@ -1181,7 +1202,8 @@ func (s *logStore) decodeCheckpointBlocks(f *os.File, offsets []uint64, refFile 
 // i at off in f, each record of its backlog with its header, spec copies
 // among them, which apply to the reverse dep group index alone (see
 // applyBacklog). A backlog header and its record are always in the same
-// block.
+// block. A damaged block, or a record of it that does not parse, is
+// errStoreCorrupt; an error reading f is not.
 func (s *logStore) decodeCheckpointBlock(r *logReplayer, f *os.File, i int, off uint64,
 	refFile uint32) checkpointOps {
 	block := checkpointOps{i: i}
@@ -1195,7 +1217,7 @@ func (s *logStore) decodeCheckpointBlock(r *logReplayer, f *os.File, i int, off 
 		if ok || err != nil {
 			head = h
 
-			return err
+			return corruptAt(ref, err)
 		}
 
 		h, head = head, nil
@@ -1204,8 +1226,12 @@ func (s *logStore) decodeCheckpointBlock(r *logReplayer, f *os.File, i int, off 
 		op.backlog = h
 		block.ops = append(block.ops, op)
 
-		return err
+		return corruptAt(ref, err)
 	})
+
+	if errors.Is(block.err, wal.ErrBadRef) {
+		block.err = fmt.Errorf("%w: %w", errStoreCorrupt, block.err)
+	}
 
 	return block
 }

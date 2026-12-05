@@ -761,6 +761,16 @@ whether `openStore` (including E2's recovery of `.restoring`), E6 compact,
 2. Load the newest checkpoint with a valid trailer, decoding blocks with 8
    concurrent readers and applying them in file order, since a block can
    hold a key's state record and an earlier block its spec.
+   Amended 2026-12-05 (PR review pass 5, A2): only evidence of damage
+   makes a checkpoint invalid or `errStoreCorrupt`: a frame that is not
+   whole and undamaged (`wal.ErrBadRef`: a CRC mismatch, a bad length, or
+   a frame the file ends inside), a wrong length or magic, or a record
+   that does not parse. An error reading a file, such as `EIO` or
+   `ESTALE`, is returned as it is, here and in every other step, so the
+   open fails as `ErrDBUnreadable` (E2) with the store untouched. Before
+   this, a read error of the newest checkpoint was taken for a torn
+   trailer or a corrupt block, and E2 restored the backup over a healthy
+   store, losing every write since the backup.
 3. Open history and read its durable folded position F (file, offset):
    the open segment's last commit's, else the last sealed segment's, else
    `history.bolt`'s (Phase 1; in Phase 2, since item 2d.1, the log's start).
