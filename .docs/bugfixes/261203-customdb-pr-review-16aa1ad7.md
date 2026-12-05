@@ -4561,13 +4561,185 @@
     with summary.txt): test PASS (1387 passed, 26 skipped, 37 packages),
     race PASS (1387 passed, 25 skipped). go.sum unchanged.
 
-- [ ] The backup directory's `dirTarget.put` -> `writePacedFile` opens
+- [x] The backup directory's `dirTarget.put` -> `writePacedFile` opens
   `<name>.tmp` with O_CREATE|O_TRUNC and follows a symlink planted at that
   name, so a backup tick overwrites whatever the link points at.
   - Source: pass 6 review of the store-name refusal (reviewer note,
     pre-existing, outside that diff).
-- [ ] A backup's `list()` silently skips a store file that is a symlink (or
+  - Orchestrator ruling: mirror the store-dir rule (previous item) in
+    the backup directory: refuse, name the entries as configured, leave
+    them and their targets untouched, never wrap errStoreCorrupt; writes
+    check (Lstat) then open with O_NOFOLLOW.
+  - Red (new `TestLogStoreBackupNamesNotRegular` and
+    `TestDirTargetWritesNoLink` in jobqueue/store_backup_names_test.go,
+    with only the sentinel `errBackupNameTaken` defined; `<scratch>/t.sh
+    <repo> 'TestLogStoreBackupNamesNotRegular|TestDirTargetWritesNoLink'
+    -v`): FAIL, 61 failed assertions. A store's first tick with a
+    symbolic link at `db_bk/IDENTITY.tmp` to an outside file holding
+    "precious" returned nil; a probe of the same case read `tick
+    err=<nil> outside="1551ddfc401f955229480078b72a7d3d\n" link lstat
+    err=... IDENTITY.tmp: no such file or directory`: the identity was
+    written through the link over "precious" and the link renamed to
+    IDENTITY. `dirTarget.put` with a symlink at its .tmp or at its name
+    returned nil (written through, or renamed over); with a directory at
+    the .tmp: `open .../00000002.wal.tmp: is a directory`. Removing a
+    symlink at a backup name: nil (link removed). The S3 put staging
+    through a symlinked `backup-upload.tmp` wrote through it and went on
+    to upload (nil-pointer panic on the test's nil objects).
+  - Approach: sentinel `errBackupNameTaken` (store_backup.go), a sibling
+    of errStoreNameTaken, as that one says "store directory": "the backup
+    holds entries other than regular files under names a store backup
+    writes, which have been left untouched: <paths>; move them aside".
+    `refuseNotRegular(path, taken)` Lstats a path (absent or regular:
+    nil). `dirTarget.put` refuses a non-regular entry at the name it
+    renames to and, through `writePacedFile`, at its .tmp, which is then
+    opened O_NOFOLLOW; `dirTarget.remove` leaves a non-regular entry with
+    the same error. `writePacedFile` takes the sentinel to use, so
+    `s3Target.put`, staging through `backup-upload.tmp` in the store
+    directory, gets errStoreNameTaken, and now returns on a failed write
+    without its `os.Remove` of the upload name (which removed a planted
+    link; a failed write still removes its own file inside
+    writePacedFile). adviseStart adds " and start wr again" to
+    errBackupNameTaken as to errStoreNameTaken (a manager start's
+    restore).
+  - Not changed: the development wipe (`removeOwned` via
+    `dirTarget.removeAll`) still removes a symbolic link named as a store
+    file in the backup (the link, not its target), as in the store dir
+    (previous item). `dirTarget.download` still copies through `copyFile`
+    (`os.Open`, `os.Create`) into a directory wr has just made
+    (`.restoring` or the store's `backup-stage.tmp`), so a link swapped
+    into the backup after the listing would be read, not written. The
+    `backup-stage.tmp/` the ruling mentions exists only in the store
+    directory, never in a backup: `inBackupStage` already refuses a
+    non-directory there (errBackupStageTaken) and makes it afresh.
+  - Tar: no analogous gap. A self-contained backup is restored by
+    `extractStoreBackup` into the `.restoring` directory prepareRestore
+    has just removed and made again, through an `os.Root`, accepting only
+    `TypeReg` members named without a directory, each created
+    O_CREATE|O_EXCL; nothing writes a tar into a backup location.
+  - Spec: E2 bullet "Amended 2026-12-05 (PR review pass 6, backup
+    names)", E4's location paragraph, and a pointer from Recovery step 1.
+  - Files: jobqueue/store_backup.go, jobqueue/store_content.go,
+    jobqueue/store_open.go (doc), jobqueue/store.go,
+    jobqueue/store_backup_names_test.go (new), .docs/customdb/spec.md.
+  - Mutants and gates: see the next item (one fix covers both).
+- [x] A backup's `list()` silently skips a store file that is a symlink (or
   other non-regular entry), so a restore or tick could act on a backup with
   that file treated as absent instead of refusing it.
   - Source: pass 6 review of the store-name refusal (reviewer note,
     pre-existing, outside that diff).
+  - Red (same run as the previous item): the table {symbolic link to an
+    outside file, empty directory, dangling symbolic link} x {VERSION,
+    IDENTITY, the backup's checkpoint, a wal part, VERSION.tmp, the wal
+    part's .tmp} x {tick of the reopened store, open with no db file,
+    open of a damaged db file}. Ticks: symlink cases returned nil;
+    directory cases failed with a raw `rename .../VERSION.tmp
+    .../VERSION: file exists` (likewise IDENTITY, 00000002.ckpt,
+    00000002.wal.0000000000000000). Restores with a symlinked or
+    directory checkpoint or wal part restored a store taken for damage:
+    `store is corrupt: the checkpoint's walFrom wal file is missing: wal
+    file 00000002` and `store is corrupt: wal file 00000001 is missing,
+    and no checkpoint holds the files before 00000002` (errStoreCorrupt);
+    VERSION cases failed `holds no VERSION` (errNotABackup); the .tmp
+    cases restored (nil). A backup holding only an empty directory named
+    as a checkpoint was taken for no backup: the open created a new empty
+    store (nil).
+  - Approach: `dirTarget.list` reads through `readDir`, which checks the
+    directory's entries first (isStoreNameTaken, now documented for a
+    backup too), naming every one under `dbBkFile` as configured, before
+    lost+found, empty and other subdirectories are judged, so a tick
+    (prepareBackup's first listing) and a restore (copyStoreBackup) fail
+    before changing anything. The open's restore returns it through
+    `unreadableOr` unchanged (not errStoreCorrupt; over a damaged store
+    it is joined with the damage, as any failed restore is).
+    `dirHoldsNothing` no longer counts such an entry as nothing, so a
+    restore lists, and refuses, rather than starting new.
+    `backupContent`/`dirContentAt` (the dev wipe's judgment) is
+    unchanged. This reverses, for a subdirectory under a store backup's
+    name, the pass-5 incidental rule that a tick counts it as not a
+    store's; no existing test asserted that case.
+  - Mutants (scratch `<scratchpad>/bkreg/mut`, removed; tests `-run
+    'TestLogStoreBackupNamesNotRegular|TestDirTargetWritesNoLink|
+    TestStoreOpenRefuses|TestLogStoreIncrementalBackup|TestStoreOpen'`):
+    list without the check KILLED; check ignoring symlinks KILLED;
+    ignoring directories KILLED; dirHoldsNothing without it KILLED; put
+    without the final-name check KILLED; writePacedFile without the
+    Lstat check (O_NOFOLLOW only) KILLED; remove without the check
+    KILLED; s3 put removing the upload name after a refused write KILLED;
+    adviseStart not advising errBackupNameTaken KILLED; naming only the
+    first entry KILLED; wrapping errStoreCorrupt KILLED; refuseNotRegular
+    with Stat KILLED; naming by bare name KILLED; check after holdsNoData
+    KILLED; refuseNotRegular accepting directories KILLED. Survivor,
+    equivalent unless the entry is swapped in between the check and the
+    open: writePacedFile without O_NOFOLLOW. (Mutants ran before a
+    lint-only refactor moving list's ReadDir and check into `readDir`.)
+  - Gates (final code): targeted `-run 'TestLogStoreBackupNamesNotRegular|
+    TestDirTargetWritesNoLink'` ok; `-run '(?i)Backup|Restore|StoreOpen|
+    DevWipe|Wipe|Content|Convert|Symlink|Export|ReadStore|Compact|
+    Recover'` ok (97.9s, before the lint refactors). `go vet ./...` clean
+    with tags netgo; netgo,race; netgo,reliability;
+    netgo,reliability_repro; netgo,reliability_repro,reliability. `make
+    lint` 3 times, each with a fresh GOLANGCI_LINT_CACHE: 0, 0, 0 issues
+    (an earlier round's gocyclo on list and a wsl blank line fixed by
+    `readDir` and a blank line). cleanorder on every edited .go file (no
+    change). farmgate (runs/bkreg/summary.txt; race.log read, no DATA
+    RACE, FAIL or panic, then pruned to summary.txt): test PASS (1389
+    passed, 26 skipped, 37 packages), race PASS (1389 passed, 25
+    skipped). An earlier farmgate run was interrupted for the last
+    refactor (its race.log read: no DATA RACE; its one `--- FAIL` the
+    child TestAddLatency1000FailsOverItsLimit expects). go.sum
+    unchanged.
+  - Review round 1: FAIL, one finding. Later ticks do not list the
+    backup: `checkBackupStillOurs` reads IDENTITY through
+    `readBackupFile` -> `downloadBackupFile` -> `dirTarget.download` ->
+    `copyFile`, which followed a symbolic link. An IDENTITY moved outside
+    and replaced by a link to it gave later ticks nil, leaving a backup a
+    restore refuses, unwarned; a link to a foreign identity gave a
+    misleading errBackupClaimed; the spec's "never read" was violated.
+  - Fix (round 1), per orchestrator ruling:
+    - `dirTarget.download` runs `refuseNotRegular(path,
+      errBackupNameTaken)` first, then opens the source
+      O_RDONLY|O_NOFOLLOW and copies it itself (no longer `copyFile`,
+      which a test still uses). This covers mid-run ticks' IDENTITY and
+      VERSION reads and a restore's copies after its listing.
+    - `startAgainIfIdentityGone` returns a readErr wrapping
+      errBackupNameTaken as it is, before listing: the IDENTITY is
+      refused, not gone, so the backup is neither made again nor called
+      claimed, and the message is not doubled by the listing's refusal.
+    - Spec E2 bullet narrowed: the first tick's listing and every restore
+      refuse any such entry; later ticks refuse only those they read
+      (IDENTITY each tick), write or delete; a VERSION swapped for a link
+      mid-run is not read by them, and the next first tick or restore
+      refuses it. E4's sentence and Recovery step 1's pointer likewise.
+      No per-tick VERSION Lstat.
+    - Tests (in `TestLogStoreBackupNamesNotRegular`): IDENTITY replaced
+      mid-run by a link to an outside copy of itself, and by a link to a
+      file holding another store's identity: the next tick's error equals
+      exactly "the backup holds entries other than regular files under
+      names a store backup writes, which have been left untouched:
+      <dbBkFile>/IDENTITY; move them aside", wraps errBackupNameTaken,
+      not errBackupClaimed, and the link and its target are unchanged.
+  - Red (round 1; scratch copy of the round's code with download and
+    startAgainIfIdentityGone reverted, `-run
+    TestLogStoreBackupNamesNotRegular -v`): FAIL. Copy case: the tick
+    returned nil ("you provided: '<nil>'"). Foreign case: `the backup no
+    longer holds this store's identity, so another store is shipping to
+    it; ... backup file .../db_bk` (errBackupClaimed), not
+    errBackupNameTaken.
+  - Mutants (round 1, scratch `<scratchpad>/bkreg/mut`, removed; same
+    test set as above): download without the Lstat check (O_NOFOLLOW
+    only) KILLED; download checking with Stat, following links, KILLED;
+    startAgainIfIdentityGone listing after a refused read KILLED (exact
+    message); refuseNotRegular with Stat for all callers KILLED; download
+    refusal wrapping errStoreCorrupt KILLED. Survivor, equivalent unless
+    the entry is swapped in between the check and the open: download
+    without O_NOFOLLOW.
+  - Files added this round: jobqueue/store_backup_tick.go.
+  - Gates (round 1): targeted tests ok; `go vet ./...` clean with tags
+    netgo; netgo,race; netgo,reliability; netgo,reliability_repro;
+    netgo,reliability_repro,reliability. `make lint` 3 times, each with a
+    fresh GOLANGCI_LINT_CACHE: 0, 0, 0 issues. cleanorder on every edited
+    .go file (no change). farmgate (runs/bkreg2/summary.txt; race.log
+    read, no DATA RACE, FAIL or panic, then pruned to summary.txt): test
+    PASS (1389 passed, 26 skipped, 37 packages), race PASS (1389 passed,
+    25 skipped). go.sum unchanged.

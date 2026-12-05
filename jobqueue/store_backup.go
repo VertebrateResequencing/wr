@@ -41,6 +41,7 @@ import (
 	"slices"
 	"strings"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	"github.com/VertebrateResequencing/muxfys/v5"
@@ -69,6 +70,14 @@ var newS3Objects = func(profile, path string) (s3Objects, error) { //nolint:goch
 
 	return accessor, nil
 }
+
+// errBackupNameTaken is the error of a directory backup holding, under the
+// name of a file a store backup writes (see isStoreWritten), something that is
+// not a regular file, such as a directory or a symbolic link, which no store
+// backup writes: so a tick neither writes through, replaces nor removes it,
+// and a restore does not restore from the backup, and it is left.
+var errBackupNameTaken = errors.New("the backup holds entries other than regular files under names a store " +
+	"backup writes, which have been left untouched")
 
 // errBackupNoStage is an S3 backup's put's error when it has no local
 // directory to stage the file in.
@@ -293,10 +302,11 @@ func (t s3Target) list() ([]backupEntry, []string, error) {
 	return entries, nil, err
 }
 
-// put writes what write writes to a .tmp file in t.stage, paced as dirTarget
-// paces, then uploads it as the object t.key + "/" + name and removes it. It
-// stages the file because an upload of unknown length buffers a 537MiB part
-// in memory.
+// put writes what write writes to a .tmp file in t.stage, the store's
+// directory, paced as dirTarget paces, then uploads it as the object t.key +
+// "/" + name and removes it. It stages the file because an upload of unknown
+// length buffers a 537MiB part in memory. Something other than a regular file
+// at the .tmp's name is errStoreNameTaken, and left (see writePacedFile).
 func (t s3Target) put(name string, write func(w io.Writer) error) error {
 	if t.stage == "" {
 		return errBackupNoStage
@@ -304,10 +314,11 @@ func (t s3Target) put(name string, write func(w io.Writer) error) error {
 
 	path := filepath.Join(t.stage, backupUploadName)
 
-	err := writePacedFile(path, write)
-	if err == nil {
-		err = t.objects.UploadFile(path, t.key+"/"+name, "")
+	if err := writePacedFile(path, errStoreNameTaken, write); err != nil {
+		return err
 	}
+
+	err := t.objects.UploadFile(path, t.key+"/"+name, "")
 
 	if errr := os.Remove(path); !errors.Is(errr, fs.ErrNotExist) {
 		err = errors.Join(err, errr)
@@ -318,9 +329,16 @@ func (t s3Target) put(name string, write func(w io.Writer) error) error {
 
 // writePacedFile writes what write writes to the file at path through a
 // backupCopyWriter, pacing its writeback every backupCopySyncBytes, then
-// fsyncs it. A failed write removes the file.
-func writePacedFile(path string, write func(w io.Writer) error) error {
-	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE|os.O_TRUNC, dbFilePermission)
+// fsyncs it. A failed write removes the file. Something other than a regular
+// file at path, which wr never writes there, is taken, naming path (see
+// refuseNotRegular), and left; one put there after that check is not
+// followed, so nothing outside the directory is ever written through it.
+func writePacedFile(path string, taken error, write func(w io.Writer) error) error {
+	if err := refuseNotRegular(path, taken); err != nil {
+		return err
+	}
+
+	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE|os.O_TRUNC|syscall.O_NOFOLLOW, dbFilePermission)
 	if err != nil {
 		return err
 	}
@@ -628,9 +646,13 @@ func (t dirTarget) form() (backupForm, error) {
 // list returns the regular files in the directory t.path and, apart, the
 // names of its subdirectories but those that hold no data (see holdsNoData),
 // which it does not otherwise read: a store and its backup write no nested
-// names, and a subdirectory may be one wr cannot read.
+// names, and a subdirectory may be one wr cannot read. Anything that is not a
+// regular file under a name a store backup writes (see isStoreNameTaken),
+// such as a directory or a symbolic link, is errBackupNameTaken, naming each
+// under t.path, as configured, so that no tick or restore acts on the backup
+// as though that file were absent, nor reads, writes or removes through it.
 func (t dirTarget) list() ([]backupEntry, []string, error) {
-	dirEntries, err := os.ReadDir(t.path)
+	dirEntries, err := t.readDir()
 	if err != nil {
 		return nil, nil, err
 	}
@@ -658,9 +680,36 @@ func (t dirTarget) list() ([]backupEntry, []string, error) {
 	return entries, dirs, nil
 }
 
+// readDir returns the entries of the directory t.path, or errBackupNameTaken,
+// naming each under t.path, if any is not a regular file but is under a name a
+// store backup writes (see isStoreNameTaken).
+func (t dirTarget) readDir() ([]fs.DirEntry, error) {
+	dirEntries, err := os.ReadDir(t.path)
+	if err != nil {
+		return nil, err
+	}
+
+	var taken []string
+
+	for _, entry := range dirEntries {
+		if isStoreNameTaken(entry) {
+			taken = append(taken, filepath.Join(t.path, entry.Name()))
+		}
+	}
+
+	if len(taken) == 0 {
+		return dirEntries, nil
+	}
+
+	return nil, fmt.Errorf("%w: %s; move them aside", errBackupNameTaken, strings.Join(taken, ", "))
+}
+
 // put writes name under t.path through name + ".tmp", paced by a
 // backupCopyWriter, then fsyncs it, renames it into place and fsyncs the
-// directory. A failed write removes the .tmp file.
+// directory. A failed write removes the .tmp file. Something other than a
+// regular file at name or its .tmp, such as a directory or a symbolic link,
+// is errBackupNameTaken, naming it, and is left: nothing is written through
+// it or renamed over it.
 func (t dirTarget) put(name string, write func(w io.Writer) error) error {
 	if err := t.makeDir(); err != nil {
 		return err
@@ -669,7 +718,11 @@ func (t dirTarget) put(name string, write func(w io.Writer) error) error {
 	path := filepath.Join(t.path, name)
 	tmp := path + storeTmpExt
 
-	if err := writePacedFile(tmp, write); err != nil {
+	if err := refuseNotRegular(path, errBackupNameTaken); err != nil {
+		return err
+	}
+
+	if err := writePacedFile(tmp, errBackupNameTaken, write); err != nil {
 		return err
 	}
 
@@ -678,6 +731,24 @@ func (t dirTarget) put(name string, write func(w io.Writer) error) error {
 	}
 
 	return syncDir(t.path)
+}
+
+// refuseNotRegular returns taken, naming path, if something other than a
+// regular file, such as a directory or a symbolic link, is at path; nil if a
+// regular file or nothing is; or the error of looking.
+func refuseNotRegular(path string, taken error) error {
+	info, err := os.Lstat(path)
+
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return nil
+	case err != nil:
+		return err
+	case !info.Mode().IsRegular():
+		return fmt.Errorf("%w: %s; move them aside", taken, path)
+	}
+
+	return nil
 }
 
 // makeDir makes t.path a directory, durably, if it is not there.
@@ -694,9 +765,16 @@ func (t dirTarget) makeDir() error {
 	return syncDir(filepath.Dir(t.path))
 }
 
-// remove deletes name under t.path, if it is there.
+// remove deletes name under t.path, if it is there. Something other than a
+// regular file there is errBackupNameTaken, naming it, and is left.
 func (t dirTarget) remove(name string) error {
-	err := os.Remove(filepath.Join(t.path, name))
+	path := filepath.Join(t.path, name)
+
+	err := refuseNotRegular(path, errBackupNameTaken)
+	if err == nil {
+		err = os.Remove(path)
+	}
+
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil
 	}
@@ -740,13 +818,35 @@ func (t dirTarget) moveAside(string) error {
 	return syncDir(filepath.Dir(t.path))
 }
 
-// download copies the file name under t.path to local.
+// download copies the file name under t.path to local. Something other than a
+// regular file at name is errBackupNameTaken, naming it, and is not read; one
+// put there after that check is not followed (see writePacedFile), so a tick
+// reading IDENTITY mid-run, or a restore after its listing, never reads
+// through a symbolic link.
 func (t dirTarget) download(name, local string) error {
+	path := filepath.Join(t.path, filepath.FromSlash(name))
+
+	if err := refuseNotRegular(path, errBackupNameTaken); err != nil {
+		return err
+	}
+
 	if err := os.MkdirAll(filepath.Dir(local), logStoreDirPerm); err != nil {
 		return err
 	}
 
-	return copyFile(filepath.Join(t.path, filepath.FromSlash(name)), local)
+	in, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW, 0)
+	if err != nil {
+		return err
+	}
+
+	out, err := os.Create(local)
+	if err != nil {
+		return errors.Join(err, in.Close())
+	}
+
+	_, err = io.Copy(out, in)
+
+	return errors.Join(err, out.Close(), in.Close())
 }
 
 // fetchFile returns t.path itself, which it never changes.

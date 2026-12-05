@@ -1196,9 +1196,14 @@ func (s *logStore) checkBackupStillOurs() error {
 // backup only after a failed read, so a tick's check still costs one read. The
 // listing is backupEntries', so a one-file bbolt backup now at the backup's
 // location is moved aside first, as at a first tick, and the backup made again
-// beside it.
+// beside it. An IDENTITY that is not a regular file (errBackupNameTaken) is
+// not gone but refused, so its readErr is returned as it is, unlisted.
 func (s *logStore) startAgainIfIdentityGone(readErr error) error {
 	b := s.inc
+
+	if errors.Is(readErr, errBackupNameTaken) {
+		return readErr
+	}
 
 	entries, _, err := s.backupEntries()
 	if err != nil {

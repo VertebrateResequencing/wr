@@ -271,7 +271,8 @@ func backupHoldsNothing(backup backupTarget, form backupForm) bool {
 }
 
 // dirHoldsNothing reports whether the directory at path can be read and
-// holds only subdirectories that hold no data (see holdsNoData).
+// holds only subdirectories that hold no data (see holdsNoData), none under a
+// name a store backup writes, which a restore refuses (see dirTarget.list).
 func dirHoldsNothing(path string) bool {
 	entries, err := os.ReadDir(path)
 	if err != nil {
@@ -279,7 +280,7 @@ func dirHoldsNothing(path string) bool {
 	}
 
 	for _, entry := range entries {
-		if !holdsNoData(path, entry) {
+		if isStoreNameTaken(entry) || !holdsNoData(path, entry) {
 			return false
 		}
 	}

@@ -783,7 +783,10 @@ whether `openStore` (including E2's recovery of `.restoring`), E6 compact,
    file taken for damage (`errStoreCorrupt`, which E2 restores over), and
    a directory failed the open with `EISDIR`.
    This replaces the A5 amendment for a `.tmp` or `SOURCE` under a store's
-   name, which is now refused rather than warned of.
+   name, which is now refused rather than warned of. A directory backup is
+   held to the same rule by a store's first tick, every restore, and each
+   later tick's reads, writes and deletes (E2, amended 2026-12-05, PR
+   review pass 6, backup names).
 2. Load the newest checkpoint with a valid trailer, decoding blocks with 8
    concurrent readers and applying them in file order, since a block can
    hold a key's state record and an earlier block its spec.
@@ -1491,6 +1494,12 @@ with `failures`; it never stops the manager.
   `errNotABackup`. A subdirectory holding anything else, or one the tick
   cannot read that is not `lost+found`, is not a store's as before. S3 has
   no directories, and its folder markers already counted for nothing.
+  Amended 2026-12-05 (PR review pass 6, backup names): anything but a
+  regular file under a name a store backup writes, an empty subdirectory
+  included, fails a store's first tick with `errBackupNameTaken` before
+  anything else, changing nothing; a later tick, which does not list the
+  backup, fails the same way at such an entry where it reads, writes or
+  deletes one (E2).
 - An S3 `dbBkFile` in development deployment (forced backups) keeps
   today's `"." + deployment` suffix (`initDB`), so the prefix is
   `<dbBkFile>.development/`.
@@ -3339,6 +3348,52 @@ replaced that might be the only copy of data:
   other entry, such as a file or a symbolic link, is judged as before, and
   a `.restoring` filled from it without `VERSION` is still
   `errNotABackup`.
+- Amended 2026-12-05 (PR review pass 6, backup names): a directory
+  backup holding, under a name a store backup writes, anything other than
+  a regular file, such as a directory, empty or not, or a symbolic link,
+  dangling or not, is refused, as Recovery step 1 refuses one in the store
+  directory. The names are those step 1 lists, with their `.tmp` names,
+  wal parts (`NNNNNNNN.wal.OOOOOOOOOOOOOOOO`) and the names a backup's
+  file is staged under. Listing the backup fails with
+  `errBackupNameTaken`, naming every such entry under `dbBkFile` as
+  configured, never a link's target, saying they were left untouched and
+  to move them aside (and, for a manager start, to start wr again). A
+  store's first tick (E4) lists the backup, so it writes, renames over,
+  deletes and ships nothing, and logs the failure at error as any failed
+  periodic tick does, until the entries are moved; every restore, for a
+  missing or a damaged `dbFile`, lists it too, so restores nothing,
+  leaving `dbFile` as it was and no `.restoring`. A backup holding only
+  such an entry is not a backup holding nothing, so an open with no
+  `dbFile` refuses rather than starting new. Later ticks of a run do not
+  list the backup, so they refuse only the entries they read, write or
+  delete: the `IDENTITY` each reads first (an `IDENTITY` swapped for a
+  link mid-run fails the tick with `errBackupNameTaken`, never
+  `errBackupClaimed`, nor a backup made again as a first backup), and
+  each file a tick ships or deletes. An entry a later tick does not touch,
+  such as a `VERSION` swapped for a link mid-run, is not read by it; the
+  next first tick or restore refuses it. Whatever is refused, the entry
+  and anything it points at are never read, written, removed or
+  replaced.
+  The error is not `errStoreCorrupt`; a restore over a damaged store
+  returns it joined with the damage, as any failed restore does. Before
+  this, the listing skipped such an entry, so a tick shipped through a
+  symbolic link at a `.tmp` name, overwriting the file it pointed at, and
+  renamed over the link, and a restore took the file as absent: one
+  missing `VERSION` failed with `errNotABackup`, and one missing a
+  checkpoint or wal part restored a store that recovery took for damage
+  (`errStoreCorrupt`). Each write into the backup checks again, at the
+  `.tmp` and the name it renames to, and opens the `.tmp` without
+  following a symbolic link put there since; a delete of a backup file
+  likewise leaves anything but a regular file, and each read of one (a
+  tick's `IDENTITY` or `VERSION`, a restore's copy) checks first and
+  opens it without following a symbolic link put there since. An S3 backup's put stages
+  through `backup-upload.tmp` in the store's directory the same way,
+  failing with Recovery step 1's `errStoreNameTaken` for anything else
+  there. A self-contained backup has no such gap: a restore extracts only
+  regular-file members, each created exclusively in the `.restoring`
+  directory it has just made, through an `os.Root`. This replaces, for a
+  subdirectory under a name a store backup writes, the pass 5 incidental
+  amendment's rule that a tick counts it as not a store's.
 - Amended 2026-12-05 (PR review pass 4, A5): the `errNotStoreOrFile` of a
   directory that is not a store's names it and its first such file and
   says it has been left untouched, with no advice. Only a manager start
