@@ -244,7 +244,7 @@ func restoresFrom(cfg storeConfig) bool {
 
 // refuseRestoringOverForeign returns errDamagedStoreHoldsForeign, naming the
 // first such file and wrapping cause, the damage, if cfg.dbFile is a
-// directory holding a file no store writes (see isStoreWritten), which a
+// directory holding a file no store writes (see isStoreWrittenEntry), which a
 // restore, setting the directory aside and removing it, would delete.
 func refuseRestoringOverForeign(cfg storeConfig, cause error) error {
 	entries, err := os.ReadDir(cfg.dbFile)
@@ -257,7 +257,7 @@ func refuseRestoringOverForeign(cfg storeConfig, cause error) error {
 	}
 
 	for _, entry := range entries {
-		if !isStoreWritten(entry.Name()) {
+		if !isStoreWrittenEntry(entry) && !isBackupStage(entry) {
 			return fmt.Errorf("%w: %s is a damaged store, but it holds %s, which no store writes; it has been "+
 				"left untouched, so move that file out of it and start wr again to restore it from backup "+
 				"(the damage: %w)", errDamagedStoreHoldsForeign, cfg.configuredDBFile, entry.Name(), cause)
@@ -275,7 +275,9 @@ func refuseRestoringOverForeign(cfg storeConfig, cause error) error {
 // point leaves dbFile as it was, set aside as ".corrupt" with no dbFile, which
 // the next open renames back (see undoRestoreLeftovers), or the restored store;
 // the next open removes the rest of what this one left, and restores again if
-// it still needs to.
+// it still needs to. A failure to read the backup or the restored store, which
+// leaves dbFile untouched, is ErrDBUnreadable as at any open (see
+// unreadableOr), never taken for damage.
 func restoreLogStore(ctx context.Context, cfg storeConfig, backup backupTarget) error {
 	dbFile := cfg.dbFile
 	restoring := dbFile + storeRestoringSuffix
@@ -285,7 +287,7 @@ func restoreLogStore(ctx context.Context, cfg storeConfig, backup backupTarget) 
 			err = errors.Join(err, os.RemoveAll(restoring))
 		}
 
-		return err
+		return unreadableOr(err, cfg.configuredDBFile)
 	}
 
 	return replaceWithRestored(dbFile, restoring)
@@ -354,9 +356,10 @@ func fillRestoring(ctx context.Context, cfg storeConfig, restoring string, backu
 // NNNNNNNN.hist.tmp, as the open segment, holding history past the backup's
 // log. Nor is a file whose whole name no store writes (see isStoreWritten),
 // which the backup's location held besides the backup: it is left out, and
-// its name logged at warn, so the restored store holds only a store's files.
+// its name logged at warn, so the restored store holds only a store's files,
+// as is a subdirectory, which no store writes: it is not read.
 func copyStoreBackup(ctx context.Context, restoring string, backup backupTarget) error {
-	entries, err := backup.list()
+	entries, dirs, err := backup.list()
 	if err != nil {
 		return err
 	}
@@ -379,9 +382,7 @@ func copyStoreBackup(ctx context.Context, restoring string, backup backupTarget)
 		}
 	}
 
-	if len(skipped) > 0 {
-		clog.Warn(ctx, restoreForeignSkippedLogMsg, "backup", backup.describe(), "files", skipped)
-	}
+	warnRestoreSkipped(ctx, backup, skipped, dirs)
 
 	return assembleWALParts(restoring)
 }
@@ -407,6 +408,15 @@ func partitionBackupFiles(entries []backupEntry) ([]backupEntry, []string) {
 	}
 
 	return copied, skipped
+}
+
+// warnRestoreSkipped logs at warn, if there are any, skipped, the names of the
+// files no store writes that a restore from backup left out, and dirs, the
+// names of the backup's subdirectories, which it did not read.
+func warnRestoreSkipped(ctx context.Context, backup backupTarget, skipped, dirs []string) {
+	if len(skipped) > 0 || len(dirs) > 0 {
+		clog.Warn(ctx, restoreForeignSkippedLogMsg, "backup", backup.describe(), "files", skipped, "dirs", dirs)
+	}
 }
 
 // fillFromFile fills restoring from the one-file backup at path: the members

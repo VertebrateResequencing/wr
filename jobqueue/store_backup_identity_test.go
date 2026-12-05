@@ -326,12 +326,27 @@ func TestLogStoreIncrementalBackupIdentity(t *testing.T) {
 			kept := logLinesContaining(capture.String(), backupForeignKeptLogMsg)
 			So(kept, ShouldHaveLength, 1)
 			So(kept[0], ShouldContainSubstring, "precious.txt")
-			So(kept[0], ShouldContainSubstring, "sub/notes")
+			So(kept[0], ShouldContainSubstring, "dirs=[sub]")
 
 			for _, name := range stores {
 				So(filepath.Join(cfgB.dbBkFile, name), shouldNotExist)
 				So(kept[0], ShouldNotContainSubstring, name)
 			}
+		})
+
+		Convey("with only a subdirectory no store writes in the backup too, its first tick deletes the other "+
+			"store's files but leaves that, warning that it left it", func() {
+			notes := filepath.Join(cfgB.dbBkFile, "sub", "notes")
+			plantFile(notes)
+
+			capture := captureLogsAtLevel("warn")
+			s := openIncBackupStore(ctx, cfgB)
+			So(s.backupTick(), ShouldBeNil)
+			So(notes, shouldExist)
+
+			kept := logLinesContaining(capture.String(), backupForeignKeptLogMsg)
+			So(kept, ShouldHaveLength, 1)
+			So(kept[0], ShouldContainSubstring, "dirs=[sub]")
 		})
 
 		Convey("with one file no store writes in the backup too, its first tick deletes the other store's "+

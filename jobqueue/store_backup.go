@@ -182,8 +182,9 @@ type backupTarget interface {
 	// form says what the backup is, if there is one.
 	form() (backupForm, error)
 
-	// list returns the files of a store backup.
-	list() ([]backupEntry, error)
+	// list returns the files of a store backup and, apart, the names of the
+	// subdirectories a directory backup holds, which no store writes.
+	list() ([]backupEntry, []string, error)
 
 	// put writes the file name of a store backup, replacing any there, with
 	// what write writes: locally through a .tmp file, paced by a
@@ -275,8 +276,8 @@ func (t s3Target) form() (backupForm, error) {
 }
 
 // list returns the objects under t.key + "/", their keys relative to it,
-// leaving out folder markers.
-func (t s3Target) list() ([]backupEntry, error) {
+// leaving out folder markers. It returns no subdirectories, as S3 has none.
+func (t s3Target) list() ([]backupEntry, []string, error) {
 	prefix := t.key + "/"
 
 	var entries []backupEntry
@@ -289,7 +290,7 @@ func (t s3Target) list() ([]backupEntry, error) {
 		return nil
 	})
 
-	return entries, err
+	return entries, nil, err
 }
 
 // put writes what write writes to a .tmp file in t.stage, paced as dirTarget
@@ -498,7 +499,7 @@ func (t s3Target) removeAll() ([]string, error) {
 		return nil, err
 	}
 
-	if err = t.removeUnder(t.key + storeBoltPreInfix); err != nil {
+	if err = t.removeBoltPres(t.key + storeBoltPreInfix); err != nil {
 		return nil, err
 	}
 
@@ -543,9 +544,26 @@ func (t s3Target) deleteObjects(keys []string) error {
 	return nil
 }
 
-// removeUnder deletes every object whose key starts with prefix.
-func (t s3Target) removeUnder(prefix string) error {
-	return t.walkUnder(prefix, func(entry muxfys.RemoteAttr) error { return t.objects.DeleteFile(entry.Name) })
+// removeBoltPres deletes the objects whose keys are prefix followed by a name
+// with no "/", as those of the bbolt files E1 keeps are, leaving those under
+// a deeper prefix, which no store writes.
+func (t s3Target) removeBoltPres(prefix string) error {
+	entries, err := t.objects.ListEntries(prefix)
+	if err != nil {
+		return err
+	}
+
+	for _, entry := range entries {
+		if strings.Contains(strings.TrimPrefix(entry.Name, prefix), "/") {
+			continue
+		}
+
+		if err = t.objects.DeleteFile(entry.Name); err != nil {
+			return err
+		}
+	}
+
+	return nil
 }
 
 // walkUnder calls fn with every object whose key starts with prefix,
@@ -580,7 +598,7 @@ type dirTarget struct {
 // store writes (see removeStoreFiles), and the bbolt files E1 keeps beside it
 // at path + ".bolt-pre-" + v, returning the names of the files it kept.
 func (t dirTarget) removeAll() ([]string, error) {
-	return removeOwned(t.path)
+	return removeOwned(t.path, false)
 }
 
 // form stats t.path: a directory is a store backup and a regular file a
@@ -607,24 +625,36 @@ func (t dirTarget) form() (backupForm, error) {
 	}
 }
 
-// list returns the regular files under t.path, their paths relative to it.
-func (t dirTarget) list() ([]backupEntry, error) {
-	var entries []backupEntry
+// list returns the regular files in the directory t.path and, apart, the
+// names of its subdirectories, which it does not read: a store and its backup
+// write no nested names, and a subdirectory, as a mount point's lost+found,
+// may be one wr cannot read.
+func (t dirTarget) list() ([]backupEntry, []string, error) {
+	dirEntries, err := os.ReadDir(t.path)
+	if err != nil {
+		return nil, nil, err
+	}
 
-	err := fs.WalkDir(os.DirFS(t.path), ".", func(path string, entry fs.DirEntry, err error) error {
-		if err != nil || !entry.Type().IsRegular() {
-			return err
+	var (
+		entries []backupEntry
+		dirs    []string
+	)
+
+	for _, entry := range dirEntries {
+		switch {
+		case entry.IsDir():
+			dirs = append(dirs, entry.Name())
+		case entry.Type().IsRegular():
+			info, err := entry.Info()
+			if err != nil {
+				return nil, nil, err
+			}
+
+			entries = append(entries, backupEntry{name: entry.Name(), size: info.Size()})
 		}
+	}
 
-		info, err := entry.Info()
-		if err == nil {
-			entries = append(entries, backupEntry{name: path, size: info.Size()})
-		}
-
-		return err
-	})
-
-	return entries, err
+	return entries, dirs, nil
 }
 
 // put writes name under t.path through name + ".tmp", paced by a

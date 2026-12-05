@@ -94,13 +94,15 @@ const (
 
 	// storeForeignTmpKeptLogMsg is logged at warn, with the names, by a
 	// recovery that finds .tmp files no store writes in the store's directory,
-	// which it leaves (see removeTmpFiles).
-	storeForeignTmpKeptLogMsg = "recovery left .tmp files no store writes in the store directory"
+	// or directories named as files a store writes or was writing, which it
+	// leaves (see removeTmpFiles).
+	storeForeignTmpKeptLogMsg = "recovery left .tmp files and directories no store writes in the store directory"
 
 	// restoreForeignSkippedLogMsg is logged at warn, with the names, by a
-	// restore from a store backup holding files no store writes, which it
-	// does not copy into the store (see copyStoreBackup).
-	restoreForeignSkippedLogMsg = "restore left out files no store writes in the backup"
+	// restore from a store backup holding files no store writes, or
+	// subdirectories, which it does not copy into the store (see
+	// copyStoreBackup).
+	restoreForeignSkippedLogMsg = "restore left out files and directories no store writes in the backup"
 
 	// devWipeKeptLogMsg is logged at warn, with the path and the names, by a
 	// development wipe that keeps files no store writes in the db directory or

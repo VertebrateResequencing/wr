@@ -481,7 +481,7 @@ func downloadStoreBackup(dbBkFile, local string) error {
 		return err
 	}
 
-	entries, err := target.list()
+	entries, _, err := target.list()
 	if err != nil {
 		return err
 	}

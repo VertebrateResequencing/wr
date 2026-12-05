@@ -768,6 +768,132 @@ func TestLogStoreIncrementalBackup(t *testing.T) {
 		})
 	})
 
+	Convey("Given a log store in production deployment whose backup directory came to hold only a "+
+		"subdirectory of files no store writes", t, func() {
+		withManualBackupTicks()
+
+		cfg := incBackupConfig(t, internal.Production)
+
+		s := openIncBackupStore(ctx, cfg)
+		addIncTestJobs(ctx, s, "inc foreign subdir", 2)
+
+		plantFile(filepath.Join(cfg.dbBkFile, "data", "precious.txt"))
+
+		before := storeDirIdentity(t, cfg.dbBkFile)
+
+		Convey("a tick refuses it as not a store backup, changing nothing there", func() {
+			err := s.backupTick()
+			So(err, ShouldWrap, errNotABackup)
+			So(err.Error(), ShouldContainSubstring, "data/")
+			So(storeDirIdentity(t, cfg.dbBkFile), ShouldResemble, before)
+		})
+	})
+
+	Convey("Given a log store in production deployment that ticked to an S3 backup, then closed and reopened, "+
+		"with a backup stage a crash left in its directory since recovery ran", t, func() {
+		withManualBackupTicks()
+		withFakeS3Objects()
+
+		cfg := incBackupConfig(t, internal.Production)
+		cfg.dbBkFile = storeWipeS3Backup
+
+		s := openIncBackupStore(ctx, cfg)
+		addIncTestJobs(ctx, s, "inc stage 1", 2)
+		So(s.backupTick(), ShouldBeNil)
+		So(s.close(ctx), ShouldBeNil)
+
+		reopened := openIncBackupStore(ctx, cfg)
+		addIncTestJobs(ctx, reopened, "inc stage 2", 2)
+		plantFile(filepath.Join(reopened.dir, backupStageName, "x.part.minio"))
+
+		Convey("its first tick, reading the backup's VERSION and IDENTITY, succeeds and leaves no stage", func() {
+			So(reopened.backupTick(), ShouldBeNil)
+			So(filepath.Join(reopened.dir, backupStageName), shouldNotExist)
+		})
+	})
+
+	Convey("Given a log store in production deployment that ticked to an S3 backup, then closed, with a file "+
+		"no store writes named as its backup stage in its directory, reopened", t, func() {
+		withManualBackupTicks()
+		withFakeS3Objects()
+
+		cfg := incBackupConfig(t, internal.Production)
+		cfg.dbBkFile = storeWipeS3Backup
+
+		s := openIncBackupStore(ctx, cfg)
+		addIncTestJobs(ctx, s, "inc stage file 1", 2)
+		So(s.backupTick(), ShouldBeNil)
+		So(s.close(ctx), ShouldBeNil)
+
+		stage := filepath.Join(cfg.dbFile, backupStageName)
+		plantFileHolding(stage, "precious")
+
+		reopened := openIncBackupStore(ctx, cfg)
+
+		Convey("its first tick, needing the stage, fails naming the file and leaves it as it was", func() {
+			err := reopened.backupTick()
+			So(err, ShouldWrap, errBackupStageTaken)
+			So(err.Error(), ShouldContainSubstring, stage)
+
+			data, errr := os.ReadFile(stage)
+			So(errr, ShouldBeNil)
+			So(string(data), ShouldEqual, "precious")
+		})
+	})
+
+	conveyUnlessRoot("Given a log store in production deployment whose directory backup holds a subdirectory "+
+		"it cannot read, as a mount point's lost+found is", t, func() {
+		withManualBackupTicks()
+
+		cfg := incBackupConfig(t, internal.Production)
+		s := openIncBackupStore(ctx, cfg)
+
+		added := addIncTestJobs(ctx, s, "inc unreadable subdir 0", 10)
+		So(s.backupTick(), ShouldBeNil)
+		So(s.close(ctx), ShouldBeNil)
+
+		lostFound := filepath.Join(cfg.dbBkFile, "lost+found")
+		So(os.Mkdir(lostFound, logStoreDirPerm), ShouldBeNil)
+		So(os.WriteFile(filepath.Join(lostFound, "x"), []byte("not a store's"), dbFilePermission), ShouldBeNil)
+
+		Reset(func() { So(os.Chmod(lostFound, logStoreDirPerm), ShouldBeNil) })
+
+		So(os.Chmod(lostFound, 0), ShouldBeNil)
+
+		Convey("a reopened store's first tick succeeds, warning that it left the subdirectory, which it leaves "+
+			"as it was", func() {
+			capture := captureLogsAtLevel("warn")
+
+			reopened := openIncBackupStore(ctx, cfg)
+			added = append(added, addIncTestJobs(ctx, reopened, "inc unreadable subdir 1", 10)...)
+
+			So(reopened.backupTick(), ShouldBeNil)
+
+			kept := logLinesContaining(capture.String(), backupForeignTmpKeptLogMsg)
+			So(kept, ShouldHaveLength, 1)
+			So(kept[0], ShouldContainSubstring, "lost+found")
+
+			So(reopened.close(ctx), ShouldBeNil)
+			So(os.Chmod(lostFound, logStoreDirPerm), ShouldBeNil)
+
+			data, err := os.ReadFile(filepath.Join(lostFound, "x"))
+			So(err, ShouldBeNil)
+			So(string(data), ShouldEqual, "not a store's")
+		})
+
+		Convey("a store whose VERSION is gone is restored from the backup with every job live", func() {
+			So(os.Remove(filepath.Join(cfg.dbFile, storeVersionFile)), ShouldBeNil)
+
+			So(liveIn(openIncBackupStore(ctx, cfg), added), ShouldResemble, jobKeys(added))
+		})
+
+		Convey("opening a store at the absent db file restores the backup with every job live", func() {
+			So(os.RemoveAll(cfg.dbFile), ShouldBeNil)
+
+			So(liveIn(openIncBackupStore(ctx, cfg), added), ShouldResemble, jobKeys(added))
+		})
+	})
+
 	Convey("Given a log store in production deployment whose backup holds a checkpoint and folded archives", t,
 		func() {
 			withManualBackupTicks()
@@ -3240,6 +3366,99 @@ func tickGapsWhileShipping(ctx context.Context, s *logStore) []time.Duration {
 	}
 
 	return gaps
+}
+
+func TestLogStoreIncrementalBackupS3DownloadKilled(t *testing.T) {
+	if runnermode || servermode {
+		return
+	}
+
+	ctx := context.Background()
+
+	Convey("Given a store converted from bbolt in production deployment whose ticks downloaded an S3 backup's "+
+		"bbolt object, its copy, VERSION and IDENTITY, and the part file a download killed part way leaves "+
+		"at each place one was staged", t, func() {
+		withManualBackupTicks()
+
+		fake := withFakeS3Objects()
+		boltFile, _ := boltRestoreBackup(t)
+
+		cfg := incBackupConfig(t, internal.Production)
+		cfg.dbBkFile = storeWipeS3Backup
+		copyTestFile(boltFile, cfg.dbFile)
+		putFileObject(fake, boltFile, storeWipeS3ProdKey)
+		putFileObject(fake, boltFile, storeWipeS3ProdKey+storeBoltPreInfix+convertVersion())
+
+		s, err := openLogStoreLocked(ctx, cfg)
+		So(err, ShouldBeNil)
+		So(s.backupTick(), ShouldBeNil)
+		So(s.close(ctx), ShouldBeNil)
+
+		s, err = openLogStoreLocked(ctx, cfg)
+		So(err, ShouldBeNil)
+		So(s.backupTick(), ShouldBeNil)
+		So(s.close(ctx), ShouldBeNil)
+
+		preKey := storeWipeS3ProdKey + storeBoltPreInfix + convertVersion()
+		downloaded := fake.downloaded()
+
+		for _, key := range []string{storeWipeS3ProdKey, preKey, storeWipeS3ProdKey + "/" + storeVersionFile,
+			storeWipeS3ProdKey + "/" + storeIdentityFile} {
+			So(downloaded, ShouldContain, key)
+		}
+
+		soOnlyStoreFiles(t, cfg.dbFile)
+
+		parts := fake.stagedParts()
+		So(parts, ShouldHaveLength, len(downloaded))
+
+		for _, part := range parts {
+			So(part, ShouldStartWith, cfg.dbFile+string(filepath.Separator))
+			plantFile(part)
+		}
+
+		Convey("recovery removes them all", func() {
+			openIncBackupStore(ctx, cfg)
+
+			soNoneExist(parts)
+			soOnlyStoreFiles(t, cfg.dbFile)
+		})
+
+		Convey("a development wipe removes them with the store, and the open makes a new store", func() {
+			cfg.deployment = internal.Development
+			cfg.wipeDevDB = true
+
+			result := openStoreBounded(ctx, cfg)
+			closeOpenResult(ctx, result)
+
+			So(result.err, ShouldBeNil)
+			soNoneExist(parts)
+		})
+
+		Convey("a store whose VERSION is gone is restored from the backup, not refused as holding them", func() {
+			So(os.Remove(filepath.Join(cfg.dbFile, storeVersionFile)), ShouldBeNil)
+
+			openIncBackupStore(ctx, cfg)
+
+			soNoneExist(parts)
+		})
+	})
+}
+
+// soOnlyStoreFiles asserts that the directory dir holds only files a store
+// keeps (see isStoreFileName).
+func soOnlyStoreFiles(t *testing.T, dir string) {
+	t.Helper()
+
+	So(slices.ContainsFunc(dirNames(t, dir), func(name string) bool { return !isStoreFileName(name) }),
+		ShouldBeFalse)
+}
+
+// soNoneExist asserts that none of paths exists.
+func soNoneExist(paths []string) {
+	for _, path := range paths {
+		So(path, shouldNotExist)
+	}
 }
 
 // TestLogStoreIncrementalBackupCloseLackingVersion checks that the final tick

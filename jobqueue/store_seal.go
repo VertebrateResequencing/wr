@@ -590,8 +590,9 @@ func loadHistOpen(dir string, n uint32, ch codec.Handle) (*histSegmentWriter, er
 }
 
 // removeOtherHistTmps removes every NNNNNNNN.hist.tmp in dir but open segment
-// n's. Another name ending .hist.tmp is no segment's, so it is left, as
-// recovery leaves it (see removeTmpFiles).
+// n's, if it is a regular file. Another name ending .hist.tmp is no segment's,
+// and a directory or symbolic link no store writes, so it is left, as recovery
+// leaves it (see removeTmpFiles).
 func removeOtherHistTmps(dir string, n uint32) error {
 	entries, err := readStoreDir(dir)
 	if err != nil {
@@ -603,7 +604,7 @@ func removeOtherHistTmps(dir string, n uint32) error {
 	var errs []error
 
 	for _, entry := range entries {
-		if name := entry.Name(); name != keep && isHistSegmentTmp(name) {
+		if name := entry.Name(); name != keep && isHistSegmentTmp(name) && entry.Type().IsRegular() {
 			errs = append(errs, os.Remove(filepath.Join(dir, name)))
 		}
 	}

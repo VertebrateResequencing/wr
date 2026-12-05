@@ -253,6 +253,46 @@ func TestStoreRenameChecked(t *testing.T) {
 	})
 }
 
+// damageHistTrailer flips a byte of the magic of the trailer of the sealed
+// history segment at path, returning a func that flips it back.
+func damageHistTrailer(path string) func() {
+	flip := func() {
+		f, err := os.OpenFile(path, os.O_RDWR, 0)
+		So(err, ShouldBeNil)
+
+		info, err := f.Stat()
+		So(err, ShouldBeNil)
+
+		b := make([]byte, 1)
+		_, err = f.ReadAt(b, info.Size()-1)
+		So(err, ShouldBeNil)
+
+		b[0] ^= 0xff
+		_, err = f.WriteAt(b, info.Size()-1)
+		So(err, ShouldBeNil)
+		So(f.Close(), ShouldBeNil)
+	}
+
+	flip()
+
+	return flip
+}
+
+// dirNames returns the names of dir's entries, in order.
+func dirNames(t *testing.T, dir string) []string {
+	t.Helper()
+
+	entries, err := os.ReadDir(dir)
+	So(err, ShouldBeNil)
+
+	names := make([]string, 0, len(entries))
+	for _, entry := range entries {
+		names = append(names, entry.Name())
+	}
+
+	return names
+}
+
 // TestStoreLockErrorAdvice covers an export or read of a stopped store that
 // cannot take the store's lock: neither starts a manager, so, like a
 // compaction, neither may advise starting wr again.
@@ -702,6 +742,58 @@ func TestStoreOpenUnreadable(t *testing.T) {
 		})
 	})
 
+	for _, other := range []struct{ name, version string }{
+		{"no VERSION", ""},
+		{"a VERSION of another program's", storeOpenForeignVersion},
+	} {
+		Convey("Given a store directory holding "+other.name+" and a valid IDENTITY of mode 0", t, func() {
+			cfg, dir := logStoreOpenConfig(t)
+			So(os.Mkdir(cfg.dbFile, logStoreDirPerm), ShouldBeNil)
+
+			if other.version != "" {
+				plantFileHolding(filepath.Join(cfg.dbFile, storeVersionFile), other.version)
+			}
+
+			identity := filepath.Join(cfg.dbFile, storeIdentityFile)
+			plantFileHolding(identity, strings.Repeat("ab", storeIdentityBytes)+"\n")
+
+			Reset(func() { So(os.Chmod(identity, dbFilePermission), ShouldBeNil) })
+
+			So(os.Chmod(identity, 0), ShouldBeNil)
+
+			before := dirNames(t, cfg.dbFile)
+
+			Convey("an open fails with ErrDBUnreadable, not as a directory of another program's, leaving it "+
+				"untouched", func() {
+				result := openStoreBounded(ctx, cfg)
+				closeOpenResult(ctx, result)
+
+				So(result.s, ShouldBeNil)
+				So(result.err, ShouldWrap, ErrDBUnreadable)
+				So(result.err, ShouldWrap, fs.ErrPermission)
+				So(errors.Is(result.err, errNotStoreOrFile), ShouldBeFalse)
+				So(errors.Is(result.err, errStoreCorrupt), ShouldBeFalse)
+				So(dirNames(t, cfg.dbFile), ShouldResemble, before)
+				db := filepath.Base(cfg.dbFile)
+				So(dirNames(t, dir), ShouldResemble, []string{db, db + storeLockSuffix})
+			})
+
+			Convey("a development wipe fails with the read error, not as a directory of another program's, "+
+				"leaving it untouched", func() {
+				cfg.wipeDevDB = true
+
+				result := openStoreBounded(ctx, cfg)
+				closeOpenResult(ctx, result)
+
+				So(result.s, ShouldBeNil)
+				So(result.err, ShouldWrap, fs.ErrPermission)
+				So(result.err.Error(), ShouldStartWith, "wipe development db "+cfg.dbFile)
+				So(errors.Is(result.err, errNotStoreOrFile), ShouldBeFalse)
+				So(dirNames(t, cfg.dbFile), ShouldResemble, before)
+			})
+		})
+	}
+
 	Convey("Given no lock file yet, beside dbFile in a directory nothing can be created in", t, func() {
 		cfg, dir := logStoreOpenConfig(t)
 
@@ -1087,8 +1179,26 @@ func TestStoreOpenRestore(t *testing.T) {
 				skipped := logLinesContaining(capture.String(), restoreForeignSkippedLogMsg)
 				So(skipped, ShouldHaveLength, 1)
 				So(skipped[0], ShouldContainSubstring, "precious.txt")
-				So(skipped[0], ShouldContainSubstring, "sub/notes")
+				So(skipped[0], ShouldContainSubstring, "dirs=[sub]")
 				So(skipped[0], ShouldContainSubstring, "x"+storeTmpExt)
+			})
+
+			Convey("and the backup directory, also holding only a subdirectory no store writes, as its backup, "+
+				"an open restores it without that, warning that it left it", func() {
+				plantFile(filepath.Join(f.backupDir, "sub", "notes"))
+
+				f.cfg.dbBkFile = f.backupDir
+				capture := captureLogsAtLevel("warn")
+
+				Reset(clog.ToDefault)
+
+				result := openRestoring(ctx, f.cfg)
+				soRestored(result, f.backup)
+				So(filepath.Join(f.cfg.dbFile, "sub"), shouldNotExist)
+
+				skipped := logLinesContaining(capture.String(), restoreForeignSkippedLogMsg)
+				So(skipped, ShouldHaveLength, 1)
+				So(skipped[0], ShouldContainSubstring, "dirs=[sub]")
 			})
 
 			Convey("and the backup directory, also holding one file no store writes, as its backup, an open "+
@@ -2312,6 +2422,298 @@ func soCheckpointReadErrorUnreadable(ctx context.Context, t *testing.T, what str
 		})
 }
 
+func TestStoreOpenHistoryReadError(t *testing.T) {
+	if runnermode || servermode {
+		return
+	}
+
+	ctx := context.Background()
+
+	for _, readErr := range []struct {
+		name  string
+		errno syscall.Errno
+	}{
+		{"EIO", syscall.EIO},
+		{"ESTALE", syscall.ESTALE},
+	} {
+		// The open segment's fold frames are read by one scan of the file.
+		soHistoryReadErrorUnreadable(ctx, t, readErr.name+" reading its open history segment",
+			readErr.errno, histFileExt+storeTmpExt, nil)
+
+		// The sealed segment's trailer is its first read. Its magic is
+		// damaged, so that the open would restore were the read error taken
+		// for what the trailer holds.
+		soHistoryReadErrorUnreadable(ctx, t, readErr.name+" reading its sealed history segment's damaged trailer",
+			readErr.errno, histFileExt, damageHistTrailer)
+
+		soRestoredHistoryReadErrorUnreadable(ctx, t, readErr.name, readErr.errno)
+	}
+}
+
+// soHistoryReadErrorUnreadable checks that an open of a closed log store with a
+// job complete in a sealed history segment and one in its open segment, whose
+// backup is a copy of it, fails as unreadable when errno fails the first read
+// of its file whose name ends in ext, after damage changes the store, leaving
+// the store and backup untouched, and that an open without the read error, and
+// with the damage repaired, has both complete jobs.
+func soHistoryReadErrorUnreadable(ctx context.Context, t *testing.T, what string, errno syscall.Errno, ext string,
+	damage func(path string) (repair func())) {
+	t.Helper()
+
+	Convey("Given a closed log store with a job complete in a sealed history segment and one in its open "+
+		"segment, whose backup is a copy of it, and "+what, t, func() {
+		pauseLogFolder()
+
+		cfg, dir := logStoreOpenConfig(t)
+		closedLogStoreWithHistory(ctx, cfg)
+
+		paths, err := filepath.Glob(filepath.Join(cfg.dbFile, "*"+ext))
+		So(err, ShouldBeNil)
+		So(paths, ShouldHaveLength, 1)
+
+		repair := func() {}
+		if damage != nil {
+			repair = damage(paths[0])
+		}
+
+		storeBefore := storeDirIdentity(t, cfg.dbFile)
+		backupBefore := storeDirIdentity(t, cfg.dbBkFile)
+
+		var reads atomic.Int64
+
+		restore := wal.SetTestReadHook(func(name string) error {
+			if name == paths[0] && reads.Add(1) == 1 {
+				return errno
+			}
+
+			return nil
+		})
+
+		Reset(restore)
+
+		result := openStoreBounded(ctx, cfg)
+		closeOpenResult(ctx, result)
+		restore()
+
+		Convey("the open fails as unreadable with the "+errno.Error()+", leaving the store and backup untouched",
+			func() {
+				So(result.s, ShouldBeNil)
+				So(result.err, ShouldWrap, ErrDBUnreadable)
+				So(result.err, ShouldWrap, errno)
+				So(errors.Is(result.err, errStoreCorrupt), ShouldBeFalse)
+
+				db := filepath.Base(cfg.dbFile)
+				So(dirNames(t, dir), ShouldResemble, []string{db, filepath.Base(cfg.dbBkFile), db + storeLockSuffix})
+				So(storeDirIdentity(t, cfg.dbFile), ShouldResemble, storeBefore)
+				So(storeDirIdentity(t, cfg.dbBkFile), ShouldResemble, backupBefore)
+
+				Convey("and once the read error is gone, an open has both complete jobs", func() {
+					repair()
+
+					again := openStoreBounded(ctx, cfg)
+
+					defer closeOpenResult(ctx, again)
+
+					So(again.err, ShouldBeNil)
+
+					ls, ok := again.s.(*logStore)
+					So(ok, ShouldBeTrue)
+
+					n, err := ls.count(kindComplete)
+					So(err, ShouldBeNil)
+					So(n, ShouldEqual, 2)
+				})
+			})
+	})
+}
+
+// soRestoredHistoryReadErrorUnreadable checks that an open of a closed log
+// store with history, whose backup is a copy of it, after its VERSION is
+// removed, so that it is restored from the backup, fails as unreadable when
+// errno fails every read of the restored store's sealed history segment,
+// leaving the store and backup untouched, and that an open without the read
+// error restores it with both complete jobs.
+func soRestoredHistoryReadErrorUnreadable(ctx context.Context, t *testing.T, name string, errno syscall.Errno) {
+	t.Helper()
+
+	Convey("Given a closed log store with history, whose backup is a copy of it, without its VERSION, and "+
+		name+" reading the restored store's sealed history segment", t, func() {
+		pauseLogFolder()
+
+		cfg, dir := logStoreOpenConfig(t)
+		closedLogStoreWithHistory(ctx, cfg)
+
+		So(os.Remove(filepath.Join(cfg.dbFile, storeVersionFile)), ShouldBeNil)
+
+		sealed, err := filepath.Glob(filepath.Join(cfg.dbFile, "*"+histFileExt))
+		So(err, ShouldBeNil)
+		So(sealed, ShouldHaveLength, 1)
+
+		restoredSealed := filepath.Join(cfg.dbFile+storeRestoringSuffix, filepath.Base(sealed[0]))
+		storeBefore := storeDirIdentity(t, cfg.dbFile)
+		backupBefore := storeDirIdentity(t, cfg.dbBkFile)
+
+		restore := wal.SetTestReadHook(func(name string) error {
+			if name == restoredSealed {
+				return errno
+			}
+
+			return nil
+		})
+
+		Reset(restore)
+
+		result := openStoreBounded(ctx, cfg)
+		closeOpenResult(ctx, result)
+		restore()
+
+		Convey("the open fails as unreadable with the "+errno.Error()+", leaving the store and backup untouched",
+			func() {
+				So(result.s, ShouldBeNil)
+				So(result.err, ShouldWrap, ErrDBUnreadable)
+				So(result.err, ShouldWrap, errno)
+
+				db := filepath.Base(cfg.dbFile)
+				So(dirNames(t, dir), ShouldResemble, []string{db, filepath.Base(cfg.dbBkFile), db + storeLockSuffix})
+				So(storeDirIdentity(t, cfg.dbFile), ShouldResemble, storeBefore)
+				So(storeDirIdentity(t, cfg.dbBkFile), ShouldResemble, backupBefore)
+
+				Convey("and once the read error is gone, an open restores both complete jobs", func() {
+					again := openStoreBounded(ctx, cfg)
+
+					defer closeOpenResult(ctx, again)
+
+					So(again.err, ShouldBeNil)
+
+					ls, ok := again.s.(*logStore)
+					So(ok, ShouldBeTrue)
+
+					n, err := ls.count(kindComplete)
+					So(err, ShouldBeNil)
+					So(n, ShouldEqual, 2)
+				})
+			})
+	})
+}
+
+// closedLogStoreWithHistory creates a closed log store with a job complete in
+// a sealed history segment and one in its open segment, with a copy of its
+// directory at the backup path, as a backup directory.
+func closedLogStoreWithHistory(ctx context.Context, cfg storeConfig) {
+	s, err := openLogStoreLocked(ctx, cfg)
+	So(err, ShouldBeNil)
+
+	start := time.Now()
+
+	for i, name := range []string{"to seal", "kept open"} {
+		job := testDBJob("echo history read error "+name, storeOpenRepGroup)
+
+		_, err = s.storeNewJobsGuarded(ctx, []*Job{job}, false, nil)
+		So(err, ShouldBeNil)
+
+		archiveTestJob(s, job, start.Add(time.Duration(i)*time.Second), start.Add(time.Minute))
+		So(s.foldNow(), ShouldBeNil)
+
+		if i == 0 {
+			So(s.sealNow(), ShouldBeNil)
+		}
+	}
+
+	So(s.close(ctx), ShouldBeNil)
+	So(os.CopyFS(cfg.dbBkFile, os.DirFS(cfg.dbFile)), ShouldBeNil)
+}
+
+func TestStoreOpenKeepsDirectoriesNamedAsStoreFiles(t *testing.T) {
+	if runnermode || servermode {
+		return
+	}
+
+	ctx := context.Background()
+
+	for _, variant := range []struct {
+		name  string
+		empty bool
+	}{
+		{"each holding a file no store writes", false},
+		{"each empty", true},
+	} {
+		Convey("Given a closed log store with a backup, holding directories named as files a store writes or "+
+			"was writing, "+variant.name+", and a file named as its backup stage", t, func() {
+			cfg, _ := logStoreOpenConfig(t)
+			closedLogStoreWithBackup(ctx, cfg)
+
+			kept := make([]string, 0, 4)
+
+			for _, name := range []string{
+				storeVersionFile + storeTmpExt, "00000005" + histFileExt + storeTmpExt, storeConvertSourceFile,
+			} {
+				dir := filepath.Join(cfg.dbFile, name)
+				So(os.Mkdir(dir, logStoreDirPerm), ShouldBeNil)
+
+				if !variant.empty {
+					plantFile(filepath.Join(dir, "precious.txt"))
+				}
+
+				kept = append(kept, dir)
+			}
+
+			stage := filepath.Join(cfg.dbFile, backupStageName)
+			plantFileHolding(stage, "precious")
+			kept = append(kept, stage)
+
+			Convey("an open recovers the store, keeping them all, warning of them as not a store's", func() {
+				capture := captureLogsAtLevel("warn")
+
+				Reset(clog.ToDefault)
+
+				result := openStoreBounded(ctx, cfg)
+				closeOpenResult(ctx, result)
+
+				So(result.err, ShouldBeNil)
+				soNoneMissing(kept)
+
+				data, err := os.ReadFile(stage)
+				So(err, ShouldBeNil)
+				So(string(data), ShouldEqual, "precious")
+
+				warned := logLinesContaining(capture.String(), storeForeignTmpKeptLogMsg)
+				So(warned, ShouldHaveLength, 1)
+
+				for _, path := range kept {
+					So(warned[0], ShouldContainSubstring, filepath.Base(path))
+				}
+			})
+
+			Convey("a development wipe keeps them all", func() {
+				cfg.wipeDevDB = true
+
+				result := openStoreBounded(ctx, cfg)
+				closeOpenResult(ctx, result)
+
+				So(result.err, ShouldWrap, errNotStoreOrFile)
+				soNoneMissing(kept)
+			})
+
+			Convey("with the store damaged, an open does not restore over them, leaving them", func() {
+				So(os.Remove(filepath.Join(cfg.dbFile, storeVersionFile)), ShouldBeNil)
+
+				result := openStoreBounded(ctx, cfg)
+				closeOpenResult(ctx, result)
+
+				So(result.err, ShouldWrap, errDamagedStoreHoldsForeign)
+				soNoneMissing(kept)
+			})
+		})
+	}
+}
+
+// soNoneMissing asserts that every one of paths exists.
+func soNoneMissing(paths []string) {
+	for _, path := range paths {
+		So(path, shouldExist)
+	}
+}
+
 func TestStoreOpenSymlinkedDBFileErrors(t *testing.T) {
 	if runnermode || servermode {
 		return
@@ -2610,6 +3012,17 @@ func TestStoreOpenDirectoryWithoutVersion(t *testing.T) {
 			So(filepath.Join(cfg.dbFile, storeVersionFile), shouldExist)
 		})
 	}
+
+	Convey("Given a directory at the db file holding only a backup stage, as a tick killed mid-download leaves "+
+		"it, an open creates a store in it, removing the stage", t, func() {
+		cfg, _ := logStoreOpenConfig(t)
+		plantFile(filepath.Join(cfg.dbFile, backupStageName, "x.part.minio"))
+
+		result := openRestoring(ctx, cfg)
+		So(result.err, ShouldBeNil)
+		So(filepath.Join(cfg.dbFile, storeVersionFile), shouldExist)
+		So(filepath.Join(cfg.dbFile, backupStageName), shouldNotExist)
+	})
 }
 
 // soOpenRefusedAsNotStore asserts that an open of cfg fails with

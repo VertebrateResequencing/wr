@@ -758,6 +758,10 @@ whether `openStore` (including E2's recovery of `.restoring`), E6 compact,
    by E2's 2026-12-04 rule, are deleted, and of those named `.hist.tmp`
    only an `NNNNNNNN.hist.tmp` is a segment's (step 3); any other `.tmp`
    file, `x.hist.tmp` included, is left and named in a warning.
+   Amended 2026-12-05 (PR review pass 5, A5): the `backup-stage.tmp`
+   directory a backup tick downloads into (E2) is deleted with all in it;
+   otherwise only regular files are deleted: a directory or symbolic link
+   with a `.tmp` name, or named `SOURCE`, is left and named in a warning.
 2. Load the newest checkpoint with a valid trailer, decoding blocks with 8
    concurrent readers and applying them in file order, since a block can
    hold a key's state record and an earlier block its spec.
@@ -3202,6 +3206,45 @@ replaced that might be the only copy of data:
   from a store backup copies only the files a store writes, and none of its
   `.tmp` files, as before: any other file the backup's location holds is
   left out and named in a warning, so a restored store never holds one.
+- Amended 2026-12-05 (PR review pass 5, A5): a backup tick downloads an S3
+  backup's `VERSION` and `IDENTITY`, and the bbolt object it moves aside,
+  with any copy of it (E1), into a directory in the store's directory,
+  `backup-stage.tmp`, which it makes empty first and removes, with all in
+  it, after. An object store stages each download beside its destination
+  under a name of its own (minio's `<sha256>.part.minio`), so before this
+  a manager killed mid-download left that file in the store's directory
+  under a name no store writes: recovery kept it, a development wipe then
+  refused the directory as not a store's, and a damaged store holding it
+  was refused restore. In the store's directory, and only there, a
+  `backup-stage.tmp` directory is the store's leftover: the open's content
+  check counts it for nothing, and recovery (step 1), the development wipe
+  and a restore over a damaged store remove it, with whatever a killed
+  download left in it. A `backup-stage.tmp` anywhere else, such as in a
+  directory backup, is not wr's and is kept like any other subdirectory.
+  It is the one directory a store makes in its directory, and only for the
+  length of a download. Anything else at that name in the store's
+  directory, such as a file or a symbolic link, no store writes: recovery
+  keeps it and names it in a warning, and a tick that needs the stage
+  fails, naming it and leaving it as it is.
+- Amended 2026-12-05 (PR review pass 5, incidental): a store writes no
+  directory but `backup-stage.tmp`, so a subdirectory, whatever its name
+  (say one named `00000001.wal` or `VERSION.tmp`), is never taken for a
+  store's file: the open's content check names it with a trailing `/` as
+  not a store's, recovery keeps it (warning of one named `.tmp` or
+  `SOURCE`; it deletes only regular files: a leftover `.tmp`, another
+  history segment's `NNNNNNNN.hist.tmp` and `SOURCE`), the development
+  wipe keeps it and names it in its warning, a backup tick counts a
+  directory backup's subdirectory as not a store's when judging the
+  location as a whole (so a location holding only another program's
+  subdirectory is refused with `errNotABackup`, while a subdirectory
+  beside a backup's files, such as a mount point's `lost+found`, is only
+  named in a warning), and a damaged store holding one is not restored
+  over (`errDamagedStoreHoldsForeign`). The wipe likewise keeps a
+  directory named as a bbolt file E1 keeps (`<dbFile>.bolt-pre-<v>`), and
+  on S3 any object under a deeper prefix than `<key>.bolt-pre-<v>`. A
+  failure to read the backup or the restored store during a restore, which
+  leaves `dbFile` untouched, is `ErrDBUnreadable`, as at any open, joined
+  with the damage that started the restore.
 - Amended 2026-12-05 (PR review pass 4, A5): the `errNotStoreOrFile` of a
   directory that is not a store's names it and its first such file and
   says it has been left untouched, with no advice. Only a manager start

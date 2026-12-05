@@ -137,6 +137,7 @@ type fakeS3Objects struct {
 	uploadErrs   map[string]error
 	downloadErrs map[string]error
 	downloads    []string
+	parts        []string
 }
 
 // withFakeS3Objects makes newS3Objects return a new fakeS3Objects holding
@@ -243,7 +244,8 @@ func (f *fakeS3Objects) keys() []string {
 // named from dest's base name and the object's etag, appending to any such
 // file a killed download left, then renames it to dest. A download
 // failDownloading made fail stages half the object, then removes the part file
-// and returns the error, as minio does on a failed read.
+// and returns the error, as minio does on a failed read. It records the path
+// of each part file, which stagedParts returns.
 func (f *fakeS3Objects) DownloadFile(source, dest string) error {
 	dir := filepath.Dir(dest)
 	if err := os.MkdirAll(dir, dbUnreadableDirMode); err != nil {
@@ -269,6 +271,10 @@ func (f *fakeS3Objects) DownloadFile(source, dest string) error {
 	if failure != nil {
 		staged = data[:len(data)/2]
 	}
+
+	f.mu.Lock()
+	f.parts = append(f.parts, part)
+	f.mu.Unlock()
 
 	if err := appendFile(part, staged); err != nil {
 		return err
@@ -312,6 +318,15 @@ func (f *fakeS3Objects) downloaded() []string {
 	defer f.mu.Unlock()
 
 	return slices.Sorted(slices.Values(f.downloads))
+}
+
+// stagedParts returns the paths of the part files DownloadFile staged
+// objects in, in order: where a download killed part way leaves one.
+func (f *fakeS3Objects) stagedParts() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	return slices.Clone(f.parts)
 }
 
 // putData stores data as the object at key.
@@ -435,6 +450,34 @@ func TestStoreDevWipe(t *testing.T) {
 				}
 			})
 
+		Convey("with a directory in the backup directory named as the backup stage a store makes in its own "+
+			"directory, holding a file no store writes, an open keeps it", func() {
+			precious := filepath.Join(cfg.dbBkFile, backupStageName, "precious.txt")
+			plantFile(precious)
+
+			soStoreHoldsNoJobs(openStoreWiping(ctx, cfg))
+			So(precious, shouldExist)
+		})
+
+		Convey("with directories named as bbolt files a conversion keeps, beside the db and backup, each "+
+			"holding a file no store writes, an open keeps them", func() {
+			precious := make([]string, 0, 2)
+
+			for _, path := range []string{cfg.dbFile, cfg.dbBkFile} {
+				precious = append(precious, filepath.Join(path+storeWipeBoltPreOld, "precious.txt"))
+			}
+
+			for _, path := range precious {
+				plantFile(path)
+			}
+
+			soStoreHoldsNoJobs(openStoreWiping(ctx, cfg))
+
+			for _, path := range precious {
+				So(path, shouldExist)
+			}
+		})
+
 		Convey("with a self-contained backup holding a job at .sync, as a cloud teardown leaves it, an open "+
 			"removes it before creating an empty store", func() {
 			synced := cfg.dbFile + SyncedDBSuffix
@@ -507,7 +550,7 @@ func TestStoreDevWipe(t *testing.T) {
 			closeOpenResult(ctx, result)
 
 			So(result.err, ShouldWrap, errNotStoreOrFile)
-			So(result.err.Error(), ShouldContainSubstring, "it holds sub and none of a store's files")
+			So(result.err.Error(), ShouldContainSubstring, "it holds sub/ and none of a store's files")
 
 			for _, dir := range []string{cfg.dbFile, cfg.dbBkFile} {
 				entries, err := os.ReadDir(dir)
@@ -523,6 +566,56 @@ func TestStoreDevWipe(t *testing.T) {
 			So(kept, ShouldHaveLength, 2)
 			So(kept[0], ShouldContainSubstring, "path="+cfg.dbFile)
 			So(kept[1], ShouldContainSubstring, "path="+cfg.dbBkFile)
+		})
+
+		Convey("with directories named as a store's files, holding a file no store writes, in the db directory "+
+			"and the backup directory, and a backup stage holding a part file in the db directory, an open "+
+			"removes the store's files and the stage, keeps the directories, warning that it did, and refuses "+
+			"the db directory as not a store's", func() {
+			names := []string{"00000001.wal", storeVersionFile + storeTmpExt}
+
+			precious := make([]string, 0, 2*len(names))
+
+			for _, dir := range []string{cfg.dbFile, cfg.dbBkFile} {
+				for _, name := range names {
+					precious = append(precious, filepath.Join(dir, name, "precious.txt"))
+				}
+			}
+
+			for _, path := range precious {
+				plantFile(path)
+			}
+
+			part := filepath.Join(cfg.dbFile, backupStageName, "x.part.minio")
+			plantFile(part)
+
+			capture := captureLogsAtLevel("warn")
+
+			Reset(clog.ToDefault)
+
+			result := openStoreBounded(ctx, cfg)
+			closeOpenResult(ctx, result)
+
+			So(result.err, ShouldWrap, errNotStoreOrFile)
+
+			for _, path := range precious {
+				So(path, shouldExist)
+			}
+
+			So(filepath.Join(cfg.dbFile, backupStageName), shouldNotExist)
+
+			for _, dir := range []string{cfg.dbFile, cfg.dbBkFile} {
+				So(dirNames(t, dir), ShouldResemble, names)
+			}
+
+			kept := logLinesContaining(capture.String(), devWipeKeptLogMsg)
+			So(kept, ShouldHaveLength, 2)
+
+			for _, line := range kept {
+				for _, name := range names {
+					So(line, ShouldContainSubstring, name)
+				}
+			}
 		})
 
 		Convey("with a backup directory holding a store's VERSION and otherwise only files no store writes, "+
@@ -664,7 +757,8 @@ func TestStoreDevWipe(t *testing.T) {
 
 		Convey("with objects no store writes beside them under the backup's prefix, an open deletes only the "+
 			"store's and creates an empty store, warning that it kept the others", func() {
-			foreign := []string{storeWipeS3Key + "/sub/precious.txt", storeWipeS3Key + "/a/00000001.ckpt"}
+			foreign := []string{storeWipeS3Key + "/sub/precious.txt", storeWipeS3Key + "/a/00000001.ckpt",
+				storeWipeS3Key + storeWipeBoltPreOld + "/precious.txt"}
 			fake.put(foreign...)
 			fake.put(storeWipeS3Key+"/", storeWipeS3Key+"/VERSION.tmp")
 
@@ -1176,6 +1270,7 @@ func TestStoreRefuseNotStoreBackup(t *testing.T) {
 	}
 
 	validIdentity := strings.Repeat("ab", storeIdentityBytes) + "\n"
+	validVersion := storeVersionPrefix + "1\n"
 
 	for _, form := range []struct {
 		name string
@@ -1189,7 +1284,7 @@ func TestStoreRefuseNotStoreBackup(t *testing.T) {
 
 			for _, store := range []struct{ name, content string }{
 				{storeIdentityFile, validIdentity},
-				{storeVersionFile, "wr-store 1\n"},
+				{storeVersionFile, validVersion},
 			} {
 				Convey("holding only a "+store.name+" a store writes, as a first tick cut short leaves, it is a "+
 					"store's", func() {
@@ -1218,6 +1313,36 @@ func TestStoreRefuseNotStoreBackup(t *testing.T) {
 						So(b.fake.downloaded(), ShouldBeEmpty)
 					}
 				})
+			}
+
+			if dir, ok := b.target.(dirTarget); ok {
+				Convey("holding only a directory named as the backup stage a store makes in its own directory, "+
+					"it is refused naming it", func() {
+					plantFile(filepath.Join(dir.path, backupStageName, "precious.txt"))
+
+					err := refuseNotStoreBackup(b.target)
+					So(err, ShouldWrap, errNotABackup)
+					So(err.Error(), ShouldContainSubstring, "holds "+backupStageName+"/ and none")
+				})
+
+				for _, store := range []struct{ name, content string }{
+					{storeIdentityFile, validIdentity},
+					{storeVersionFile, validVersion},
+				} {
+					conveyUnlessRoot("holding only a "+store.name+" a store writes that it cannot read, the check "+
+						"fails with the read error, not as a backup of another program's", func() {
+						path := filepath.Join(dir.path, store.name)
+						b.put(store.name, store.content)
+
+						Reset(func() { So(os.Chmod(path, dbFilePermission), ShouldBeNil) })
+
+						So(os.Chmod(path, 0), ShouldBeNil)
+
+						err := refuseNotStoreBackup(b.target)
+						So(err, ShouldWrap, fs.ErrPermission)
+						So(errors.Is(err, errNotABackup), ShouldBeFalse)
+					})
+				}
 			}
 
 			if b.fake != nil {

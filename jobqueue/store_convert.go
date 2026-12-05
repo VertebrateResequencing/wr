@@ -1092,14 +1092,24 @@ func (c *boltConversion) publish() error {
 }
 
 // removeConvertSource deletes SOURCE from the store directory dir, if it is
-// there (spec "Recovery", step 1).
+// there as a regular file (spec "Recovery", step 1). Anything else of that
+// name, such as a directory, no store writes, so it is left, and recovery logs
+// it (see removeTmpFiles).
 func removeConvertSource(dir string) error {
-	err := os.Remove(filepath.Join(dir, storeConvertSourceFile))
-	if errors.Is(err, fs.ErrNotExist) {
+	path := filepath.Join(dir, storeConvertSourceFile)
+
+	info, err := os.Lstat(path)
+
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return nil
+	case err != nil:
+		return err
+	case !info.Mode().IsRegular():
 		return nil
 	}
 
-	return err
+	return os.Remove(path)
 }
 
 // convertBoltDB converts the bbolt file at dbFile into a store at dbFile,

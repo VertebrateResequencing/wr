@@ -50,10 +50,19 @@ const (
 	storeDirForeign                        // files no store writes, and none of a store's
 )
 
-// storeDirContentAt is storeDirContentOf the entries of the directory dir,
-// owning those ownedIn says it does. An absent dir, or a dir that is not a
-// directory, holds nothing.
+// storeDirContentAt is dirContentAt of dir, a store's directory, where a
+// backup stage (see isBackupStage) is the store's leftover, so counts for
+// nothing.
 func storeDirContentAt(dir string) (storeDirContent, string, error) {
+	return dirContentAt(dir, true)
+}
+
+// dirContentAt is storeDirContentOf the entries of the directory dir, by
+// their names (see storeDirEntryName), owning those ownedIn says it does,
+// failing with ownedIn's read error, and leaving out a backup stage if
+// storeDir, as dir is a store's directory, the only place a store makes one.
+// An absent dir, or a dir that is not a directory, holds nothing.
+func dirContentAt(dir string, storeDir bool) (storeDirContent, string, error) {
 	entries, err := os.ReadDir(dir)
 
 	switch {
@@ -63,14 +72,15 @@ func storeDirContentAt(dir string) (storeDirContent, string, error) {
 		return storeDirFresh, "", err
 	}
 
-	names := make([]string, len(entries))
-	for i, entry := range entries {
-		names[i] = entry.Name()
+	names := make([]string, 0, len(entries))
+
+	for _, entry := range entries {
+		if !storeDir || !isBackupStage(entry) {
+			names = append(names, storeDirEntryName(entry))
+		}
 	}
 
-	content, foreign := storeDirContentOf(names, func(name string) bool { return ownedIn(dir, name) })
-
-	return content, foreign, nil
+	return storeDirContentOf(names, func(name string) (bool, error) { return ownedIn(dir, name) })
 }
 
 // storeDirContentOf says what a store directory, or a store backup, holding
@@ -82,21 +92,26 @@ func storeDirContentAt(dir string) (storeDirContent, string, error) {
 // that only a store writes, and a store being made holds nothing but
 // VERSION.tmp, so a directory holding only other files, including a VERSION
 // or IDENTITY that is not a store's, is not a store and must be left as it
-// is.
-func storeDirContentOf(names []string, owns func(name string) bool) (storeDirContent, string) {
+// is. An error owns returns, as of failing to read a VERSION or IDENTITY, is
+// returned: what a file it cannot read holds is not known.
+func storeDirContentOf(names []string, owns func(name string) (bool, error)) (storeDirContent, string, error) {
 	content, foreign := storeDirFresh, ""
 
 	for _, name := range names {
+		owned, err := owns(name)
+
 		switch {
-		case owns(name):
-			return storeDirStore, ""
+		case err != nil:
+			return storeDirFresh, "", err
+		case owned:
+			return storeDirStore, "", nil
 		case isStoreTmpName(name), foreign != "":
 		default:
 			content, foreign = storeDirForeign, name
 		}
 	}
 
-	return content, foreign
+	return content, foreign, nil
 }
 
 // backupContent is storeDirContentAt of a directory backup, else
@@ -104,10 +119,10 @@ func storeDirContentOf(names []string, owns func(name string) bool) (storeDirCon
 // downloads into a new temporary directory, which it then removes.
 func backupContent(backup backupTarget) (storeDirContent, string, error) {
 	if dir, ok := backup.(dirTarget); ok {
-		return storeDirContentAt(dir.path)
+		return dirContentAt(dir.path, false)
 	}
 
-	entries, err := backup.list()
+	entries, _, err := backup.list()
 	if err != nil {
 		return storeDirFresh, "", err
 	}
@@ -124,29 +139,33 @@ func backupContent(backup backupTarget) (storeDirContent, string, error) {
 		return storeDirFresh, "", err
 	}
 
-	content, foreign := backupContentOf(entries, files)
-
-	return content, foreign, nil
+	return backupContentOf(entries, nil, files)
 }
 
 // backupContentOf is storeDirContentOf the names of entries, a backup's
-// files, owning those only a store writes (see isStoreOnlyName) and a VERSION
-// or IDENTITY whose content in files (see backupStoreFiles) is a store's (see
-// isStoreFileContent), so that it says of a backup what storeDirContentAt
-// says of a directory holding the same files.
-func backupContentOf(entries []backupEntry, files map[string][]byte) (storeDirContent, string) {
-	names := make([]string, len(entries))
-	for i, entry := range entries {
-		names[i] = entry.name
+// files, and of dirs, its subdirectories (see backupTarget.list), followed by
+// "/" (see storeDirEntryName), owning those only a store writes (see
+// isStoreOnlyName) and a VERSION or IDENTITY whose content in files (see
+// backupStoreFiles) is a store's (see isStoreFileContent), so that it says of
+// a backup what dirContentAt says of a directory holding the same files.
+func backupContentOf(entries []backupEntry, dirs []string, files map[string][]byte) (storeDirContent, string,
+	error) {
+	names := make([]string, 0, len(entries)+len(dirs))
+	for _, entry := range entries {
+		names = append(names, entry.name)
 	}
 
-	return storeDirContentOf(names, func(name string) bool {
+	for _, dir := range dirs {
+		names = append(names, dir+"/")
+	}
+
+	return storeDirContentOf(names, func(name string) (bool, error) {
 		data, ok := files[name]
 		if ok {
-			return isStoreFileContent(name, data)
+			return isStoreFileContent(name, data), nil
 		}
 
-		return isStoreOnlyName(name)
+		return isStoreOnlyName(name), nil
 	})
 }
 
@@ -212,6 +231,31 @@ func refuseNotStoreBackup(backup backupTarget) error {
 func notStoreBackupError(backup backupTarget, foreign string) error {
 	return fmt.Errorf("%w: backup %s holds %s and none of a store's files; it has been left untouched",
 		errNotABackup, backup.location(), foreign)
+}
+
+// isStoreWrittenEntry is isStoreWritten of entry, an entry of a store's
+// directory or backup, by its name (see storeDirEntryName): a store writes
+// regular files there, and no directory but the backup stage in its own
+// directory, which callers there check for apart (see isBackupStage).
+func isStoreWrittenEntry(entry fs.DirEntry) bool {
+	return isStoreWritten(storeDirEntryName(entry))
+}
+
+// storeDirEntryName is entry's name, followed by "/" if it is a directory, so
+// that a subdirectory, whatever its name, is never taken for a store's file.
+func storeDirEntryName(entry fs.DirEntry) string {
+	if entry.IsDir() {
+		return entry.Name() + "/"
+	}
+
+	return entry.Name()
+}
+
+// isBackupStage reports whether entry, of a store's directory, is the backup
+// stage a tick makes there (see backupStageName): a store makes it in its own
+// directory only, so a directory of that name anywhere else is not wr's.
+func isBackupStage(entry fs.DirEntry) bool {
+	return entry.IsDir() && entry.Name() == backupStageName
 }
 
 // backupStoreFiles returns, by name, the content of each of VERSION and
@@ -291,15 +335,20 @@ func isStoreFileName(name string) bool {
 // ownedIn reports whether the file name in the directory dir shows that dir is
 // a store's: it is a file only a store writes (see isStoreOnlyName), a VERSION
 // naming a store format, or an IDENTITY holding a store's identity. VERSION
-// and IDENTITY are names other software uses too, so their content decides.
-func ownedIn(dir, name string) bool {
+// and IDENTITY are names other software uses too, so their content decides,
+// and the error of reading one is returned: a file it cannot read is not
+// known to be another program's.
+func ownedIn(dir, name string) (bool, error) {
 	if name != storeVersionFile && name != storeIdentityFile {
-		return isStoreOnlyName(name)
+		return isStoreOnlyName(name), nil
 	}
 
 	data, err := readFileStart(filepath.Join(dir, name), storeVersionQuoted)
+	if err != nil {
+		return false, err
+	}
 
-	return err == nil && isStoreFileContent(name, data)
+	return isStoreFileContent(name, data), nil
 }
 
 // isStoreOnlyName reports whether name is that of a file only a store, or its

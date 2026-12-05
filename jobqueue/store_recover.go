@@ -368,8 +368,12 @@ func walFileNumbers(dir string) ([]uint32, error) {
 // segment, NNNNNNNN.hist.tmp, which recovery keeps to its last commit (see
 // loadHistOpen).
 //
-// Only a store's .tmp files are deleted (see isStoreTmpName): any other .tmp
-// file is not the store's, so it is left and its name logged at warn.
+// Only a store's .tmp files are deleted (see isStoreTmpName), and only regular
+// files: any other .tmp, file, directory or symbolic link, is not the store's,
+// so it is left and its name logged at warn, as is a SOURCE that is not a
+// regular file. The directory a tick downloads a backup's files into,
+// backupStageName, is removed with all in it, as what is in it is what a
+// download staged.
 func removeTmpFiles(ctx context.Context, dir string) error {
 	entries, err := readStoreDir(dir)
 	if err != nil {
@@ -382,15 +386,12 @@ func removeTmpFiles(ctx context.Context, dir string) error {
 	)
 
 	for _, entry := range entries {
-		name := entry.Name()
-
-		switch {
-		case !strings.HasSuffix(name, storeTmpExt), isHistSegmentTmp(name):
-		case isStoreTmpName(name):
-			errs = append(errs, os.Remove(filepath.Join(dir, name)))
-		default:
-			foreign = append(foreign, name)
+		isForeign, err := removeTmpEntry(dir, entry)
+		if isForeign {
+			foreign = append(foreign, entry.Name())
 		}
+
+		errs = append(errs, err)
 	}
 
 	if len(foreign) > 0 {
@@ -436,6 +437,28 @@ func checkWALSequence(files []uint32) error {
 	}
 
 	return nil
+}
+
+// removeTmpEntry removes entry of the store directory dir if it is a store's
+// leftover .tmp file or its backup stage, as removeTmpFiles says, returning
+// whether it is instead a .tmp, or a SOURCE, no store writes, which it leaves.
+func removeTmpEntry(dir string, entry fs.DirEntry) (bool, error) {
+	name := entry.Name()
+
+	switch {
+	case !strings.HasSuffix(name, storeTmpExt):
+		return name == storeConvertSourceFile && !entry.Type().IsRegular(), nil
+	case isBackupStage(entry):
+		return false, os.RemoveAll(filepath.Join(dir, name))
+	case !entry.Type().IsRegular():
+		return true, nil
+	case isHistSegmentTmp(name):
+		return false, nil
+	case isStoreTmpName(name):
+		return false, os.Remove(filepath.Join(dir, name))
+	default:
+		return true, nil
+	}
 }
 
 // readWALPrefix returns the first n bytes of the file at path, or all of it if

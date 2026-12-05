@@ -1625,7 +1625,7 @@ func histFooterOffset(f *os.File) (uint64, error) {
 	}
 
 	var trailer [histTrailerLen]byte
-	if _, err = f.ReadAt(trailer[:], info.Size()-histTrailerLen); err != nil {
+	if _, err = wal.HookedReaderAt(f).ReadAt(trailer[:], info.Size()-histTrailerLen); err != nil {
 		return 0, err
 	}
 

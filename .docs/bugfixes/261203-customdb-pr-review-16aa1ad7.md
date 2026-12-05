@@ -3398,3 +3398,396 @@
     prescribed (EIO and ESTALE x trailer/header/blocks, 16 damage forms
     ported), checked by the orchestrator; farmgate eiofix test/race/lint
     and eiofix2 test PASS.
+
+- [x] Test gap: `wal.SetTestReadHook` does not reach `wal.ScanFrames` (the
+  open history segment's fold-frame scan) or `histFooterOffset`'s direct
+  trailer `f.ReadAt`, so no test pins that a read error there leaves the
+  store untouched rather than restoring (both are correct today; a scratch
+  probe passed).
+  - Source: spec-aware PR review pass 5, area A3 (test strength).
+  - Red: `TestStoreOpenHistoryReadError` (store_open_test.go), 4 leaves
+    {EIO, ESTALE} x {open segment `.hist.tmp` scan, sealed segment
+    trailer}: the open-segment leaves opened the store (`result.s` not nil:
+    the hook never reached `ScanFrames`); the trailer leaves (trailer magic
+    damaged, so a read taken as content restores) went down the corrupt
+    path and restored, the error naming the restored segment's footer read,
+    not `ErrDBUnreadable`. FAIL.
+  - Approach: `wal.SetTestReadHook` now also covers `ScanFrames` (its
+    reader goes through `hookedReader`, a reader failing every Read with the
+    hook's error when the reader has a hooked name) and any read through the
+    newly exported `wal.HookedReaderAt`, which `histFooterOffset` now uses
+    for its trailer `ReadAt`. Both are one atomic load and return the reader
+    unchanged with no hook. No product logic changed (both paths were
+    already correct). Each leaf asserts `ErrDBUnreadable` wrapping the
+    errno, not `errStoreCorrupt`, the dir's names and store and backup
+    `storeDirIdentity` untouched, then (trailer repaired) an open with both
+    complete jobs. Fixture `closedLogStoreWithHistory`; helpers
+    `damageHistTrailer`, `dirNames`.
+  - Files: jobqueue/wal/scan.go, jobqueue/store_segment.go,
+    jobqueue/store_open_test.go.
+  - Mutants (`<scratchpad>/a5p5/mut.sh`, scratch copies of HEAD + diff):
+    ScanFrames unhooked KILLED; trailer read error wrapped as
+    `errStoreCorrupt` KILLED; `readFolds` dropping every scan error KILLED.
+  - Gates (all four items together, uncommitted tree): `-race -count 2`
+    of `./jobqueue/...` -run
+    `TestLogStoreIncrementalBackup|Identity|Wipe|Restore|TestStoreOpen|`
+    `TestStoreRefuseNotStoreBackup|Content|Export|CheckpointReadError|`
+    `HistoryReadError|ReadError`: ok (jobqueue 229s, wal ok). `go vet
+    ./...` clean with netgo, netgo+reliability, netgo+reliability_repro,
+    netgo+reliability+reliability_repro and netgo+race.
+    `golangci-lint run ./jobqueue/...` and `--build-tags race`: 0 issues
+    (after fixing 2 goconst and a gocyclo in `copyStoreBackup`); fmt
+    clean; cleanorder run on every edited .go file. farmgate
+    (runs/a5p5/summary.txt): test PASS (1382 passed, 26 skipped, 37
+    packages), race PASS (1382 passed, 25 skipped), lint PASS (0 issues).
+    go.sum unchanged.
+  - Observed, not changed: before the fix, the restore path's read error of
+    the restored store (footer `ReadAt`) surfaced without
+    `ErrDBUnreadable`. A probe showed a footer read error on the normal
+    open path is `ErrDBUnreadable`, so only a read error after a restore
+    is affected; reported to the caller for routing.
+
+- [x] `dirTarget.list` (store_backup.go ~614) walks every subdirectory of a
+  directory backup's location and returns the first read error, so an
+  unreadable subdirectory no store writes (e.g. a mount point's root-owned
+  `lost+found`) fails every first tick, every restore and opening a store
+  at an absent dbFile ("open lost+found: permission denied"), though the
+  tick and restore use only top-level names.
+  - Source: spec-aware PR review pass 5, area A5.
+  - Red: scratch `TestP5A5UnreadableForeignSubdir`: tick, restore and
+    fresh open all fail with `open lost+found: permission denied`, FAIL.
+  - Red (repo): `TestLogStoreIncrementalBackup` leaf "directory backup
+    holds a subdirectory it cannot read, as a mount point's lost+found is"
+    (chmod 0, `conveyUnlessRoot`, chmod back in `Reset`): reopened store's
+    first tick, restore of a store whose VERSION is gone, and an open at
+    the absent db file all failed `open lost+found: permission denied`.
+    FAIL.
+  - Approach: `dirTarget.list` reads only the top level (`os.ReadDir`):
+    regular files as entries, and subdirectory names returned apart
+    (`list() ([]backupEntry, []string, error)`; S3 returns none). Callers:
+    the tick (`backupEntries` -> `readBackupAfresh`) names them in the
+    existing warning, now "incremental backup left .tmp files and
+    directories no store writes in the backup" (`dirs=[...]`), and in the
+    started-again warning (`wipeOtherStoresBackup`); `copyStoreBackup`
+    names them in the restore warning (now "files and directories",
+    helper `warnRestoreSkipped`); `startAgainIfIdentityGone`,
+    `backupContent` (S3 only) and `downloadStoreBackup` (test) ignore
+    them. None needs nested names: `noteEntry` already skipped names with
+    "/", restore copies only store names, content checks by whole name. A
+    subdirectory no longer counts as a foreign name in the tick's
+    `backupContentOf` (as an empty readable lost+found never did).
+    `refuseNotStoreBackup` of a directory uses `storeDirContentAt`
+    (top-level names, a subdirectory counts as foreign), unchanged.
+    Wipe: `removeStoreDirFiles` keeps a subdirectory, by top-level name,
+    and logs it; `removeOwned` only `RemoveAll`s path + its suffixes and
+    bolt-pre siblings. Two existing assertions moved from the nested name
+    `sub/notes` to `dirs=[sub]`.
+  - Observed, not changed: `removeStoreDirFiles` `RemoveAll`s a
+    subdirectory whose name is a store file's (say a directory named
+    `00000001.wal`), deleting content wr did not write; reported to the
+    caller for routing.
+  - Files: jobqueue/store_backup.go, jobqueue/store_backup_tick.go,
+    jobqueue/store_restore.go, jobqueue/store_open.go,
+    jobqueue/store_content.go, jobqueue/jobqueue_test.go,
+    jobqueue/store_backup_tick_test.go, jobqueue/store_open_test.go,
+    jobqueue/store_backup_identity_test.go.
+  - Mutants: subdirectory not recorded KILLED; subdirectory read (WalkDir
+    behaviour) KILLED; warning only for .tmp files KILLED; tick dropping
+    the dirs KILLED.
+  - Gates (all four items together, uncommitted tree): `-race -count 2`
+    of `./jobqueue/...` -run
+    `TestLogStoreIncrementalBackup|Identity|Wipe|Restore|TestStoreOpen|`
+    `TestStoreRefuseNotStoreBackup|Content|Export|CheckpointReadError|`
+    `HistoryReadError|ReadError`: ok (jobqueue 229s, wal ok). `go vet
+    ./...` clean with netgo, netgo+reliability, netgo+reliability_repro,
+    netgo+reliability+reliability_repro and netgo+race.
+    `golangci-lint run ./jobqueue/...` and `--build-tags race`: 0 issues
+    (after fixing 2 goconst and a gocyclo in `copyStoreBackup`); fmt
+    clean; cleanorder run on every edited .go file. farmgate
+    (runs/a5p5/summary.txt): test PASS (1382 passed, 26 skipped, 37
+    packages), race PASS (1382 passed, 25 skipped), lint PASS (0 issues).
+    go.sum unchanged.
+- [x] `ownedIn` (store_content.go ~300) turns a read error on VERSION or
+  IDENTITY into "not a store's file", so a store's location with an
+  unreadable IDENTITY (first tick cut short) is reported as foreign
+  (errNotABackup / errNotStoreOrFile) instead of the read error; spec:
+  failing to read IDENTITY never counts as another store's.
+  - Source: spec-aware PR review pass 5, area A5.
+  - Red: scratch `TestP5A5OwnedInSwallowsReadError` (valid IDENTITY,
+    chmod 0): `refuseNotStoreBackup` wraps errNotABackup, FAIL.
+  - Red (repo): `TestStoreRefuseNotStoreBackup` directory leaf "holding
+    only a valid IDENTITY it cannot read" got errNotABackup;
+    `TestStoreOpenUnreadable` "store directory holding {no VERSION, a
+    VERSION of another program's} and a valid IDENTITY of mode 0": the open
+    and the development wipe both failed with errNotStoreOrFile ("holds
+    IDENTITY and none of a store's files"). 5 leaves FAIL. All under
+    `conveyUnlessRoot`/`dbUnreadableSkipIfRoot` and runner/server mode
+    guards.
+  - Approach: `ownedIn` returns `(bool, error)` with the read error;
+    `storeDirContentOf`'s callback returns `(bool, error)` and it returns
+    the first error; `storeDirContentAt` and `backupContentOf` (callback
+    never fails) return it. Callers: `createStoreDir` and `notStoreDirOr`
+    (the restore refusal of a VERSION naming no store format) on the open
+    path surface `ErrDBUnreadable` wrapping EACCES (tested);
+    `refuseNotStoreDir` fails the dev wipe of dbFile with the read error
+    (established: a dbFile it cannot wipe fails the wipe; tested);
+    `refuseNotStoreBackup` returns it, so the dev wipe of a backup logs it
+    at warn and leaves the backup (established for that path; unit-tested
+    at `refuseNotStoreBackup`); the tick's `checkBackupFiles` propagates
+    `backupContentOf`'s (always nil) error.
+  - Files: jobqueue/store_content.go, jobqueue/store_backup_tick.go,
+    jobqueue/store_open_test.go, jobqueue/store_wipe_test.go.
+  - Mutants: `ownedIn` swallowing the error KILLED; `storeDirContentOf`
+    skipping an erroring name KILLED.
+  - Gates (all four items together, uncommitted tree): `-race -count 2`
+    of `./jobqueue/...` -run
+    `TestLogStoreIncrementalBackup|Identity|Wipe|Restore|TestStoreOpen|`
+    `TestStoreRefuseNotStoreBackup|Content|Export|CheckpointReadError|`
+    `HistoryReadError|ReadError`: ok (jobqueue 229s, wal ok). `go vet
+    ./...` clean with netgo, netgo+reliability, netgo+reliability_repro,
+    netgo+reliability+reliability_repro and netgo+race.
+    `golangci-lint run ./jobqueue/...` and `--build-tags race`: 0 issues
+    (after fixing 2 goconst and a gocyclo in `copyStoreBackup`); fmt
+    clean; cleanorder run on every edited .go file. farmgate
+    (runs/a5p5/summary.txt): test PASS (1382 passed, 26 skipped, 37
+    packages), race PASS (1382 passed, 25 skipped), lint PASS (0 issues).
+    go.sum unchanged.
+- [x] S3 downloads into the store directory (`readBackupFile` via
+  `downloadBackupFile(..., s.dir)`, and `moveAside(s.dir)`) leave minio's
+  staging `<sha>.part.minio` there if the manager is killed mid-download;
+  no store name matches it, so recovery and the wipe keep it and a dev wipe
+  then refuses the store directory, and a damaged store holding it is
+  refused restore.
+  - Source: spec-aware PR review pass 5, area A5.
+  - Red: scratch `TestP5A5MinioPartLeftInStoreDir` (planted part file):
+    kept on reopen; wiping open refused "holds ....part.minio", FAIL.
+  - Red (repo): `TestLogStoreIncrementalBackupS3DownloadKilled`: a
+    converted store's two ticks against the fake S3 download the bbolt
+    object, its `.bolt-pre-` copy, VERSION and IDENTITY; the fake now
+    records each part file it stages (`stagedParts`), and the test plants
+    a file at every one, as a kill mid-download leaves it. Recovery kept
+    them, the dev wipe refused "holds <sha>.part.minio", and a store
+    missing VERSION was refused restore (errDamagedStoreHoldsForeign).
+    3 leaves FAIL.
+  - Approach: per-download staging directory with a store-owned name,
+    `backup-stage.tmp`, in the store's directory (same filesystem; no
+    move needed). `logStore.inBackupStage` `RemoveAll`s then makes it,
+    runs the download(s) in it, then `RemoveAll`s it; `readBackupFile`
+    and `backupEntries`' `moveAside` both go through it. The name is in
+    `isStoreTmpName`, so content checks treat it as a store's leftover,
+    the wipe (`removeStoreDirFiles`) and `refuseRestoringOverForeign`
+    accept it, and `removeTmpFiles` `RemoveAll`s it (only that name; other
+    store .tmp names stay `os.Remove`). After a SIGKILL at any point the
+    store dir holds at most `backup-stage.tmp/` with what minio staged.
+    The test also asserts the ticks leave only store files.
+  - Docs: spec Recovery step 1 and E2 amended 2026-12-05 (pass 5, A5);
+    DEVELOPERS.md on-disk table row `backup-stage.tmp/`.
+  - Files: jobqueue/store_backup_tick.go, jobqueue/store_content.go,
+    jobqueue/store_recover.go, jobqueue/store_backup_tick_test.go,
+    jobqueue/store_wipe_test.go, .docs/customdb/spec.md, DEVELOPERS.md.
+  - Mutants: VERSION/IDENTITY downloaded into the store dir KILLED;
+    `moveAside(s.dir)` KILLED; recovery not removing the stage KILLED;
+    name not in `isStoreTmpName` KILLED; stage not removed after a
+    download KILLED.
+  - Gates (all four items together, uncommitted tree): `-race -count 2`
+    of `./jobqueue/...` -run
+    `TestLogStoreIncrementalBackup|Identity|Wipe|Restore|TestStoreOpen|`
+    `TestStoreRefuseNotStoreBackup|Content|Export|CheckpointReadError|`
+    `HistoryReadError|ReadError`: ok (jobqueue 229s, wal ok). `go vet
+    ./...` clean with netgo, netgo+reliability, netgo+reliability_repro,
+    netgo+reliability+reliability_repro and netgo+race.
+    `golangci-lint run ./jobqueue/...` and `--build-tags race`: 0 issues
+    (after fixing 2 goconst and a gocyclo in `copyStoreBackup`); fmt
+    clean; cleanorder run on every edited .go file. farmgate
+    (runs/a5p5/summary.txt): test PASS (1382 passed, 26 skipped, 37
+    packages), race PASS (1382 passed, 25 skipped), lint PASS (0 issues).
+    go.sum unchanged.
+
+- [x] The dev wipe's `removeStoreDirFiles` `RemoveAll`s a subdirectory
+  whose name matches a store file's (e.g. a directory named
+  `00000001.wal`), deleting content wr did not write; and a read error on
+  the restored store's footer during restore comes back without
+  `ErrDBUnreadable`.
+  - Source: implementor of the pass-5 A5 batch (incidental).
+  - Part 1, directories named as store files. Red (repo):
+    `TestStoreDevWipe` leaf "with directories named as a store's files"
+    (`00000001.wal/` and `VERSION.tmp/` holding precious.txt in the db and
+    backup dirs, plus `backup-stage.tmp/x.part.minio`): the wipe
+    `RemoveAll`ed them and made a new store (err nil, expected
+    errNotStoreOrFile). The same name-only check sat in recovery and the
+    restore refusal: new `TestStoreOpenKeepsDirectoriesNamedAsStoreFiles`
+    (`VERSION.tmp/` holding a file, empty `IDENTITY.tmp/`): recovery failed
+    the open (`os.Remove` ENOTEMPTY; an empty one it removed), and a
+    damaged store holding them was restored over (red shown by mutants
+    m5a/m5b below, which restore exactly the pre-fix checks).
+  - Approach: one rule, a store writes no directory but `backup-stage.tmp`.
+    `storeDirEntryName` gives a directory's name a trailing "/" (except
+    the stage), so `storeDirContentAt` names it as not a store's;
+    `isStoreWrittenEntry` uses it, and `removeStoreDirFiles` (dev wipe of
+    the db dir and of a directory backup) and `refuseRestoringOverForeign`
+    use that; recovery's `removeTmpFiles` (loop body extracted to
+    `removeTmpEntry` for gocyclo) leaves a directory with a store .tmp name,
+    warning of it as a foreign .tmp. The kept-files warning names the
+    directories. Existing assertion "it holds sub and" now "it holds sub/
+    and".
+  - S3 check: `removeStoreObjects` matches whole names relative to
+    `<key>/`, so nested keys (`sub/VERSION`, `00000001.wal/x`) are kept and
+    a folder marker is deleted only when nothing was kept: already safe.
+    Found the same defect for E1's kept bbolt files: locally
+    `boltPreSiblings` returned directories named `<db>.bolt-pre-*`, which
+    `removeOwned` `RemoveAll`ed, and on S3 `removeUnder(<key>.bolt-pre-)`
+    descended into deeper prefixes. Red: `TestStoreDevWipe` leaves (local
+    `<db>.bolt-pre-v0.38.0/precious.txt` deleted; S3
+    `<key>.bolt-pre-v0.38.0/precious.txt` deleted). Fixed: siblings skip
+    directories; `removeBoltPres` deletes only objects with no "/" after
+    the prefix (replaces `removeUnder`).
+  - Part 2, restore read error. Red (repo):
+    `TestStoreOpenHistoryReadError` new leaves (EIO, ESTALE) via
+    `soRestoredHistoryReadErrorUnreadable`: a store without VERSION, so
+    restored, with every read of `.restoring/00000001.hist` failing, gave
+    "store is corrupt ... has no VERSION\nhistory segment 00000001: read
+    ...: input/output error" without `ErrDBUnreadable`. FAIL.
+  - Approach: the wrapping was lost in `restoreLogStore`, which returned
+    `prepareRestore`'s error (the copy, or `openLogStore` of `.restoring`)
+    raw to its three callers (`restoreCorruptLogStore`, which joins it with
+    the damage, `openMissingLogStore` and `openSelfContainedLogStore`). It
+    now returns `unreadableOr(err, cfg.configuredDBFile)` for a
+    `prepareRestore` failure (dbFile is untouched then); a
+    `replaceWithRestored` failure is left as it was, as dbFile may already
+    be set aside. The leaf asserts ErrDBUnreadable and the errno, the dir's
+    names, store and backup `storeDirIdentity` untouched, then a clean
+    restore with both complete jobs.
+  - Docs: spec E2 amendment 2026-12-05 (pass 5, incidental).
+  - Files: jobqueue/store_content.go, jobqueue/store_wipe.go,
+    jobqueue/store_restore.go, jobqueue/store_recover.go,
+    jobqueue/store_backup.go, jobqueue/store_open_test.go,
+    jobqueue/store_wipe_test.go, .docs/customdb/spec.md.
+  - Mutants (scratch copies, `<scratchpad>/a5p5b/mut.sh`): removeTmpFiles
+    removing a dir with a store .tmp name KILLED (m5a, re-run after the
+    refactor); restore refusal by name only KILLED (m5b); wipe by name only
+    KILLED (m5c); no "/" for directories in the content check KILLED (m5d);
+    bolt-pre siblings including directories KILLED (m6a); S3 bolt-pre
+    descending KILLED (m6b); restore error unwrapped KILLED (m7a).
+  - Gates: `-race -count 2` of `./jobqueue/...` -run
+    `TestLogStoreIncrementalBackup|Identity|Wipe|Restore|TestStoreOpen|`
+    `TestStoreRefuseNotStoreBackup|Content|Export|CheckpointReadError|`
+    `HistoryReadError|ReadError|Recover`: ok (jobqueue 314s). `go vet
+    ./...` clean with all 5 tag sets. `golangci-lint run ./jobqueue/...`
+    and `--build-tags race`: 0 issues (after 2 prealloc and a gocyclo in
+    `removeTmpFiles`); fmt clean; cleanorder on every edited .go file.
+    farmgate (runs/a5p5b/summary.txt): test PASS (1383 passed, 26
+    skipped, 37 packages), race PASS (1383 passed, 25 skipped). go.sum
+    unchanged.
+  - Review round 1 FAIL, fixed:
+    - Regression (blocking): with `dirTarget.list` returning subdirectories
+      apart, the tick's `backupContentOf` no longer saw them, so a location
+      holding only a user's non-empty subdirectory (`data/precious.txt`)
+      was adopted, against E4. Red: `TestLogStoreIncrementalBackup` leaf
+      "backup directory came to hold only a subdirectory of files no store
+      writes": tick returned nil. Fix: `checkBackupFiles(entries, dirs)`
+      passes `read.dirs` to `backupContentOf(entries, dirs, files)`, which
+      names them with a trailing "/" (as `storeDirEntryName` does); S3's
+      `backupContent` passes nil. Lost+found leaf still passes (the
+      backup's files make it a store's).
+    - Ruling (blocking): the `backup-stage.tmp` exception applied
+      everywhere, so the dev wipe of a directory backup `RemoveAll`ed a
+      user's `backup-stage.tmp/`. Red: `TestStoreDevWipe` leaf "a directory
+      in the backup directory named as the backup stage": precious.txt
+      deleted. Fix: `backupStageName` left `isStoreTmpName`;
+      `storeDirEntryName` now adds "/" to every directory; new
+      `isBackupStage(entry)` is checked only in store-directory contexts:
+      `storeDirContentAt` (now `dirContentAt(dir, true)`; the directory
+      backup's `backupContent` uses `dirContentAt(path, false)`),
+      `removeOwned`/`removeStoreFiles`/`removeStoreDirFiles` (new
+      `storeDir` parameter: true for the dev wipe of dbFile, false for
+      `dirTarget.removeAll`), `refuseRestoringOverForeign` and
+      `removeTmpEntry`. A regular file named `backup-stage.tmp` is now a
+      foreign .tmp everywhere. Extra leaf: `TestStoreRefuseNotStoreBackup`
+      directory backup holding only `backup-stage.tmp/` is refused naming
+      `backup-stage.tmp/`.
+    - Test gaps: R4 `TestStoreRefuseNotStoreBackup` directory leaves now
+      cover VERSION and IDENTITY at mode 0 (fs.ErrPermission, not
+      errNotABackup; `conveyUnlessRoot`); R6 `TestStoreOpenRestore` leaf
+      with only a subdirectory besides the store's files (restore warning
+      `dirs=[sub]`); R7 `TestLogStoreIncrementalBackupIdentity` leaf with
+      only `sub/notes` (started-again warning `dirs=[sub]`); R8
+      `TestLogStoreIncrementalBackup` leaf: stage dir planted after
+      recovery, then an S3 tick reading VERSION/IDENTITY succeeds and
+      leaves no stage.
+    - Spec: pass 5 A5 amendment now says the stage is the store's leftover
+      only in the store's directory; incidental amendment adds the tick's
+      judging of subdirectories; Recovery step 1 notes other directories
+      are left. DEVELOPERS.md row says the stage is only in the store's
+      directory.
+    - Mutants (scratch copies, `<scratchpad>/a5p5c/mut.sh`), each killed by
+      its intended leaf: f1 dirs not passed to `backupContentOf` KILLED
+      (TestLogStoreIncrementalBackup); f2a wipe exempting the stage in a
+      backup KILLED (TestStoreDevWipe); f2b content check skipping the
+      stage in a backup KILLED (TestStoreRefuseNotStoreBackup); R4 KILLED;
+      R6 KILLED (TestStoreOpenRestore); R7 KILLED
+      (TestLogStoreIncrementalBackupIdentity); R8 KILLED
+      (TestLogStoreIncrementalBackup).
+    - Gates: targeted `-race -count 2` (same pattern as above, with
+      Recover): ok (jobqueue 323s). `go vet ./...` clean with all 5 tag
+      sets. `golangci-lint run ./jobqueue/...` and `--build-tags race`: 0
+      issues (after a goconst: `validVersion` in
+      TestStoreRefuseNotStoreBackup); fmt clean; cleanorder on every edited
+      .go file. farmgate (runs/a5p5c/summary.txt): test PASS (1383 passed,
+      26 skipped, 37 packages), race PASS (1383 passed, 25 skipped). go.sum
+      unchanged.
+  - Review round 2 FAIL, fixed:
+    - B1 (blocking): `inBackupStage` `RemoveAll`ed whatever was at
+      `backup-stage.tmp`, so a user's regular file (or symlink) of that name,
+      which recovery keeps as a foreign .tmp, was deleted by the next tick
+      reading VERSION/IDENTITY. Red: `TestLogStoreIncrementalBackup` leaf (S3
+      backup, regular file `backup-stage.tmp` holding "precious" planted
+      before reopen): tick returned nil and deleted it. Fix: `Lstat` first;
+      absent is fine, a real directory is `RemoveAll`ed, anything else is the
+      new `errBackupStageTaken`, naming the path, with the file left.
+    - B2: M27 (`isBackupStage` without `IsDir`) survived. The rewritten
+      `TestStoreOpenKeepsDirectoriesNamedAsStoreFiles` now also plants a
+      regular file `backup-stage.tmp` in the db dir and asserts recovery
+      keeps it (content intact) and names it in the foreign-.tmp warning,
+      the dev wipe keeps it, and a damaged store holding it is refused with
+      errDamagedStoreHoldsForeign.
+    - N1: `removeOtherHistTmps` and `removeConvertSource` removed by name
+      alone. Red: the same test, run for empty and non-empty
+      `00000005.hist.tmp/` and `SOURCE/` (with `VERSION.tmp/`): recovery
+      failed with "remove .../SOURCE: directory not empty" (non-empty) and
+      deleted the empty `00000005.hist.tmp/`. Fix: both act on regular files
+      only (`removeConvertSource` via `Lstat`); `removeTmpEntry` now deletes
+      only regular files (a directory or symlink with a .tmp name is
+      foreign) and reports a non-regular `SOURCE` as foreign, so recovery's
+      warning names it. Warning text now "recovery left .tmp files and
+      directories no store writes in the store directory".
+    - N2: `TestStoreOpenDirectoryWithoutVersion` leaf: a db dir holding only
+      `backup-stage.tmp/x.part.minio` opens as a new store and the stage is
+      removed (kills M4).
+    - Spec: Recovery step 1 (only regular files are deleted; a directory or
+      symlink with a .tmp name, or named SOURCE, is left and warned of),
+      A5 amendment (anything but a directory at the stage name fails a tick
+      needing it), incidental amendment (recovery deletes only regular
+      files).
+    - Mutants (scratch copies, `<scratchpad>/a5p5d/mut.sh`): M27 KILLED
+      (TestLogStoreIncrementalBackup, TestStoreOpenKeepsDirectoriesNamed...);
+      M4 KILLED (TestStoreOpenDirectoryWithoutVersion); B1 non-directory
+      check dropped KILLED (TestLogStoreIncrementalBackup); N1
+      `removeOtherHistTmps` without the regular check KILLED;
+      `removeConvertSource` without it KILLED; `removeTmpEntry` without the
+      non-regular case KILLED; SOURCE not reported foreign KILLED (last four
+      by TestStoreOpenKeepsDirectoriesNamedAsStoreFiles). Two mutants first
+      failed to build (unused variable) and were rewritten to compile
+      before counting.
+    - Gates: targeted `-race -count 2` (same pattern, with Recover): ok
+      (jobqueue 313s). `go vet ./...` clean with all 5 tag sets.
+      `golangci-lint run ./jobqueue/...` and `--build-tags race`: 0 issues;
+      fmt clean; cleanorder on every edited .go file. farmgate
+      (runs/a5p5d/summary.txt): test PASS (1383 passed, 26 skipped, 37
+      packages), race PASS (1383 passed, 25 skipped). go.sum unchanged.
+
+  Review (pass-5 A5 batch and read-hook gap): round 1 FAIL (tick adopted
+  a subdirectory-only location; stage exempt in backups), round 2 FAIL
+  (inBackupStage RemoveAll of a user file; M27; name-only removals of
+  hist.tmp/SOURCE directories); round 3 made exactly the prescribed
+  changes, checked by the orchestrator; all mutants KILLED; farmgate a5p5d
+  test/race PASS.

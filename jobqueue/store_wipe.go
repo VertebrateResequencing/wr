@@ -66,7 +66,7 @@ func wipeDevStore(ctx context.Context, cfg storeConfig) error {
 
 	err := refuseNotStoreDir(cfg.dbFile, cfg.configuredDBFile)
 	if err == nil {
-		kept, err = removeOwned(cfg.dbFile, storeConvertingSuffix, storeRestoringSuffix, storeCorruptSuffix,
+		kept, err = removeOwned(cfg.dbFile, true, storeConvertingSuffix, storeRestoringSuffix, storeCorruptSuffix,
 			SyncedDBSuffix)
 	}
 
@@ -92,11 +92,12 @@ func wipesDevStore(cfg storeConfig) bool {
 
 // removeOwned removes path + each of suffixes, every sibling of path whose
 // name is path's followed by storeBoltPreInfix, then path (see
-// removeStoreFiles), returning the names of the files it kept in a path that
-// is a directory. An empty path owns nothing, so nothing is removed. The
+// removeStoreFiles, with storeDir saying whether path is a store's directory
+// rather than a backup's), returning the names of the files it kept in a path
+// that is a directory. An empty path owns nothing, so nothing is removed. The
 // suffixed paths go first, so that a crash part way never leaves a
 // ".converting" whose SOURCE names a bbolt file already removed.
-func removeOwned(path string, suffixes ...string) ([]string, error) {
+func removeOwned(path string, storeDir bool, suffixes ...string) ([]string, error) {
 	if path == "" {
 		return nil, nil
 	}
@@ -119,11 +120,12 @@ func removeOwned(path string, suffixes ...string) ([]string, error) {
 		}
 	}
 
-	return removeStoreFiles(path)
+	return removeStoreFiles(path, storeDir)
 }
 
 // boltPreSiblings returns the paths beside path whose names are path's
-// followed by storeBoltPreInfix.
+// followed by storeBoltPreInfix, but for directories: E1 keeps a bbolt file
+// there, so a directory of such a name is not wr's.
 func boltPreSiblings(path string) ([]string, error) {
 	dir := filepath.Dir(path)
 
@@ -137,7 +139,7 @@ func boltPreSiblings(path string) ([]string, error) {
 	var paths []string
 
 	for _, entry := range entries {
-		if strings.HasPrefix(entry.Name(), pre) {
+		if strings.HasPrefix(entry.Name(), pre) && !entry.IsDir() {
 			paths = append(paths, filepath.Join(dir, entry.Name()))
 		}
 	}
@@ -146,10 +148,10 @@ func boltPreSiblings(path string) ([]string, error) {
 }
 
 // removeStoreFiles removes path if it is not a directory. If it is, it removes
-// each of its files a store writes (see isStoreFileName and isStoreTmpName),
-// by their whole names, then path if that leaves it empty, and returns the
-// names of the files it kept, which no store writes.
-func removeStoreFiles(path string) ([]string, error) {
+// each of its files a store writes (see removeStoreDirFiles, which storeDir is
+// passed to), by their whole names, then path if that leaves it empty, and
+// returns the names of the files it kept, which no store writes.
+func removeStoreFiles(path string, storeDir bool) ([]string, error) {
 	info, err := os.Lstat(path)
 
 	switch {
@@ -161,7 +163,7 @@ func removeStoreFiles(path string) ([]string, error) {
 		return nil, os.Remove(path)
 	}
 
-	kept, err := removeStoreDirFiles(path)
+	kept, err := removeStoreDirFiles(path, storeDir)
 	if err != nil || len(kept) > 0 {
 		return kept, err
 	}
@@ -169,10 +171,12 @@ func removeStoreFiles(path string) ([]string, error) {
 	return nil, os.Remove(path)
 }
 
-// removeStoreDirFiles removes each file in the directory dir that a store
-// writes (see isStoreWritten), returning the names of the others, which it
-// keeps.
-func removeStoreDirFiles(dir string) ([]string, error) {
+// removeStoreDirFiles removes each entry in the directory dir that a store
+// writes (see isStoreWrittenEntry), and, if storeDir, as dir is a store's
+// directory, its backup stage (see isBackupStage), returning the names of the
+// others, which it keeps: a subdirectory named as a store's file is not a
+// store's.
+func removeStoreDirFiles(dir string, storeDir bool) ([]string, error) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return nil, err
@@ -182,7 +186,7 @@ func removeStoreDirFiles(dir string) ([]string, error) {
 
 	for _, entry := range entries {
 		name := entry.Name()
-		if !isStoreWritten(name) {
+		if !isStoreWrittenEntry(entry) && (!storeDir || !isBackupStage(entry)) {
 			kept = append(kept, name)
 
 			continue

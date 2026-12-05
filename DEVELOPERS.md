@@ -613,6 +613,7 @@ API for tools such as `developers/soak/dbstart`.
 | `NNNNNNNN.hist` | a sealed history segment of completed jobs, sealed at 256MiB of records or after an hour |
 | `NNNNNNNN.hist.tmp` | the open history segment, which recovery keeps |
 | a store file's name plus `.tmp` (such as `VERSION.tmp` or `NNNNNNNN.ckpt.tmp`), or a backup staging name (`backup-upload.tmp`, `backup-pre.tmp`, `backup.tmp`, `backup-check.tmp`) | output a crash cut short; an open deletes it |
+| `backup-stage.tmp/` | the directory a backup tick downloads an S3 backup's files into, with the part files the download stages beside them; the tick removes it, and an open deletes one a crash left, with all in it. Only in the store's directory: a directory of that name in a backup is not wr's |
 | any other `*.tmp` | not the store's; an open keeps it and names it in a warning |
 | `backup-cuts` | wal files recovery cut, which the next backup tick must match |
 
