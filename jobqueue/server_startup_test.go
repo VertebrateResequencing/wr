@@ -28,6 +28,7 @@
 package jobqueue
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
 	"crypto/x509"
@@ -37,7 +38,9 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"runtime/pprof"
 	"strconv"
+	"strings"
 	"sync"
 	"syscall"
 	"testing"
@@ -46,6 +49,8 @@ import (
 	"github.com/VertebrateResequencing/wr/internal"
 	. "github.com/smartystreets/goconvey/convey"
 )
+
+var errTestPriorJobsDecode = errors.New("test prior jobs decode failure")
 
 var errTimedOutWaitingForServeTokenRead = errors.New("timed out waiting for Serve to read the initial token")
 
@@ -507,6 +512,47 @@ func pausedRecoveringFixtureServer(ctx context.Context, serverConfig ServerConfi
 	}
 
 	return server, token, releaseFn
+}
+
+// TestServeStopsStatsReporterWhenRecoveryCannotStart covers a Serve whose
+// prior-state recovery fails before its background goroutine starts: Serve
+// returns the error, and the wait stats reporter it started must not outlive
+// that failed start.
+func TestServeStopsStatsReporterWhenRecoveryCannotStart(t *testing.T) {
+	if runnermode || servermode {
+		return
+	}
+
+	ctx := context.Background()
+
+	Convey("A Serve whose prior-state recovery fails to start leaves no wait stats reporter running", t, func() {
+		before := waitStatsReporterGoroutines()
+
+		priorJobsDecodeHookForTest = func() error { return errTestPriorJobsDecode }
+
+		Reset(func() { priorJobsDecodeHookForTest = nil })
+
+		_, serverConfig, _, _, _ := jobqueueTestInit(true)
+
+		server, _, _, err := Serve(ctx, serverConfig)
+		if server != nil {
+			defer server.Stop(ctx, true)
+		}
+
+		So(err, ShouldEqual, errTestPriorJobsDecode)
+		So(waitStatsReporterGoroutines(), ShouldBeLessThanOrEqualTo, before)
+	})
+}
+
+// waitStatsReporterGoroutines counts the goroutines running a Server's wait
+// stats reporter.
+func waitStatsReporterGoroutines() int {
+	var buf bytes.Buffer
+	if err := pprof.Lookup("goroutine").WriteTo(&buf, 2); err != nil {
+		return 0
+	}
+
+	return strings.Count(buf.String(), "jobqueue.(*Server).waitStatsReporter(")
 }
 
 // TestUnderLoadBenchServerSurvivesTakenManagerPort covers the under-load

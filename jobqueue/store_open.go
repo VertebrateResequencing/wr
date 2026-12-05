@@ -376,7 +376,8 @@ func lockStore(ctx context.Context, dbFile string) (*storeLock, error) {
 
 // takeStoreLock is lockStore with an error other than ErrDBLocked as the lock
 // file's open or flock gave it, rather than worded for a manager start, for
-// `wr manager compact` (see CompactDBFileStats).
+// users of a stopped store that start no manager: `wr manager compact` (see
+// CompactDBFileStats), an export and a read (see openStoppedStore).
 func takeStoreLock(ctx context.Context, dbFile string) (*storeLock, error) {
 	path := dbFile + storeLockSuffix
 

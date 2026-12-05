@@ -7,9 +7,10 @@ scheduling, the RPC server, the status web feed, or the LSF scheduler.
 
 > This file and the `developers/` directory are **developer tooling and
 > guidance, not part of the shipped binary**. `developers/` holds scripts,
-> the Go command `developers/prodsim` and the Go soak helpers. `make lint`
-> lints them and `go build ./...` compiles them; `make test` runs prodsim's
-> tests, the only ones there.
+> the Go commands `developers/prodsim` and `developers/speedjudge`, and the Go
+> soak helpers (`developers/soak/*/`). `make lint` lints them and
+> `go build ./...` compiles them; `make test` and `make race` run the tests of
+> prodsim, speedjudge and `soak/dbstart`, the one soak helper with tests.
 
 Helper: `developers/wrdev.sh` (run `developers/wrdev.sh help`). It encodes the
 safe-testing rules below so you don't have to remember them.

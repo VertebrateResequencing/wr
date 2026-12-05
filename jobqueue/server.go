@@ -316,6 +316,14 @@ const envPprofAddr = "WR_PPROF_ADDR"
 //nolint:gochecknoglobals // deliberate test seam, mirroring statusWSDetailsHook
 var recoveryPauseHookForTest func()
 
+// priorJobsDecodeHookForTest, if non-nil, is called by decodePriorJobs before it
+// reads the store, and an error it returns is returned in place of the read, so
+// a test can make prior-state recovery fail to start. It is a test-only seam
+// and is nil in production.
+//
+//nolint:gochecknoglobals // deliberate test seam, mirroring recoveryPauseHookForTest
+var priorJobsDecodeHookForTest func() error
+
 // limitGroupsStoredHook, if non-nil, is called by Server.storeLimitGroups once
 // the database has stored an add's, modify's or `wr limit`'s limit groups,
 // before the limiter is updated. It is a test-only seam and is nil in production.
@@ -2357,6 +2365,12 @@ func startupRecoveryDetail(elapsed time.Duration) string {
 // default log level and an operator sizing this startup window can see where the
 // time went (spec E9).
 func (s *Server) decodePriorJobs(ctx context.Context, db store) ([]*Job, error) {
+	if priorJobsDecodeHookForTest != nil {
+		if err := priorJobsDecodeHookForTest(); err != nil {
+			return nil, err
+		}
+	}
+
 	started := time.Now()
 
 	priorJobs, rsr, err := db.recoverIncompleteJobs()
@@ -5717,8 +5731,11 @@ func Serve(ctx context.Context, config ServerConfig) (s *Server, msg string, tok
 		// the scan failed before the background goroutine (which would clear
 		// the flag) was launched, so clear the recovering flag it set to avoid
 		// leaving it stuck true (production die()s on this error, but keep it
-		// clean).
+		// clean). The stats reporter started above has to go too: it is
+		// registered before handleSignals so cannot simply start after this
+		// step, and nothing else would cancel bgCtx for a start that failed.
 		s.finishRecovering()
+		s.stopBackgroundStartupTasks()
 
 		return s, msg, token, err
 	}

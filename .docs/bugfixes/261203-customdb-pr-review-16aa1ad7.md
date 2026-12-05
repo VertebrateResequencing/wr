@@ -3013,3 +3013,152 @@
   - Review: orchestrator read the diff (argument changes plus sourceName,
     which names the kept pre file once step 3 moved it there, where an
     unlock or fix is needed); 5 mutants KILLED; race/vet/lint clean.
+
+- [x] `Serve` starts `waitStatsReporter` (new on this branch) before
+  `startPriorStateRecovery`, and on that step's error returns without
+  `bgCancel`, so the reporter goroutine and its ticker outlive the failed
+  start until the parent ctx ends (jobqueue/server.go ~5700-5721).
+  - Red (committed): `TestServeStopsStatsReporterWhenRecoveryCannotStart`
+    (jobqueue/server_startup_test.go), with the new test seam
+    `priorJobsDecodeHookForTest` making `decodePriorJobs` fail: before the
+    fix, after Serve returned the error, one `waitStatsReporter` goroutine
+    remained (`Expected '1' to be less than or equal to '0'`), FAIL.
+  - Approach: ordering matters, as the reporter's `bgWG.Add` must come
+    before `handleSignals` starts (a signal-driven shutdown waits on bgWG),
+    so the reporter is not moved after recovery. Instead the error branch
+    calls `s.stopBackgroundStartupTasks()` (bgCancel, then bgWG.Wait),
+    which shutdown already uses; a later Stop calling it again is a no-op.
+    Develop has no reporter; its order (sweep, createQueue, handleSignals,
+    recovery) is unchanged. The test counts the goroutines running
+    `(*Server).waitStatsReporter(` in a goroutine profile, as
+    subscriptionDeliveryGoroutines does.
+  - Files: jobqueue/server.go, jobqueue/server_startup_test.go.
+
+- [x] `wrdev.sh prodsim` (and so the soak's `run.sh`, which passes
+  `FIXTURE` as `WRDEV_PRODSIM_DB`) copies the fixture with `cp -f`
+  (developers/wrdev.sh ~4397-4400), which refuses the store directory
+  `add-storm-fixture` now writes, so a soak from a fresh fixture dies before
+  the manager starts; wrdev.sh ~4346-4347 and developers/README.md:57 still
+  say `<file>` and mention "freelist".
+  - Source: spec-aware PR review pass 4, area A9.
+  - Red: wrdev.sh 4387-4400 run verbatim with `WRDEV_PRODSIM_DB` a store
+    directory: `cp: -r not specified; omitting directory`, `DIE: could
+    not copy`. Re-run here: the copy block (wrdev.sh 4387-4401) extracted
+    into a function with `cp -f` and a store directory fixture gave the same
+    two lines.
+  - Approach: `cp -RLf`, as add-storm-lsf and the pristine copies use, with
+    a comment saying why. With `WRDEV_PRODSIM_DBDIR` set, `dbpath` is
+    already `$WRDEV_PRODSIM_DBDIR/db`, the symlink's target, removed just
+    before, so the copy lands there rather than through the link. The
+    header comment says `<path>` and drops "freelist"; developers/README.md
+    says `<path>` (it never mentioned freelist). soak/run.sh checks
+    `FIXTURE` with `[ -r ]`, which a directory passes, and its README
+    assumes no file, so neither needed a change.
+  - Verify (no prodsim run): the extracted copy block against a scratch
+    store directory (wal/ subdir plus a file) reached through a symlink:
+    without DBDIR, `$PROD_RUN/db` is a real directory matching the store
+    (`diff -r`); with DBDIR (and an old `db/` there), `$DBDIR/db` matches,
+    `$PROD_RUN/db` links to it, no nested `db/db`; with DBDIR and no
+    fixture, an empty `$DBDIR/db` is linked; a plain-file fixture copies
+    byte-identical. `bash -n developers/wrdev.sh`: OK.
+  - Files: developers/wrdev.sh, developers/README.md.
+- [x] `ExportStore`/`ReadStore` (`openStoppedStore`) take the lock via
+  `lockStore`, whose `unreadableOr` error tells the user to "start wr
+  again", against the 2026-12-05 E2 amendment (only a manager start gives
+  that advice); seen from `wr cloud deploy` and `soak/dbstart`.
+  - Source: spec-aware PR review pass 4, area A9.
+  - Red: scratch `TestP4A9ReadStoreLockErrorAdvice` (parent dir 0555):
+    both errors end "...and start wr again", FAIL.
+  - Red (committed): `TestStoreLockErrorAdvice`
+    (jobqueue/store_open_test.go, beside
+    `TestStoreNotStoreDirectoryAdvice`): a real stopped store whose parent
+    is 0555 and whose lock file was removed; both leaves failed with
+    `could not open the database .../store (open .../store.lock: permission
+    denied); it has been left untouched, so resolve the reported problem
+    and start wr again`. The parent is chmodded back to 0700 in a Reset
+    registered before the chmod.
+  - Approach: `openStoppedStore` takes the lock with `takeStoreLock`, as
+    compaction does, so a lock-file error is the open's own (`open
+    .../store.lock: permission denied`, wrapping os.ErrPermission) and
+    ErrDBLocked is unchanged (both come from lockFailure). takeStoreLock's
+    comment names export and read as users.
+  - Files: jobqueue/store_export.go, jobqueue/store_open.go,
+    jobqueue/store_open_test.go.
+- [x] DEVELOPERS.md:8-12 says `make test` runs prodsim's tests, "the only
+  ones there", but developers/speedjudge and developers/soak/dbstart have
+  tests too.
+  - Source: spec-aware PR review pass 4, area A9 (docs).
+  - Red: none (docs). Checked: `make test` and `make race` run
+    `go run ./cmd/wr-testsuite`, which lists packages with `go list ./...`
+    and excludes only client, cmd, jobqueue, jobqueue/scheduler (own lanes)
+    and, for race, cloud and queue; so the "other" lane runs
+    developers/prodsim, developers/speedjudge and developers/soak/dbstart,
+    the three developers packages with tests (fusestall and psinspect have
+    none).
+  - Approach: DEVELOPERS.md names `developers/speedjudge` beside prodsim
+    among the Go commands, the soak helpers as `developers/soak/*/`, and
+    says `make test` and `make race` run the tests of prodsim, speedjudge
+    and `soak/dbstart`, the one soak helper with tests. developers/README.md
+    said only prodsim and speedjudge have tests; it now adds soak/dbstart
+    and `make race`, so the two files agree.
+  - Files: DEVELOPERS.md, developers/README.md.
+  - Gates (shared by the four items): `CGO_ENABLED=1 go test -race -tags
+    netgo -count 2 ./jobqueue -run <names>` over
+    TestServeStopsStatsReporterWhenRecoveryCannotStart,
+    TestServeFailsCleanlyWhenPortTaken,
+    TestServeOnFreshPortsReturnsOtherErrorsAtOnce,
+    TestDepGranularityStartupPublishesAfterFailedRecovery,
+    TestDepGranularityShutdownClosesServing, TestStoreLockErrorAdvice,
+    TestStoreNotStoreDirectoryAdvice, TestExportStore, TestReadStore and
+    TestStoreFoldIdleNoWriterLine: ok (18.2s). `go vet ./...` clean with
+    netgo, +reliability, +reliability_repro, +both, +race. `go test
+    ./developers/...`: ok (prodsim, soak/dbstart, speedjudge).
+    `developers/soak/testdata/soakgate/run.sh`: PASS, 38 cases. cleanorder
+    ran on the edited .go files (no change). farmgate (runs/p4batch/
+    summary.txt): lint PASS (0 issues); test FAIL and race FAIL, NOT from
+    this batch: `TestBoltOnlyTests` and `TestStoreInterface` fail because
+    fc63718a added `bolt "go.etcd.io/bbolt"` to
+    jobqueue/store_open_test.go (it is not in 1b464409), so that file now
+    imports bbolt and is not on the allow-lists (reproduced locally, fails
+    deterministically); race also failed
+    `TestHistoryLimitQueryAllocationIndependentOfHistory` (15512 vs <13568
+    bytes) with lint sharing farm22-ibackup01, which passed `-race -count 3`
+    locally (load ~1). go.sum unchanged.
+  - Follow-up (same batch): fc63718a's bbolt use is moved out of
+    jobqueue/store_open_test.go. Its five symlink-conversion leaves (schema
+    too new, damaged root, held lock, held kept pre file, unconvertible
+    limit) are now `TestStoreConvertSymlinkedDBFileErrors` in
+    jobqueue/store_convert_test.go, already the one file on both allow-
+    lists, with the same "Given a db file that is a symbolic link" setup and
+    every assertion unchanged; the `bolt` import is gone from
+    store_open_test.go and the allow-lists are not widened.
+    `TestBoltOnlyTests` and `TestStoreInterface` pass. Mutants of
+    jobqueue/store_convert.go in a scratch source copy (git archive HEAD
+    plus this tree's changes), run against the moved test: validate back
+    to `c.dbFile`, claimed back to `c.source`, `sourceName` always
+    `c.name`, the corrupt `bbolt database %s` message back to `c.dbFile`,
+    the unconvertible one back to `c.dbFile`: all 5 KILLED; unmutated ok.
+  - Incidental, not reproduced, not attributed:
+    `TestHistoryLimitQueryAllocationIndependentOfHistory` failed once under
+    farmgate race (15512 vs < 13568 bytes) on farm22-ibackup01 while lint
+    shared the host. Load-matched A/B with `-race` binaries of A = HEAD
+    fc63718a and B = this tree, interleaved A,B,A,B on farm22-wrstat01 (8
+    CPUs) with 5 busy-loop spinners (exact PIDs, killed on exit; load
+    5.4-8.5): the test alone `-count 5` twice each, A 0/10 and B 0/10
+    failed; with the `TestServe*` tests first in the same process `-count
+    3` twice each, A 0/6 and B 0/6 failed. The measurement is process-wide
+    `TotalAlloc`, so other goroutines in the lane's process can inflate it;
+    neither side fails under CPU load alone. Left unfixed here.
+  - farmgate after the follow-up (runs/p4batch2/summary.txt): test PASS
+    (1379 passed, 26 skipped, 37 packages), race PASS (1379 passed, 25
+    skipped). Also: `go vet ./jobqueue` clean with all 5 tag sets,
+    `golangci-lint run ./jobqueue/` (and `--build-tags race`): 0 issues,
+    cleanorder (no change), `-race -count 2` of the moved test, the open
+    symlink test, both bbolt guards and TestStoreLockErrorAdvice: ok.
+    go.sum unchanged.
+
+  Review (pass-4 A8/A9 batch, with the bbolt test move out of
+  store_open_test.go): PASS after adding the root skip the reviewer asked
+  for; reviewer mutants M1, M2b, M4-M6 KILLED; farmgate p4batch2 test/race
+  PASS; the race-only allocation failure did not reproduce in a
+  load-matched A/B (0/16 each side), recorded as incidental.

@@ -3,8 +3,8 @@
 Developer tooling for reliability work on wr. **Not part of the shipped
 binary.** Apart from shell scripts it holds the Go commands
 `prodsim/`, `speedjudge/` and `soak/*/`. `make lint` lints them and
-`go build ./...` compiles them. `prodsim/` and `speedjudge/` have tests, which
-`make test` runs.
+`go build ./...` compiles them. `prodsim/`, `speedjudge/` and `soak/dbstart/`
+have tests, which `make test` and `make race` run.
 
 Start with [`../DEVELOPERS.md`](../DEVELOPERS.md), then use `wrdev.sh`:
 
@@ -54,7 +54,7 @@ developers/wrdev.sh prodsim 4 6 1   # hours, real seconds per simulated minute, 
 ```
 
 It defaults to real LSF. `WRDEV_PRODSIM_SCHED=local` runs it on the local
-scheduler. `WRDEV_PRODSIM_DB=<file>` starts from a copy of a big DB, and
+scheduler. `WRDEV_PRODSIM_DB=<path>` starts from a copy of a big DB, and
 `WRDEV_PRODSIM_RESTART_MIN=<n>` restarts the manager every n minutes, and
 `WRDEV_PRODSIM_RESTART_KINDS=clean,crash` alternates clean stops with
 `kill -9`. `developers/wrdev.sh help` lists the rest.

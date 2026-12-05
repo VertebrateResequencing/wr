@@ -94,7 +94,7 @@ func openStoppedStore(dbDir string) (*logStore, error) {
 
 	ctx := context.Background()
 
-	lock, err := lockStore(ctx, dbDir)
+	lock, err := takeStoreLock(ctx, dbDir)
 	if err != nil {
 		return nil, err
 	}

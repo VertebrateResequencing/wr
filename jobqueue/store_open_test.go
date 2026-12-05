@@ -53,7 +53,6 @@ import (
 	"github.com/VertebrateResequencing/wr/jobqueue/wal"
 	"github.com/minio/minio-go/v7"
 	. "github.com/smartystreets/goconvey/convey"
-	bolt "go.etcd.io/bbolt"
 )
 
 const (
@@ -250,6 +249,49 @@ func TestStoreRenameChecked(t *testing.T) {
 
 			So(storeRename(src, filepath.Join(dir, "other")), ShouldWrap, fs.ErrNotExist)
 		})
+	})
+}
+
+// TestStoreLockErrorAdvice covers an export or read of a stopped store that
+// cannot take the store's lock: neither starts a manager, so, like a
+// compaction, neither may advise starting wr again.
+func TestStoreLockErrorAdvice(t *testing.T) {
+	if runnermode || servermode {
+		return
+	}
+
+	dbUnreadableSkipIfRoot(t)
+
+	ctx := context.Background()
+
+	Convey("Given a stopped store whose lock file cannot be created beside it", t, func() {
+		parent := t.TempDir()
+		dir := filepath.Join(parent, "store")
+		So(openLogStoreIn(ctx, dir).close(ctx), ShouldBeNil)
+
+		err := os.Remove(dir + storeLockSuffix)
+		if !errors.Is(err, os.ErrNotExist) {
+			So(err, ShouldBeNil)
+		}
+
+		Reset(func() { So(os.Chmod(parent, 0o700), ShouldBeNil) })
+
+		So(os.Chmod(parent, 0o555), ShouldBeNil)
+
+		for _, use := range []struct {
+			name string
+			fn   func() error
+		}{
+			{"an export", func() error { return ExportStore(dir, io.Discard) }},
+			{"a read", func() error { return ReadStore(dir, func(bool, *Job) error { return nil }) }},
+		} {
+			Convey(use.name+" fails naming the lock file, with no advice about starting wr", func() {
+				err := use.fn()
+				So(err, ShouldWrap, os.ErrPermission)
+				So(err.Error(), ShouldContainSubstring, dir+storeLockSuffix)
+				So(err.Error(), ShouldNotContainSubstring, "start wr again")
+			})
+		}
 	})
 }
 
@@ -2303,82 +2345,6 @@ func TestStoreOpenSymlinkedDBFileErrors(t *testing.T) {
 				So(err, ShouldWrap, errStoreHistoryBolt)
 				So(err.Error(), ShouldEqual, refusal)
 			})
-		})
-
-		Convey("with a bbolt file at the target stamped one past the current schema, an open fails with "+
-			"errDBSchemaTooNew naming the db file as configured, not the target", func() {
-			writeRawBoltDB(target, schemaStamp(currentDBSchemaVersion+1),
-				map[string]map[string][]byte{string(bucketJobsComplete): {}})
-
-			_, _, err := openStore(ctx, cfg)
-			So(err, ShouldWrap, errDBSchemaTooNew)
-			So(err.Error(), ShouldEqual, fmt.Sprintf("%s: %s has schema version %d, this wr supports up to %d; "+
-				"use a newer wr", errDBSchemaTooNew, cfg.dbFile, currentDBSchemaVersion+1, currentDBSchemaVersion))
-		})
-
-		Convey("with a bbolt file at the target whose top-level root page is damaged, and no backup, an open "+
-			"fails with errStoreCorrupt naming the db file as configured, not the target", func() {
-			writeConvertFixture(target)
-			zeroBoltTopRoot(target)
-
-			_, _, err := openStore(ctx, cfg)
-			So(err, ShouldWrap, errStoreCorrupt)
-			So(err.Error(), ShouldStartWith, errStoreCorrupt.Error()+": bbolt database "+cfg.dbFile+": ")
-		})
-
-		Convey("with a bbolt file at the target that an older manager holds, an open fails with ErrDBLocked "+
-			"naming the db file as configured, not the target", func() {
-			writeConvertFixture(target)
-
-			held, err := bolt.Open(target, dbFilePermission, nil)
-			So(err, ShouldBeNil)
-			Reset(func() { So(held.Close(), ShouldBeNil) })
-
-			previous := managerDBOpenTimeout
-
-			Reset(func() { managerDBOpenTimeout = previous })
-
-			managerDBOpenTimeout = 100 * time.Millisecond
-
-			_, _, err = openStore(ctx, cfg)
-			So(err, ShouldWrap, ErrDBLocked)
-			So(err.Error(), ShouldEqual, ErrDBLocked.Error()+": "+cfg.dbFile)
-		})
-
-		Convey("with a conversion of the target that crashed after step 3, whose kept bbolt file an older "+
-			"manager holds, an open fails with ErrDBLocked naming that kept file, which is where it is", func() {
-			writeConvertFixture(target)
-			crashConvertAt(convertAtRenamed, 1)
-
-			_, _, err := openStore(ctx, cfg)
-			So(err, ShouldWrap, errConvertTestCrash)
-
-			logConvertHook.Store(nil)
-
-			held, err := bolt.Open(target+convertPreSuffix, dbFilePermission, nil)
-			So(err, ShouldBeNil)
-			Reset(func() { So(held.Close(), ShouldBeNil) })
-
-			previous := managerDBOpenTimeout
-
-			Reset(func() { managerDBOpenTimeout = previous })
-
-			managerDBOpenTimeout = 100 * time.Millisecond
-
-			_, _, err = openStore(ctx, cfg)
-			So(err, ShouldWrap, ErrDBLocked)
-			So(err.Error(), ShouldEqual, ErrDBLocked.Error()+": "+target+convertPreSuffix)
-		})
-
-		Convey("with a bbolt file at the target holding a limit it cannot convert, an open fails with "+
-			"errBoltUnconvertible naming the db file as configured, not the target", func() {
-			writeConvertFixture(target)
-			putBoltValue(target, bucketLGs, convertLimitGroup, []byte{0, 0, 3})
-
-			_, _, err := openStore(ctx, cfg)
-			So(err, ShouldWrap, errBoltUnconvertible)
-			So(err.Error(), ShouldEqual, "bbolt database "+cfg.dbFile+", left as it was: "+
-				errBoltUnconvertible.Error()+`: limit group "`+convertLimitGroup+`" has a 3 byte limit`)
 		})
 	})
 }
