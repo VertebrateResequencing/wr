@@ -194,6 +194,34 @@ func TestStoreCompactMerge(t *testing.T) {
 
 			So(repGroupCounts(s, rgs), ShouldResemble, before)
 		})
+
+		merged := histSegmentPath(dbFile, 3) + storeTmpExt
+
+		Convey("with a symbolic link to a file outside the store at the merge's .tmp name, compacting fails "+
+			"naming it, leaving it, the file and the segments", func() {
+			outside := filepath.Join(t.TempDir(), "outside")
+			plantFileHolding(outside, "precious")
+			So(os.Symlink(outside, merged), ShouldBeNil)
+
+			_, err := CompactDBFileStats(dbFile)
+			soStoreNameTaken(err, merged)
+			soLinkToPrecious(merged, outside)
+			So(histNumbers(dbFile), ShouldResemble, []uint32{1, 2, 3})
+
+			info, err := os.Lstat(histSegmentPath(dbFile, 3))
+			So(err, ShouldBeNil)
+			So(info.Mode().IsRegular(), ShouldBeTrue)
+		})
+
+		Convey("with an empty directory at the merge's .tmp name, merging the 3 fails naming it, leaving it and "+
+			"the segments", func() {
+			So(os.Mkdir(merged, logStoreDirPerm), ShouldBeNil)
+
+			err := mergeSegments(dbFile, []uint32{1, 2, 3})
+			soStoreNameTaken(err, merged)
+			So(merged, shouldExist)
+			So(histNumbers(dbFile), ShouldResemble, []uint32{1, 2, 3})
+		})
 	})
 
 	Convey("Given small segments each of several completions whose start and end times and classes differ",

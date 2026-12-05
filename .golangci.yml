@@ -151,7 +151,8 @@ linters:
       # file number formatted %08x, none of which can traverse out of it. Its
       # bbolt conversion also uses the kept bbolt file its SOURCE names, which
       # it refuses if that name holds a path separator; sealing removes the
-      # .tmp entries a read of its own directory lists; compaction sizes the
+      # .tmp entries a read of its own directory lists, and Lstats or opens a
+      # history segment's NNNNNNNN.hist.tmp; compaction sizes the
       # configured dbFile's tree; and backups download into its own directory
       # under fixed names; export and read check that the stopped store's
       # directory they are given is one. G703 fires on them only when the
@@ -159,7 +160,7 @@ linters:
       # gosec taint source) into the store.
       - linters:
           - gosec
-        path: jobqueue/store_(backup|backup_parts|backup_tick|checkpoint|compact|content|convert|export|fsutil|log|open|recover|restore|seal|symlink|wipe)\.go
+        path: jobqueue/store_(backup|backup_parts|backup_tick|checkpoint|compact|content|convert|export|fsutil|log|open|recover|restore|seal|segment|symlink|wipe)\.go
         text: "G703"
       - linters:
           - funlen

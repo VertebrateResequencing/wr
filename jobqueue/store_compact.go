@@ -155,7 +155,8 @@ func mergeSegments(dir string, run []uint32) error {
 
 // placeMerged writes the merge of run, sealed segments in dir, and renames it
 // over the run's last, durably, removing its .tmp if it fails before the
-// rename.
+// rename, unless that was because something no store writes is at the .tmp's
+// name (errStoreNameTaken), which is left.
 func placeMerged(dir string, run []uint32) error {
 	m, err := newHistMerge(dir, run)
 	if err != nil {
@@ -171,6 +172,10 @@ func placeMerged(dir string, run []uint32) error {
 
 	if err == nil {
 		err = storeRename(path+storeTmpExt, path)
+	}
+
+	if errors.Is(err, errStoreNameTaken) {
+		return err
 	}
 
 	if err != nil {

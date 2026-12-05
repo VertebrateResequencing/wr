@@ -667,6 +667,30 @@ func TestLogStoreRecoverTmpFilesUnderGlobMetaDir(t *testing.T) {
 	})
 }
 
+func TestRemoveTmpEntryLeavesSymlink(t *testing.T) {
+	if runnermode || servermode {
+		return
+	}
+
+	Convey("Given a symbolic link named as a store's VERSION.tmp to a file outside the store directory, "+
+		"removing that entry as a leftover .tmp leaves the link and the file", t, func() {
+		dir := t.TempDir()
+		outside := filepath.Join(t.TempDir(), "outside")
+		plantFileHolding(outside, "precious")
+
+		link := filepath.Join(dir, storeVersionFile+storeTmpExt)
+		So(os.Symlink(outside, link), ShouldBeNil)
+
+		entries, err := os.ReadDir(dir)
+		So(err, ShouldBeNil)
+		So(entries, ShouldHaveLength, 1)
+
+		_, err = removeTmpEntry(dir, entries[0])
+		So(err, ShouldBeNil)
+		soLinkToPrecious(link, outside)
+	})
+}
+
 // TestLogStoreRecoverReopenedRelease covers spec C5 test 8: a release made
 // after a reopen outranks the reservation recovered by it at the next reopen,
 // with or without a checkpoint between the two reopens, and when the first

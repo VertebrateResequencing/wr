@@ -157,6 +157,14 @@ var (
 	errDamagedStoreHoldsForeign = errors.New("the damaged store holds a file no store writes, so it was not " +
 		"restored from backup")
 
+	// errStoreNameTaken is the error of a store directory holding, under the
+	// name of a file a store writes (see isStoreWritten), something that is
+	// not a regular file, such as a directory or a symbolic link, which no
+	// store writes: so nothing is read through, written through, removed or
+	// created over it, and it is left (see refuseStoreNamesTaken).
+	errStoreNameTaken = errors.New("the store directory holds entries other than regular files under names " +
+		"a store writes, which have been left untouched")
+
 	// errCorruptBesideDBFile is the error of a dbFile that is not a store
 	// directory with a dbFile + ".corrupt" beside it, which only something
 	// other than a restore can leave, so either may be the only copy of the
@@ -498,11 +506,16 @@ func lockFailure(err error, path, dbFile string) error {
 }
 
 // prepareStoreDir makes sure dir is a store this wr can read before anything
-// in it is read or changed: its VERSION is checked, or, for an absent or
-// empty dir, written, making a new store. It returns the store's identity
-// (see storeIdentity). Its errors name dir as name: dbFile as configured when
-// dir is the target of a link at it.
+// in it is read or changed: it holds nothing but regular files under the names
+// a store writes (see refuseStoreNamesTaken), and its VERSION is checked, or,
+// for an absent or empty dir, written, making a new store. It returns the
+// store's identity (see storeIdentity). Its errors name dir as name: dbFile as
+// configured when dir is the target of a link at it.
 func prepareStoreDir(dir, name string) (string, error) {
+	if err := refuseStoreNamesTaken(dir, name); err != nil {
+		return "", err
+	}
+
 	version, err := os.ReadFile(filepath.Join(dir, storeVersionFile))
 
 	switch {
@@ -524,6 +537,50 @@ func prepareStoreDir(dir, name string) (string, error) {
 	}
 
 	return storeIdentity(dir)
+}
+
+// refuseStoreNamesTaken returns errStoreNameTaken, naming each, if the store
+// directory dir holds anything that is not a regular file, such as a directory
+// or a symbolic link, under the name of a file a store writes (see
+// isStoreNameTaken): no store writes that, so the store is not opened, and
+// nothing in dir is read or changed, rather than reading or writing through
+// it, or removing or replacing it. Every open, compaction, export and read of
+// a store checks this first (see recoverLogStore), so what they do after may
+// take each such name for a regular file. An absent dir holds nothing. Each
+// entry is named under name, dir as configured (see prepareStoreDir). The
+// error gives no advice to start wr again, which a manager start adds (see
+// adviseStart).
+func refuseStoreNamesTaken(dir, name string) error {
+	entries, err := os.ReadDir(dir)
+
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return nil
+	case err != nil:
+		return err
+	}
+
+	var taken []string
+
+	for _, entry := range entries {
+		if isStoreNameTaken(entry) {
+			taken = append(taken, filepath.Join(name, entry.Name()))
+		}
+	}
+
+	if len(taken) == 0 {
+		return nil
+	}
+
+	return fmt.Errorf("%w: %s; move them aside", errStoreNameTaken, strings.Join(taken, ", "))
+}
+
+// isStoreNameTaken reports whether entry, of a store directory, is not a
+// regular file but is named as a file a store writes (see isStoreWritten). The
+// backup stage directory, backupStageName, is not such a name, so it is never
+// refused.
+func isStoreNameTaken(entry fs.DirEntry) bool {
+	return isStoreWritten(entry.Name()) && !entry.Type().IsRegular()
 }
 
 // checkStoreVersion returns errStoreVersionTooNew for a VERSION naming a

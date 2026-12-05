@@ -762,6 +762,28 @@ whether `openStore` (including E2's recovery of `.restoring`), E6 compact,
    directory a backup tick downloads into (E2) is deleted with all in it;
    otherwise only regular files are deleted: a directory or symbolic link
    with a `.tmp` name, or named `SOURCE`, is left and named in a warning.
+   Amended 2026-12-05 (PR review pass 6, A3): before anything in the
+   store directory is read or changed, even `VERSION`, an entry under a
+   name a store writes that is not a regular file fails the open, naming
+   every such entry under `dbFile` as configured, saying they were left
+   untouched and to move them aside (and, for a manager start, to start
+   wr again). A dangling symbolic link at `VERSION` counts too: compact
+   and `ReadStore` give this error, not "has no `VERSION`".
+   The names are the wal files and their parts, `.ckpt`, sealed `.hist`,
+   `NNNNNNNN.hist.tmp`, `VERSION`, `IDENTITY`, `backup-cuts`, `SOURCE`
+   and `history.bolt`, and the `.tmp` of each that recovery deletes. The
+   `backup-stage.tmp` directory (E2) is not a name a store file uses, so
+   it is never refused, and recovery removes it. The error is not
+   `errStoreCorrupt`, so E2 restores nothing over it, and nothing is
+   warned of as left first: the warning above names only `.tmp` entries
+   under names no store writes. Every user of recovery (`openStore`, E2's
+   `.restoring`, E6 compact, `ReadStore`, `ExportStore`) checks this,
+   so later steps take each such name for a regular file. Before this, a
+   symbolic link at a store file's name was opened through, or its wal
+   file taken for damage (`errStoreCorrupt`, which E2 restores over), and
+   a directory failed the open with `EISDIR`.
+   This replaces the A5 amendment for a `.tmp` or `SOURCE` under a store's
+   name, which is now refused rather than warned of.
 2. Load the newest checkpoint with a valid trailer, decoding blocks with 8
    concurrent readers and applying them in file order, since a block can
    hold a key's state record and an earlier block its spec.
@@ -792,6 +814,13 @@ whether `openStore` (including E2's recovery of `.restoring`), E6 compact,
    state; `complete` and rglookup records at or after F rebuild the
    overlay. An F before both `walFrom` and the checkpoint's `histFrom` is
    `errStoreCorrupt`: the records between are gone.
+   Amended 2026-12-05 (PR review pass 6, A3): only a regular file is a
+   segment's `.tmp`. Anything else at the open segment's name fails the
+   open (step 1). A segment's `.tmp` is never created, truncated or
+   written through a directory, symbolic link or other non-regular file,
+   by the folder or by E6 compact: either fails naming it and leaves it.
+   A regular file there is written over, as a create that failed before
+   its first commit can leave one.
 4. Damage rules over that range: a file followed by another is valid up to
    the `prevEnd` of the first later file with a whole header, if that
    header names it; if it names an earlier file, it skips this one as spent

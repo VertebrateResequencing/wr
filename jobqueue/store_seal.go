@@ -557,10 +557,14 @@ func (o *histOpen) readFolds(f *os.File) (time.Time, error) {
 // loadHistOpen returns the writer of open segment n in dir, encoding specs
 // with ch, from its file, NNNNNNNN.hist.tmp, cut back to its last whole fold
 // frame, or nil, removing the file, if it has none, or if there is no such
-// file. Every other .hist.tmp in dir, which no open segment can be, is
-// removed. A frame of the file is read only if a whole fold frame follows it,
-// and a block's CRC is checked but its records are not read: the fold frames
-// hold what the footer needs.
+// file. Something that is not a regular file at that name, such as a directory
+// or a symbolic link, which the open has already refused (see
+// refuseStoreNamesTaken) unless it was put there since, is errStoreNameTaken,
+// naming it, and left: not read, removed or written through (see
+// histSegmentTmpTaken). Every other .hist.tmp in dir that is a regular file,
+// which no open segment can be, is removed. A frame of the file is read only
+// if a whole fold frame follows it, and a block's CRC is checked but its
+// records are not read: the fold frames hold what the footer needs.
 func loadHistOpen(dir string, n uint32, ch codec.Handle) (*histSegmentWriter, error) {
 	if err := removeOtherHistTmps(dir, n); err != nil {
 		return nil, err
@@ -568,11 +572,16 @@ func loadHistOpen(dir string, n uint32, ch codec.Handle) (*histSegmentWriter, er
 
 	path := histSegmentPath(dir, n) + storeTmpExt
 
-	o, started, err := readHistOpen(dir, n, path)
+	err := histSegmentTmpTaken(path)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, nil //nolint:nilnil // no open segment is not an error
 	}
 
+	if err != nil {
+		return nil, err
+	}
+
+	o, started, err := readHistOpen(dir, n, path)
 	if err != nil {
 		return nil, err
 	}
@@ -582,7 +591,7 @@ func loadHistOpen(dir string, n uint32, ch codec.Handle) (*histSegmentWriter, er
 	}
 
 	w := &histSegmentWriter{dir: dir, n: n, ch: ch, open: o, started: started, raw: o.raw}
-	if w.f, err = os.OpenFile(path, os.O_WRONLY, dbFilePermission); err != nil {
+	if w.f, err = openHistSegmentTmp(path, 0); err != nil {
 		return nil, err
 	}
 
@@ -591,8 +600,8 @@ func loadHistOpen(dir string, n uint32, ch codec.Handle) (*histSegmentWriter, er
 
 // removeOtherHistTmps removes every NNNNNNNN.hist.tmp in dir but open segment
 // n's, if it is a regular file. Another name ending .hist.tmp is no segment's,
-// and a directory or symbolic link no store writes, so it is left, as recovery
-// leaves it (see removeTmpFiles).
+// and a directory or symbolic link no store writes, so it is left (see
+// refuseStoreNamesTaken, which refuses the open over one).
 func removeOtherHistTmps(dir string, n uint32) error {
 	entries, err := readStoreDir(dir)
 	if err != nil {

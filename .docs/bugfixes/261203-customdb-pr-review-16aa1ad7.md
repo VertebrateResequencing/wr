@@ -4298,3 +4298,276 @@
   - Review: PASS. Every no-checkpoint, no-wal state derived from the code
     leaves F at or before {1,0}; log end {1,0} is right for its only
     consumer; 8 reviewer mutants KILLED.
+
+- [x] A directory or symlink at the open history segment's own name
+  (`NNNNNNNN.hist.tmp`) is warned about as "left" by recovery but then used
+  by `loadHistOpen` (store_seal.go ~569): a directory fails the open with
+  EISDIR, a symlink with no fold frame is deleted (`os.Remove`), and one to
+  a file holding fold frames would be loaded and written through outside
+  the store directory. Orchestrator ruling: refuse the open naming the
+  entry and leave it; no segment file is ever created through a symlink.
+  - Source: spec-aware PR review pass 6, area A3.
+  - Red: scratch `TestP6A3OpenSegmentNameNotRegular`: directory gives
+    "is a directory"; symlink is removed after the "left" warning, FAIL.
+  - Red (ported as `TestHistSegmentOpenTmpNotRegular` in
+    jobqueue/store_segment_test.go, plus two cases in
+    `TestStoreCompactMerge`, with only the new sentinel defined): FAIL.
+    Directory at 00000001.hist.tmp: `read .../00000001.hist.tmp: is a
+    directory`, not errHistSegmentTaken. Dangling symlink and symlink to
+    the moved-out open segment (10 folded completions): reopen returned
+    nil (opened). createHistSegment over a symlink and reset after the
+    .tmp is swapped for a symlink: nil (written through); over a
+    directory: `open ...: is a directory`. Compaction with an empty
+    directory at 00000003.hist.tmp: `open ...: is a directory` and the
+    directory deleted; with a symlink to an outside file: nil (merged
+    segment written through it and the link renamed over segment 3).
+  - Approach: new sentinel `errHistSegmentTaken` (store_segment.go),
+    modelled on `errBackupStageTaken`: "the store directory holds a file
+    no store writes under the name of a history segment being written; it
+    has been left untouched, so move it aside", wrapped with the path.
+    Not errNotStoreOrFile (that is about dbFile itself, and adviseStart
+    then says to move the whole dbFile aside) nor
+    errDamagedStoreHoldsForeign (a restore refusal); neither wraps
+    errStoreCorrupt, so E2 restores nothing over it. `histSegmentTmpTaken`
+    Lstats the path; `openHistSegmentTmp` checks it then opens
+    O_WRONLY|O_NOFOLLOW. loadHistOpen checks before reading, so a
+    non-regular entry is never read, removed or written; createHistSegment
+    and reset open through openHistSegmentTmp. createHistSegment keeps
+    O_TRUNC, not O_EXCL: a create whose syncDir failed leaves a regular
+    .tmp that the folder's next openSegmentFor must reuse. placeMerged
+    skips its tmp removal on errHistSegmentTaken. Seal's and compaction's
+    renames move the regular .tmp entry itself (rename never follows the
+    source); the seal's target n.hist cannot exist, as recovery numbers
+    the open segment after every listed .hist name. Recovery's warning is
+    unchanged (the entry is still "left"); the refusal says it was left
+    untouched too, and removeTmpFiles' doc says so.
+  - Spec: Recovery steps 1 and 3 amended 2026-12-05 (PR review pass 6,
+    A3).
+  - Files: jobqueue/store_segment.go, jobqueue/store_seal.go,
+    jobqueue/store_compact.go, jobqueue/store_recover.go (doc),
+    jobqueue/store_segment_test.go, jobqueue/store_compact_test.go,
+    .docs/customdb/spec.md.
+  - Mutants (scratch `<scratchpad>/histreg/mut`, removed): loadHistOpen
+    without the regular check KILLED; create opening directly KILLED;
+    reset opening directly KILLED; placeMerged removing the tmp on
+    errHistSegmentTaken KILLED; openHistSegmentTmp without the Lstat
+    check (O_NOFOLLOW only) KILLED; check accepting symlinks KILLED;
+    accepting directories KILLED; error not naming the path KILLED; error
+    wrapping errStoreCorrupt KILLED. Survivors, equivalent unless the
+    entry is swapped between check and open: loadHistOpen's writer open
+    without the helper; O_NOFOLLOW dropped.
+  - Gates: `-race -count 2` (CGO_ENABLED=1) of `./jobqueue -run
+    '(?i)Seal|Segment|Fold|Recover|History|Compact'`: ok (716.3s).
+    `go vet ./...` clean with tags none, netgo, reliability,
+    reliability_repro and race; `make lint` 0 issues; cleanorder on every
+    edited .go file (no change). farmgate (runs/histreg/summary.txt):
+    test PASS (1385 passed, 26 skipped, 37 packages), race PASS (1385
+    passed, 25 skipped). go.sum unchanged.
+  - Superseded in part by the next item: the sentinel is now the general
+    `errStoreNameTaken`, and the open-time check there refuses every such
+    entry first, so this item's loadHistOpen check and placeMerged guard
+    are now defence against a swap after that check. After review round 1
+    of the next item, each guard is tested directly (loadHistOpen and
+    mergeSegments called on a symlink and an empty directory), and M1 to
+    M4 are all KILLED again.
+
+- [x] Any store-written name in the store directory (wal files, `.ckpt`,
+  sealed `.hist`, VERSION, IDENTITY, backup-cuts, SOURCE, ...) is used
+  whatever its type: a symlinked sealed `.hist` is read through the link,
+  and compaction removes or renames over it; wal and checkpoint files are
+  likewise read, truncated or deleted by name. Orchestrator ruling: at
+  open, any entry with a store-written name that is not a regular file
+  (except the `backup-stage.tmp/` directory) refuses the open, naming it,
+  and is left untouched.
+  - Source: implementor of the pass-6 A3 fix (incidental).
+  - Red (scratch copy of the fix with the check's call removed from
+    prepareStoreDir; new table `TestStoreOpenRefusesStoreNamesNotRegular`
+    in jobqueue/store_open_test.go, {symbolic link, directory} x {wal
+    file, checkpoint, sealed history segment, VERSION, IDENTITY} x
+    {manager open with a backup, compact, ReadStore}): FAIL. 14 of the 15
+    symlink cases opened (nil error); the other, a symlinked wal file,
+    was taken for damage (`store is corrupt: wal file 00000002 is damaged
+    at 28, before its durable end 72`), which E2 restores over. Every
+    directory case failed with a raw `read .../NAME: is a directory`
+    (`history segment 00000001: read ...` for the .hist), wrapped as
+    ErrDBUnreadable by a manager's open, not naming the entry as
+    something to move aside.
+  - Approach: `errHistSegmentTaken` generalised to `errStoreNameTaken`
+    (store_open.go, beside errNotStoreOrFile): "the store directory holds
+    something other than a regular file under the name of a file a store
+    writes; it has been left untouched, so move it aside", followed by
+    every such path. `refuseStoreNamesTaken(dir)` runs first in
+    prepareStoreDir, before VERSION is read or written. It flags each
+    entry with `isStoreWritten(name)` (wal files and parts, `.ckpt`,
+    `.hist`, `NNNNNNNN.hist.tmp`, VERSION, IDENTITY, backup-cuts, SOURCE,
+    history.bolt, and their `.tmp` names) that is not a regular file and
+    is not the backup-stage directory. prepareStoreDir is the first step
+    of recoverLogStore, which every open, E2's `.restoring` recovery,
+    compaction (compactStoreDir), ReadStore and ExportStore
+    (openStoppedStore) go through, so `histSegmentNumbers`,
+    `walFileNumbers`, checkpoint listing, mergeSegments and the wal writer
+    can take those names for regular files. The error is not
+    errStoreCorrupt, so nothing is restored over it.
+    - Recovery's warning: `removeTmpEntry` now warns only of `.tmp`
+      names no store writes, of any type; a non-regular store `.tmp`
+      reaching it (only after a swap since the check) is left silently.
+      The SOURCE branch is gone: a non-regular SOURCE is refused at open.
+      So nothing is warned of as "left" and then refused.
+    - `isStoreWritten`/`storeDirEntryName` are unchanged: they decide
+      whether a directory is a store's (content), where a subdirectory
+      named as a store file is no evidence of a store. The new check
+      uses the bare name (`isStoreWritten(entry.Name())`), so it refuses
+      whatever the type. `refuseRestoringOverForeign` still counts such a
+      directory as foreign, but is reached only after errStoreCorrupt,
+      which this check now precedes.
+    - Kept: `openHistSegmentTmp` (Lstat, then O_NOFOLLOW) in
+      createHistSegment and reset, loadHistOpen's check and placeMerged's
+      guard, as defence against a swap after the open-time check.
+    - Changed tests: `TestStoreOpenKeepsDirectoriesNamedAsStoreFiles`
+      (directories VERSION.tmp/, 00000005.hist.tmp/, SOURCE/): an open
+      now fails with errStoreNameTaken naming each (not the
+      backup-stage.tmp file), restoring nothing and keeping all; the
+      damaged-store variant gets errStoreNameTaken, not
+      errDamagedStoreHoldsForeign; the dev-wipe variant, and
+      `TestStoreDevWipe`'s directories-named-as-store-files case, get
+      errStoreNameTaken, not errNotStoreOrFile (the wipe still keeps the
+      directories). This reverses the pass-5 A5 ruling that a directory
+      or symlink at a store `.tmp` name or SOURCE is left and warned of.
+    - Not changed: a development wipe still removes a symbolic link
+      named as a store file (`removeStoreDirFiles`), removing the link,
+      not its target. Raise it if that should also be refused.
+  - Spec: Recovery step 1's pass-6 A3 amendment (2026-12-05) replaced by
+    the general rule; step 3's A3 amendment kept.
+  - Files: jobqueue/store_open.go, jobqueue/store_recover.go,
+    jobqueue/store_seal.go, jobqueue/store_segment.go,
+    jobqueue/store_compact.go, jobqueue/store_convert.go (doc),
+    jobqueue/store_open_test.go, jobqueue/store_wipe_test.go,
+    .docs/customdb/spec.md.
+  - Mutants (scratch `<scratchpad>/histreg2/mut`, removed; tests `-run
+    'TestStoreOpenRefuses|TestStoreOpenKeepsDirectories|TestStoreDevWipe|
+    TestHistSegmentOpenTmp|TestStoreCompactMerge|TestLogStoreRecover|
+    TestStoreOpen|TestStoreBackup|TestStoreRestore'`): no open-time check
+    KILLED; check ignoring symlinks KILLED; ignoring directories KILLED;
+    only store-only names (no VERSION, IDENTITY, SOURCE) KILLED; no `.tmp`
+    names KILLED; no backup-stage exception KILLED
+    (TestStoreOpenDirectoryWithoutVersion); naming only the first KILLED;
+    wrapping errStoreCorrupt KILLED; checking only after VERSION is read
+    KILLED. Survivors, all defence behind the open-time check:
+    removeTmpEntry removing a non-regular store `.tmp`; loadHistOpen
+    without its check; placeMerged removing the `.tmp` on
+    errStoreNameTaken. (Mutants ran before a lint-only refactor that
+    moved the condition into `isStoreNameTaken`.)
+  - Gates: `-race -count 2` (CGO_ENABLED=1) of `./jobqueue -run
+    '(?i)Seal|Segment|Fold|Recover|History|Compact|StoreOpen|DevWipe|
+    Export|ReadStore'`: ok (801.3s). `go vet ./...` clean with tags none,
+    netgo, reliability, reliability_repro and race; `make lint` 0 issues;
+    cleanorder on every edited .go file (no change). farmgate
+    (runs/histreg2/summary.txt): test PASS (1386 passed, 26 skipped, 37
+    packages); race FAIL rc=2 with no counts in the summary, its log
+    deleted before it was read (implementor's error), so its cause is
+    unknown. Rerun on identical code (runs/histreg2-race/summary.txt):
+    race PASS (1386 passed, 25 skipped). go.sum unchanged.
+  - Review round 1: FAIL. F1 (blocking): `refuseStoreNamesTaken`
+    joined entries onto the resolved dir, so with managerdbfile a
+    symlink the error named the link's target, regressing pass-4 A6.
+    Test gap: the defence guards (loadHistOpen's check, placeMerged's
+    return, removeTmpEntry's regular check) were untested past the
+    open-time check. Minor: singular wording over several paths and no
+    "start wr again"; a dangling symlink at VERSION got errNotStoreDir
+    "has no VERSION" from checkStoreDir (compact, ReadStore); two
+    over-long doc lines; the dev-wipe variant asserted only ShouldWrap.
+  - Fixes (round 1):
+    - `refuseStoreNamesTaken(dir, name)` joins each entry onto name,
+      dbFile as configured. Red (reviewer's): managerdbfile
+      `.../001/queue.db` a symlink to `.../002/target.db` with
+      `target.db/VERSION.tmp/` named `.../002/target.db/VERSION.tmp`;
+      new case in `TestStoreOpenSymlinkedDBFileErrors` asserts the whole
+      message, naming `<dbFile>/VERSION.tmp`.
+    - Wording: errStoreNameTaken is "the store directory holds entries
+      other than regular files under names a store writes, which have
+      been left untouched", then ": <paths>; move them aside";
+      adviseStart adds " and start wr again" for a manager start only,
+      as compaction and reads start no manager.
+    - checkStoreDir Lstats VERSION, so a dangling symlink there reaches
+      the name check; the table test gained a dangling-symlink kind
+      (all 5 names x open, compact, ReadStore).
+    - Direct defence tests: loadHistOpen on a symlink at
+      00000001.hist.tmp (TestHistSegmentOpenTmpNotRegular);
+      mergeSegments([1,2,3]) with an empty directory at
+      00000003.hist.tmp (TestStoreCompactMerge, replacing the
+      CompactDBFileStats directory case); `TestRemoveTmpEntryLeavesSymlink`
+      (a VERSION.tmp symlink to an outside file).
+    - Rewrapped prepareStoreDir's and loadHistOpen's doc comments; the
+      dev-wipe variant asserts the exact message and paths.
+    - Left as ruled: a foreign directory holding a subdirectory named
+      SOURCE gets errStoreNameTaken before errNotStoreOrFile.
+    - Spec Recovery step 1 amendment: names under dbFile as configured,
+      the manager-only "start wr again", the dangling VERSION case.
+    - Files added this round: jobqueue/store.go, jobqueue/store_export.go,
+      jobqueue/store_recover_test.go.
+  - Mutants (round 1, scratch `<scratchpad>/histreg3/mut`, removed): the
+    three asked for: loadHistOpen with a plain Lstat KILLED
+    (TestHistSegmentOpenTmpNotRegular); placeMerged without its
+    errStoreNameTaken return KILLED (TestStoreCompactMerge);
+    removeTmpEntry removing a non-regular store .tmp KILLED
+    (TestRemoveTmpEntryLeavesSymlink). Also KILLED: names under the
+    resolved dir; checkStoreDir with Stat; no "start wr again"; and,
+    re-run, no open-time check, ignoring symlinks, ignoring
+    directories, store-only names, no .tmp names, no backup-stage
+    exception, wrapping errStoreCorrupt, create and reset opening
+    directly. None survived.
+  - Gates (round 1): `-race -count 2` (CGO_ENABLED=1) of `./jobqueue
+    -run '(?i)Seal|Segment|Fold|Recover|History|Compact|StoreOpen|
+    DevWipe|Export|ReadStore|RemoveTmpEntry'`: ok (798.2s). `go vet
+    ./...` clean with tags none, netgo, reliability, reliability_repro
+    and race; `make lint` 0 issues; cleanorder on every edited .go file
+    (no change). farmgate (runs/histreg3, race.log read, no DATA RACE,
+    FAIL or panic, kept with summary.txt): test PASS (1387 passed, 26
+    skipped, 37 packages), race PASS (1387 passed, 25 skipped). go.sum
+    unchanged.
+  - Review round 2: FAIL. B1 (blocking): `make lint` is intermittent: 1
+    of 3 fresh-cache runs reported gosec G703 on histSegmentTmpTaken's
+    os.Lstat (store_segment.go), so the earlier "make lint 0 issues"
+    claims in this item and the A3 item held only for the runs made.
+    S1: the backup-stage clause in isStoreNameTaken was dead
+    (isStoreWritten("backup-stage.tmp") is false); a mutant dropping it
+    survived, so the earlier "no backup-stage exception KILLED" was a
+    different mutant (one refusing the stage) and not proof the clause
+    did anything. S2: a mutant moving "and start wr again" into the base
+    error and dropping adviseStart's addition survived. S3: the round-1
+    notes sat under the backup list() item (moved here). Minor:
+    histSegmentTmpTaken's error lacked "; move them aside".
+  - Fixes (round 2):
+    - .golangci.yml: `segment` added to the store_(...)\.go G703
+      exclusion, and its comment notes the NNNNNNNN.hist.tmp Lstat/open.
+    - isStoreNameTaken is `isStoreWritten(name) && !regular`; its and
+      refuseStoreNamesTaken's docs, and the spec, now say
+      backup-stage.tmp is not a name a store file uses, so it is never
+      refused. The existing "Given a directory at the db file holding
+      only a backup stage ... an open creates a store in it, removing
+      the stage" case (store_open_test.go) covers it.
+    - The table test's compact and ReadStore arms assert the exact
+      message (no "start wr again"); the manager arm asserts it with "
+      and start wr again".
+    - histSegmentTmpTaken's error is `<sentinel>: <path>; move them aside`.
+  - Mutants (round 2, scratch `<scratchpad>/histreg4/mut`, removed): S2's
+    (advice in the base error, adviseStart passing it through) KILLED
+    (TestStoreOpenRefusesStoreNamesNotRegular).
+  - Gates (round 2): `make lint` 3 times, each with a fresh
+    GOLANGCI_LINT_CACHE: 0 issues, 0 issues, 0 issues. `go vet ./...`
+    clean with tags none, netgo, reliability, reliability_repro and
+    race. cleanorder on every edited .go file (no change). farmgate
+    (runs/histreg4; race.log read, no DATA RACE, FAIL or panic, kept
+    with summary.txt): test PASS (1387 passed, 26 skipped, 37 packages),
+    race PASS (1387 passed, 25 skipped). go.sum unchanged.
+
+- [ ] The backup directory's `dirTarget.put` -> `writePacedFile` opens
+  `<name>.tmp` with O_CREATE|O_TRUNC and follows a symlink planted at that
+  name, so a backup tick overwrites whatever the link points at.
+  - Source: pass 6 review of the store-name refusal (reviewer note,
+    pre-existing, outside that diff).
+- [ ] A backup's `list()` silently skips a store file that is a symlink (or
+  other non-regular entry), so a restore or tick could act on a backup with
+  that file treated as absent instead of refusing it.
+  - Source: pass 6 review of the store-name refusal (reviewer note,
+    pre-existing, outside that diff).

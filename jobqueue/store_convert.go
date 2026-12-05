@@ -1242,8 +1242,8 @@ func (c *boltConversion) publish() error {
 
 // removeConvertSource deletes SOURCE from the store directory dir, if it is
 // there as a regular file (spec "Recovery", step 1). Anything else of that
-// name, such as a directory, no store writes, so it is left, and recovery logs
-// it (see removeTmpFiles).
+// name, such as a directory, no store writes, so it is left, and fails the
+// store's open (see refuseStoreNamesTaken).
 func removeConvertSource(dir string) error {
 	path := filepath.Join(dir, storeConvertSourceFile)
 

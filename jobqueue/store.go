@@ -278,9 +278,15 @@ func lockStoreResolving(ctx context.Context, cfg *storeConfig) (*storeLock, erro
 
 // adviseStart returns err, of a manager start's open of dbFile, as
 // configured, saying what to do if it is errNotStoreOrFile, whose message
-// gives no advice, as other users of a store directory, such as `wr manager
-// compact`, start no manager, so advice to start wr again does not fit them.
+// gives no advice, or adding "and start wr again" to errStoreNameTaken's
+// advice to move its entries aside, as other users of a store directory, such
+// as `wr manager compact`, start no manager, so advice to start wr again does
+// not fit them.
 func adviseStart(err error, dbFile string) error {
+	if errors.Is(err, errStoreNameTaken) {
+		return fmt.Errorf("%w and start wr again", err)
+	}
+
 	if !errors.Is(err, errNotStoreOrFile) {
 		return err
 	}

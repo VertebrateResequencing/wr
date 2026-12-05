@@ -368,12 +368,13 @@ func walFileNumbers(dir string) ([]uint32, error) {
 // segment, NNNNNNNN.hist.tmp, which recovery keeps to its last commit (see
 // loadHistOpen).
 //
-// Only a store's .tmp files are deleted (see isStoreTmpName), and only regular
-// files: any other .tmp, file, directory or symbolic link, is not the store's,
-// so it is left and its name logged at warn, as is a SOURCE that is not a
-// regular file. The directory a tick downloads a backup's files into,
-// backupStageName, is removed with all in it, as what is in it is what a
-// download staged.
+// Only a store's .tmp files are deleted (see isStoreTmpName): any other .tmp,
+// file, directory or symbolic link, is not the store's, so it is left and its
+// name logged at warn. Anything but a regular file under a store's name, .tmp
+// or not, has already failed the open (see refuseStoreNamesTaken), so none is
+// warned of here; one put there since is left too. The directory a tick
+// downloads a backup's files into, backupStageName, is removed with all in it,
+// as what is in it is what a download staged.
 func removeTmpFiles(ctx context.Context, dir string) error {
 	entries, err := readStoreDir(dir)
 	if err != nil {
@@ -441,23 +442,21 @@ func checkWALSequence(files []uint32) error {
 
 // removeTmpEntry removes entry of the store directory dir if it is a store's
 // leftover .tmp file or its backup stage, as removeTmpFiles says, returning
-// whether it is instead a .tmp, or a SOURCE, no store writes, which it leaves.
+// whether it is instead a .tmp no store writes, which it leaves.
 func removeTmpEntry(dir string, entry fs.DirEntry) (bool, error) {
 	name := entry.Name()
 
 	switch {
 	case !strings.HasSuffix(name, storeTmpExt):
-		return name == storeConvertSourceFile && !entry.Type().IsRegular(), nil
+		return false, nil
 	case isBackupStage(entry):
 		return false, os.RemoveAll(filepath.Join(dir, name))
-	case !entry.Type().IsRegular():
+	case !isStoreTmpName(name):
 		return true, nil
-	case isHistSegmentTmp(name):
+	case isHistSegmentTmp(name), !entry.Type().IsRegular():
 		return false, nil
-	case isStoreTmpName(name):
-		return false, os.Remove(filepath.Join(dir, name))
 	default:
-		return true, nil
+		return false, os.Remove(filepath.Join(dir, name))
 	}
 }
 

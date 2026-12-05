@@ -2299,6 +2299,157 @@ func segTrailer(data []byte) (before, footer []byte) {
 	return data[:off], frame[wal.FrameHeader:]
 }
 
+func TestHistSegmentOpenTmpNotRegular(t *testing.T) {
+	if runnermode || servermode {
+		return
+	}
+
+	ctx := context.Background()
+
+	Convey("Given a closed log store with no history segment", t, func() {
+		s, dir := openTestLogStore(t, ctx)
+		So(s.close(ctx), ShouldBeNil)
+
+		open := histSegmentPath(dir, 1) + storeTmpExt
+
+		Convey("a directory at the open segment's name, holding a file, fails a reopen naming it, and is left",
+			func() {
+				So(os.Mkdir(open, logStoreDirPerm), ShouldBeNil)
+				plantFileHolding(filepath.Join(open, "precious.txt"), "precious")
+
+				soRefusedOpenSegment(ctx, dir, open)
+				So(filepath.Join(open, "precious.txt"), shouldExist)
+			})
+
+		Convey("a dangling symbolic link at the open segment's name fails a reopen naming it, and is left",
+			func() {
+				So(os.Symlink(filepath.Join(t.TempDir(), "absent"), open), ShouldBeNil)
+
+				soRefusedOpenSegment(ctx, dir, open)
+				So(open, shouldExist)
+			})
+	})
+
+	Convey("Given 10 completions folded into the open segment, and a crash copy whose .hist.tmp is a symbolic "+
+		"link to that segment's file, moved out of the store", t, func() {
+		pauseLogFolder()
+
+		s, dir := openTestLogStore(t, ctx)
+		jobs := testLogJobs("open tmp symlink", segTestRepGroup, 10)
+
+		_, err := s.storeNewJobsGuarded(ctx, jobs, false, nil)
+		So(err, ShouldBeNil)
+		So(archiveConcurrently(s, jobs, segTestEnd), ShouldBeNil)
+		So(s.foldNow(), ShouldBeNil)
+
+		n := s.open.n
+
+		crashed := filepath.Join(t.TempDir(), "crashed")
+		So(copyCrashStore(dir, crashed), ShouldBeNil)
+
+		open := histSegmentPath(crashed, n) + storeTmpExt
+		outside := filepath.Join(t.TempDir(), "outside")
+		So(os.Rename(open, outside), ShouldBeNil)
+		So(os.Symlink(outside, open), ShouldBeNil)
+
+		before, err := os.ReadFile(outside)
+		So(err, ShouldBeNil)
+
+		Convey("a reopen fails naming the link, leaving it and the file it points to as they were", func() {
+			soRefusedOpenSegment(ctx, crashed, open)
+
+			target, err := os.Readlink(open)
+			So(err, ShouldBeNil)
+			So(target, ShouldEqual, outside)
+
+			after, err := os.ReadFile(outside)
+			So(err, ShouldBeNil)
+			So(after, ShouldResemble, before)
+		})
+	})
+
+	Convey("Given a store directory and a file outside it", t, func() {
+		dir := t.TempDir()
+		outside := filepath.Join(t.TempDir(), "outside")
+		plantFileHolding(outside, "precious")
+
+		open := histSegmentPath(dir, 1) + storeTmpExt
+
+		Convey("starting segment 1 over a symbolic link to that file at its .tmp's name fails naming it, "+
+			"leaving both", func() {
+			So(os.Symlink(outside, open), ShouldBeNil)
+
+			_, err := createHistSegment(dir, 1, new(codec.BincHandle))
+			soStoreNameTaken(err, open)
+			soLinkToPrecious(open, outside)
+		})
+
+		Convey("loading open segment 1 with a symbolic link to that file at its .tmp's name fails naming it, "+
+			"leaving both", func() {
+			So(os.Symlink(outside, open), ShouldBeNil)
+
+			w, err := loadHistOpen(dir, 1, new(codec.BincHandle))
+			So(w, ShouldBeNil)
+			soStoreNameTaken(err, open)
+			soLinkToPrecious(open, outside)
+		})
+
+		Convey("starting segment 1 over a directory at its .tmp's name fails naming it, leaving it", func() {
+			So(os.Mkdir(open, logStoreDirPerm), ShouldBeNil)
+
+			_, err := createHistSegment(dir, 1, new(codec.BincHandle))
+			soStoreNameTaken(err, open)
+
+			info, err := os.Lstat(open)
+			So(err, ShouldBeNil)
+			So(info.IsDir(), ShouldBeTrue)
+		})
+
+		Convey("cutting segment 1 back after its .tmp is replaced by a symbolic link to that file fails "+
+			"naming it, leaving both", func() {
+			w, err := createHistSegment(dir, 1, new(codec.BincHandle))
+			So(err, ShouldBeNil)
+
+			Reset(func() { _ = w.f.Close() })
+
+			So(os.Remove(open), ShouldBeNil)
+			So(os.Symlink(outside, open), ShouldBeNil)
+
+			soStoreNameTaken(w.reset(), open)
+			soLinkToPrecious(open, outside)
+		})
+	})
+}
+
+// soRefusedOpenSegment asserts that opening the log store in dir fails with
+// errStoreNameTaken naming open, the open segment's .tmp, and not with
+// errStoreCorrupt, so that nothing is restored over it.
+func soRefusedOpenSegment(ctx context.Context, dir, open string) {
+	reopened, err := openLogStore(ctx, dir)
+	if reopened != nil {
+		So(reopened.close(ctx), ShouldBeNil)
+	}
+
+	soStoreNameTaken(err, open)
+	So(errors.Is(err, errStoreCorrupt), ShouldBeFalse)
+}
+
+// soStoreNameTaken asserts that err is errStoreNameTaken naming path.
+func soStoreNameTaken(err error, path string) {
+	So(err, ShouldWrap, errStoreNameTaken)
+	So(err.Error(), ShouldContainSubstring, path)
+}
+
+// soLinkToPrecious asserts that path is a symbolic link naming target, which
+// still holds "precious".
+func soLinkToPrecious(path, target string) {
+	soLinkTo(path, target)
+
+	data, err := os.ReadFile(target)
+	So(err, ShouldBeNil)
+	So(string(data), ShouldEqual, "precious")
+}
+
 func TestHistFooterMemSize(t *testing.T) {
 	Convey("Given a sealed segment of 200,000 completions, its footer's memSize is within 1% of the heap it takes",
 		t, func() {

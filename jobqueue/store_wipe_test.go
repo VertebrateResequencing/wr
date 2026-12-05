@@ -589,7 +589,7 @@ func TestStoreDevWipe(t *testing.T) {
 		Convey("with directories named as a store's files, holding a file no store writes, in the db directory "+
 			"and the backup directory, and a backup stage holding a part file in the db directory, an open "+
 			"removes the store's files and the stage, keeps the directories, warning that it did, and refuses "+
-			"the db directory as not a store's", func() {
+			"the db directory for holding them", func() {
 			names := []string{"00000001.wal", storeVersionFile + storeTmpExt}
 
 			precious := make([]string, 0, 2*len(names))
@@ -614,7 +614,8 @@ func TestStoreDevWipe(t *testing.T) {
 			result := openStoreBounded(ctx, cfg)
 			closeOpenResult(ctx, result)
 
-			So(result.err, ShouldWrap, errNotStoreOrFile)
+			So(result.err, ShouldWrap, errStoreNameTaken)
+			So(result.err.Error(), ShouldContainSubstring, filepath.Join(cfg.dbFile, names[0]))
 
 			for _, path := range precious {
 				So(path, shouldExist)

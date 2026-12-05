@@ -2751,6 +2751,119 @@ func closedLogStoreWithHistory(ctx context.Context, cfg storeConfig) {
 	So(os.CopyFS(cfg.dbBkFile, os.DirFS(cfg.dbFile)), ShouldBeNil)
 }
 
+func TestStoreOpenRefusesStoreNamesNotRegular(t *testing.T) {
+	if runnermode || servermode {
+		return
+	}
+
+	ctx := context.Background()
+
+	for _, kind := range []struct {
+		name  string
+		plant func(path, outside string)
+	}{
+		{"symbolic link to it", func(path, outside string) { So(os.Symlink(outside, path), ShouldBeNil) }},
+		{"dangling symbolic link", func(path, _ string) {
+			So(os.Symlink(filepath.Join(t.TempDir(), "absent"), path), ShouldBeNil)
+		}},
+		{"directory holding a file", func(path, _ string) {
+			So(os.Mkdir(path, logStoreDirPerm), ShouldBeNil)
+			plantFileHolding(filepath.Join(path, "precious.txt"), "precious")
+		}},
+	} {
+		for _, file := range []string{"wal file", "checkpoint", "sealed history segment", storeVersionFile,
+			storeIdentityFile} {
+			Convey("Given a closed log store with a backup, a checkpoint and a sealed history segment, whose "+
+				file+" is replaced by a "+kind.name+", the file moved out of the store", t, func() {
+				cfg, _ := logStoreOpenConfig(t)
+				closedLogStoreWithCheckpointAndHistory(ctx, cfg)
+
+				path := filepath.Join(cfg.dbFile, storeFileNamed(cfg.dbFile, file))
+				outside := filepath.Join(t.TempDir(), filepath.Base(path))
+				So(os.Rename(path, outside), ShouldBeNil)
+
+				kind.plant(path, outside)
+
+				before := storeDirIdentity(t, filepath.Dir(cfg.dbFile))
+				outsideBefore := storeDirIdentity(t, filepath.Dir(outside))
+
+				soRefused := func(err error, advice string) {
+					So(err, ShouldWrap, errStoreNameTaken)
+					So(err.Error(), ShouldEqual, errStoreNameTaken.Error()+": "+path+"; move them aside"+advice)
+					So(errors.Is(err, errStoreCorrupt), ShouldBeFalse)
+					So(storeDirIdentity(t, filepath.Dir(cfg.dbFile)), ShouldResemble, before)
+					So(storeDirIdentity(t, filepath.Dir(outside)), ShouldResemble, outsideBefore)
+				}
+
+				Convey("a manager's open fails naming it, restoring nothing and leaving everything as it was",
+					func() {
+						result := openStoreBounded(ctx, cfg)
+						closeOpenResult(ctx, result)
+
+						soRefused(result.err, " and start wr again")
+					})
+
+				Convey("compacting fails naming it, leaving everything as it was", func() {
+					_, err := CompactDBFileStats(cfg.dbFile)
+					soRefused(err, "")
+				})
+
+				Convey("reading the store fails naming it, leaving everything as it was", func() {
+					soRefused(ReadStore(cfg.dbFile, func(bool, *Job) error { return nil }), "")
+				})
+			})
+		}
+	}
+}
+
+// closedLogStoreWithCheckpointAndHistory creates a closed log store with a
+// complete job in a sealed history segment, a checkpoint and a live job after
+// it, with a copy of its directory at the backup path, as a backup directory.
+func closedLogStoreWithCheckpointAndHistory(ctx context.Context, cfg storeConfig) {
+	s, err := openLogStoreLocked(ctx, cfg)
+	So(err, ShouldBeNil)
+
+	done := testDBJob("echo store name taken done", storeOpenRepGroup)
+	_, err = s.storeNewJobsGuarded(ctx, []*Job{done}, false, nil)
+	So(err, ShouldBeNil)
+
+	archiveTestJob(s, done, time.Now(), time.Now().Add(time.Second))
+	So(s.foldNow(), ShouldBeNil)
+	So(s.sealNow(), ShouldBeNil)
+	So(s.checkpoint(), ShouldBeNil)
+
+	_, err = s.storeNewJobsGuarded(ctx, []*Job{testDBJob("echo store name taken live", storeOpenRepGroup)},
+		false, nil)
+	So(err, ShouldBeNil)
+	So(s.close(ctx), ShouldBeNil)
+	So(os.CopyFS(cfg.dbBkFile, os.DirFS(cfg.dbFile)), ShouldBeNil)
+}
+
+// storeFileNamed returns the name of the first of the store directory dir's
+// files that file describes: "wal file", "checkpoint", "sealed history
+// segment", or a name.
+func storeFileNamed(dir, file string) string {
+	entries, err := os.ReadDir(dir)
+	So(err, ShouldBeNil)
+
+	for _, entry := range entries {
+		name := entry.Name()
+		_, _, isWAL := parseBackupPart(name)
+		_, isCheckpoint := checkpointNumber(name)
+		_, isSegment := histSegmentNumber(name)
+
+		switch {
+		case name == file, file == "wal file" && isWAL, file == "checkpoint" && isCheckpoint,
+			file == "sealed history segment" && isSegment:
+			return name
+		}
+	}
+
+	So(file, ShouldBeEmpty)
+
+	return ""
+}
+
 func TestStoreOpenKeepsDirectoriesNamedAsStoreFiles(t *testing.T) {
 	if runnermode || servermode {
 		return
@@ -2789,46 +2902,47 @@ func TestStoreOpenKeepsDirectoriesNamedAsStoreFiles(t *testing.T) {
 			plantFileHolding(stage, "precious")
 			kept = append(kept, stage)
 
-			Convey("an open recovers the store, keeping them all, warning of them as not a store's", func() {
-				capture := captureLogsAtLevel("warn")
-
-				Reset(clog.ToDefault)
-
+			Convey("an open fails naming each directory, restoring nothing and keeping them all", func() {
 				result := openStoreBounded(ctx, cfg)
 				closeOpenResult(ctx, result)
 
-				So(result.err, ShouldBeNil)
+				So(result.err, ShouldWrap, errStoreNameTaken)
+				So(errors.Is(result.err, errStoreCorrupt), ShouldBeFalse)
 				soNoneMissing(kept)
+
+				for _, path := range kept[:len(kept)-1] {
+					So(result.err.Error(), ShouldContainSubstring, path)
+				}
+
+				So(result.err.Error(), ShouldNotContainSubstring, stage)
 
 				data, err := os.ReadFile(stage)
 				So(err, ShouldBeNil)
 				So(string(data), ShouldEqual, "precious")
-
-				warned := logLinesContaining(capture.String(), storeForeignTmpKeptLogMsg)
-				So(warned, ShouldHaveLength, 1)
-
-				for _, path := range kept {
-					So(warned[0], ShouldContainSubstring, filepath.Base(path))
-				}
 			})
 
-			Convey("a development wipe keeps them all", func() {
+			Convey("a development wipe keeps them all, then the open fails naming them", func() {
 				cfg.wipeDevDB = true
 
 				result := openStoreBounded(ctx, cfg)
 				closeOpenResult(ctx, result)
 
-				So(result.err, ShouldWrap, errNotStoreOrFile)
+				So(result.err, ShouldWrap, errStoreNameTaken)
+				So(result.err.Error(), ShouldEqual, errStoreNameTaken.Error()+": "+strings.Join([]string{
+					filepath.Join(cfg.dbFile, "00000005"+histFileExt+storeTmpExt),
+					filepath.Join(cfg.dbFile, storeConvertSourceFile),
+					filepath.Join(cfg.dbFile, storeVersionFile+storeTmpExt),
+				}, ", ")+"; move them aside and start wr again")
 				soNoneMissing(kept)
 			})
 
-			Convey("with the store damaged, an open does not restore over them, leaving them", func() {
+			Convey("with the store damaged, an open fails naming them, not restoring over them", func() {
 				So(os.Remove(filepath.Join(cfg.dbFile, storeVersionFile)), ShouldBeNil)
 
 				result := openStoreBounded(ctx, cfg)
 				closeOpenResult(ctx, result)
 
-				So(result.err, ShouldWrap, errDamagedStoreHoldsForeign)
+				So(result.err, ShouldWrap, errStoreNameTaken)
 				soNoneMissing(kept)
 			})
 		})
@@ -2903,6 +3017,18 @@ func TestStoreOpenSymlinkedDBFileErrors(t *testing.T) {
 			_, _, err := openStore(ctx, cfg)
 			So(err, ShouldWrap, errStoreCorrupt)
 			So(err.Error(), ShouldEqual, errStoreCorrupt.Error()+": "+cfg.dbFile+" has no "+storeVersionFile)
+		})
+
+		Convey("with a store at the target holding a directory at "+storeVersionFile+storeTmpExt+", an open "+
+			"refuses it, naming it under the db file as configured, not the target", func() {
+			s, _ := seededLogStore(ctx, cfg)
+			So(s.close(ctx), ShouldBeNil)
+			So(os.Mkdir(filepath.Join(target, storeVersionFile+storeTmpExt), logStoreDirPerm), ShouldBeNil)
+
+			_, _, err := openStore(ctx, cfg)
+			So(err, ShouldWrap, errStoreNameTaken)
+			So(err.Error(), ShouldEqual, errStoreNameTaken.Error()+": "+
+				filepath.Join(cfg.dbFile, storeVersionFile+storeTmpExt)+"; move them aside and start wr again")
 		})
 
 		Convey("with a directory at the target holding only a file no store writes", func() {
