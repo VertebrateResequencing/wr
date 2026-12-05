@@ -396,7 +396,7 @@ func (c *boltConversion) validate() error {
 		return err
 	}
 
-	return checkDBSchemaVersion(c.dbFile, version)
+	return checkDBSchemaVersion(c.name, version)
 }
 
 // boltSourceSchema returns the schema version of the bbolt file at path,
@@ -441,13 +441,13 @@ func checkDBSchemaVersion(dbFile string, version uint64) error {
 func (c *boltConversion) failed(err error) error {
 	switch {
 	case errors.Is(err, errConvertSourceRead):
-		if claimed := boltOpenErrorThatIsNotCorruption(err, c.source); claimed != nil {
+		if claimed := boltOpenErrorThatIsNotCorruption(err, c.sourceName()); claimed != nil {
 			return claimed
 		}
 
-		return c.abandon(err, fmt.Errorf("%w: bbolt database %s: %w", errStoreCorrupt, c.dbFile, err))
+		return c.abandon(err, fmt.Errorf("%w: bbolt database %s: %w", errStoreCorrupt, c.name, err))
 	case errors.Is(err, errBoltUnconvertible):
-		return c.abandon(err, fmt.Errorf("bbolt database %s, left as it was: %w", c.dbFile, err))
+		return c.abandon(err, fmt.Errorf("bbolt database %s, left as it was: %w", c.name, err))
 	}
 
 	return err
@@ -463,6 +463,18 @@ func boltOpenErrorThatIsNotCorruption(err error, dbFile string) error {
 	}
 
 	return openErrorThatIsNotCorruption(err, dbFile)
+}
+
+// sourceName names the bbolt file being converted in an error about reading
+// it: dbFile as configured while the file is at dbFile, else its pre name,
+// where an error that is not corruption leaves it for the conversion to
+// resume.
+func (c *boltConversion) sourceName() string {
+	if c.source == c.dbFile {
+		return c.name
+	}
+
+	return c.source
 }
 
 // abandon undoes the conversion of a bbolt file that failed for cause: it

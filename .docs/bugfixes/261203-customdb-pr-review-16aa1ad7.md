@@ -2967,3 +2967,49 @@
     exactly those changes (M12/M13/M15 KILLED, unlinked wording restored,
     export/read resolve the link like start), checked by the orchestrator;
     farmgate cfgname2 test/race PASS.
+
+- [x] Through a symlinked dbFile, four conversion errors still name the
+  link's target (spec 2d.2): `validate`'s `checkDBSchemaVersion(c.dbFile,
+  ...)`, `failed`'s `boltOpenErrorThatIsNotCorruption(err, c.source)`
+  (ErrDBLocked/ErrDBUnreadable) and its two `bbolt database %s` messages
+  (jobqueue/store_convert.go ~399, ~444-450). Develop named the configured
+  path for ErrDBLocked and the schema error.
+  - Source: spec-aware PR review pass 4, area A7.
+  - Red: scratch `TestP4A7Symlink*` (too-new schema, zeroed root, held
+    lock, unconvertible limit group; each through a link): the four errors
+    name `.../target.db`, not the configured `.../queue.db`, FAIL.
+  - Red (committed): four new leaves of
+    `TestStoreOpenSymlinkedDBFileErrors` (jobqueue/store_open_test.go),
+    each through a link, failed before the fix: the schema error, the
+    zeroed-root errStoreCorrupt, the held-lock ErrDBLocked and the
+    limit-group errBoltUnconvertible all named `.../target.db`, not
+    `.../queue.db`.
+  - Approach: the four sites name `c.name`, dbFile as configured. For
+    `boltOpenErrorThatIsNotCorruption` a new `c.sourceName()` gives
+    `c.name` while the bbolt file is at dbFile, and the kept pre name once
+    step 3 has moved it there. A claimed error (ErrDBLocked or
+    ErrDBUnreadable) is not abandoned, so the file stays at its pre name
+    for the conversion to resume: that file is the one to unlock or fix.
+    The two `bbolt database %s` messages name `c.name` in both cases,
+    because abandon renames the file back to dbFile first. A fifth leaf
+    pins the pre-name choice: a conversion that crashed after step 3, with
+    its kept file held, fails with ErrDBLocked naming `target.db` + the
+    pre suffix. Unlinked, `c.name == c.dbFile` (resolveDBFile returns a
+    path that is not a link unchanged), so those messages are
+    byte-identical. The inner errConvertSourceRead text still names the
+    file bbolt read (the target), which is the read error's own detail.
+  - Files: jobqueue/store_convert.go, jobqueue/store_open_test.go.
+  - Mutants (scratch copy, each run against the symlink test): validate
+    back to `c.dbFile`, claimed back to `c.source`, `sourceName` always
+    `c.name`, corrupt message `c.dbFile`, unconvertible message
+    `c.dbFile`: all 5 KILLED.
+  - Gates: `CGO_ENABLED=1 go test -tags netgo -race -count 2 ./jobqueue
+    -run 'TestStoreConvert|TestStoreOpen|TestStoreDowngraded'`: ok
+    (364.5s).
+    `go vet ./...` clean with all 5 tag sets; `golangci-lint run
+    ./jobqueue/` (and with `--build-tags race`): 0 issues; cleanorder ran
+    on both edited files. farmgate not run: the only product change is
+    which path the messages name. go.sum unchanged.
+  - Review: orchestrator read the diff (argument changes plus sourceName,
+    which names the kept pre file once step 3 moved it there, where an
+    unlock or fix is needed); 5 mutants KILLED; race/vet/lint clean.
