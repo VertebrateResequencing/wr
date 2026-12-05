@@ -120,11 +120,11 @@ func shouldNotExist(actual any, _ ...any) string {
 // the prefix and have no "/" after it, and once each, ending in "/", the
 // common prefixes of the rest. Like minio, it lists an object whose key is the
 // prefix itself, such as a "dir/" folder marker, as an object. It counts the
-// times newS3Objects returned it, records the profile and path that call
-// was given, fails every ListEntries with listErr when
-// that is set, or once it has listed storeWipeMaxListings times, and fails
-// DeleteFile of each key in deleteErrs, and UploadFile to each key in
-// uploadErrs, with that key's error.
+// times newS3Objects returned it, records the profile and path that call was
+// given, fails every ListEntries with listErr when that is set, or once it has
+// listed storeWipeMaxListings times, fails ListEntries of each prefix in
+// listDirErrs with that prefix's error, and fails DeleteFile of each key in
+// deleteErrs, and UploadFile to each key in uploadErrs, with that key's error.
 type fakeS3Objects struct {
 	mu           sync.Mutex
 	objects      map[string][]byte
@@ -133,6 +133,7 @@ type fakeS3Objects struct {
 	path         string
 	listings     int
 	listErr      error
+	listDirErrs  map[string]error
 	deleteErrs   map[string]error
 	uploadErrs   map[string]error
 	downloadErrs map[string]error
@@ -188,6 +189,19 @@ func (f *fakeS3Objects) failListing(err error) {
 	defer f.mu.Unlock()
 
 	f.listErr = err
+}
+
+// failListingUnder makes every later ListEntries of the prefix dir fail with
+// err, leaving listings of other prefixes as they were.
+func (f *fakeS3Objects) failListingUnder(err error, dir string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	if f.listDirErrs == nil {
+		f.listDirErrs = make(map[string]error)
+	}
+
+	f.listDirErrs[dir] = err
 }
 
 // failDeleting makes every later DeleteFile of each of keys fail with err,
@@ -379,6 +393,10 @@ func (f *fakeS3Objects) ListEntries(dir string) ([]muxfys.RemoteAttr, error) {
 
 	if f.listErr != nil {
 		return nil, f.listErr
+	}
+
+	if err := f.listDirErrs[dir]; err != nil {
+		return nil, err
 	}
 
 	f.listings++
@@ -1323,6 +1341,29 @@ func TestStoreRefuseNotStoreBackup(t *testing.T) {
 					err := refuseNotStoreBackup(b.target)
 					So(err, ShouldWrap, errNotABackup)
 					So(err.Error(), ShouldContainSubstring, "holds "+backupStageName+"/ and none")
+				})
+
+				conveyUnlessRoot("holding only an empty directory and a lost+found it cannot read, as a new "+
+					"filesystem's mount point does, it is not refused", func() {
+					So(os.MkdirAll(filepath.Join(dir.path, "empty"), logStoreDirPerm), ShouldBeNil)
+
+					lostFound := filepath.Join(dir.path, "lost+found")
+					plantFile(filepath.Join(lostFound, "orphan"))
+
+					Reset(func() { So(os.Chmod(lostFound, logStoreDirPerm), ShouldBeNil) })
+
+					So(os.Chmod(lostFound, 0), ShouldBeNil)
+
+					So(refuseNotStoreBackup(b.target), ShouldBeNil)
+				})
+
+				Convey("holding only a regular file named lost+found, which is not a filesystem's, it is refused "+
+					"naming it", func() {
+					b.put("lost+found", "data")
+
+					err := refuseNotStoreBackup(b.target)
+					So(err, ShouldWrap, errNotABackup)
+					So(err.Error(), ShouldContainSubstring, "holds lost+found and none")
 				})
 
 				for _, store := range []struct{ name, content string }{

@@ -4073,3 +4073,146 @@
     gaps P/B2/V; logic correct, 17/20 mutants killed); round 3 test-only
     plus a nil Stat seam, as prescribed, checked by the orchestrator;
     farmgate boltrd3 test/race and boltrd4 test PASS.
+
+- [x] A fresh start fails when `managerdbbkfile` is an existing empty
+  directory or a mount point holding only `lost+found`: `backupToRestore`
+  takes it as a store backup, `prepareRestore` (store_restore.go ~311)
+  fails "holds no VERSION, as a first backup ... cut short", and the tick
+  likewise refuses such a location (`backupContentOf` counts
+  `lost+found/`). Orchestrator ruling: an empty subdirectory holds no data
+  and `lost+found` is a filesystem artefact, so a location holding only
+  those is fresh for restore and tick; a subdirectory holding anything
+  else stays foreign.
+  - Source: spec-aware PR review pass 5, area A9 (out-of-area).
+  - Red: scratch `TestP5A9FreshEmptyBackupDir` and
+    `TestP5A9FreshMountPointBackup`: open fails "holds no VERSION ...";
+    `TestP5A9TickSubdirOnly`: tick refuses `lost+found/`, FAIL.
+  - Red (ported; the scratch names map to new leaves): new
+    `TestLogStoreIncrementalBackupFreshLocation` (store_backup_tick_test.go)
+    has the empty `db_bk` (`TestP5A9FreshEmptyBackupDir`), `db_bk` holding
+    only an unreadable `lost+found` holding a file
+    (`TestP5A9FreshMountPointBackup`), `db_bk` holding only an empty
+    subdirectory, and, after an open, `db_bk/lost+found` then a tick
+    (`TestP5A9TickSubdirOnly`), plus an empty-subdirectory twin. Before the
+    fix the three opens failed `errNotABackup: backup .../db_bk holds no
+    VERSION, as a first backup ... cut short` and the ticks failed `backup
+    .../db_bk holds lost+found/ and none of a store's files` (and `holds
+    empty/`). `TestStoreRefuseNotStoreBackup` (wipe check, directory form):
+    an empty directory beside an unreadable `lost+found` failed `holds
+    empty/ and none`. `TestStoreOpenRestore`: a corrupt store with an empty
+    backup directory or one holding only `lost+found` got `errNotABackup`.
+    `TestStoreOpenRestoreS3`: a prefix holding only a folder marker failed
+    "holds no VERSION". All FAIL before the fix.
+  - Approach: new `holdsNoData(dir, entry)` (store_content.go): a
+    directory entry named `lost+found` (never read), or a subdirectory that
+    `isEmptyDir` (one `Open` + `ReadDir(1)` returning `io.EOF`) finds empty.
+    An unreadable subdirectory that is not `lost+found` holds data as
+    before; a regular file named `lost+found` is not one. Used in three
+    places, all for backup locations only (the store directory's rule is
+    unchanged):
+    - `dirTarget.list` leaves such subdirectories out of `dirs`, so the
+      tick's `checkBackupFiles`/`backupContentOf`, its "left ... directories"
+      warnings and the restore's skipped warning neither count nor name
+      them.
+    - `dirContentAt(dir, false)` (via `countsForNothing`) leaves them out,
+      so the dev wipe's `refuseNotStoreBackup` does not refuse a location
+      holding only them (the wipe still keeps them and names them in its
+      kept warning).
+    - `backupToRestore` returns no backup when `backupHoldsNothing`: a
+      directory holding only such subdirectories (`dirHoldsNothing`), or an
+      S3 prefix whose `list` returns nothing (only folder markers). A
+      backup it cannot list is not known to be empty, so it is restored
+      from and fails as before (`ErrDBUnreadable` for a directory). With
+      no backup, a missing `dbFile` gets a new empty store and a corrupt
+      one fails with its damage, untouched, as with no backup at all.
+    - Nothing deletes these subdirectories.
+  - Behaviour change to existing tests: `TestStoreOpenRestore`'s "empty
+    backup directory" leaf now expects `errStoreCorrupt` without
+    `errNotABackup` (as with no backup; still no empty store over a corrupt
+    one). `TestLogStoreIncrementalBackup`'s unreadable-subdirectory leaf
+    used `lost+found`; it now uses `unreadable`, keeping its point (an
+    unreadable subdirectory beside a backup is kept and named in the warn).
+  - New tests besides the reds: open leaves for a backup directory holding
+    a subdirectory with a file (still `errNotABackup`, file kept) and one
+    wr cannot read (`ErrDBUnreadable` + `fs.ErrPermission`, store
+    untouched); tick leaf `data/precious.txt` still refused; wipe leaf
+    regular file named `lost+found` refused; S3 leaf listing under the key
+    failing (open fails with it, no store; fake gained
+    `failListingUnder`); `TestStoreOpenDirectoryWithoutVersion` leaf: a
+    store directory holding only an empty subdirectory and `lost+found` is
+    still `errNotStoreOrFile` naming `empty/`.
+  - Spec: E4 Store identity and E2 amended 2026-12-05 (PR review pass 5,
+    A9).
+  - Files: jobqueue/store_content.go, jobqueue/store_backup.go,
+    jobqueue/store_restore.go, jobqueue/store_backup_tick_test.go,
+    jobqueue/store_open_test.go, jobqueue/store_wipe_test.go,
+    .docs/customdb/spec.md.
+  - Mutants (scratch `<scratchpad>/freshbk/mut`, removed): lost+found not
+    special KILLED; empty check always true KILLED; never true KILLED;
+    restore check dropped KILLED; `list` filter dropped KILLED; wipe
+    content filter dropped KILLED; filter also applied to the store
+    directory KILLED (only after the store-directory leaf was added; it
+    first SURVIVED); S3 never empty KILLED; directory always empty KILLED;
+    `IsDir` check dropped KILLED; open error taken for empty KILLED;
+    `ReadDir` error other than EOF taken for empty KILLED; backup
+    `ReadDir` error taken for empty KILLED; S3 list error taken for empty
+    KILLED (only after the S3 list-failure leaf was added; it first
+    SURVIVED); form ignored KILLED.
+  - Gates: `-race -count 2` (CGO_ENABLED=1) of `./jobqueue -run
+    'TestLogStoreIncrementalBackup|Identity|Wipe|Restore|TestStoreOpen|RefuseNotStore'`:
+    ok (219.8s). `go vet ./...` clean with tags none, netgo, reliability,
+    reliability_repro and race; `make lint` 0 issues (after splitting
+    `countsForNothing` and `dirHoldsNothing` out for gocyclo); cleanorder on
+    every edited .go file. farmgate (runs/freshbk/summary.txt): test PASS
+    (1384 passed, 26 skipped, 37 packages), race PASS (1384 passed, 25
+    skipped). go.sum unchanged.
+  - Review round 1 (coordinator): FAIL on test gaps only (code judged
+    correct and data-safe). Mutants `countsForNothing` ignoring
+    `lost+found` in the store directory, `backupHoldsNothing` without its
+    dirTarget branch, and P (`holdsNoData` without its `IsDir` check, on
+    the tick) survived the reviewer's runs.
+    - Tests: `TestStoreOpenDirectoryWithoutVersion` leaf: a store
+      directory holding only `lost+found` (holding a file) is
+      `errNotStoreOrFile` naming `lost+found/`, left untouched.
+      `TestLogStoreIncrementalBackupFreshLocation`: with no db file and a
+      backup directory holding only a dangling symbolic link, the open
+      fails `errNotABackup` ("holds no VERSION"), creates no db file and
+      leaves the link; a tick leaf with a regular file named `lost+found`
+      in the backup directory is refused (`errNotABackup`, "holds
+      lost+found and none"), shipping no VERSION and leaving the file.
+    - Spec: the E2 amendment now says "restore step 2", and that any
+      other entry, such as a file or a symbolic link, is judged as before.
+    - Mutants (scratch `<scratchpad>/freshbk2/mut`, removed): store
+      directory ignoring `lost+found` KILLED
+      (`TestStoreOpenDirectoryWithoutVersion`); no dirTarget branch KILLED
+      (`TestLogStoreIncrementalBackupFreshLocation`); P KILLED
+      (`TestLogStoreIncrementalBackupFreshLocation`,
+      `TestStoreRefuseNotStoreBackup`).
+    - Gates (round 2): `-race -count 2` of the same run pattern: ok
+      (222.8s). `go vet ./...` clean with all 5 tag sets; `make lint` 0
+      issues; cleanorder on both edited test files. farmgate
+      (runs/freshbk2/summary.txt): test PASS (1384 passed, 26 skipped, 37
+      packages). go.sum unchanged.
+- [x] Docs: CHANGELOG.md:73-76 says only "files" wr did not write (the
+  tick also counts subdirectories); DEVELOPERS.md:615/617 say an open
+  deletes store-named `.tmp` (only regular files are) and do not say other
+  subdirectories are kept.
+  - Source: spec-aware PR review pass 5, area A9.
+  - Approach: CHANGELOG.md now says "files or directories wr did not
+    write and none of its own" and that an empty directory and
+    `lost+found` hold nothing, so a backup directory holding only those,
+    such as a new mount point, is a new backup. DEVELOPERS.md: the `.tmp`
+    row now says "a regular file named as a store file plus `.tmp`"; a new
+    row says any other subdirectory is not the store's, whatever its name,
+    and an open keeps it, warning of one named `.tmp` or `SOURCE`; the
+    `managerdbbkfile` paragraph says a backup directory holding only
+    `lost+found` (never read) and empty subdirectories is a new backup,
+    which an open does not restore from, the first tick makes the backup
+    in, and neither removes.
+  - Files: CHANGELOG.md, DEVELOPERS.md.
+  - Gates: docs only; covered by the item above's gates.
+
+  Review (fresh backup location and docs): round 1 FAIL (code correct and
+  data-safe; store-dir lost+found and symlink-only restore unpinned);
+  round 2 test-only as prescribed, checked by the orchestrator; all
+  mutants KILLED; farmgate freshbk test/race and freshbk2 test PASS.

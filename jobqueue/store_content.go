@@ -40,6 +40,10 @@ import (
 	"syscall"
 )
 
+// lostFoundName is the directory at the root of a filesystem in which fsck
+// puts the files it finds no name for (see holdsNoData).
+const lostFoundName = "lost+found"
+
 // storeDirContent is what a directory holds, as the names of its files tell
 // (see storeDirContentOf).
 type storeDirContent uint8
@@ -59,9 +63,9 @@ func storeDirContentAt(dir string) (storeDirContent, string, error) {
 
 // dirContentAt is storeDirContentOf the entries of the directory dir, by
 // their names (see storeDirEntryName), owning those ownedIn says it does,
-// failing with ownedIn's read error, and leaving out a backup stage if
-// storeDir, as dir is a store's directory, the only place a store makes one.
-// An absent dir, or a dir that is not a directory, holds nothing.
+// failing with ownedIn's read error, and leaving out those that count for
+// nothing (see countsForNothing). An absent dir, or a dir that is not a
+// directory, holds nothing.
 func dirContentAt(dir string, storeDir bool) (storeDirContent, string, error) {
 	entries, err := os.ReadDir(dir)
 
@@ -75,7 +79,7 @@ func dirContentAt(dir string, storeDir bool) (storeDirContent, string, error) {
 	names := make([]string, 0, len(entries))
 
 	for _, entry := range entries {
-		if !storeDir || !isBackupStage(entry) {
+		if !countsForNothing(dir, entry, storeDir) {
 			names = append(names, storeDirEntryName(entry))
 		}
 	}
@@ -143,11 +147,12 @@ func backupContent(backup backupTarget) (storeDirContent, string, error) {
 }
 
 // backupContentOf is storeDirContentOf the names of entries, a backup's
-// files, and of dirs, its subdirectories (see backupTarget.list), followed by
-// "/" (see storeDirEntryName), owning those only a store writes (see
-// isStoreOnlyName) and a VERSION or IDENTITY whose content in files (see
-// backupStoreFiles) is a store's (see isStoreFileContent), so that it says of
-// a backup what dirContentAt says of a directory holding the same files.
+// files, and of dirs, its subdirectories that may hold data (see
+// backupTarget.list), followed by "/" (see storeDirEntryName), owning those
+// only a store writes (see isStoreOnlyName) and a VERSION or IDENTITY whose
+// content in files (see backupStoreFiles) is a store's (see
+// isStoreFileContent), so that it says of a backup what dirContentAt says of
+// a directory holding the same files.
 func backupContentOf(entries []backupEntry, dirs []string, files map[string][]byte) (storeDirContent, string,
 	error) {
 	names := make([]string, 0, len(entries)+len(dirs))
@@ -231,6 +236,87 @@ func refuseNotStoreBackup(backup backupTarget) error {
 func notStoreBackupError(backup backupTarget, foreign string) error {
 	return fmt.Errorf("%w: backup %s holds %s and none of a store's files; it has been left untouched",
 		errNotABackup, backup.location(), foreign)
+}
+
+// countsForNothing reports whether entry, of the directory dir, counts for
+// nothing in what dir holds: if storeDir, as dir is a store's directory, the
+// only place a store makes one, its backup stage (see isBackupStage), else,
+// as dir is a backup's, a subdirectory that holds no data (see holdsNoData).
+func countsForNothing(dir string, entry fs.DirEntry, storeDir bool) bool {
+	if storeDir {
+		return isBackupStage(entry)
+	}
+
+	return holdsNoData(dir, entry)
+}
+
+// backupHoldsNothing reports whether backup, of form, is a store backup that
+// holds nothing: a directory only subdirectories that hold no data (see
+// holdsNoData), or an S3 prefix only folder markers. Restore takes it for no
+// backup, so a store starts new, and its first tick makes the backup there.
+// One it cannot list is not known to hold nothing, so restore reads it and
+// fails with that read's error (see restoreLogStore).
+func backupHoldsNothing(backup backupTarget, form backupForm) bool {
+	if form != backupStore {
+		return false
+	}
+
+	if dir, ok := backup.(dirTarget); ok {
+		return dirHoldsNothing(dir.path)
+	}
+
+	entries, dirs, err := backup.list()
+
+	return err == nil && len(entries) == 0 && len(dirs) == 0
+}
+
+// dirHoldsNothing reports whether the directory at path can be read and
+// holds only subdirectories that hold no data (see holdsNoData).
+func dirHoldsNothing(path string) bool {
+	entries, err := os.ReadDir(path)
+	if err != nil {
+		return false
+	}
+
+	for _, entry := range entries {
+		if !holdsNoData(path, entry) {
+			return false
+		}
+	}
+
+	return true
+}
+
+// holdsNoData reports whether entry, of the directory dir, a backup's, is a
+// subdirectory that holds no data: a filesystem's lost+found, which is not
+// read, as it is often root's and unreadable, or one that is empty. A backup
+// location holding nothing else, as a new filesystem's mount point or a
+// directory made for the backup does, is a new backup, and each is left as it
+// is. A subdirectory that cannot be read is not known to hold nothing.
+func holdsNoData(dir string, entry fs.DirEntry) bool {
+	if !entry.IsDir() {
+		return false
+	}
+
+	if entry.Name() == lostFoundName {
+		return true
+	}
+
+	return isEmptyDir(filepath.Join(dir, entry.Name()))
+}
+
+// isEmptyDir reports whether the directory at path can be read and holds
+// nothing, reading at most one of its entries.
+func isEmptyDir(path string) bool {
+	f, err := os.Open(path)
+	if err != nil {
+		return false
+	}
+
+	_, err = f.ReadDir(1)
+	errc := f.Close()
+
+	return errc == nil && errors.Is(err, io.EOF)
 }
 
 // isStoreWrittenEntry is isStoreWritten of entry, an entry of a store's

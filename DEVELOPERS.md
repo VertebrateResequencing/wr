@@ -612,9 +612,10 @@ API for tools such as `developers/soak/dbstart`.
 | `NNNNNNNN.ckpt` | a checkpoint of every live job, numbered by the first log file it does not hold; one is made every 5 minutes or 256MiB of log, and log files no checkpoint or backup needs are then deleted |
 | `NNNNNNNN.hist` | a sealed history segment of completed jobs, sealed at 256MiB of records or after an hour |
 | `NNNNNNNN.hist.tmp` | the open history segment, which recovery keeps |
-| a store file's name plus `.tmp` (such as `VERSION.tmp` or `NNNNNNNN.ckpt.tmp`), or a backup staging name (`backup-upload.tmp`, `backup-pre.tmp`, `backup.tmp`, `backup-check.tmp`) | output a crash cut short; an open deletes it |
+| a regular file named as a store file plus `.tmp` (such as `VERSION.tmp` or `NNNNNNNN.ckpt.tmp`), or with a backup staging name (`backup-upload.tmp`, `backup-pre.tmp`, `backup.tmp`, `backup-check.tmp`) | output a crash cut short; an open deletes it |
 | `backup-stage.tmp/` | the directory a backup tick downloads an S3 backup's files into, with the part files the download stages beside them; the tick removes it, and an open deletes one a crash left, with all in it. Only in the store's directory: a directory of that name in a backup is not wr's |
 | any other `*.tmp` | not the store's; an open keeps it and names it in a warning |
+| any other subdirectory | not the store's, whatever its name; an open keeps it, warning of one named `.tmp` or `SOURCE` |
 | `backup-cuts` | wal files recovery cut, which the next backup tick must match |
 
 Beside the directory are `db.lock` (the `flock` every manager and
@@ -624,9 +625,13 @@ conversion builds a store, and `db.bolt-pre-<version>`, the bbolt file a
 conversion kept for rollback. `managerdbbkfile` (default `db_bk`) is a
 directory or S3 prefix holding `VERSION`, `IDENTITY`, the sealed segments,
 one checkpoint and the log as parts named `NNNNNNNN.wal.<16-hex offset>`; a
-tick every 30 seconds at most ships what changed. `wr manager backup -p`
-writes a tar of `VERSION`, a checkpoint, the segments and the log, which a
-manager started with that file as its `managerdbfile` restores.
+tick every 30 seconds at most ships what changed. A backup directory holding
+nothing but `lost+found` (never read) and empty subdirectories, as a new
+mount point or a directory made for it does, is a new backup: an open
+restores nothing from it, the first tick makes the backup there, and both
+leave those subdirectories in place. `wr manager backup -p` writes a tar of
+`VERSION`, a checkpoint, the segments and the log, which a manager started
+with that file as its `managerdbfile` restores.
 
 **Key index in memory.** The history keeps every completed job's key in a
 heap index, about 50-100MB at production's 2.15M completed jobs

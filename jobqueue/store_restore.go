@@ -209,9 +209,10 @@ func restoreCorruptLogStore(ctx context.Context, cfg storeConfig, cause error) (
 		"was: %s)", cfg.configuredDBFile, backup.location(), cause), err
 }
 
-// backupToRestore returns the backup cfg names, or nil if there is none. An
-// S3 backup is restored from only by a manager that makes backups there: one
-// in production deployment, or with forceBackups; a local one by any.
+// backupToRestore returns the backup cfg names, or nil if there is none,
+// including a store backup that holds nothing (see backupHoldsNothing). An S3
+// backup is restored from only by a manager that makes backups there: one in
+// production deployment, or with forceBackups; a local one by any.
 func backupToRestore(cfg storeConfig) (backupTarget, error) {
 	if !restoresFrom(cfg) {
 		return nil, nil //nolint:nilnil // no backup is not an error
@@ -225,6 +226,10 @@ func backupToRestore(cfg storeConfig) (backupTarget, error) {
 	form, err := backup.form()
 	if err != nil || form == backupNone {
 		return nil, err
+	}
+
+	if backupHoldsNothing(backup, form) {
+		return nil, nil //nolint:nilnil // no backup is not an error
 	}
 
 	return backup, nil

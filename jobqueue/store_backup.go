@@ -626,9 +626,9 @@ func (t dirTarget) form() (backupForm, error) {
 }
 
 // list returns the regular files in the directory t.path and, apart, the
-// names of its subdirectories, which it does not read: a store and its backup
-// write no nested names, and a subdirectory, as a mount point's lost+found,
-// may be one wr cannot read.
+// names of its subdirectories but those that hold no data (see holdsNoData),
+// which it does not otherwise read: a store and its backup write no nested
+// names, and a subdirectory may be one wr cannot read.
 func (t dirTarget) list() ([]backupEntry, []string, error) {
 	dirEntries, err := os.ReadDir(t.path)
 	if err != nil {
@@ -642,6 +642,7 @@ func (t dirTarget) list() ([]backupEntry, []string, error) {
 
 	for _, entry := range dirEntries {
 		switch {
+		case holdsNoData(t.path, entry):
 		case entry.IsDir():
 			dirs = append(dirs, entry.Name())
 		case entry.Type().IsRegular():

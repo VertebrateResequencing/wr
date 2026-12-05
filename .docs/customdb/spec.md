@@ -1435,7 +1435,18 @@ with `failures`; it never stops the manager.
   restart and keep every local wal file; shipping on would leave a backup
   that does not restore. If the listing fails, or lists `IDENTITY`, the
   tick fails, changing nothing. Only a failed read lists the backup, so a
-  tick's check still costs one read.
+  tick's check still costs one read. Amended 2026-12-05 (PR review pass 5,
+  A9): a directory backup's subdirectory that holds no data counts for
+  nothing when the tick judges the location: `lost+found`, which the tick
+  never reads, as a filesystem makes it at a mount point and it is often
+  root's and unreadable, and an empty subdirectory, found by reading at most
+  one of its entries. So a location holding only those, as a new mount
+  point or a directory made for the backup does, is a new backup, and the
+  tick makes the backup there, leaving them and naming neither in a
+  warning. Before this, such a location failed every tick with
+  `errNotABackup`. A subdirectory holding anything else, or one the tick
+  cannot read that is not `lost+found`, is not a store's as before. S3 has
+  no directories, and its folder markers already counted for nothing.
 - An S3 `dbBkFile` in development deployment (forced backups) keeps
   today's `"." + deployment` suffix (`initDB`), so the prefix is
   `<dbBkFile>.development/`.
@@ -3265,6 +3276,25 @@ replaced that might be the only copy of data:
   failure to read the backup or the restored store during a restore, which
   leaves `dbFile` untouched, is `ErrDBUnreadable`, as at any open, joined
   with the damage that started the restore.
+- Amended 2026-12-05 (PR review pass 5, A9): a store backup holding
+  nothing is no backup. That is a backup directory holding nothing but
+  subdirectories that hold no data, `lost+found` (never read) and empty
+  ones, as a new mount point or a directory made for the backup does, or
+  an S3 prefix holding nothing but folder markers. Step 4 then creates an
+  empty store ("created new empty db file <dbFile>") and step 8 returns
+  the damage with `dbFile` untouched, as with no backup, so such a backup
+  still never replaces a corrupt store with an empty one; its first tick
+  makes the backup there (E4), and nothing removes those subdirectories.
+  Before this, restore step 2 failed such a backup with `errNotABackup`
+  ("holds no `VERSION`"), so a manager could not start on a fresh mount
+  point. A restore from a backup also holding files leaves such
+  subdirectories out without naming them in its warning, the tick names
+  neither in its warning, and the development wipe does not refuse a
+  backup for them (E3) but keeps them, naming them in its warning as any
+  it keeps. A backup directory holding any other subdirectory, or any
+  other entry, such as a file or a symbolic link, is judged as before, and
+  a `.restoring` filled from it without `VERSION` is still
+  `errNotABackup`.
 - Amended 2026-12-05 (PR review pass 4, A5): the `errNotStoreOrFile` of a
   directory that is not a store's names it and its first such file and
   says it has been left untouched, with no advice. Only a manager start

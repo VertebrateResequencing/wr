@@ -1232,15 +1232,59 @@ func TestStoreOpenRestore(t *testing.T) {
 				soNoRestoreLeftovers(f.cfg.dbFile)
 			})
 
-			Convey("and an empty backup directory, an open fails rather than restoring an empty store, leaving "+
-				"it as it was", func() {
+			Convey("and an empty backup directory, which is no backup, an open fails as with none rather than "+
+				"restoring an empty store, leaving both as they were", func() {
 				f.cfg.dbBkFile = filepath.Join(f.dir, "empty")
 				So(os.Mkdir(f.cfg.dbBkFile, logStoreDirPerm), ShouldBeNil)
+
+				result := openRestoring(ctx, f.cfg)
+				So(result.err, ShouldWrap, errStoreCorrupt)
+				So(errors.Is(result.err, errNotABackup), ShouldBeFalse)
+				So(result.msg, ShouldBeEmpty)
+				So(storeDirIdentity(t, f.cfg.dbFile), ShouldResemble, corruptIdentity)
+				So(dirEntryNames(f.cfg.dbBkFile), ShouldBeEmpty)
+				soNoRestoreLeftovers(f.cfg.dbFile)
+			})
+
+			Convey("and a backup directory holding only a lost+found, as a new filesystem's mount point does, "+
+				"which is no backup, an open fails as with none, leaving both as they were", func() {
+				f.cfg.dbBkFile = filepath.Join(f.dir, "mount")
+				plantFileHolding(filepath.Join(f.cfg.dbBkFile, "lost+found", "orphan"), "an orphan")
+
+				result := openRestoring(ctx, f.cfg)
+				So(result.err, ShouldWrap, errStoreCorrupt)
+				So(errors.Is(result.err, errNotABackup), ShouldBeFalse)
+				So(storeDirIdentity(t, f.cfg.dbFile), ShouldResemble, corruptIdentity)
+				So(dirEntryNames(filepath.Join(f.cfg.dbBkFile, "lost+found")), ShouldResemble, []string{"orphan"})
+				soNoRestoreLeftovers(f.cfg.dbFile)
+			})
+
+			conveyUnlessRoot("and a backup directory it cannot read, an open fails with ErrDBUnreadable, leaving "+
+				"both as they were", func() {
+				f.cfg.dbBkFile = f.backupDir
+
+				Reset(func() { So(os.Chmod(f.backupDir, logStoreDirPerm), ShouldBeNil) })
+
+				So(os.Chmod(f.backupDir, 0o300), ShouldBeNil)
+
+				result := openRestoring(ctx, f.cfg)
+				So(result.err, ShouldWrap, ErrDBUnreadable)
+				So(result.err, ShouldWrap, errStoreCorrupt)
+				So(result.err, ShouldWrap, fs.ErrPermission)
+				So(storeDirIdentity(t, f.cfg.dbFile), ShouldResemble, corruptIdentity)
+				soNoRestoreLeftovers(f.cfg.dbFile)
+			})
+
+			Convey("and a backup directory holding only a subdirectory holding a file, an open fails as the "+
+				"backup holds no VERSION, leaving both as they were", func() {
+				f.cfg.dbBkFile = filepath.Join(f.dir, "notempty")
+				plantFile(filepath.Join(f.cfg.dbBkFile, "data", "precious.txt"))
 
 				result := openRestoring(ctx, f.cfg)
 				So(result.err, ShouldWrap, errNotABackup)
 				So(result.err, ShouldWrap, errStoreCorrupt)
 				So(storeDirIdentity(t, f.cfg.dbFile), ShouldResemble, corruptIdentity)
+				So(filepath.Join(f.cfg.dbBkFile, "data", "precious.txt"), shouldExist)
 				soNoRestoreLeftovers(f.cfg.dbFile)
 			})
 
@@ -1752,6 +1796,36 @@ func TestStoreOpenRestoreS3(t *testing.T) {
 					[]string{filepath.Base(f.backupDir), filepath.Base(f.backupTar), "queue.db" + storeLockSuffix})
 			})
 		}
+	})
+
+	Convey("Given a production log store with no db file, and only a folder marker under the backup's key in "+
+		"a fake S3 bucket, as an empty folder made for the backup leaves", t, func() {
+		f := newRestoreFixture(ctx, t)
+		So(os.RemoveAll(f.cfg.dbFile), ShouldBeNil)
+
+		f.cfg.deployment = internal.Production
+		f.cfg.dbBkFile = storeWipeS3Backup
+
+		fake := withFakeS3Objects()
+		fake.putData(storeRestoreProdKey+"/", nil)
+
+		Convey("an open creates an empty store, downloading nothing", func() {
+			result := openRestoring(ctx, f.cfg)
+			soRestored(result, storeSnapshot{})
+			So(result.msg, ShouldEqual, "created new empty db file "+f.cfg.dbFile)
+			So(fake.downloaded(), ShouldBeEmpty)
+		})
+
+		Convey("when listing what is under the key fails, an open fails with that error rather than creating "+
+			"an empty store", func() {
+			fake.failListingUnder(errStoreWipeList, storeRestoreProdKey+"/")
+
+			result := openRestoring(ctx, f.cfg)
+			So(result.s, ShouldBeNil)
+			So(result.err, ShouldWrap, errStoreWipeList)
+			So(f.cfg.dbFile, shouldNotExist)
+			soNoRestoreLeftovers(f.cfg.dbFile)
+		})
 	})
 
 	Convey("Given a production log store with no db file, and an old bbolt backup as one object in a fake S3 "+
@@ -3076,6 +3150,34 @@ func TestStoreOpenDirectoryWithoutVersion(t *testing.T) {
 		So(result.err, ShouldBeNil)
 		So(filepath.Join(cfg.dbFile, storeVersionFile), shouldExist)
 		So(filepath.Join(cfg.dbFile, backupStageName), shouldNotExist)
+	})
+
+	Convey("Given a good backup and a directory at the db file holding only an empty subdirectory and a "+
+		"lost+found, which count for nothing only in a backup", t, func() {
+		_, cfg := storeLockSeeded(ctx, t)
+
+		So(os.RemoveAll(cfg.dbFile), ShouldBeNil)
+		So(os.MkdirAll(filepath.Join(cfg.dbFile, "empty"), logStoreDirPerm), ShouldBeNil)
+		So(os.MkdirAll(filepath.Join(cfg.dbFile, "lost+found"), logStoreDirPerm), ShouldBeNil)
+
+		Convey("an open fails saying it is not a store directory, naming the first, leaving it untouched",
+			func() {
+				soOpenRefusedAsNotStore(ctx, t, cfg, "empty/")
+			})
+	})
+
+	Convey("Given a good backup and a directory at the db file holding only a lost+found, as a new "+
+		"filesystem's mount point does", t, func() {
+		_, cfg := storeLockSeeded(ctx, t)
+
+		So(os.RemoveAll(cfg.dbFile), ShouldBeNil)
+		plantFile(filepath.Join(cfg.dbFile, "lost+found", "orphan"))
+
+		Convey("an open fails saying it is not a store directory, naming the lost+found, leaving it untouched",
+			func() {
+				soOpenRefusedAsNotStore(ctx, t, cfg, "lost+found/")
+				So(filepath.Join(cfg.dbFile, "lost+found", "orphan"), shouldExist)
+			})
 	})
 }
 

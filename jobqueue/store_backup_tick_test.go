@@ -44,6 +44,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/VertebrateResequencing/wr/clog"
 	"github.com/VertebrateResequencing/wr/internal"
 	"github.com/VertebrateResequencing/wr/jobqueue/wal"
 	. "github.com/smartystreets/goconvey/convey"
@@ -842,7 +843,7 @@ func TestLogStoreIncrementalBackup(t *testing.T) {
 	})
 
 	conveyUnlessRoot("Given a log store in production deployment whose directory backup holds a subdirectory "+
-		"it cannot read, as a mount point's lost+found is", t, func() {
+		"it cannot read, not a lost+found, which holds no data", t, func() {
 		withManualBackupTicks()
 
 		cfg := incBackupConfig(t, internal.Production)
@@ -852,13 +853,13 @@ func TestLogStoreIncrementalBackup(t *testing.T) {
 		So(s.backupTick(), ShouldBeNil)
 		So(s.close(ctx), ShouldBeNil)
 
-		lostFound := filepath.Join(cfg.dbBkFile, "lost+found")
-		So(os.Mkdir(lostFound, logStoreDirPerm), ShouldBeNil)
-		So(os.WriteFile(filepath.Join(lostFound, "x"), []byte("not a store's"), dbFilePermission), ShouldBeNil)
+		unreadable := filepath.Join(cfg.dbBkFile, "unreadable")
+		So(os.Mkdir(unreadable, logStoreDirPerm), ShouldBeNil)
+		So(os.WriteFile(filepath.Join(unreadable, "x"), []byte("not a store's"), dbFilePermission), ShouldBeNil)
 
-		Reset(func() { So(os.Chmod(lostFound, logStoreDirPerm), ShouldBeNil) })
+		Reset(func() { So(os.Chmod(unreadable, logStoreDirPerm), ShouldBeNil) })
 
-		So(os.Chmod(lostFound, 0), ShouldBeNil)
+		So(os.Chmod(unreadable, 0), ShouldBeNil)
 
 		Convey("a reopened store's first tick succeeds, warning that it left the subdirectory, which it leaves "+
 			"as it was", func() {
@@ -871,12 +872,12 @@ func TestLogStoreIncrementalBackup(t *testing.T) {
 
 			kept := logLinesContaining(capture.String(), backupForeignTmpKeptLogMsg)
 			So(kept, ShouldHaveLength, 1)
-			So(kept[0], ShouldContainSubstring, "lost+found")
+			So(kept[0], ShouldContainSubstring, "dirs=[unreadable]")
 
 			So(reopened.close(ctx), ShouldBeNil)
-			So(os.Chmod(lostFound, logStoreDirPerm), ShouldBeNil)
+			So(os.Chmod(unreadable, logStoreDirPerm), ShouldBeNil)
 
-			data, err := os.ReadFile(filepath.Join(lostFound, "x"))
+			data, err := os.ReadFile(filepath.Join(unreadable, "x"))
 			So(err, ShouldBeNil)
 			So(string(data), ShouldEqual, "not a store's")
 		})
@@ -3503,6 +3504,181 @@ func TestLogStoreIncrementalBackupCloseLackingVersion(t *testing.T) {
 			So(parts, ShouldBeGreaterThan, 0)
 		})
 	})
+}
+
+func TestLogStoreIncrementalBackupFreshLocation(t *testing.T) {
+	if runnermode || servermode {
+		return
+	}
+
+	ctx := context.Background()
+
+	Convey("Given a log store in production deployment with no db file and an existing empty backup directory, "+
+		"as one made for the backup", t, func() {
+		withManualBackupTicks()
+
+		cfg := incBackupConfig(t, internal.Production)
+		So(os.MkdirAll(cfg.dbBkFile, logStoreDirPerm), ShouldBeNil)
+
+		soFreshBackupLocation(ctx, cfg)
+	})
+
+	Convey("Given a log store in production deployment with no db file and a backup directory holding only an "+
+		"empty subdirectory", t, func() {
+		withManualBackupTicks()
+
+		cfg := incBackupConfig(t, internal.Production)
+		empty := filepath.Join(cfg.dbBkFile, "empty")
+		So(os.MkdirAll(empty, logStoreDirPerm), ShouldBeNil)
+
+		soFreshBackupLocation(ctx, cfg)
+		So(dirEntryNames(empty), ShouldBeEmpty)
+	})
+
+	conveyUnlessRoot("Given a log store in production deployment with no db file and a backup directory that is "+
+		"a mount point holding only a lost+found it cannot read", t, func() {
+		withManualBackupTicks()
+
+		cfg := incBackupConfig(t, internal.Production)
+		lostFound := plantUnreadableLostFound(cfg.dbBkFile)
+
+		soFreshBackupLocation(ctx, cfg)
+		soLostFoundKept(lostFound)
+	})
+
+	conveyUnlessRoot("Given a log store in production deployment that has made no backup tick", t, func() {
+		withManualBackupTicks()
+
+		cfg := incBackupConfig(t, internal.Production)
+		s := openIncBackupStore(ctx, cfg)
+		addIncTestJobs(ctx, s, "inc fresh subdir only", 10)
+
+		Convey("when its backup directory then holds only a lost+found it cannot read, a tick makes a backup "+
+			"there, naming nothing it left, and leaves the lost+found as it was", func() {
+			lostFound := plantUnreadableLostFound(cfg.dbBkFile)
+			capture := captureLogsAtLevel("warn")
+
+			Reset(clog.ToDefault)
+
+			So(s.backupTick(), ShouldBeNil)
+			So(filepath.Join(cfg.dbBkFile, storeVersionFile), shouldExist)
+			So(logLinesContaining(capture.String(), backupForeignTmpKeptLogMsg), ShouldBeEmpty)
+			soLostFoundKept(lostFound)
+		})
+
+		Convey("when its backup directory then holds only an empty subdirectory, a tick makes a backup there, "+
+			"naming nothing it left", func() {
+			So(os.MkdirAll(filepath.Join(cfg.dbBkFile, "empty"), logStoreDirPerm), ShouldBeNil)
+
+			capture := captureLogsAtLevel("warn")
+
+			Reset(clog.ToDefault)
+
+			So(s.backupTick(), ShouldBeNil)
+			So(filepath.Join(cfg.dbBkFile, storeVersionFile), shouldExist)
+			So(logLinesContaining(capture.String(), backupForeignTmpKeptLogMsg), ShouldBeEmpty)
+			So(filepath.Join(cfg.dbBkFile, "empty"), shouldExist)
+		})
+
+		Convey("when its backup directory then holds only a subdirectory holding a file, a tick refuses it as "+
+			"not a backup, naming the subdirectory", func() {
+			plantFile(filepath.Join(cfg.dbBkFile, "data", "precious.txt"))
+
+			err := s.backupTick()
+			So(err, ShouldWrap, errNotABackup)
+			So(err.Error(), ShouldContainSubstring, "holds data/ and none")
+		})
+
+		Convey("when its backup directory then holds only a regular file named lost+found, which is not a "+
+			"filesystem's, a tick refuses it as not a backup, naming the file and leaving it", func() {
+			lostFound := filepath.Join(cfg.dbBkFile, "lost+found")
+			plantFileHolding(lostFound, "data")
+
+			err := s.backupTick()
+			So(err, ShouldWrap, errNotABackup)
+			So(err.Error(), ShouldContainSubstring, "holds lost+found and none")
+			So(filepath.Join(cfg.dbBkFile, storeVersionFile), shouldNotExist)
+
+			data, errr := os.ReadFile(lostFound)
+			So(errr, ShouldBeNil)
+			So(string(data), ShouldEqual, "data")
+		})
+	})
+
+	Convey("Given a log store in production deployment with no db file and a backup directory holding only a "+
+		"symbolic link, which is not a subdirectory", t, func() {
+		withManualBackupTicks()
+
+		cfg := incBackupConfig(t, internal.Production)
+		link := filepath.Join(cfg.dbBkFile, "link")
+		So(os.MkdirAll(cfg.dbBkFile, logStoreDirPerm), ShouldBeNil)
+		So(os.Symlink(filepath.Join(cfg.dbBkFile, "absent"), link), ShouldBeNil)
+
+		Convey("an open fails as the backup holds no VERSION, creating no store and leaving the link", func() {
+			result := openStoreBounded(ctx, cfg)
+			closeOpenResult(ctx, result)
+
+			So(result.s, ShouldBeNil)
+			So(result.err, ShouldWrap, errNotABackup)
+			So(result.err.Error(), ShouldContainSubstring, "holds no "+storeVersionFile)
+			So(cfg.dbFile, shouldNotExist)
+
+			target, err := os.Readlink(link)
+			So(err, ShouldBeNil)
+			So(target, ShouldEqual, filepath.Join(cfg.dbBkFile, "absent"))
+		})
+	})
+}
+
+// soFreshBackupLocation asserts that the backup location of cfg, whose db
+// file is absent, is a new backup: an open makes a new empty store, without
+// warning of anything it left out, its first tick makes a backup there, and a
+// later open with the db file gone restores that backup.
+func soFreshBackupLocation(ctx context.Context, cfg storeConfig) {
+	capture := captureLogsAtLevel("warn")
+
+	Reset(clog.ToDefault)
+
+	result := openStoreBounded(ctx, cfg)
+	closeOpenResult(ctx, result)
+	So(result.err, ShouldBeNil)
+	So(result.msg, ShouldEqual, "created new empty db file "+cfg.dbFile)
+
+	s := openIncBackupStore(ctx, cfg)
+	jobs := addIncTestJobs(ctx, s, "inc fresh location", 10)
+	So(s.backupTick(), ShouldBeNil)
+	So(s.close(ctx), ShouldBeNil)
+
+	So(os.RemoveAll(cfg.dbFile), ShouldBeNil)
+	So(liveIn(openIncBackupStore(ctx, cfg), jobs), ShouldResemble, jobKeys(jobs))
+
+	So(logLinesContaining(capture.String(), backupForeignTmpKeptLogMsg), ShouldBeEmpty)
+	So(logLinesContaining(capture.String(), restoreForeignSkippedLogMsg), ShouldBeEmpty)
+}
+
+// plantUnreadableLostFound makes dir a directory holding only a lost+found, as
+// a new filesystem's mount point does, holding a file and made unreadable, as
+// root's is to wr, until the Convey block ends. It returns the lost+found's
+// path.
+func plantUnreadableLostFound(dir string) string {
+	lostFound := filepath.Join(dir, "lost+found")
+	plantFileHolding(filepath.Join(lostFound, "orphan"), "an orphan fsck found")
+
+	Reset(func() { So(os.Chmod(lostFound, logStoreDirPerm), ShouldBeNil) })
+
+	So(os.Chmod(lostFound, 0), ShouldBeNil)
+
+	return lostFound
+}
+
+// soLostFoundKept asserts that the lost+found plantUnreadableLostFound made
+// still holds what it did.
+func soLostFoundKept(lostFound string) {
+	So(os.Chmod(lostFound, logStoreDirPerm), ShouldBeNil)
+
+	data, err := os.ReadFile(filepath.Join(lostFound, "orphan"))
+	So(err, ShouldBeNil)
+	So(string(data), ShouldEqual, "an orphan fsck found")
 }
 
 func TestLogStoreIncrementalBackupKeepsCheckpoint(t *testing.T) {

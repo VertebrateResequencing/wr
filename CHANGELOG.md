@@ -69,10 +69,12 @@ project adheres to [Semantic Versioning](http://semver.org/).
   each names the rest in a warning. Recovery and backups keep `.tmp` files wr
   did not write, and name them in a warning. While a backup directory or S3
   prefix holds a `VERSION` or `IDENTITY` that wr did not write, or holds
-  files wr did not write and none of its own, every backup fails, with an
-  error logged at most once a minute, until those files are moved. A start
-  that resumes an interrupted conversion refuses, changing nothing, when the
-  kept `db.bolt-pre-<version>` file is gone or something else is at
+  files or directories wr did not write and none of its own, every backup
+  fails, with an error logged at most once a minute, until those files are
+  moved. An empty directory and `lost+found` hold nothing, so a backup
+  directory holding only those, such as a new mount point, is a new backup.
+  A start that resumes an interrupted conversion refuses, changing nothing,
+  when the kept `db.bolt-pre-<version>` file is gone or something else is at
   `managerdbfile`, and says what to move or put back.
 - `wr manager compact` now merges the files holding completed commands and
   deletes log files whose changes it has folded in, instead of copying the
