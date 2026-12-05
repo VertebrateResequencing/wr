@@ -2924,6 +2924,26 @@ as corrupt and before building anything, and undoing a conversion never
 renames the pre name over it. Either way the pre name, `.converting` and
 `SOURCE` are left to resume once whatever is at `dbFile` is moved away.
 
+Amended 2026-12-05: a read error is never evidence of damage. bbolt v1.4
+drops the error of each read it makes of a file for its page size (its
+first page, then each place it tries for the second meta page) and returns
+`ErrInvalid`, as for a damaged file. So when opening the source, in step 0
+or step 4, or a bbolt backup being restored (E2), gives `ErrInvalid`, those
+reads are made again without bbolt, and the error of one that fails other
+than at the file's end is `ErrDBUnreadable` in place of `ErrInvalid`,
+whatever its errno (EIO, ESTALE, ETIMEDOUT, ENXIO or any other; this
+applies only to the re-read, not to `openErrorThatIsNotCorruption`'s list),
+so the start fails and renames, removes and restores nothing. The error
+names the file as 2d.2 does: `dbFile` as configured while the source is
+there, the pre name after step 3, and the backup for a restore. When every
+read succeeds the source is opened again, as a fault that has passed is not
+damage either: that open's success is used, and any other error of it is
+classified as the first open's would be. Only `ErrInvalid` from both opens,
+with every read between them succeeding, is corruption. A resumed
+conversion whose pre name holds something other than a regular file, such
+as a directory or a symlink, fails every start with `ErrDBUnreadable` and
+leaves it, `dbFile`, `.converting` and `SOURCE` as they are.
+
 Accepts bbolt schema 0, 1 and 2. In step 0 it reads the stamp as
 `readOnlyDBFileSchemaVersion` does and refuses, renaming nothing and creating no
 `.converting`, a malformed stamp (`errBadDBSchemaVersion`) or a newer schema

@@ -3837,3 +3837,239 @@
     go.sum unchanged.
   - Review: orchestrator read the fix (the refusal replaces, not joins,
     the VERSION error); 4 mutants KILLED; farmgate hbolt test/race PASS.
+
+- [x] A read error on the bbolt source during conversion (EIO, ESTALE,
+  EISDIR on bbolt's meta-page read) is taken for corruption: bbolt v1.4.3's
+  `getPageSize` drops the ReadAt error and returns `ErrInvalid`, so
+  `openBoltSource` (store_convert.go ~1198) reports "invalid database",
+  `failed` cannot claim it, the conversion is abandoned (kept pre file
+  renamed back, `.converting`/SOURCE removed) and the store is restored
+  from backup, which deletes the only copy of the database on a transient
+  error; `checkKeptBolt` only Lstats the pre file, accepting a directory.
+  - Source: spec-aware PR review pass 5, area A7.
+  - Red: scratch `TestP5A7KeptPreReadError[WithBackup]` (crash at
+    `convertAtRenamed`, a directory at the pre name): "store is corrupt:
+    ... invalid database", `.converting` removed; with a backup, the open
+    restores and deletes the kept source, FAIL.
+  - Red (ported, `TestStoreConvert`, six new leaves, fix absent):
+    - "when a directory is at the pre name of a conversion that crashed
+      after step 3" (the probes, with and without a store backup): without,
+      "store is corrupt: ... queue.db.bolt-pre-dev: invalid database", FAIL
+      at `ShouldWrap ErrDBUnreadable`; with, the directory was renamed back
+      to dbFile and the restore refused only because it held a file ("the
+      damaged store holds a file no store writes ... (the damage: store is
+      corrupt: ... invalid database)"), FAIL.
+    - "when reading its first meta page / the last place bbolt looks for
+      its second meta page fails with EIO as step 4 opens the bbolt file"
+      (with and without a backup): without, "invalid database", FAIL;
+      with, the open returned a store restored from the backup over the
+      only copy (`So(s, ShouldBeNil)` got a store), FAIL.
+    - `TestStoreOpenRestore` "and an old bbolt backup whose first meta page
+      fails to read with EIO" (red under mutant M1, the re-read removed):
+      the error did not wrap ErrDBUnreadable, FAIL.
+  - Fault injection: EIO cannot be put into bbolt's own reads of a regular
+    file without FUSE or root, so the chosen seam is a nil-by-default test
+    hook, `boltSourceReadHook`, called by `readBoltPageAt` (the re-read
+    path) before each read; an error it returns is that read's. bbolt's
+    side of the fault is made real: a convert hook at `convertAtRenamed`
+    (after step 0 validated the file, so it is step 4's second open that
+    meets it) zeroes the kept file's two meta pages, so bbolt genuinely
+    returns ErrInvalid, as it does when its reads fail. The leaves then
+    assert two starts fail with ErrDBUnreadable wrapping EIO (the second
+    meeting it in step 0 of the resume), nothing beside dbFile renamed or
+    removed, SOURCE naming the pre name, any backup unchanged; then the
+    hook is cleared and the pristine bytes copied back and the next start
+    converts (`convertedAnswers` equals bbolt's, `soConvertedToSegments`,
+    kept file's sha unchanged). The restore leaf does the same to an old
+    bbolt backup (page 0 zeroed, page 1's checksum flipped, so
+    `hasBoltMagic` still takes it for bbolt while bbolt returns
+    ErrInvalid) and asserts the corrupt store, the backup and no
+    `.restoring` are left, then a restore once the read succeeds.
+  - Fix:
+    - `openBoltSource`: on `berrors.ErrInvalid` it calls the new
+      `rereadBoltPageSize`, which makes the reads bbolt v1.4.3's
+      `getPageSize` makes (0x1000 bytes at 0; Stat; 0x1000 bytes at each
+      1KiB<<i, i<=14, while < size-1KiB), treating EOF as bbolt does, and
+      returns the first error. That error replaces ErrInvalid inside
+      errConvertSourceRead, so `failed` -> `boltOpenErrorThatIsNotCorruption`
+      claims EIO/ESTALE/EISDIR/... as ErrDBUnreadable and nothing is
+      abandoned or restored. When every read succeeds ErrInvalid stands
+      and is corruption, as before (existing corrupt-source leaves pass).
+    - `checkKeptBolt`: the pre name must hold a regular file (Lstat);
+      anything else returns the new `keptBoltNotRegular`'s ErrDBUnreadable
+      wrapping `errConvertKeptBoltNotRegular` (and EISDIR for a
+      directory), naming SOURCE and saying to move it away and put the
+      bbolt file back, before step 0, renaming and restoring nothing. A
+      symlink at the pre name is refused too (bbolt would open through it
+      and abandon would rename the link to dbFile); by reading, not
+      tested, a FIFO there would have blocked bbolt's open.
+  - Other bbolt opens checked: `openBoltSource` is the only production
+    `bolt.Open` on the branch, used by step 0 (`boltSourceSchema`), step 4
+    (`buildStoreFromBolt`) and the restore of an old bbolt backup
+    (`fillFromFile` -> `buildStoreFromBolt`), so all three get the rule.
+    `boltOpenErrorThatIsNotCorruption`'s only caller is `failed`. The
+    restore path never deleted anything on this error (a failed restore
+    leaves dbFile and the backup), but now reports ErrDBUnreadable rather
+    than "invalid database". `hasBoltMagic`/`hasSecondBoltMeta` already
+    surface read errors via `readFileAt`.
+  - Develop had the same weakness: develop's `initDB` (jobqueue/db.go
+    ~1496 at origin/develop d1a4b6d7) passes bolt.Open's error to
+    `openErrorThatIsNotCorruption`, which does not claim ErrInvalid, so a
+    transient EIO/ESTALE on dbFile's meta-page reads restored from backup
+    over the live bbolt file there too. Not fixed on develop; the branch
+    no longer does it.
+  - Follow-up ruling (coordinator, 2026-12-05): any non-EOF re-read error
+    is an I/O failure, ErrDBUnreadable whatever its errno; the change is
+    limited to the re-read, not `openErrorThatIsNotCorruption`'s list.
+    - Red: new leaf "when reading its first meta page fails with
+      connection timed out as step 4 opens the bbolt file" (with and
+      without a backup; ETIMEDOUT is not in the list): without, "store is
+      corrupt: ... read ...bolt-pre-dev: connection timed out", FAIL at
+      `ShouldWrap ErrDBUnreadable`; with, the store was restored from the
+      backup over the kept file (`So(s, ShouldBeNil)` got a store), FAIL.
+    - Fix: openErrorThatIsNotCorruption's wording moved into the new
+      `unreadableError` (store_open.go); `openBoltSource` words any
+      re-read error with it, and `boltOpenErrorThatIsNotCorruption`
+      returns an error already wrapping ErrDBUnreadable unchanged, so
+      `failed` claims it. (Superseded by review round 1 below: the
+      wording, and which file it names, moved to the callers.)
+    - Mutants (scratch `<scratchpad>/boltrd2/mut`, removed): MA re-read
+      through `unreadableOr` (the errno filter) KILLED; MB
+      `boltOpenErrorThatIsNotCorruption` not passing ErrDBUnreadable
+      through KILLED; MC raw re-read error KILLED; M1 re-read removed
+      KILLED (TestStoreConvert, TestStoreOpenRestore).
+  - Spec: E1 amended 2026-12-05 (read errors never corruption; the re-read
+    rule for step 0, step 4 and E2's bbolt-backup restore; a non-regular
+    pre name fails every start with ErrDBUnreadable).
+  - Files: jobqueue/store_convert.go, jobqueue/store_convert_test.go,
+    jobqueue/store_open.go (doc comment), jobqueue/store_open_test.go,
+    .docs/customdb/spec.md.
+  - Mutants (scratch copy `<scratchpad>/boltrd/mut`, removed): M1 re-read
+    removed KILLED (TestStoreConvert, TestStoreOpenRestore); M2 re-read
+    error ignored KILLED (both); M3 first page only KILLED; M4 second-meta
+    loop stops at 4KiB KILLED; M5 checkKeptBolt accepts any type KILLED
+    (symlink leaf; it first SURVIVED with only the directory leaves, as
+    the re-read also catches EISDIR, so the symlink leaf was added); M6
+    no EISDIR in the refusal KILLED; M7 refusal not ErrDBUnreadable
+    KILLED; M8 first page not re-read KILLED (both).
+  - Gates: `-race -count 2` (CGO_ENABLED=1) of `./jobqueue -run
+    'TestStoreConvert|TestStoreDowngraded|TestStoreOpen|Restore'`: ok
+    (253.5s). `go vet` clean with all 5 tag sets (none, netgo,
+    netgo+race, netgo+reliability, netgo+reliability_repro).
+    `golangci-lint fmt --diff` clean; `golangci-lint run ./jobqueue/...`
+    and `--build-tags race`: 0 issues; cleanorder on every edited .go
+    file. farmgate first run FAILED TestStoreInterface (F5 test 1: the
+    restore leaf imported bbolt's errors into store_open_test.go); the
+    ErrInvalid check moved to `isBoltInvalid` in store_convert_test.go.
+    farmgate rerun (runs/boltrd/summary.txt): test PASS (1383 passed, 26
+    skipped, 37 packages), race PASS (1383 passed, 25 skipped). go.sum
+    unchanged.
+    - Gates (after the ruling): `-race -count 2` of `./jobqueue -run
+      'TestStoreConvert|TestStoreDowngraded|TestStoreOpen|Restore'`: ok
+      (249.925s). `go vet ./...` clean with all 5 tag sets; lint fmt
+      clean, `run` and `--build-tags race` 0 issues; cleanorder no
+      change. farmgate test (runs/boltrd2/summary.txt): PASS (1383
+      passed, 26 skipped, 37 packages). go.sum unchanged.
+  - Review round 1 (coordinator): FAIL. N15 survived (no test reached
+    genuine ErrInvalid corruption); N3 and N8 survived (the hook returned
+    before `f.ReadAt`, so the EOF classification never saw an injected
+    error); the error named the symlink target, against 2d.2; and a ruling
+    to close the race with a second open. N1 (16MiB bound) to kill too.
+    - Red (fix of round 0 in place, new leaves): the heal leaf (hook makes
+      the file whole at the first re-read) FAILED with "store is corrupt:
+      ... bolt-pre-dev: invalid database" and, with a backup, the kept
+      file was gone (abandoned and restored); both new
+      `TestStoreConvertSymlinkedDBFileErrors` leaves FAILED on the whole
+      message ("could not read the bbolt database being converted:
+      <target>: could not open the database <target> (read <target>:
+      input/output error); ..."); the restore leaf FAILED on naming the
+      backup.
+    - Seam: `boltSourceReadHook` is now `func(b []byte, off int64) (int,
+      error)` and replaces `f.ReadAt` in `readBoltPageAt`, so the injected
+      result goes through the EOF classification. Tests fault a byte
+      (`failBoltSourceByte`): a read fails only if it covers byte
+      0xF00 into the page (`boltFaultInPage`), as a bad sector would, and
+      otherwise reads the real file, so a 512-byte read misses it.
+    - Fix:
+      - `rereadBoltPageSize` returns a `*boltReadError` (what failed:
+        open, stat, close or "read at offset N"; its cause with any
+        `*fs.PathError`'s path dropped). `openBoltSource` returns it in
+        errConvertSourceRead without a path.
+      - `boltOpenErrorThatIsNotCorruption` (via `isBoltReadError`) words
+        it with `unreadableError(err, c.sourceName())`: dbFile as
+        configured while the file is there, the pre name after step 3.
+        `fillRestoring` words it naming `backup.location()`.
+        `unreadableOr` now returns an error already ErrDBUnreadable
+        unchanged, so a restore's is not worded twice.
+      - When the re-read succeeds, `openBoltSource` opens the file again
+        (`openBoltReadOnly`) and uses that open's result, classified as
+        any open's; only ErrInvalid from both opens, with the reads
+        succeeding between, is corruption.
+      - `rereadBoltPageSize`'s Stat and loop moved to
+        `readBoltSecondMetaPlaces` (gocognit).
+    - New leaves (`TestStoreConvert`, each with and without a backup):
+      EIO at the 16MiB place of a file sparse-extended to 40MiB
+      (unreadable); corruption twins with the same damage and no failing
+      read, and with only a read at 32MiB failing, which bbolt never makes
+      (errStoreCorrupt, ErrInvalid in the chain, bolt file renamed back;
+      with a backup, restored); the heal leaf (converts, keeps the pre
+      file). `TestStoreOpenRestore`: the restore leaf asserts the message
+      names the backup; a corruption twin (page 0 zeroed, page 1's
+      checksum flipped, no fault) is refused as corrupt ("tried to
+      recreate corrupt (?)", ErrInvalid in the chain, not
+      ErrDBUnreadable). `TestStoreConvertSymlinkedDBFileErrors`: EIO at
+      the target (whole message names dbFile as configured) and at the
+      kept file after step 3 (names the pre name).
+    - Mutants (scratch `<scratchpad>/boltrd3/mut`, removed; my
+      reconstructions of the reviewer's): N1 16MiB bound removed KILLED;
+      N1b bound exclusive KILLED; N3 read error swallowed (`return nil`)
+      KILLED; N8 512-byte reads KILLED; N15 ErrInvalid always taken for a
+      read error KILLED; N4 no second open KILLED; M1 no re-read KILLED;
+      MB read error not claimed KILLED; MD wrong name KILLED (symlink
+      leaves); M5 any type at the pre name KILLED; M3 first page only
+      KILLED.
+    - Files this round: also jobqueue/store_restore.go.
+    - Gates (round 1): `-race -count 2` of `./jobqueue -run
+      'TestStoreConvert|TestStoreDowngraded|TestStoreOpen|Restore'`: ok
+      (258.5s). `go vet ./...` clean with all 5 tag sets; lint fmt clean,
+      `run` and `--build-tags race` 0 issues (after fixing errcheck on
+      the discarded AsType value, gocognit and wsl); cleanorder on every
+      edited .go file. farmgate (runs/boltrd3/summary.txt): test PASS
+      (1383 passed, 26 skipped, 37 packages), race PASS (1383 passed, 25
+      skipped). go.sum unchanged.
+  - Review round 2 (coordinator): FAIL on test gaps only (production
+    logic judged correct, 17 of 20 mutants killed). P (`unreadableOr`'s
+    pass-through removed), B2 (EOF not success in `readBoltPageAt`) and V
+    (the Stat error in `readBoltSecondMetaPlaces` swallowed) survived.
+    - Tests:
+      - The restore EIO leaf now also asserts ErrDBUnreadable's text
+        appears exactly once and never names dbFile (kills P).
+      - New `TestStoreConvert` leaf, with and without a backup: a bbolt
+        file truncated to 2047 bytes, magic intact, is errStoreCorrupt
+        with ErrInvalid in the chain and not ErrDBUnreadable, left at
+        dbFile; with a backup, restored (kills B2: the mutant made the
+        short read's EOF an ErrDBUnreadable).
+      - Seam: new nil-by-default `boltSourceStatHook` (Stat's signature)
+        replaces `f.Stat` in `readBoltSecondMetaPlaces`; new fault-table
+        leaf "when reading its size fails with stale NFS file handle"
+        (ESTALE), with and without a backup: ErrDBUnreadable wrapping it,
+        nothing renamed or restored, then converts once healed (kills V).
+    - Doc: `openErrorThatIsNotCorruption`'s comment rewrapped and now
+      names the second open and who claims a failed re-read.
+    - Mutants (scratch `<scratchpad>/boltrd4/mut`, removed): P KILLED
+      (TestStoreOpenRestore); B2 KILLED (the short-file leaf; a first
+      form dropping the `io.EOF` test failed to build on the unused
+      import, so it was rewritten to test `io.ErrUnexpectedEOF`
+      instead); V KILLED (the size leaf).
+    - Lint: `unparam` on the test's always-failing Stat hook silenced with
+      a reason (the seam's signature is Stat's).
+    - Gates (round 2): `-race -count 2` of `./jobqueue -run
+      'TestStoreConvert|TestStoreDowngraded|TestStoreOpen|Restore'`: ok
+      (253.2s). `go vet ./...` clean with all 5 tag sets; lint fmt clean,
+      `run` and `--build-tags race` 0 issues; cleanorder on every edited
+      .go file. farmgate test (runs/boltrd4/summary.txt): PASS (1383
+      passed, 26 skipped, 37 packages). go.sum unchanged.
+  - Review: round 1 FAIL (race, N3/N8/N15, naming), round 2 FAIL (test
+    gaps P/B2/V; logic correct, 17/20 mutants killed); round 3 test-only
+    plus a nil Stat seam, as prescribed, checked by the orchestrator;
+    farmgate boltrd3 test/race and boltrd4 test PASS.

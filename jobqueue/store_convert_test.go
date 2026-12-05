@@ -36,6 +36,7 @@ import (
 	"fmt"
 	"hash/crc32"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
@@ -50,6 +51,7 @@ import (
 	. "github.com/smartystreets/goconvey/convey"
 	"github.com/ugorji/go/codec"
 	bolt "go.etcd.io/bbolt"
+	berrors "go.etcd.io/bbolt/errors"
 	"golang.org/x/sys/unix"
 )
 
@@ -117,6 +119,15 @@ const (
 	// convertForeignContent is what tests put at dbFile as a file the store
 	// never wrote.
 	convertForeignContent = "precious user data\n"
+
+	// boltFaultInPage is how far into a page tests put a byte that cannot be
+	// read: past the first 512 bytes, so only a read of the whole 4KiB bbolt
+	// reads there covers it.
+	boltFaultInPage = 0xF00
+
+	// boltFaultExtendedSize is the size tests extend a bbolt file to, so that
+	// bbolt looks for its second meta page up to 16MiB, but not at 32MiB.
+	boltFaultExtendedSize = 40 << 20
 )
 
 const (
@@ -294,6 +305,21 @@ func shouldBeAsLive(actual any, _ ...any) string {
 	}
 
 	return ""
+}
+
+// lastBoltSecondMetaByte is a byte bbolt reads only at the last place it
+// looks for the second meta page of a file of size bytes: boltFaultInPage
+// bytes into the largest of the page sizes it tries, 1KiB to 16MiB, more
+// than 1KiB before the file's end. No earlier read covers it, as each reads
+// 4KiB at half the offset of the next.
+func lastBoltSecondMetaByte(size int64) int64 {
+	last := int64(boltMinPageSize)
+
+	for last<<1 <= boltMaxPageSize && last<<1 < size-boltMinPageSize {
+		last <<= 1
+	}
+
+	return last + boltFaultInPage
 }
 
 // convertFixture is what writeConvertFixture stored, for asking both stores
@@ -1158,6 +1184,310 @@ func TestStoreConvert(t *testing.T) {
 			So(err, ShouldWrap, ErrDBUnreadable)
 			So(besideDBFile(dbFile), ShouldResemble, []string{convertDBName, convertLockName})
 		})
+
+		pre := dbFile + convertPreSuffix
+
+		const inPreDir = "kept-notes.txt"
+
+		for _, withBackup := range []bool{false, true} {
+			given := ""
+			if withBackup {
+				given = " with a store backup"
+			}
+
+			// addBackup puts a store backup at dbFile + ".bk", if withBackup,
+			// and returns its file names.
+			addBackup := func() []string {
+				if !withBackup {
+					return nil
+				}
+
+				other := filepath.Join(t.TempDir(), convertDBName)
+				writeConvertFixture(other)
+				So(openStoreOf(ctx, other).close(ctx), ShouldBeNil)
+				So(os.Rename(other, dbFile+".bk"), ShouldBeNil)
+
+				return dirEntryNames(dbFile + ".bk")
+			}
+
+			// soLeftAsItWas asserts that a start failed with ErrDBUnreadable
+			// wrapping cause, not as corrupt, leaving everything beside dbFile,
+			// SOURCE and any backup as they were.
+			soLeftAsItWas := func(s store, err, cause error, beside, backup []string) {
+				if s != nil {
+					So(s.close(ctx), ShouldBeNil)
+				}
+
+				So(s, ShouldBeNil)
+				So(err, ShouldWrap, ErrDBUnreadable)
+				So(err, ShouldWrap, cause)
+				So(errors.Is(err, errStoreCorrupt), ShouldBeFalse)
+				So(besideDBFile(dbFile), ShouldResemble, beside)
+
+				source, errr := os.ReadFile(filepath.Join(dbFile+storeConvertingSuffix, storeConvertSourceFile))
+				So(errr, ShouldBeNil)
+				So(string(source), ShouldEqual, convertPreName)
+
+				if withBackup {
+					So(dirEntryNames(dbFile+".bk"), ShouldResemble, backup)
+				}
+			}
+
+			for _, occupant := range []struct {
+				name  string
+				cause error
+				place func(aside string)
+				left  func(aside string)
+			}{
+				{"a directory", syscall.EISDIR, func(string) {
+					So(os.Mkdir(pre, logStoreDirPerm), ShouldBeNil)
+					So(os.WriteFile(filepath.Join(pre, inPreDir), []byte("precious"), dbFilePermission),
+						ShouldBeNil)
+				}, func(string) {
+					So(dirEntryNames(pre), ShouldResemble, []string{inPreDir})
+				}},
+				{"a symlink to the bbolt file", errConvertKeptBoltNotRegular, func(aside string) {
+					So(os.Symlink(aside, pre), ShouldBeNil)
+				}, func(aside string) {
+					target, err := os.Readlink(pre)
+					So(err, ShouldBeNil)
+					So(target, ShouldEqual, aside)
+				}},
+			} {
+				Convey("when "+occupant.name+" is at the pre name of a conversion that crashed after step 3"+
+					given+", every start fails with ErrDBUnreadable, not as corrupt, renames nothing back and "+
+					"restores nothing, and once the bbolt file is back the next start converts it", func() {
+					backup := addBackup()
+
+					crashConvertAt(convertAtRenamed, 1)
+
+					_, _, err := openStore(ctx, convertStoreConfig(dbFile))
+					So(err, ShouldWrap, errConvertTestCrash)
+
+					logConvertHook.Store(nil)
+
+					aside := filepath.Join(dir, "moved-aside")
+					So(os.Rename(pre, aside), ShouldBeNil)
+					occupant.place(aside)
+
+					beside := besideDBFile(dbFile)
+
+					for range 2 {
+						s, _, err := openStore(ctx, convertStoreConfig(dbFile))
+						soLeftAsItWas(s, err, occupant.cause, beside, backup)
+						occupant.left(aside)
+						So(sha256Of(aside), ShouldEqual, original)
+					}
+
+					So(os.RemoveAll(pre), ShouldBeNil)
+					So(os.Rename(aside, pre), ShouldBeNil)
+
+					So(convertedAnswers(ctx, dbFile, f), ShouldResemble, fromBolt)
+					soConvertedToSegments(pre, dbFile)
+					So(sha256Of(pre), ShouldEqual, original)
+				})
+			}
+
+			// damageAfterValidate makes the kept bbolt file, once step 3 has
+			// renamed it, so step 0 has validated it, one bbolt takes for
+			// invalid: of extend bytes, if more than its size, with both
+			// meta pages zeroed, as bbolt takes meta pages it could not read
+			// (it drops the read errors). It then calls fault, if set, with
+			// the file's size, and returns whether it ran.
+			damageAfterValidate := func(extend int64, fault func(size int64)) *bool {
+				damaged := false
+
+				setConvertHook(func(at convertPoint) error {
+					if at != convertAtRenamed || damaged {
+						return nil
+					}
+
+					damaged = true
+
+					zeroBoltPage(pre, 0, int64(os.Getpagesize()))
+					zeroBoltPage(pre, 1, int64(os.Getpagesize()))
+
+					info, err := os.Stat(pre)
+					So(err, ShouldBeNil)
+
+					if extend > info.Size() {
+						So(os.Truncate(pre, extend), ShouldBeNil)
+					}
+
+					if fault != nil {
+						fault(max(extend, info.Size()))
+					}
+
+					return nil
+				})
+
+				return &damaged
+			}
+
+			besideFailed := []string{convertPreName, convertDBName + storeConvertingSuffix, convertLockName}
+			if withBackup {
+				besideFailed = []string{convertDBName + ".bk", convertPreName, convertDBName + storeConvertingSuffix,
+					convertLockName}
+			}
+
+			for _, fault := range []struct {
+				name   string
+				extend int64
+				at     func(size int64) int64
+				errno  syscall.Errno
+			}{
+				{"its size", 0, nil, syscall.ESTALE},
+				{"its first meta page", 0, func(int64) int64 { return boltFaultInPage }, syscall.EIO},
+				{"the last place bbolt looks for its second meta page", 0, lastBoltSecondMetaByte, syscall.EIO},
+				{"its first meta page", 0, func(int64) int64 { return boltFaultInPage }, syscall.ETIMEDOUT},
+				{"the 16MiB place bbolt looks for the second meta page of a file larger than that",
+					boltFaultExtendedSize, lastBoltSecondMetaByte, syscall.EIO},
+			} {
+				Convey("when reading "+fault.name+" fails with "+fault.errno.Error()+" as step 4 opens the bbolt "+
+					"file"+given+", every start fails with ErrDBUnreadable wrapping it, whatever the errno, not "+
+					"as corrupt, renames nothing back and restores nothing, and once the read succeeds the next "+
+					"start converts it", func() {
+					backup := addBackup()
+					pristine := filepath.Join(t.TempDir(), "pristine")
+					copyTestFile(dbFile, pristine)
+
+					damaged := damageAfterValidate(fault.extend, func(size int64) {
+						if fault.at == nil {
+							failBoltSourceStat(pre, fault.errno)
+
+							return
+						}
+
+						failBoltSourceByte(pre, fault.at(size), fault.errno)
+					})
+
+					s, _, err := openStore(ctx, convertStoreConfig(dbFile))
+
+					So(*damaged, ShouldBeTrue)
+					soLeftAsItWas(s, err, fault.errno, besideFailed, backup)
+
+					s, _, err = openStore(ctx, convertStoreConfig(dbFile))
+					soLeftAsItWas(s, err, fault.errno, besideFailed, backup)
+
+					boltSourceReadHook.Store(nil)
+					boltSourceStatHook.Store(nil)
+					copyTestFile(pristine, pre)
+
+					So(convertedAnswers(ctx, dbFile, f), ShouldResemble, fromBolt)
+					soConvertedToSegments(pre, dbFile)
+					So(sha256Of(pre), ShouldEqual, original)
+				})
+			}
+
+			for _, fault := range []struct {
+				name   string
+				extend int64
+				at     func(size int64) int64
+			}{
+				{"with no read failing", 0, nil},
+				{"with only a read past the last place bbolt looks for the second meta page of a file larger " +
+					"than 16MiB failing", boltFaultExtendedSize, func(int64) int64 {
+					return 2*boltMaxPageSize + boltFaultInPage
+				}},
+			} {
+				Convey("when the bbolt file's meta pages are invalid when step 4 opens it "+fault.name+given+
+					", it is corrupt: the conversion is abandoned, the bbolt file renamed back to dbFile, and "+
+					"restored over from any backup", func() {
+					addBackup()
+
+					var zeroed string
+
+					damaged := damageAfterValidate(fault.extend, func(size int64) {
+						zeroed = sha256Of(pre)
+
+						if fault.at != nil {
+							failBoltSourceByte(pre, fault.at(size), syscall.EIO)
+						}
+					})
+
+					s, msg, err := openStore(ctx, convertStoreConfig(dbFile))
+
+					So(*damaged, ShouldBeTrue)
+
+					if !withBackup {
+						So(s, ShouldBeNil)
+						So(err, ShouldWrap, errStoreCorrupt)
+						So(isBoltInvalid(err), ShouldBeTrue)
+						So(errors.Is(err, ErrDBUnreadable), ShouldBeFalse)
+						So(besideDBFile(dbFile), ShouldResemble, []string{convertDBName, convertLockName})
+						So(sha256Of(dbFile), ShouldEqual, zeroed)
+
+						return
+					}
+
+					So(err, ShouldBeNil)
+					So(s, ShouldNotBeNil)
+					So(s.close(ctx), ShouldBeNil)
+					So(msg, ShouldStartWith, "recreated corrupt (?) db file")
+					So(besideDBFile(dbFile), ShouldResemble,
+						[]string{convertDBName, convertDBName + ".bk", convertLockName})
+				})
+			}
+
+			Convey("when the bbolt file is shorter than two of the smallest pages bbolt tries but starts with "+
+				"a meta page's magic"+given+", every read of it succeeds to its end, so it is corrupt: the "+
+				"start fails with errStoreCorrupt, not ErrDBUnreadable, and restores from any backup", func() {
+				addBackup()
+				So(os.Truncate(dbFile, 2*boltMinPageSize-1), ShouldBeNil)
+
+				short := sha256Of(dbFile)
+
+				s, msg, err := openStore(ctx, convertStoreConfig(dbFile))
+
+				if !withBackup {
+					So(s, ShouldBeNil)
+					So(err, ShouldWrap, errStoreCorrupt)
+					So(isBoltInvalid(err), ShouldBeTrue)
+					So(errors.Is(err, ErrDBUnreadable), ShouldBeFalse)
+					So(besideDBFile(dbFile), ShouldResemble, []string{convertDBName, convertLockName})
+					So(sha256Of(dbFile), ShouldEqual, short)
+
+					return
+				}
+
+				So(err, ShouldBeNil)
+				So(s, ShouldNotBeNil)
+				So(s.close(ctx), ShouldBeNil)
+				So(msg, ShouldStartWith, "recreated corrupt (?) db file")
+				So(msg, ShouldContainSubstring, berrors.ErrInvalid.Error())
+			})
+
+			Convey("when the bbolt file is invalid to step 4's first open but is whole again by the time its "+
+				"reads are made again"+given+", the second open succeeds and the start converts it, keeping "+
+				"it at its pre name", func() {
+				addBackup()
+
+				pristine, err := os.ReadFile(dbFile)
+				So(err, ShouldBeNil)
+
+				damaged := damageAfterValidate(0, func(int64) {
+					healed := false
+
+					setBoltSourceReadHook(func(b []byte, off int64) (int, error) {
+						if !healed {
+							healed = true
+
+							if errw := os.WriteFile(pre, pristine, dbFilePermission); errw != nil {
+								return 0, errw
+							}
+						}
+
+						return readFileRange(pre, b, off)
+					})
+				})
+
+				So(convertedAnswers(ctx, dbFile, f), ShouldResemble, fromBolt)
+				So(*damaged, ShouldBeTrue)
+				soConvertedToSegments(pre, dbFile)
+				So(sha256Of(pre), ShouldEqual, original)
+				So(besideDBFile(dbFile), ShouldNotContain, convertDBName+storeConvertingSuffix)
+			})
+		}
 	})
 }
 
@@ -1759,6 +2089,60 @@ func encodedTestJob(job *Job) []byte {
 	return encoded
 }
 
+// failBoltSourceStat makes rereadBoltPageSize's look at the size of the file
+// at path fail with errno, until the Convey block ends.
+func failBoltSourceStat(path string, errno syscall.Errno) {
+	stat := func() (fs.FileInfo, error) { //nolint:unparam // the seam's signature is Stat's; every look fails
+		return nil, &fs.PathError{Op: "stat", Path: path, Err: errno}
+	}
+
+	boltSourceStatHook.Store(&stat)
+	Reset(func() { boltSourceStatHook.Store(nil) })
+}
+
+// failBoltSourceByte makes each read rereadBoltPageSize makes that covers
+// the byte at offset at fail with errno, as a device with an unreadable sector
+// there would, and every other read of the file at path, until the Convey
+// block ends.
+func failBoltSourceByte(path string, at int64, errno syscall.Errno) {
+	setBoltSourceReadHook(func(b []byte, off int64) (int, error) {
+		if off <= at && at < off+int64(len(b)) {
+			return 0, &fs.PathError{Op: "read", Path: path, Err: errno}
+		}
+
+		return readFileRange(path, b, off)
+	})
+}
+
+// setBoltSourceReadHook makes read the read rereadBoltPageSize makes, until
+// the Convey block ends.
+func setBoltSourceReadHook(read func(b []byte, off int64) (int, error)) {
+	boltSourceReadHook.Store(&read)
+	Reset(func() { boltSourceReadHook.Store(nil) })
+}
+
+// readFileRange reads len(b) bytes of the file at path from off into b, as
+// ReadAt does.
+func readFileRange(path string, b []byte, off int64) (int, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return 0, err
+	}
+
+	n, err := f.ReadAt(b, off)
+	if errc := f.Close(); err == nil {
+		err = errc
+	}
+
+	return n, err
+}
+
+// isBoltInvalid reports whether err wraps bbolt's ErrInvalid, for the tests
+// of other files, which may not import bbolt (F5 test 1).
+func isBoltInvalid(err error) bool {
+	return errors.Is(err, berrors.ErrInvalid)
+}
+
 // TestStoreConvertSymlinkedDBFileErrors covers spec 2d.2 for a conversion: a
 // db file that is a symbolic link is converted at its target, but the
 // conversion's errors name the db file as configured, except where the file to
@@ -1851,7 +2235,57 @@ func TestStoreConvertSymlinkedDBFileErrors(t *testing.T) {
 			So(err.Error(), ShouldEqual, "bbolt database "+cfg.dbFile+", left as it was: "+
 				errBoltUnconvertible.Error()+`: limit group "`+convertLimitGroup+`" has a 3 byte limit`)
 		})
+
+		// soReadErrorNames asserts that err, a start's, is ErrDBUnreadable for
+		// an EIO reading the first meta page, naming only name.
+		soReadErrorNames := func(err error, name string) {
+			So(err, ShouldWrap, ErrDBUnreadable)
+			So(err, ShouldWrap, syscall.EIO)
+			So(err.Error(), ShouldEqual, fmt.Sprintf("%s %s (%s: read at offset 0: %s); it has been left "+
+				"untouched, so resolve the reported problem and start wr again", ErrDBUnreadable, name,
+				errConvertSourceRead, syscall.EIO))
+		}
+
+		Convey("with a bbolt file at the target whose first meta page fails to read with EIO, an open fails "+
+			"with ErrDBUnreadable naming the db file as configured, not the target", func() {
+			writeConvertFixture(target)
+			invalidateBoltMetaPages(target)
+			failBoltSourceByte(target, boltFaultInPage, syscall.EIO)
+
+			_, _, err := openStore(ctx, cfg)
+			soReadErrorNames(err, cfg.dbFile)
+		})
+
+		Convey("with a conversion of the target that crashed after step 3, whose kept bbolt file's first meta "+
+			"page fails to read with EIO, an open fails with ErrDBUnreadable naming that kept file, which is "+
+			"where it is", func() {
+			writeConvertFixture(target)
+			crashConvertAt(convertAtRenamed, 1)
+
+			_, _, err := openStore(ctx, cfg)
+			So(err, ShouldWrap, errConvertTestCrash)
+
+			logConvertHook.Store(nil)
+
+			invalidateBoltMetaPages(target + convertPreSuffix)
+			failBoltSourceByte(target+convertPreSuffix, boltFaultInPage, syscall.EIO)
+
+			_, _, err = openStore(ctx, cfg)
+			soReadErrorNames(err, target+convertPreSuffix)
+		})
 	})
+}
+
+// invalidateBoltMetaPages makes the closed bbolt file at path one bbolt takes
+// for invalid, as it takes meta pages it could not read (it drops the read
+// errors), but hasBoltMagic still takes for bbolt: no magic in its first
+// meta page, and a second that fails its checksum.
+func invalidateBoltMetaPages(path string) {
+	const checksumAt = 56 // after the magic, in a meta page
+
+	pageSize := int64(os.Getpagesize())
+	zeroBoltPage(path, 0, pageSize)
+	flipByteAt(path, pageSize+boltMetaMagicOffset+checksumAt)
 }
 
 // boltConvertAnswers is the content of boltFixtureConvertAnswers.

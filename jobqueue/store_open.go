@@ -268,6 +268,14 @@ func openLogStoreFor(ctx context.Context, cfg storeConfig) (*logStore, error) {
 	return openBackedLogStore(ctx, cfg.dbFile, cfg.configuredDBFile, inc)
 }
 
+// unreadableError returns err, which says nothing about what dbFile holds, as
+// ErrDBUnreadable naming dbFile, as openErrorThatIsNotCorruption words the
+// errors it claims.
+func unreadableError(err error, dbFile string) error {
+	return fmt.Errorf("%w %s (%w); it has been left untouched, so resolve "+
+		"the reported problem and start wr again", ErrDBUnreadable, dbFile, err)
+}
+
 // hasTarMagic reports whether the regular file at path holds a tar header's
 // magic. A read error that openErrorThatIsNotCorruption claims is returned as
 // it words it, naming path as name; a file too short to hold the magic is not
@@ -331,11 +339,15 @@ func readFileAt(path, name string, off int64, n int) ([]byte, error) {
 // the database.
 //
 // Everything else stays "corrupt (?)" and still restores from backup, since
-// that is what the restore path exists for: bbolt's ErrInvalid,
-// ErrVersionMismatch and ErrChecksum reading a file being converted, a file too
-// short to hold two meta pages, and any error not named below. (A bbolt lock
-// timeout is claimed by boltOpenErrorThatIsNotCorruption.) A new case that is
-// not evidence of damage belongs in this switch.
+// that is what the restore path exists for: bbolt's ErrInvalid reading a file
+// being converted once openBoltSource has made again without error the reads
+// whose errors bbolt drops for it and opened it a second time with the same
+// result (a failed re-read is claimed whatever its errno, by
+// boltOpenErrorThatIsNotCorruption and for a restore by fillRestoring),
+// ErrVersionMismatch and ErrChecksum, a file too short to hold two meta
+// pages, and any error not named below. (A bbolt lock timeout is claimed by
+// boltOpenErrorThatIsNotCorruption.) A new case that is not evidence of
+// damage belongs in this switch.
 func openErrorThatIsNotCorruption(err error, dbFile string) error {
 	switch {
 	case errors.Is(err, fs.ErrPermission), // includes EACCES and EPERM
@@ -347,8 +359,7 @@ func openErrorThatIsNotCorruption(err error, dbFile string) error {
 		errors.Is(err, syscall.ENOMEM), // too little memory to map the database
 		errors.Is(err, syscall.ESTALE), // a stale handle on a network filesystem
 		errors.Is(err, syscall.ELOOP):  // symlinks the path could not be resolved through
-		return fmt.Errorf("%w %s (%w); it has been left untouched, so resolve "+
-			"the reported problem and start wr again", ErrDBUnreadable, dbFile, err)
+		return unreadableError(err, dbFile)
 	}
 
 	return nil
@@ -406,8 +417,12 @@ func (l *storeLock) release() error {
 }
 
 // unreadableOr returns err as openErrorThatIsNotCorruption words it, if it is
-// one of its errors, else err unchanged.
+// one of its errors and not already ErrDBUnreadable, else err unchanged.
 func unreadableOr(err error, dbFile string) error {
+	if errors.Is(err, ErrDBUnreadable) {
+		return err
+	}
+
 	if unreadable := openErrorThatIsNotCorruption(err, dbFile); unreadable != nil {
 		return unreadable
 	}

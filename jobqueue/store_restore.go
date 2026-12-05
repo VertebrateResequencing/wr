@@ -344,7 +344,12 @@ func fillRestoring(ctx context.Context, cfg storeConfig, restoring string, backu
 		return err
 	}
 
-	return errors.Join(fillFromFile(ctx, cfg, restoring, path), done())
+	err = errors.Join(fillFromFile(ctx, cfg, restoring, path), done())
+	if isBoltReadError(err) {
+		return unreadableError(err, backup.location())
+	}
+
+	return err
 }
 
 // copyStoreBackup copies every file of the store backup into restoring, then

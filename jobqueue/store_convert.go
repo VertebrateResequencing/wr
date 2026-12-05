@@ -42,6 +42,7 @@ import (
 	"errors"
 	"fmt"
 	"hash/crc32"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -77,6 +78,10 @@ const (
 	// for a file's second meta page when its first is damaged.
 	boltMinPageSize = 1024
 	boltMaxPageSize = 16 << 20
+
+	// boltPageSizeReadBytes is how much bbolt reads at each place it looks
+	// for a meta page to find a file's page size.
+	boltPageSizeReadBytes = 0x1000
 
 	// convertWalFrom is the cut of a converted store's checkpoint, and the
 	// wal file of its history segments' folded position: the store's first
@@ -130,6 +135,12 @@ var (
 	// errConvertPanicked is the error of a conversion that panicked other
 	// than in bbolt's reading the bbolt file.
 	errConvertPanicked = errors.New("the database conversion panicked")
+
+	// errConvertKeptBoltNotRegular is the cause of the ErrDBUnreadable of a
+	// start finding an interrupted conversion whose pre name, where its bbolt
+	// file must be, holds something other than a regular file.
+	errConvertKeptBoltNotRegular = errors.New("the bbolt file an interrupted database conversion kept is not a " +
+		"regular file")
 )
 
 // boltMetaMagic is the magic of a bbolt file's meta pages.
@@ -230,6 +241,14 @@ var (
 	// storeFreeSpaceHook, if set, replaces freeSpace's look at a directory's
 	// filesystem.
 	storeFreeSpaceHook atomic.Pointer[func(dir string) (uint64, error)] //nolint:gochecknoglobals // a test seam
+
+	// boltSourceReadHook, if set, makes each read readBoltPageAt makes in
+	// place of the file's ReadAt, as a device failing it would.
+	boltSourceReadHook atomic.Pointer[func(b []byte, off int64) (int, error)] //nolint:gochecknoglobals // a test seam
+
+	// boltSourceStatHook, if set, gives readBoltSecondMetaPlaces the file's
+	// FileInfo in place of its Stat, as a device failing it would.
+	boltSourceStatHook atomic.Pointer[func() (fs.FileInfo, error)] //nolint:gochecknoglobals // a test seam
 )
 
 // boltConversion is one conversion of a bbolt file at dbFile: the name an
@@ -369,16 +388,21 @@ func (c *boltConversion) checkDBFileFree() error {
 
 // checkKeptBolt returns errConvertKeptBoltGone, naming what is missing and
 // what to do, if nothing is at c's pre name, where the conversion's bbolt
-// file must be when it is not at dbFile. Whatever is at dbFile, it is no file
+// file must be when it is not at dbFile, and ErrDBUnreadable wrapping
+// errConvertKeptBoltNotRegular if something other than a regular file is
+// there, which cannot be read as one. Whatever is at dbFile, it is no file
 // the conversion wrote, so it is not taken for a corrupt database to restore
-// over: the start fails, leaving it, ".converting" and SOURCE as they are.
+// over: the start fails, leaving it, the pre name, ".converting" and SOURCE as
+// they are.
 func (c *boltConversion) checkKeptBolt() error {
-	_, err := os.Lstat(c.pre)
-	if err == nil {
-		return nil
-	}
+	info, err := os.Lstat(c.pre)
 
-	if !errors.Is(err, fs.ErrNotExist) {
+	switch {
+	case err == nil && info.Mode().IsRegular():
+		return nil
+	case err == nil:
+		return c.keptBoltNotRegular(info.Mode())
+	case !errors.Is(err, fs.ErrNotExist):
 		return unreadableOr(err, c.pre)
 	}
 
@@ -386,6 +410,20 @@ func (c *boltConversion) checkKeptBolt() error {
 		"back at %s to resume converting it, or remove %s if %s is the database to use; %s, %s and %s are left "+
 		"as they are", errConvertKeptBoltGone, filepath.Join(c.converting, storeConvertSourceFile), c.pre,
 		c.dbFile, c.pre, c.converting, c.dbFile, c.converting, storeConvertSourceFile, c.dbFile)
+}
+
+// keptBoltNotRegular returns ErrDBUnreadable wrapping
+// errConvertKeptBoltNotRegular, and EISDIR if mode is a directory's, naming
+// c's pre name, which holds a file of mode, and what to do.
+func (c *boltConversion) keptBoltNotRegular(mode fs.FileMode) error {
+	cause := fmt.Errorf("%w: its mode is %v", errConvertKeptBoltNotRegular, mode.Type())
+	if mode.IsDir() {
+		cause = fmt.Errorf("%w: %w", errConvertKeptBoltNotRegular, syscall.EISDIR)
+	}
+
+	return fmt.Errorf("%w %s (%w); %s names it, so move it away and put the bbolt file back at %s to resume "+
+		"converting it; it, %s and %s have been left untouched", ErrDBUnreadable, c.pre, cause,
+		filepath.Join(c.converting, storeConvertSourceFile), c.pre, c.converting, c.dbFile)
 }
 
 // validate is step 0: it opens the bbolt file read-only, which checks its
@@ -456,10 +494,16 @@ func (c *boltConversion) failed(err error) error {
 // boltOpenErrorThatIsNotCorruption is openErrorThatIsNotCorruption for an
 // error of bbolt's reading the file being converted, which also claims a
 // timeout taking the bbolt file's lock: an older wr manager, which does not
-// take the store lock, still holds the file, so it is not corrupt.
+// take the store lock, still holds the file, so it is not corrupt; and an
+// error of openBoltSource's reading again what bbolt read, whatever its errno
+// (see boltReadError).
 func boltOpenErrorThatIsNotCorruption(err error, dbFile string) error {
 	if errors.Is(err, berrors.ErrTimeout) {
 		return fmt.Errorf("%w: %s", ErrDBLocked, dbFile)
+	}
+
+	if isBoltReadError(err) {
+		return unreadableError(err, dbFile)
 	}
 
 	return openErrorThatIsNotCorruption(err, dbFile)
@@ -563,11 +607,116 @@ func checkFreeSpaceFor(boltFile, dir string) error {
 	return nil
 }
 
+// openBoltReadOnly opens the bbolt file at path read-only, waiting up to
+// managerDBOpenTimeout for its lock.
+func openBoltReadOnly(path string) (*bolt.DB, error) {
+	return bolt.Open(path, dbFilePermission,
+		&bolt.Options{ReadOnly: true, Timeout: managerDBOpenTimeout, FreelistType: bolt.FreelistMapType})
+}
+
+// rereadBoltPageSize makes the reads of the file at path that bbolt v1.4's
+// getPageSize makes, returning the first error other than the file ending, as
+// a *boltReadError: boltPageSizeReadBytes at its start, then its size, then as
+// many at each page size it tries for the second meta page, up to
+// boltMaxPageSize, that starts more than boltMinPageSize before the end.
+func rereadBoltPageSize(path string) (err error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return newBoltReadError("open", err)
+	}
+
+	defer func() {
+		if errc := f.Close(); errc != nil && err == nil {
+			err = newBoltReadError("close", errc)
+		}
+	}()
+
+	if err = readBoltPageAt(f, 0); err != nil {
+		return err
+	}
+
+	return readBoltSecondMetaPlaces(f)
+}
+
+// newBoltReadError returns err, of what, as a *boltReadError, without the
+// path an *fs.PathError names.
+func newBoltReadError(what string, err error) *boltReadError {
+	if pe, ok := errors.AsType[*fs.PathError](err); ok {
+		err = pe.Err
+	}
+
+	return &boltReadError{what: what, err: err}
+}
+
+// readBoltPageAt reads boltPageSizeReadBytes of f at off, as bbolt does
+// looking for a meta page, returning the read's error, as a *boltReadError,
+// unless it is the file ending.
+func readBoltPageAt(f *os.File, off int64) error {
+	readAt := f.ReadAt
+	if hook := boltSourceReadHook.Load(); hook != nil {
+		readAt = *hook
+	}
+
+	_, err := readAt(make([]byte, boltPageSizeReadBytes), off)
+	if err == nil || errors.Is(err, io.EOF) {
+		return nil
+	}
+
+	return newBoltReadError("read at offset "+strconv.FormatInt(off, 10), err)
+}
+
+// readBoltSecondMetaPlaces is rereadBoltPageSize's reads of f after its
+// first: its size, then each place bbolt looks for its second meta page.
+func readBoltSecondMetaPlaces(f *os.File) error {
+	stat := f.Stat
+	if hook := boltSourceStatHook.Load(); hook != nil {
+		stat = *hook
+	}
+
+	info, err := stat()
+	if err != nil {
+		return newBoltReadError("stat", err)
+	}
+
+	for off := int64(boltMinPageSize); off <= boltMaxPageSize && off < info.Size()-boltMinPageSize; off <<= 1 {
+		if err = readBoltPageAt(f, off); err != nil {
+			return err
+		}
+	}
+
+	return nil
+}
+
 // convertFolded is the folded position of a converted store's history
 // segments and its checkpoint's histFrom: the start of wal file
 // convertWalFrom, as the store holds no wal record yet.
 func convertFolded() historyPos {
 	return historyPos{file: convertWalFrom}
+}
+
+// boltReadError is an error of rereadBoltPageSize's: what failed, the open,
+// the size or a read at an offset, and its cause, naming no path, as the
+// caller names the file.
+type boltReadError struct {
+	what string
+	err  error
+}
+
+// Error says what failed and why.
+func (e *boltReadError) Error() string {
+	return e.what + ": " + e.err.Error()
+}
+
+// Unwrap returns the cause, such as an errno.
+func (e *boltReadError) Unwrap() error {
+	return e.err
+}
+
+// isBoltReadError reports whether err wraps a *boltReadError.
+func isBoltReadError(err error) bool {
+	e, ok := errors.AsType[*boltReadError](err)
+
+	return ok && e != nil
 }
 
 // countJobs returns how many values, not nested buckets, tx's jobslive and
@@ -1188,6 +1337,16 @@ func buildStoreFromBolt(ctx context.Context, boltFile, dir string, upgrade *dbUp
 
 // openBoltSource opens the bbolt file at path read-only, so the open writes
 // nothing. An error, or a panic of bbolt's, wraps errConvertSourceRead.
+//
+// bbolt drops an error reading the file for its page size and returns
+// ErrInvalid, as for a damaged file, but a read error is no evidence of
+// damage. So for ErrInvalid the reads are made again (see
+// rereadBoltPageSize): the error of one that fails, whatever its errno, is
+// returned in its place as a *boltReadError, for the caller to word as
+// ErrDBUnreadable naming the file as it knows it (see unreadableError). If
+// they all succeed, the file is opened again, as a failure that has passed
+// (a read that failed and now succeeds) is not damage either: only
+// ErrInvalid from both opens, with the reads succeeding between them, is.
 func openBoltSource(path string) (src *bolt.DB, err error) {
 	defer func() {
 		if r := recover(); r != nil {
@@ -1195,8 +1354,15 @@ func openBoltSource(path string) (src *bolt.DB, err error) {
 		}
 	}()
 
-	src, err = bolt.Open(path, dbFilePermission,
-		&bolt.Options{ReadOnly: true, Timeout: managerDBOpenTimeout, FreelistType: bolt.FreelistMapType})
+	src, err = openBoltReadOnly(path)
+	if errors.Is(err, berrors.ErrInvalid) {
+		if errr := rereadBoltPageSize(path); errr != nil {
+			return nil, fmt.Errorf("%w: %w", errConvertSourceRead, errr)
+		}
+
+		src, err = openBoltReadOnly(path)
+	}
+
 	if err != nil {
 		return nil, fmt.Errorf("%w: %s: %w", errConvertSourceRead, path, err)
 	}

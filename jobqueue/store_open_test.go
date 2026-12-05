@@ -1313,6 +1313,60 @@ func TestStoreOpenRestore(t *testing.T) {
 				So(storeDirIdentity(t, f.cfg.dbFile), ShouldResemble, corruptIdentity)
 				So(f.cfg.dbFile+storeRestoringSuffix, shouldNotExist)
 			})
+
+			Convey("and an old bbolt backup whose first meta page fails to read with EIO, an open fails with "+
+				"ErrDBUnreadable wrapping EIO and naming the backup, not as invalid, leaving the corrupt store "+
+				"and the backup as they were, and once the read succeeds an open restores it", func() {
+				backup, want := boltRestoreBackup(t)
+				f.cfg.dbBkFile = backup
+				pristine := filepath.Join(t.TempDir(), "pristine")
+				copyTestFile(backup, pristine)
+
+				invalidateBoltMetaPages(backup)
+
+				damaged := sha256Of(backup)
+
+				failBoltSourceByte(backup, boltFaultInPage, syscall.EIO)
+
+				result := openRestoring(ctx, f.cfg)
+				So(result.s, ShouldBeNil)
+				So(result.err, ShouldWrap, ErrDBUnreadable)
+				So(result.err, ShouldWrap, syscall.EIO)
+				So(result.err.Error(), ShouldContainSubstring, fmt.Sprintf("%s %s (%s: read at offset 0: %s); ",
+					ErrDBUnreadable, backup, errConvertSourceRead, syscall.EIO))
+				So(strings.Count(result.err.Error(), ErrDBUnreadable.Error()), ShouldEqual, 1)
+				So(result.err.Error(), ShouldNotContainSubstring, ErrDBUnreadable.Error()+" "+f.cfg.dbFile)
+				So(isBoltInvalid(result.err), ShouldBeFalse)
+				So(storeDirIdentity(t, f.cfg.dbFile), ShouldResemble, corruptIdentity)
+				So(sha256Of(backup), ShouldEqual, damaged)
+				soNoRestoreLeftovers(f.cfg.dbFile)
+
+				boltSourceReadHook.Store(nil)
+				copyTestFile(pristine, backup)
+
+				result = openRestoring(ctx, f.cfg)
+				soRestored(result, want)
+				So(result.msg, ShouldStartWith, "recreated corrupt (?) db file")
+			})
+
+			Convey("and an old bbolt backup bbolt takes for invalid with every read succeeding, an open refuses "+
+				"it as corrupt, not as unreadable, leaving the corrupt store and the backup as they were", func() {
+				backup, _ := boltRestoreBackup(t)
+				f.cfg.dbBkFile = backup
+
+				invalidateBoltMetaPages(backup)
+
+				damaged := sha256Of(backup)
+
+				result := openRestoring(ctx, f.cfg)
+				So(result.s, ShouldBeNil)
+				So(isBoltInvalid(result.err), ShouldBeTrue)
+				So(errors.Is(result.err, ErrDBUnreadable), ShouldBeFalse)
+				So(result.msg, ShouldStartWith, "tried to recreate corrupt (?) db file")
+				So(storeDirIdentity(t, f.cfg.dbFile), ShouldResemble, corruptIdentity)
+				So(sha256Of(backup), ShouldEqual, damaged)
+				soNoRestoreLeftovers(f.cfg.dbFile)
+			})
 		})
 
 		Convey("with 4KiB of random bytes as its db file", func() {
