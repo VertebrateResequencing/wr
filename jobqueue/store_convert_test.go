@@ -247,6 +247,10 @@ const (
 // convertFixtureT0 is the time boltFixtureConvert's job times count from.
 var convertFixtureT0 = time.Unix(1_750_000_000, 0) //nolint:gochecknoglobals // a test constant
 
+// boltSizeStatCause is what a free-space check that cannot find the bbolt
+// file's size says failed (see failBoltSizeStat).
+const boltSizeStatCause = "finding its size"
+
 func TestStoreDowngradedWrRefusesStoreDirectory(t *testing.T) {
 	if runnermode || servermode {
 		return
@@ -320,6 +324,28 @@ func lastBoltSecondMetaByte(size int64) int64 {
 	}
 
 	return last + boltFaultInPage
+}
+
+// failFreeSpace makes every look at a filesystem's free space fail with EIO
+// until the Convey block ends.
+func failFreeSpace() {
+	hook := func(string) (uint64, error) { return 0, syscall.EIO }
+
+	Reset(func() { storeFreeSpaceHook.Store(nil) })
+
+	storeFreeSpaceHook.Store(&hook)
+}
+
+// failBoltSizeStat makes every stat of a bbolt file for its size before a
+// conversion fail with EIO, naming the file, until the Convey block ends.
+func failBoltSizeStat() {
+	hook := func(path string) (fs.FileInfo, error) { //nolint:unparam // the hook's type
+		return nil, &fs.PathError{Op: "stat", Path: path, Err: syscall.EIO}
+	}
+
+	Reset(func() { boltSizeStatHook.Store(nil) })
+
+	boltSizeStatHook.Store(&hook)
 }
 
 // convertFixture is what writeConvertFixture stored, for asking both stores
@@ -569,6 +595,29 @@ func TestStoreConvert(t *testing.T) {
 				errNotEnoughSpace, pre, need, dir, need-1))
 			So(sha256Of(pre), ShouldEqual, original)
 		})
+
+		for what, tc := range map[string]struct {
+			fail  func()
+			cause string
+		}{
+			"measuring the free space on its filesystem": {fail: failFreeSpace, cause: "measuring free space in " + dir},
+			"the stat of it for its size":                {fail: failBoltSizeStat, cause: boltSizeStatCause},
+		} {
+			Convey("when "+what+" fails with EIO, starting fails with ErrDBUnreadable naming the db file and "+
+				"what failed, not as corrupt, and changes nothing", func() {
+				tc.fail()
+
+				_, _, err := openStore(ctx, convertStoreConfig(dbFile))
+				So(err, ShouldWrap, ErrDBUnreadable)
+				So(err, ShouldWrap, syscall.EIO)
+				So(errors.Is(err, errStoreCorrupt), ShouldBeFalse)
+				So(err.Error(), ShouldEqual, fmt.Sprintf("%s %s (%s: %s); it has been left untouched, so resolve "+
+					"the reported problem and start wr again", ErrDBUnreadable, dbFile,
+					tc.cause, syscall.EIO))
+				So(sha256Of(dbFile), ShouldEqual, original)
+				So(besideDBFile(dbFile), ShouldResemble, []string{convertDBName, convertLockName})
+			})
+		}
 
 		Convey("when free space is 1 byte less than the bbolt file's size, starting fails with "+
 			"errNotEnoughSpace and changes nothing (E1 test 4)", func() {
@@ -2301,6 +2350,34 @@ func TestStoreConvertSymlinkedDBFileErrors(t *testing.T) {
 				"has %d", errNotEnoughSpace, cfg.dbFile, need, filepath.Dir(cfg.dbFile), filepath.Dir(target),
 				need-1))
 		})
+
+		for what, tc := range map[string]struct {
+			fail  func()
+			cause string
+		}{
+			"measuring the free space on its filesystem": {
+				fail:  failFreeSpace,
+				cause: "measuring free space in " + filepath.Dir(cfg.dbFile) + " (on " + filepath.Dir(target) + ")",
+			},
+			"the stat of it for its size": {fail: failBoltSizeStat, cause: boltSizeStatCause},
+		} {
+			Convey("with a bbolt file at the target, when "+what+" fails with EIO, an open fails with "+
+				"ErrDBUnreadable naming the db file as configured, not the target, and changes nothing", func() {
+				writeConvertFixture(target)
+				original := sha256Of(target)
+
+				tc.fail()
+
+				_, _, err := openStore(ctx, cfg)
+				So(err, ShouldWrap, ErrDBUnreadable)
+				So(errors.Is(err, errStoreCorrupt), ShouldBeFalse)
+				So(err.Error(), ShouldEqual, fmt.Sprintf("%s %s (%s: %s); it has been left untouched, so resolve "+
+					"the reported problem and start wr again", ErrDBUnreadable, cfg.dbFile, tc.cause, syscall.EIO))
+				So(sha256Of(target), ShouldEqual, original)
+				So(target+storeConvertingSuffix, shouldNotExist)
+				soLinkTo(cfg.dbFile, target)
+			})
+		}
 
 		Convey("with a bbolt file at the target whose conversion crashed after step 3, and less free space "+
 			"than it, the resuming open fails with errNotEnoughSpace naming the kept pre file at the target and "+

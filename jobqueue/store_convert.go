@@ -253,6 +253,10 @@ var (
 	// boltSourceStatHook, if set, gives readBoltSecondMetaPlaces the file's
 	// FileInfo in place of its Stat, as a device failing it would.
 	boltSourceStatHook atomic.Pointer[func() (fs.FileInfo, error)] //nolint:gochecknoglobals // a test seam
+
+	// boltSizeStatHook, if set, gives checkFreeSpaceFor the bbolt file's
+	// FileInfo in place of its Stat, as a device failing it would.
+	boltSizeStatHook atomic.Pointer[func(path string) (fs.FileInfo, error)] //nolint:gochecknoglobals // a test seam
 )
 
 // boltConversion is one conversion of a bbolt file at dbFile: the name an
@@ -613,24 +617,35 @@ func (c *boltConversion) checkRoom() error {
 // available, if dir's filesystem has less free space than the size of the
 // bbolt file at boltFile, which a store built from it may take. The error
 // calls the file name and dir configuredDir, the directory of dbFile as
-// configured, adding dir when dbFile is a link leading elsewhere.
+// configured, adding dir when dbFile is a link leading elsewhere. A failure to
+// find the file's size or to measure the free space is ErrDBUnreadable naming
+// name and saying which failed, never damage, as the file is left untouched.
 func checkFreeSpaceFor(boltFile, name, dir, configuredDir string) error {
-	info, err := os.Stat(boltFile)
+	stat := os.Stat
+	if hook := boltSizeStatHook.Load(); hook != nil {
+		stat = *hook
+	}
+
+	info, err := stat(boltFile)
 	if err != nil {
-		return err
+		if pathErr, ok := errors.AsType[*fs.PathError](err); ok {
+			err = pathErr.Err // its path is boltFile, which may be a download or a link's target, not name
+		}
+
+		return unreadableError(fmt.Errorf("finding its size: %w", err), name)
+	}
+
+	where := configuredDir
+	if dir != configuredDir {
+		where += " (on " + dir + ")"
 	}
 
 	free, err := freeSpace(dir)
 	if err != nil {
-		return err
+		return unreadableError(fmt.Errorf("measuring free space in %s: %w", where, err), name)
 	}
 
 	if need := uint64(info.Size()); free < need { //nolint:gosec // a file size
-		where := configuredDir
-		if dir != configuredDir {
-			where += " (on " + dir + ")"
-		}
-
 		return fmt.Errorf("%w: converting %s needs %d bytes free in %s, which has %d", errNotEnoughSpace,
 			name, need, where, free)
 	}

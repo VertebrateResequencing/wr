@@ -2036,6 +2036,35 @@ func TestStoreOpenRestoreBoltDBFile(t *testing.T) {
 			So(again.s.upgradedOnOpen(), ShouldBeFalse)
 		}
 
+		for what, tc := range map[string]struct {
+			fail  func()
+			cause string
+		}{
+			"measuring the free space on the db file's filesystem": {
+				fail: failFreeSpace, cause: "measuring free space in " + f.dir,
+			},
+			"finding the backup's size": {fail: failBoltSizeStat, cause: boltSizeStatCause},
+		} {
+			Convey("and no db file, when "+what+" fails with EIO, an open fails with ErrDBUnreadable naming the "+
+				"backup and what failed, creating nothing and leaving the backup as it was", func() {
+				f.cfg.dbBkFile = boltBackup
+				before := sha256Of(boltBackup)
+
+				tc.fail()
+
+				result := openRestoring(ctx, f.cfg)
+				So(result.err, ShouldWrap, ErrDBUnreadable)
+				So(result.err, ShouldWrap, syscall.EIO)
+				So(errors.Is(result.err, errStoreCorrupt), ShouldBeFalse)
+				So(result.err.Error(), ShouldEqual, fmt.Sprintf("%s %s (%s: %s); it has been left untouched, so "+
+					"resolve the reported problem and start wr again", ErrDBUnreadable, boltBackup, tc.cause,
+					syscall.EIO))
+				So(f.cfg.dbFile, shouldNotExist)
+				soNoRestoreLeftovers(f.cfg.dbFile)
+				So(sha256Of(boltBackup), ShouldEqual, before)
+			})
+		}
+
 		Convey("with a bbolt db file whose meta page checksums are both damaged", func() {
 			writeProgressFixture(f.cfg.dbFile)
 			damageBoltMetaPages(f.cfg.dbFile)

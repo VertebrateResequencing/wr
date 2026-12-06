@@ -3529,6 +3529,18 @@ replaced that might be the only copy of data:
   too big for the free space, was named by its download,
   `<dbFile>.restoring/backup.tmp`, which the failed restore then
   deleted; the free-space error named only the target's directory.
+- Amended 2026-12-06 (PR review pass 7, A7): when E1 step 1's
+  free-space check, made by a conversion or by a restore from a bbolt
+  backup, cannot find the bbolt file's size or measure the free space
+  (a failing `stat` or `statfs`, such as `EIO` or a stale NFS handle),
+  the error is `ErrDBUnreadable`, never `errStoreCorrupt`. It names the
+  file as the `errNotEnoughSpace` above does and says which failed:
+  "could not open the database `<name>` (finding its size: `<errno>`)"
+  or "(measuring free space in `<dir>`: `<errno>`)", `<dir>` worded as
+  above, then "; it has been left untouched". A manager start adds its
+  advice to resolve the problem and start wr again. Nothing is renamed
+  or created. Before this, the start failed with the bare errno, such as
+  "input/output error", naming no file.
 
 **Package:** `jobqueue/`
 **File:** `jobqueue/store_open.go`, `jobqueue/store_restore.go`,

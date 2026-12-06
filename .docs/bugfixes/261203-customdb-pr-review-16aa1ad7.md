@@ -5996,3 +5996,69 @@
     PASS (1401 passed, 25 skipped). go.sum unchanged.
   - Files (round 3): jobqueue/store_convert_test.go,
     .docs/customdb/spec.md.
+
+- [x] `checkFreeSpaceFor` (store_convert.go ~617) returns `freeSpace`'s
+  bare statfs errno (and `os.Stat(boltFile)`'s error) unwrapped, so an E1
+  conversion or a bbolt restore whose free-space check fails stops the start
+  with only "input/output error", naming no file and getting no start advice.
+  - Source: PR review pass 7, area A7.
+  - Red: scratchpad `p7-a7/zz_p7a7_test.go.txt`
+    (`TestP7A7FreeSpaceErrorUnnamed`, storeFreeSpaceHook -> EIO): `err:
+    input/output error` / `Expected 'input/output error' to contain
+    substring '.../001/queue.db'`.
+  - Ruling (coordinator): both failures are ErrDBUnreadable via
+    unreadableError, naming the caller's `name` (dbFile as configured, the
+    kept pre file after step 3, or the backup's display name) and saying
+    what was being done; a manager start's adviseStart adds its advice;
+    never errStoreCorrupt; nothing renamed or created.
+  - Red (implementor's, whole messages): leaves for statfs EIO
+    (storeFreeSpaceHook) and stat EIO (new seam `boltSizeStatHook`, a
+    PathError naming the file, as a device failing it would) in
+    TestStoreConvert, TestStoreConvertSymlinkedDBFileErrors and
+    TestStoreOpenRestoreBoltDBFile (no dbFile, a local bbolt backup).
+    Against HEAD (scratchpad `restname/red3.log`): the conversion got bare
+    `input/output error` / `stat .../queue.db: input/output error`, not
+    ErrDBUnreadable; the restore got `could not open the database
+    .../queue.db (input/output error)` naming dbFile, not the backup, and
+    not saying what failed (the stat case named the backup's path only in
+    its cause).
+  - Fix: `checkFreeSpaceFor` returns `unreadableError(fmt.Errorf("finding
+    its size: %w", err), name)` for a failed stat, with a PathError's
+    path dropped (it is boltFile, maybe a download or a link's target),
+    and `unreadableError(fmt.Errorf("measuring free space in %s: %w",
+    where, err), name)` for a failed statfs, `where` worded as the
+    errNotEnoughSpace message (configured dir, ` (on <dir>)` when a link
+    leads elsewhere). The stat goes through `boltSizeStatHook`, a test
+    seam like boltSourceStatHook (5 lines). A stat failure is reachable
+    on NFS (EIO, ESTALE) though the file was just read.
+  - Messages after (manager start): `could not open the database
+    <dbFile> (measuring free space in <dir>: input/output error); it has
+    been left untouched, so resolve the reported problem and start wr
+    again`; linked: `... <dbFile as configured> (measuring free space in
+    <configured dir> (on <target dir>): input/output error) ...`; stat:
+    `... <name> (finding its size: input/output error) ...`; restore:
+    the same naming the bbolt backup. Every leaf asserts no
+    errStoreCorrupt, the bbolt file unchanged and no `.converting`
+    (conversion) or no dbFile, `.restoring` or `.corrupt` (restore).
+  - Spec: E2 amendment "2026-12-06 (PR review pass 7, A7)".
+  - Mutants (scratch copy, removed; `-run
+    'TestStoreOpen|TestStoreExport|TestStoreConvert'`): statfs error
+    returned bare KILLED; stat error returned bare KILLED; stat error
+    keeping its path KILLED; statfs error naming boltFile KILLED; statfs
+    error naming the resolved dir KILLED; stat error naming boltFile
+    KILLED; statfs error wrapped as errStoreCorrupt KILLED.
+  - Gates: `go vet ./...` clean with all 5 tag sets. `make lint` 3 times,
+    fresh caches: 0, 0, 0 issues (after an unparam on the stat hook and a
+    goconst on "finding its size", now `boltSizeStatCause`, which a first
+    set of 3 runs reported). cleanorder on the edited .go files. farmgate
+    on the final tree (runs/fsperr/summary.txt; test.log and race.log
+    read, no DATA RACE, FAIL or panic, then pruned to summary.txt): test
+    PASS (1401 passed, 26 skipped, 37 packages), race PASS (1401 passed,
+    25 skipped). An earlier farmgate run into fsperr, during which the two
+    test files were edited for those lint findings, had race FAIL rc=2
+    with no pass count; its log was overwritten by the rerun before it was
+    read, so the cause is unknown. A second race run on the final tree
+    (runs/fsperr-race2/summary.txt, log read and pruned) also PASSED (1401
+    passed, 25 skipped). go.sum unchanged.
+  - Files: jobqueue/store_convert.go, jobqueue/store_convert_test.go,
+    jobqueue/store_open_test.go, .docs/customdb/spec.md.
