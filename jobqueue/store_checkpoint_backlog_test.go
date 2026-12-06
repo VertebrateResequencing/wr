@@ -376,7 +376,7 @@ func TestLogStoreCheckpointBacklogEmptyOnceFolded(t *testing.T) {
 // in dir holds: one per record of its backlog, and one per spec it copies for
 // them.
 func checkpointBacklogLen(dir string) int {
-	_, _, offsets, f, err := newestCheckpoint(dir)
+	_, _, offsets, f, err := newestCheckpoint(dir, dir)
 	So(err, ShouldBeNil)
 	So(f, ShouldNotBeNil)
 

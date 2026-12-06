@@ -334,11 +334,7 @@ func (t s3Target) put(name string, write func(w io.Writer) error) error {
 // refuseNotRegular), and left; one put there after that check is not
 // followed, so nothing outside the directory is ever written through it.
 func writePacedFile(path string, taken error, write func(w io.Writer) error) error {
-	if err := refuseNotRegular(path, taken); err != nil {
-		return err
-	}
-
-	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE|os.O_TRUNC|syscall.O_NOFOLLOW, dbFilePermission)
+	f, err := openStoreFile(path, os.O_RDWR|os.O_CREATE|os.O_TRUNC, taken)
 	if err != nil {
 		return err
 	}
@@ -441,7 +437,9 @@ func (t s3Target) finishMoveAside(dir, pre string, size int64) error {
 }
 
 // sameObjects reports whether the objects t.key and pre hold the same bytes,
-// downloading both into dir, then removing the downloads.
+// downloading both into dir, then removing the downloads. Something other
+// than a regular file at either download's name is errStoreNameTaken, and is
+// left (see download).
 func (t s3Target) sameObjects(dir, pre string) (bool, error) {
 	path, done, err := t.fetchFile(dir)
 	if err != nil {
@@ -449,6 +447,10 @@ func (t s3Target) sameObjects(dir, pre string) (bool, error) {
 	}
 
 	prePath := filepath.Join(dir, backupPreDownloadName)
+
+	if err = refuseNotRegular(prePath, errStoreNameTaken); err != nil {
+		return false, errors.Join(err, done())
+	}
 
 	err = t.objects.DownloadFile(pre, prePath)
 
@@ -480,13 +482,30 @@ func sameFileContent(a, b string) (bool, error) {
 // download downloads the object t.key + "/" + name to local. The object store
 // creates local's directories, and stages the object beside local, so a
 // restore downloads only inside the directory it removes on failure.
+//
+// Something other than a regular file at local is errStoreNameTaken, and is
+// left (see refuseNotRegular), as for openStoreFile's writers. minio (v7.3.0)
+// would not write through a symbolic link there, as it stages the object in
+// a ".part.minio" file and renames that over local, but it would replace the
+// link, and it follows a link to a directory to refuse it unnamed. The same
+// check guards fetchFile's and sameObjects' downloads.
 func (t s3Target) download(name, local string) error {
+	if err := refuseNotRegular(local, errStoreNameTaken); err != nil {
+		return err
+	}
+
 	return t.objects.DownloadFile(t.key+"/"+name, local)
 }
 
-// fetchFile downloads the object at t.key into dir.
+// fetchFile downloads the object at t.key into dir. Something other than a
+// regular file at the download's name is errStoreNameTaken, and is left (see
+// download).
 func (t s3Target) fetchFile(dir string) (string, func() error, error) {
 	path := filepath.Join(dir, backupDownloadName)
+	if err := refuseNotRegular(path, errStoreNameTaken); err != nil {
+		return "", nil, err
+	}
+
 	if err := t.objects.DownloadFile(t.key, path); err != nil {
 		return "", nil, err
 	}
@@ -733,24 +752,6 @@ func (t dirTarget) put(name string, write func(w io.Writer) error) error {
 	return syncDir(t.path)
 }
 
-// refuseNotRegular returns taken, naming path, if something other than a
-// regular file, such as a directory or a symbolic link, is at path; nil if a
-// regular file or nothing is; or the error of looking.
-func refuseNotRegular(path string, taken error) error {
-	info, err := os.Lstat(path)
-
-	switch {
-	case errors.Is(err, fs.ErrNotExist):
-		return nil
-	case err != nil:
-		return err
-	case !info.Mode().IsRegular():
-		return fmt.Errorf("%w: %s; move them aside", taken, path)
-	}
-
-	return nil
-}
-
 // makeDir makes t.path a directory, durably, if it is not there.
 func (t dirTarget) makeDir() error {
 	_, err := os.Stat(t.path)
@@ -822,7 +823,8 @@ func (t dirTarget) moveAside(string) error {
 // regular file at name is errBackupNameTaken, naming it, and is not read; one
 // put there after that check is not followed (see writePacedFile), so a tick
 // reading IDENTITY mid-run, or a restore after its listing, never reads
-// through a symbolic link.
+// through a symbolic link. Something other than a regular file at local is
+// errStoreNameTaken, and is not written through (see openStoreFile).
 func (t dirTarget) download(name, local string) error {
 	path := filepath.Join(t.path, filepath.FromSlash(name))
 
@@ -839,7 +841,7 @@ func (t dirTarget) download(name, local string) error {
 		return err
 	}
 
-	out, err := os.Create(local)
+	out, err := openStoreFile(local, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, errStoreNameTaken)
 	if err != nil {
 		return errors.Join(err, in.Close())
 	}

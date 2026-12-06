@@ -196,9 +196,9 @@ func (r *walFileReplay) record(ref wal.Ref, rec []byte) error {
 // the end it leaves (0 for torn) durably (see noteRecoveryCut), so the first
 // incremental backup tick makes the backup's copy of it match (spec E4).
 func (s *logStore) replayFile(ctx context.Context, n uint32, limit int64, last, whole bool) (bool, int64, error) {
-	f, err := os.OpenFile(wal.SegmentPath(s.dir, n), os.O_RDWR, 0)
+	f, err := openStoreFile(wal.SegmentPath(s.dir, n), os.O_RDWR, errStoreNameTaken)
 	if err != nil {
-		return false, 0, err
+		return false, 0, s.underName(err)
 	}
 
 	defer f.Close()
@@ -215,68 +215,33 @@ func (s *logStore) replayFile(ctx context.Context, n uint32, limit int64, last, 
 		return false, 0, err
 	}
 
-	torn, err := settleWALEnd(ctx, f, info.Size(), end, limit, last, whole,
-		func(at int64) error { return s.noteRecoveryCut(n, at) })
+	torn, err := s.settleWALEnd(ctx, f, n, info.Size(), end, limit, last, whole)
 
 	return torn, end, err
 }
 
-// settleWALEnd deals with what follows the valid end of wal file f, of size
-// bytes, whose records were applied up to end, and which starts with a whole
-// header if whole: damage before limit is errStoreCorrupt; a file with no
-// whole header followed by a non-zero byte is errStoreCorrupt, whether its end
-// is unrecorded or it is spent (limit 0); a file with no recorded end (limit
-// -1) and no whole header is torn, which it reports for the caller to remove,
-// if it is the last file, and errStoreCorrupt otherwise; anything else after
-// end is truncated, a spent file's to empty. It calls cut with the end it
-// leaves the file at, 0 for a torn one, before it truncates it or reports it
-// torn.
-func settleWALEnd(ctx context.Context, f *os.File, size, end, limit int64, last, whole bool,
-	cut func(at int64) error,
-) (bool, error) {
-	if err := walEndCorrupt(f.Name(), end, limit, last); err != nil {
-		return false, err
-	}
-
-	if !whole {
-		if err := checkTornHeader(f, size); err != nil {
-			return false, err
-		}
-	}
-
-	switch {
-	case limit < 0 && end == 0:
-		clog.Warn(ctx, walTornHeaderLogMsg, "file", f.Name(), "bytes", size)
-
-		return true, cut(0)
-	case size > end:
-		return false, truncateWALTail(ctx, f, size, end, cut)
-	default:
-		return false, nil
-	}
-}
-
-// walEndCorrupt returns errStoreCorrupt if wal file name, whose records were
+// walEndCorrupt returns errStoreCorrupt if wal file n, whose records were
 // applied up to end, is damaged before limit, or, with no recorded end (limit
 // -1) and no whole header, is not the last file.
-func walEndCorrupt(name string, end, limit int64, last bool) error {
+func walEndCorrupt(n uint32, end, limit int64, last bool) error {
 	switch {
 	case limit >= 0 && end < limit:
-		return fmt.Errorf("%w: wal file %s is damaged at %d, before its durable end %d",
-			errStoreCorrupt, name, end, limit)
+		return fmt.Errorf("%w: wal file %08x is damaged at %d, before its durable end %d",
+			errStoreCorrupt, n, end, limit)
 	case limit < 0 && end == 0 && !last:
-		return fmt.Errorf("%w: wal file %s has no header", errStoreCorrupt, name)
+		return fmt.Errorf("%w: wal file %08x has no header", errStoreCorrupt, n)
 	default:
 		return nil
 	}
 }
 
-// checkTornHeader returns errStoreCorrupt for f, a last or spent wal file of
-// size bytes with no whole header, if any byte after a header's length is not
-// zero. A header is written and made durable before any record, so a torn one
-// is followed by nothing, or by zeros a crash left; a header failing its CRC
-// followed by a non-zero byte is damage, not a header that was never durable.
-func checkTornHeader(f *os.File, size int64) error {
+// checkTornHeader returns errStoreCorrupt for f, wal file n, a last or spent
+// file of size bytes with no whole header, if any byte after a header's length
+// is not zero. A header is written and made durable before any record, so a
+// torn one is followed by nothing, or by zeros a crash left; a header failing
+// its CRC followed by a non-zero byte is damage, not a header that was never
+// durable.
+func checkTornHeader(f *os.File, n uint32, size int64) error {
 	const headerSize = wal.FrameHeader + wal.HeaderLen
 
 	if size <= headerSize {
@@ -289,17 +254,19 @@ func checkTornHeader(f *os.File, size int64) error {
 	}
 
 	if slices.ContainsFunc(data, func(b byte) bool { return b != 0 }) {
-		return fmt.Errorf("%w: wal file %s starts with a damaged header, followed by %d bytes", errStoreCorrupt,
-			f.Name(), size-headerSize)
+		return fmt.Errorf("%w: wal file %08x starts with a damaged header, followed by %d bytes", errStoreCorrupt,
+			n, size-headerSize)
 	}
 
 	return nil
 }
 
 // truncateWALTail truncates f, of size bytes, at end, its valid end, having
-// first called cut with end.
-func truncateWALTail(ctx context.Context, f *os.File, size, end int64, cut func(at int64) error) error {
-	clog.Warn(ctx, walTailTruncatedLogMsg, "file", f.Name(), "bytes", size-end)
+// first called cut with end, logging it under the name logged.
+func truncateWALTail(ctx context.Context, f *os.File, logged string, size, end int64,
+	cut func(at int64) error,
+) error {
+	clog.Warn(ctx, walTailTruncatedLogMsg, "file", logged, "bytes", size-end)
 
 	if err := cut(end); err != nil {
 		return err
@@ -370,12 +337,13 @@ func walFileNumbers(dir string) ([]uint32, error) {
 //
 // Only a store's .tmp files are deleted (see isStoreTmpName): any other .tmp,
 // file, directory or symbolic link, is not the store's, so it is left and its
-// name logged at warn. Anything but a regular file under a store's name, .tmp
-// or not, has already failed the open (see refuseStoreNamesTaken), so none is
-// warned of here; one put there since is left too. The directory a tick
-// downloads a backup's files into, backupStageName, is removed with all in it,
-// as what is in it is what a download staged.
-func removeTmpFiles(ctx context.Context, dir string) error {
+// name logged at warn, with dir as name, dbFile as configured. Anything but a
+// regular file under a store's name, .tmp or not, has already failed the open
+// (see refuseStoreNamesTaken), so none is warned of here; one put there since
+// is left too. The directory a tick downloads a backup's files into,
+// backupStageName, is removed with all in it, as what is in it is what a
+// download staged.
+func removeTmpFiles(ctx context.Context, dir, name string) error {
 	entries, err := readStoreDir(dir)
 	if err != nil {
 		return err
@@ -396,7 +364,7 @@ func removeTmpFiles(ctx context.Context, dir string) error {
 	}
 
 	if len(foreign) > 0 {
-		clog.Warn(ctx, storeForeignTmpKeptLogMsg, "dir", dir, "files", foreign)
+		clog.Warn(ctx, storeForeignTmpKeptLogMsg, "dir", name, "files", foreign)
 	}
 
 	return errors.Join(errs...)
@@ -520,6 +488,7 @@ func recoverLogStore(ctx context.Context, dir, name string, inc *incBackup,
 	}
 
 	s := newLogStore(ctx, dir)
+	s.name = name
 	s.inc = inc
 	s.redundant = redundant
 	s.identity = identity
@@ -538,6 +507,54 @@ func recoverLogStore(ctx context.Context, dir, name string, inc *incBackup,
 	s.noteWALFilesTo(next)
 
 	return s, nil
+}
+
+// refFileName names the file of Refs with file number file: "checkpoint
+// NNNNNNNN" or "wal file NNNNNNNN".
+func refFileName(file uint32) string {
+	if file&checkpointRefFlag != 0 {
+		return fmt.Sprintf("checkpoint %08x", file&^checkpointRefFlag)
+	}
+
+	return fmt.Sprintf("wal file %08x", file)
+}
+
+// settleWALEnd deals with what follows the valid end of wal file n, f, of size
+// bytes, whose records were applied up to end, and which starts with a whole
+// header if whole: damage before limit is errStoreCorrupt; a file with no
+// whole header followed by a non-zero byte is errStoreCorrupt, whether its end
+// is unrecorded or it is spent (limit 0); a file with no recorded end (limit
+// -1) and no whole header is torn, which it reports for the caller to remove,
+// if it is the last file, and errStoreCorrupt otherwise; anything else after
+// end is truncated, a spent file's to empty. It calls cut with the end it
+// leaves the file at, 0 for a torn one, before it truncates it or reports it
+// torn (see noteRecoveryCut). Its errors name the file by number, and its logs
+// under dbFile as configured.
+func (s *logStore) settleWALEnd(ctx context.Context, f *os.File, n uint32, size, end, limit int64,
+	last, whole bool,
+) (bool, error) {
+	if err := walEndCorrupt(n, end, limit, last); err != nil {
+		return false, err
+	}
+
+	if !whole {
+		if err := checkTornHeader(f, n, size); err != nil {
+			return false, err
+		}
+	}
+
+	cut := func(at int64) error { return s.noteRecoveryCut(n, at) }
+
+	switch {
+	case limit < 0 && end == 0:
+		clog.Warn(ctx, walTornHeaderLogMsg, "file", wal.SegmentPath(s.name, n), "bytes", size)
+
+		return true, cut(0)
+	case size > end:
+		return false, truncateWALTail(ctx, f, wal.SegmentPath(s.name, n), size, end, cut)
+	default:
+		return false, nil
+	}
 }
 
 // walValidEnd returns the durable end of wal file files[i] that the first
@@ -687,11 +704,11 @@ func (s *logStore) collectRecords(want map[wal.Ref]bool) (map[wal.Ref][]byte, er
 
 // collectFileRecords calls fn with the records of the file of Refs with file
 // number file: each of a checkpoint's frames at offs, or the whole of a wal
-// file. A missing file is errStoreCorrupt.
+// file. A missing file is errStoreCorrupt, naming it by number.
 func (s *logStore) collectFileRecords(file uint32, offs []uint64, fn func(ref wal.Ref, rec []byte) error) error {
 	f, err := s.segmentFile(file)
 	if errors.Is(err, fs.ErrNotExist) {
-		return fmt.Errorf("%w: %w", errStoreCorrupt, err)
+		return fmt.Errorf("%w: %s is missing", errStoreCorrupt, refFileName(file))
 	}
 
 	if err != nil {
@@ -768,7 +785,7 @@ func (s *logStore) jobsOf(keys []logKey, refs [][2]wal.Ref, found map[wal.Ref][]
 func (s *logStore) replay(ctx context.Context, from uint32) (uint32, historyPos, uint32, error) {
 	files, err := walFilesFrom(s.dir, from)
 	if s.walFromAbsent(err, files, from) {
-		clog.Warn(ctx, walFromAbsentLogMsg, "file", wal.SegmentPath(s.dir, from))
+		clog.Warn(ctx, walFromAbsentLogMsg, "file", wal.SegmentPath(s.name, from))
 
 		return from, historyPos{file: from}, 0, nil
 	}
@@ -875,7 +892,7 @@ func (s *logStore) loadHistory() (historyPos, uint64, error) {
 	}
 
 	if s.open, err = loadHistOpen(s.dir, n, s.ch); err != nil {
-		return historyPos{}, 0, err
+		return historyPos{}, 0, s.underName(err)
 	}
 
 	if s.open != nil {
@@ -960,7 +977,7 @@ func (s *logStore) rewindFoldedTo(ctx context.Context, logEnd historyPos, droppe
 // startRecovery deletes files left being written and loads the wal file cuts
 // an earlier recovery noted for the backup (see readRecoveryCuts).
 func (s *logStore) startRecovery() error {
-	if err := errors.Join(removeTmpFiles(s.ctx, s.dir), removeConvertSource(s.dir)); err != nil {
+	if err := errors.Join(removeTmpFiles(s.ctx, s.dir, s.name), removeConvertSource(s.dir)); err != nil {
 		return err
 	}
 

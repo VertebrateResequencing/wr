@@ -52,14 +52,12 @@ import (
 	"fmt"
 	"hash/crc32"
 	"io"
-	"io/fs"
 	"maps"
 	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
-	"syscall"
 	"time"
 	"unsafe"
 
@@ -509,7 +507,7 @@ func (w *histSegmentWriter) commit(to historyPos) error {
 func (w *histSegmentWriter) reset() error {
 	_ = w.f.Close() // it may have failed or be closed already; the file is reopened
 
-	f, err := openHistSegmentTmp(histSegmentPath(w.dir, w.n)+storeTmpExt, 0)
+	f, err := openStoreFile(histSegmentPath(w.dir, w.n)+storeTmpExt, os.O_WRONLY, errStoreNameTaken)
 	if err != nil {
 		return err
 	}
@@ -527,18 +525,6 @@ func (w *histSegmentWriter) reset() error {
 	w.raw, w.pend = w.open.raw, histFoldDelta{}
 
 	return nil
-}
-
-// openHistSegmentTmp opens path, the .tmp of a history segment being written,
-// for writing, with flag's extra flags, unless something that is not a regular
-// file is there (see histSegmentTmpTaken). It does not follow a symbolic link
-// put there after that check, so a segment is never written outside the store.
-func openHistSegmentTmp(path string, flag int) (*os.File, error) {
-	if err := histSegmentTmpTaken(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return nil, err
-	}
-
-	return os.OpenFile(path, os.O_WRONLY|syscall.O_NOFOLLOW|flag, dbFilePermission)
 }
 
 // newHistSegmentCW returns the block writer of segment n's file f, appending
@@ -1328,9 +1314,10 @@ type histSegmentWriter struct {
 //
 // A regular file at its .tmp's name, as a create whose syncDir failed leaves,
 // is truncated and written over; anything else there is errStoreNameTaken,
-// and left (see openHistSegmentTmp).
+// and left (see openStoreFile).
 func createHistSegment(dir string, n uint32, ch codec.Handle) (*histSegmentWriter, error) {
-	f, err := openHistSegmentTmp(histSegmentPath(dir, n)+storeTmpExt, os.O_CREATE|os.O_TRUNC)
+	f, err := openStoreFile(histSegmentPath(dir, n)+storeTmpExt, os.O_WRONLY|os.O_CREATE|os.O_TRUNC,
+		errStoreNameTaken)
 	if err != nil {
 		return nil, err
 	}
@@ -1511,23 +1498,6 @@ func histSegmentNumber(name string) (uint32, bool) {
 	n, err := strconv.ParseUint(hex, 16, 32)
 
 	return uint32(n), err == nil
-}
-
-// histSegmentTmpTaken returns errStoreNameTaken, naming path, the .tmp of a
-// history segment being written, if something that is not a regular file,
-// such as a directory or a symbolic link, is there, or the error of looking,
-// fs.ErrNotExist if nothing is.
-func histSegmentTmpTaken(path string) error {
-	info, err := os.Lstat(path)
-	if err != nil {
-		return err
-	}
-
-	if !info.Mode().IsRegular() {
-		return fmt.Errorf("%w: %s; move them aside", errStoreNameTaken, path)
-	}
-
-	return nil
 }
 
 // histFooterVersionOf reads a footer's version, returning errStoreVersionTooNew

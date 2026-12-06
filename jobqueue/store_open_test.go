@@ -253,6 +253,31 @@ func TestStoreRenameChecked(t *testing.T) {
 	})
 }
 
+// TestNamedUnder proves that every refusal in an error's tree of an entry in
+// a linked db file's target is named under the db file as configured, and a
+// refusal of a path outside it keeps its own.
+func TestNamedUnder(t *testing.T) {
+	Convey("Given two refusals in the target of a link at the db file and one beside it, joined and wrapped",
+		t, func() {
+			dir := filepath.Join(t.TempDir(), "target.db")
+			name := filepath.Join(t.TempDir(), "queue.db")
+			beside := dir + storeCorruptSuffix
+
+			err := fmt.Errorf("tick: %w", errors.Join(
+				&nameTakenError{taken: errStoreNameTaken, path: filepath.Join(dir, backupUploadName),
+					advice: moveThemAside},
+				&nameTakenError{taken: errBackupStageTaken, path: filepath.Join(dir, backupStageName)},
+				&nameTakenError{taken: errLeftoverNotWrs, path: beside, advice: moveThemAside}))
+
+			Convey("namedUnder names both in the target under the db file, and leaves the one beside it", func() {
+				So(namedUnder(err, dir, name).Error(), ShouldEqual, "tick: "+
+					errStoreNameTaken.Error()+": "+filepath.Join(name, backupUploadName)+"; move them aside\n"+
+					errBackupStageTaken.Error()+": "+filepath.Join(name, backupStageName)+"\n"+
+					errLeftoverNotWrs.Error()+": "+beside+"; move them aside")
+			})
+		})
+}
+
 // damageHistTrailer flips a byte of the magic of the trailer of the sealed
 // history segment at path, returning a func that flips it back.
 func damageHistTrailer(path string) func() {
@@ -3070,6 +3095,362 @@ func TestStoreOpenSymlinkedDBFileErrors(t *testing.T) {
 			So(err.Error(), ShouldEqual, errStoreCorrupt.Error()+": "+cfg.dbFile+" has no "+storeVersionFile)
 		})
 
+		Convey("with a store at the target whose only checkpoint has lost its trailer, and no backup, an open "+
+			"fails with errStoreCorrupt naming the db file as configured, not the target", func() {
+			s, _ := seededLogStore(ctx, cfg)
+			So(s.checkpoint(), ShouldBeNil)
+			So(s.close(ctx), ShouldBeNil)
+
+			nums, err := checkpointNumbers(target)
+			So(err, ShouldBeNil)
+			So(nums, ShouldHaveLength, 1)
+			truncateByOne(checkpointPath(target, nums[0]))
+
+			_, _, err = openStore(ctx, cfg)
+			So(err, ShouldWrap, errStoreCorrupt)
+			So(err.Error(), ShouldEqual, errStoreCorrupt.Error()+": no checkpoint in "+cfg.dbFile+
+				" has a valid trailer")
+		})
+
+		Convey("with a store at the target whose wal file 1 is damaged before the durable end file 2 records, "+
+			"and no backup, an open fails with errStoreCorrupt naming the file by number", func() {
+			s, _ := seededLogStore(ctx, cfg)
+			_, err := s.w.Rotate()
+			So(err, ShouldBeNil)
+			So(s.close(ctx), ShouldBeNil)
+
+			durable := truncateByOne(wal.SegmentPath(target, 1))
+
+			_, _, err = openStore(ctx, cfg)
+			So(err, ShouldWrap, errStoreCorrupt)
+			So(err.Error(), ShouldEqual, fmt.Sprintf("%s: wal file 00000001 is damaged at %d, before its durable "+
+				"end %d", errStoreCorrupt, wal.FrameHeader+wal.HeaderLen, durable))
+		})
+
+		Convey("with a store at the target whose wal files 1 and 2 both have damaged headers, and no backup, an "+
+			"open fails with errStoreCorrupt naming file 1 by number", func() {
+			s, _ := seededLogStore(ctx, cfg)
+			_, err := s.w.Rotate()
+			So(err, ShouldBeNil)
+			So(s.close(ctx), ShouldBeNil)
+
+			damageWALHeader(wal.SegmentPath(target, 1))
+			damageWALHeader(wal.SegmentPath(target, 2))
+
+			_, _, err = openStore(ctx, cfg)
+			So(err, ShouldWrap, errStoreCorrupt)
+			So(err.Error(), ShouldEqual, errStoreCorrupt.Error()+": wal file 00000001 has no header")
+		})
+
+		Convey("with a store at the target whose last wal file has a damaged header followed by records, and no "+
+			"backup, an open fails with errStoreCorrupt naming the file by number", func() {
+			s, _ := seededLogStore(ctx, cfg)
+			So(s.close(ctx), ShouldBeNil)
+
+			path := wal.SegmentPath(target, 1)
+			damageWALHeader(path)
+
+			info, err := os.Stat(path)
+			So(err, ShouldBeNil)
+
+			_, _, err = openStore(ctx, cfg)
+			So(err, ShouldWrap, errStoreCorrupt)
+			So(err.Error(), ShouldEqual, fmt.Sprintf("%s: wal file 00000001 starts with a damaged header, followed "+
+				"by %d bytes", errStoreCorrupt, info.Size()-(wal.FrameHeader+wal.HeaderLen)))
+		})
+
+		Convey("with a store at the target whose last wal file has 10 garbage bytes appended, an open truncates "+
+			"them, logging the file under the db file as configured", func() {
+			logPath, logCtx := managerLogContext(t, ctx)
+			s, _ := seededLogStore(ctx, cfg)
+			So(s.close(ctx), ShouldBeNil)
+
+			f, err := os.OpenFile(wal.SegmentPath(target, 1), os.O_APPEND|os.O_WRONLY, 0)
+			So(err, ShouldBeNil)
+			_, err = f.WriteString("0123456789")
+			So(err, ShouldBeNil)
+			So(f.Close(), ShouldBeNil)
+
+			reopened, _, err := openStore(logCtx, cfg)
+			So(err, ShouldBeNil)
+			So(reopened.close(ctx), ShouldBeNil)
+
+			lines := logLinesContaining(readLogFile(t, logPath), walTailTruncatedLogMsg)
+			So(lines, ShouldHaveLength, 1)
+			So(logLineValue(lines[0], "file"), ShouldEqual, wal.SegmentPath(cfg.dbFile, 1))
+		})
+
+		Convey("with a store at the target whose last wal file 2 has a torn header, an open removes it, logging "+
+			"the file under the db file as configured", func() {
+			logPath, logCtx := managerLogContext(t, ctx)
+			s, _ := seededLogStore(ctx, cfg)
+			So(s.close(ctx), ShouldBeNil)
+
+			writeWALFile(target, 2, walHeaderFrame(1, 0)[:5])
+
+			reopened, _, err := openStore(logCtx, cfg)
+			So(err, ShouldBeNil)
+			So(reopened.close(ctx), ShouldBeNil)
+
+			lines := logLinesContaining(readLogFile(t, logPath), walTornHeaderLogMsg)
+			So(lines, ShouldHaveLength, 1)
+			So(logLineValue(lines[0], "file"), ShouldEqual, wal.SegmentPath(cfg.dbFile, 2))
+		})
+
+		Convey("with a store at the target whose last wal file has a garbage tail and is swapped for a symbolic "+
+			"link to a copy outside the store after the open's check, an open refuses it, naming it under the db "+
+			"file as configured, without truncating the copy", func() {
+			s, _ := seededLogStore(ctx, cfg)
+			So(s.close(ctx), ShouldBeNil)
+
+			path := wal.SegmentPath(target, 1)
+			outside := filepath.Join(t.TempDir(), "outside.wal")
+
+			f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0)
+			So(err, ShouldBeNil)
+			_, err = f.WriteString("0123456789")
+			So(err, ShouldBeNil)
+			So(f.Close(), ShouldBeNil)
+
+			before, err := os.ReadFile(path)
+			So(err, ShouldBeNil)
+
+			var swapped atomic.Bool
+
+			swap := func() {
+				if swapped.CompareAndSwap(false, true) {
+					So(os.Rename(path, outside), ShouldBeNil)
+					So(os.Symlink(outside, path), ShouldBeNil)
+				}
+			}
+
+			logDirReadHook.Store(&swap)
+			Reset(func() { logDirReadHook.Store(nil) })
+
+			_, _, err = openStore(ctx, cfg)
+
+			So(swapped.Load(), ShouldBeTrue)
+			So(err, ShouldWrap, errStoreNameTaken)
+			So(err.Error(), ShouldEqual, errStoreNameTaken.Error()+": "+wal.SegmentPath(cfg.dbFile, 1)+
+				"; move them aside and start wr again")
+			soLinkTo(path, outside)
+
+			after, err := os.ReadFile(outside)
+			So(err, ShouldBeNil)
+			So(after, ShouldResemble, before)
+		})
+
+		Convey("with a store at the target whose open history segment's name gets a symbolic link after the "+
+			"open's check, an open refuses it, naming it under the db file as configured", func() {
+			pauseLogFolder()
+
+			s, _ := seededLogStore(ctx, cfg)
+			So(s.close(ctx), ShouldBeNil)
+
+			open := histSegmentPath(target, 1) + storeTmpExt
+			So(open, shouldNotExist)
+
+			var planted atomic.Bool
+
+			plant := func() {
+				if planted.CompareAndSwap(false, true) {
+					So(os.Symlink(filepath.Join(t.TempDir(), "absent"), open), ShouldBeNil)
+				}
+			}
+
+			logDirReadHook.Store(&plant)
+			Reset(func() { logDirReadHook.Store(nil) })
+
+			_, _, err := openStore(ctx, cfg)
+
+			So(planted.Load(), ShouldBeTrue)
+			So(err, ShouldWrap, errStoreNameTaken)
+			So(err.Error(), ShouldEqual, errStoreNameTaken.Error()+": "+histSegmentPath(cfg.dbFile, 1)+storeTmpExt+
+				"; move them aside and start wr again")
+		})
+
+		Convey("with a running store at the target whose folder is paused", func() {
+			pauseLogFolder()
+
+			s, _ := seededLogStore(ctx, cfg)
+
+			Reset(func() { So(s.close(ctx), ShouldBeNil) })
+
+			name := filepath.Base(histSegmentPath(target, 1)) + storeTmpExt
+			open := filepath.Join(target, name)
+			refusal := errStoreNameTaken.Error() + ": " + filepath.Join(cfg.dbFile, name) + "; move them aside"
+
+			Convey("a fold refuses a symbolic link put at its new segment's name, naming it under the db file "+
+				"as configured", func() {
+				So(os.Symlink(filepath.Join(t.TempDir(), "absent"), open), ShouldBeNil)
+
+				err := s.foldNow()
+				So(err, ShouldWrap, errStoreNameTaken)
+				So(err.Error(), ShouldEqual, refusal)
+			})
+
+			Convey("a fold that fails after writing, whose segment is swapped for a symbolic link meanwhile, "+
+				"refuses to cut the link back, naming it under the db file as configured", func() {
+				outside := filepath.Join(t.TempDir(), "outside")
+
+				failed := func() error {
+					So(os.Rename(open, outside), ShouldBeNil)
+					So(os.Symlink(outside, open), ShouldBeNil)
+
+					return errRecoverRun
+				}
+
+				logFoldWrittenHook.Store(&failed)
+				Reset(func() { logFoldWrittenHook.Store(nil) })
+
+				err := s.foldNow()
+				So(err, ShouldWrap, errRecoverRun)
+				So(err, ShouldWrap, errStoreNameTaken)
+				So(err.Error(), ShouldEqual, errRecoverRun.Error()+"\n"+refusal)
+				soLinkTo(open, outside)
+			})
+		})
+
+		Convey("with a store at the target whose last wal file has a garbage tail, and a symbolic link put at "+
+			recoveryCutsFile+storeTmpExt+" after the open's check, an open refuses it, naming it under the db "+
+			"file as configured", func() {
+			s, _ := seededLogStore(ctx, cfg)
+			So(s.close(ctx), ShouldBeNil)
+
+			f, err := os.OpenFile(wal.SegmentPath(target, 1), os.O_APPEND|os.O_WRONLY, 0)
+			So(err, ShouldBeNil)
+			_, err = f.WriteString("0123456789")
+			So(err, ShouldBeNil)
+			So(f.Close(), ShouldBeNil)
+
+			cuts := filepath.Join(target, recoveryCutsFile+storeTmpExt)
+
+			var planted atomic.Bool
+
+			plant := func() {
+				if planted.CompareAndSwap(false, true) {
+					So(os.Symlink(filepath.Join(t.TempDir(), "absent"), cuts), ShouldBeNil)
+				}
+			}
+
+			logDirReadHook.Store(&plant)
+			Reset(func() { logDirReadHook.Store(nil) })
+
+			_, _, err = openStore(ctx, cfg)
+
+			So(planted.Load(), ShouldBeTrue)
+			So(err, ShouldWrap, errStoreNameTaken)
+			So(err.Error(), ShouldEqual, errStoreNameTaken.Error()+": "+
+				filepath.Join(cfg.dbFile, recoveryCutsFile+storeTmpExt)+"; move them aside and start wr again")
+		})
+
+		Convey("with a running store at the target whose open history segment, closed under it, is swapped for "+
+			"a symbolic link, a seal that fails writing refuses to cut the link back, naming it under the db "+
+			"file as configured", func() {
+			pauseLogFolder()
+
+			s, _ := seededLogStore(ctx, cfg)
+
+			Reset(func() { So(s.close(ctx), ShouldBeNil) })
+
+			So(s.foldNow(), ShouldBeNil)
+			So(s.open, ShouldNotBeNil)
+
+			name := filepath.Base(histSegmentPath(target, s.open.n)) + storeTmpExt
+			open := filepath.Join(target, name)
+			outside := filepath.Join(t.TempDir(), "outside")
+
+			So(s.open.f.Close(), ShouldBeNil)
+			So(os.Rename(open, outside), ShouldBeNil)
+			So(os.Symlink(outside, open), ShouldBeNil)
+
+			err := s.sealNow()
+			So(err, ShouldWrap, errStoreNameTaken)
+			So(err.Error(), ShouldEndWith, "\n"+errStoreNameTaken.Error()+": "+filepath.Join(cfg.dbFile, name)+
+				"; move them aside")
+			soLinkTo(open, outside)
+		})
+
+		Convey("with a store at the target whose next checkpoint's .tmp name holds a symbolic link put there "+
+			"while it runs, the checkpoint refuses it, naming it under the db file as configured", func() {
+			s, _ := seededLogStore(ctx, cfg)
+
+			file, _ := s.w.Durable()
+			name := filepath.Base(checkpointPath(target, file+1)) + storeTmpExt
+			So(os.Symlink(filepath.Join(t.TempDir(), "absent"), filepath.Join(target, name)), ShouldBeNil)
+
+			err := s.checkpoint()
+			So(err, ShouldWrap, errStoreNameTaken)
+			So(err.Error(), ShouldEqual, errStoreNameTaken.Error()+": "+filepath.Join(cfg.dbFile, name)+
+				"; move them aside")
+			So(s.close(ctx), ShouldBeNil)
+		})
+
+		Convey("with an open store at the target, reading records of a wal file that has gone is errStoreCorrupt "+
+			"naming the file by number", func() {
+			s, job := seededLogStore(ctx, cfg)
+
+			Reset(func() { So(s.close(ctx), ShouldBeNil) })
+
+			k, err := parseLogKey(job.Key())
+			So(err, ShouldBeNil)
+
+			s.mu.RLock()
+			ref := s.state.live[k].spec
+			s.mu.RUnlock()
+
+			So(ref.File, ShouldEqual, 1)
+			So(os.Remove(wal.SegmentPath(target, 1)), ShouldBeNil)
+
+			_, err = s.collectRecords(map[wal.Ref]bool{ref: true})
+			So(err, ShouldWrap, errStoreCorrupt)
+			So(err.Error(), ShouldEqual, errStoreCorrupt.Error()+": wal file 00000001 is missing")
+		})
+
+		Convey("with a store at the target whose checkpoint's walFrom an earlier recovery removed as torn, an "+
+			"open logs the absent file under the db file as configured", func() {
+			logPath, logCtx := managerLogContext(t, ctx)
+			s, _ := seededLogStore(ctx, cfg)
+			So(s.checkpoint(), ShouldBeNil)
+
+			walFrom := s.checkpointFrom()
+			So(s.close(ctx), ShouldBeNil)
+			So(os.Truncate(wal.SegmentPath(target, walFrom), int64(wal.LenFlagsLen+1)), ShouldBeNil)
+
+			died := func() error { return errRecoverRun }
+			logTornRemovedHook.Store(&died)
+			Reset(func() { logTornRemovedHook.Store(nil) })
+
+			_, _, err := openStore(ctx, cfg)
+			So(err, ShouldWrap, errRecoverRun)
+
+			logTornRemovedHook.Store(nil)
+
+			reopened, _, err := openStore(logCtx, cfg)
+			So(err, ShouldBeNil)
+			So(reopened.close(ctx), ShouldBeNil)
+
+			lines := logLinesContaining(readLogFile(t, logPath), walFromAbsentLogMsg)
+			So(lines, ShouldHaveLength, 1)
+			So(logLineValue(lines[0], "file"), ShouldEqual, wal.SegmentPath(cfg.dbFile, walFrom))
+		})
+
+		Convey("with a store at the target holding x.tmp, which no store writes, an open keeps it, logging "+
+			"the db file as configured", func() {
+			logPath, logCtx := managerLogContext(t, ctx)
+			s, _ := seededLogStore(ctx, cfg)
+			So(s.close(ctx), ShouldBeNil)
+			plantFileHolding(filepath.Join(target, "x"+storeTmpExt), "not wr's")
+
+			reopened, _, err := openStore(logCtx, cfg)
+			So(err, ShouldBeNil)
+			So(reopened.close(ctx), ShouldBeNil)
+
+			lines := logLinesContaining(readLogFile(t, logPath), storeForeignTmpKeptLogMsg)
+			So(lines, ShouldHaveLength, 1)
+			So(logLineValue(lines[0], "dir"), ShouldEqual, cfg.dbFile)
+		})
+
 		Convey("with a store at the target holding a directory at "+storeVersionFile+storeTmpExt+", an open "+
 			"refuses it, naming it under the db file as configured, not the target", func() {
 			s, _ := seededLogStore(ctx, cfg)
@@ -3178,6 +3559,156 @@ func TestStoreOpenSymlinkedDBFileErrors(t *testing.T) {
 			})
 		})
 	})
+}
+
+// truncateByOne cuts the last byte off the file at path, returning the size it
+// had.
+func truncateByOne(path string) int64 {
+	info, err := os.Stat(path)
+	So(err, ShouldBeNil)
+	So(os.Truncate(path, info.Size()-1), ShouldBeNil)
+
+	return info.Size()
+}
+
+// damageWALHeader changes the first byte of the header record of the wal file
+// at path, so its header frame fails its CRC but keeps a header's length.
+func damageWALHeader(path string) {
+	f, err := os.OpenFile(path, os.O_RDWR, 0)
+	So(err, ShouldBeNil)
+
+	_, err = f.WriteAt([]byte{0xff}, wal.FrameHeader)
+	So(err, ShouldBeNil)
+	So(f.Close(), ShouldBeNil)
+}
+
+// TestStoreWritersRefuseNotRegular proves that each writer of a file under a
+// name a store writes, in the store's directory or one wr made for it, refuses
+// anything other than a regular file put there since the open checked, and
+// writes nothing through it.
+func TestStoreWritersRefuseNotRegular(t *testing.T) {
+	if runnermode || servermode {
+		return
+	}
+
+	ctx := context.Background()
+
+	Convey("Given a store directory", t, func() {
+		dir := t.TempDir()
+
+		Convey("writing "+storeVersionFile+" durably through its .tmp", func() {
+			version := filepath.Join(dir, storeVersionFile)
+
+			soWritesNoPlanted(t, version+storeTmpExt, func() error { return writeStoreVersion(dir) },
+				func() { So(version, shouldNotExist) })
+		})
+
+		Convey("a conversion starting its checkpoint", func() {
+			soWritesNoPlanted(t, checkpointPath(dir, convertWalFrom), func() error {
+				b, err := newStoreBuild(ctx, dir, nil)
+				if err != nil {
+					return err
+				}
+
+				return b.close()
+			}, nil)
+		})
+
+		Convey("a restore assembling wal file 2 from a part", func() {
+			plantFileHolding(filepath.Join(dir, backupPartName(2, 0)), "part")
+
+			soWritesNoPlanted(t, wal.SegmentPath(dir, 2), func() error { return assembleWALParts(dir) }, nil)
+		})
+
+		Convey("a download from a directory backup", func() {
+			backup := filepath.Join(t.TempDir(), "db_bk")
+			plantFileHolding(filepath.Join(backup, storeIdentityFile), "identity")
+
+			local := filepath.Join(dir, backupCheckDownloadName)
+
+			soWritesNoPlanted(t, local, func() error {
+				return dirTarget{path: backup}.download(storeIdentityFile, local)
+			}, nil)
+		})
+
+		Convey("with an S3 backup holding a bbolt file and the copy moved aside beside it", func() {
+			key := "bucket/queue.db"
+			pre := key + storeBoltPreInfix + convertDevVersion
+			fake := &fakeS3Objects{objects: map[string][]byte{key: []byte("bolt"), pre: []byte("bolt"),
+				key + "/" + storeIdentityFile: []byte("identity")}}
+			target := s3Target{objects: fake, key: key}
+
+			Convey("a download of a backup file", func() {
+				local := filepath.Join(dir, backupCheckDownloadName)
+
+				soWritesNoPlanted(t, local, func() error { return target.download(storeIdentityFile, local) },
+					nil)
+			})
+
+			Convey("a fetch of the bbolt file", func() {
+				soWritesNoPlanted(t, filepath.Join(dir, backupDownloadName), func() error {
+					_, done, err := target.fetchFile(dir)
+					if err != nil {
+						return err
+					}
+
+					return done()
+				}, nil)
+			})
+
+			Convey("a comparison with the copy moved aside", func() {
+				soWritesNoPlanted(t, filepath.Join(dir, backupPreDownloadName), func() error {
+					_, err := target.sameObjects(dir, pre)
+
+					return err
+				}, func() { So(filepath.Join(dir, backupDownloadName), shouldNotExist) })
+			})
+		})
+	})
+}
+
+// soWritesNoPlanted asserts that write, writing a file at path, fails with
+// errStoreNameTaken naming it when each of bkNamesKinds is there, leaving the
+// entry and what it points to as planted (see soPlantedLeft), then calls
+// soAfter, if not nil.
+func soWritesNoPlanted(t *testing.T, path string, write func() error, soAfter func()) {
+	t.Helper()
+
+	for _, kind := range bkNamesKinds() {
+		Convey("with "+kind.desc+" there, it refuses, naming it, and leaves it", func() {
+			outside, entry := plantNotRegular(t, kind, path)
+
+			err := write()
+			So(err, ShouldWrap, errStoreNameTaken)
+			So(err.Error(), ShouldEqual, errStoreNameTaken.Error()+": "+path+"; move them aside")
+			soPlantedLeft(path, entry, outside)
+
+			if soAfter != nil {
+				soAfter()
+			}
+		})
+	}
+}
+
+// plantNotRegular plants kind at path, given a file outside the store holding
+// bkNamesPrecious for a symbolic link to point at, returning that file's path
+// and what is at path.
+func plantNotRegular(t *testing.T, kind bkNamesKind, path string) (string, bkNamesEntry) {
+	t.Helper()
+
+	outside := filepath.Join(t.TempDir(), "outside")
+	plantFileHolding(outside, bkNamesPrecious)
+	kind.plant(path, outside)
+
+	return outside, bkNamesEntryAt(path)
+}
+
+// soPlantedLeft asserts that entry, planted at path by plantNotRegular, and the
+// file outside it are as they were, and that nothing was made at the name a
+// dangling symbolic link there points to.
+func soPlantedLeft(path string, entry bkNamesEntry, outside string) {
+	soLeftUntouched(path, entry, outside, []byte(bkNamesPrecious))
+	So(outside+".absent", shouldNotExist)
 }
 
 // TestStoreOpenDirectoryWithoutVersion proves that a directory at dbFile that

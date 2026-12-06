@@ -5387,3 +5387,298 @@
   top-level store-written files).
   - Source: PR review pass 6, area A9 (smell).
   - Fixed: comment reworded; farmgate test+lint (runs/golcicomment).
+
+- [x] A checkpoint writes through a symlink at its own `.tmp` name:
+  `writeCheckpoint` (store_checkpoint.go ~1331) opens `NNNNNNNN.ckpt.tmp`
+  O_CREATE|O_TRUNC following links, overwrites the link's target, then
+  renames the link into place as the `.ckpt` and deletes the wal files below
+  the cut, leaving a store the next start refuses and that "move it aside"
+  would make unrecoverable. Other store writers (writeFileDurably's
+  VERSION.tmp/IDENTITY.tmp, the conversion's checkpoint, wal-part assembly)
+  have the same gap; only the history segment `.tmp` is guarded.
+  - Source: PR review pass 7, area A2 (finding 1).
+  - Red: scratchpad `p7-a2/prr_p7a2_test.go.txt`
+    `TestPRRP7A2CheckpointTmpThroughSymlink`: `checkpoint err: <nil>` /
+    `a file wr did not write, .../precious.txt, was overwritten through a
+    symlink at .../queue.db/00000002.ckpt.tmp`.
+  - Orchestrator ruling: every writer that creates or truncates a
+    store-written name in the store directory, or a directory wr made for
+    it, goes through one helper: Lstat (only a regular file or nothing),
+    then open O_NOFOLLOW; anything else is errStoreNameTaken naming it,
+    left untouched, with no cleanup removing it. A checkpoint that hits one
+    fails before any wal file is deleted.
+  - Red (new tests, HEAD code with the new test files; scratch copy
+    `<scratchpad>/ckpttmp/red`, removed): `TestLogStoreCheckpointTmpNotRegular`
+    (store_checkpoint_test.go; bkNamesKinds at the next `.ckpt.tmp`, planted
+    after the open) FAIL 3/3: symlink and dangling link `checkpoint` nil
+    (written through), directory `open .../00000003.ckpt.tmp: is a
+    directory`. `TestStoreWritersRefuseNotRegular` (store_open_test.go;
+    VERSION.tmp via writeStoreVersion, the conversion's checkpoint via
+    newStoreBuild, wal file 2 via assembleWALParts, `backup-check.tmp` via
+    dirTarget.download) FAIL 12/12: symlink and dangling link nil, directory
+    `open ...: is a directory`.
+  - Approach: `openStoreFile(path, flag, taken)` (store_fsutil.go):
+    `refuseNotRegular` (moved here from store_backup.go), then
+    `os.OpenFile(path, flag|O_NOFOLLOW, dbFilePermission)`. Through it:
+    writeCheckpoint's `.ckpt.tmp`, writeFileDurably's `.tmp` (VERSION,
+    IDENTITY, backup-cuts, a conversion's SOURCE), newStoreBuild's
+    checkpoint, appendParts' wal file, dirTarget.download's local file,
+    writePacedFile (backup `.tmp`s with errBackupNameTaken; s3 staging with
+    errStoreNameTaken), and the hist segment `.tmp` (openHistSegmentTmp is
+    gone: createHistSegment, reset and loadHistOpen call openStoreFile;
+    histSegmentTmpTaken stays as loadHistOpen's existence check).
+  - Writer audit (every O_CREATE / os.Create in non-test jobqueue code):
+    - Changed (through openStoreFile): store_checkpoint.go writeCheckpoint;
+      store_fsutil.go writeFileDurably; store_convert.go newStoreBuild;
+      store_backup_parts.go appendParts (O_APPEND); store_backup.go
+      writePacedFile and dirTarget.download's `os.Create(local)` (local is
+      in the store directory, `.restoring` or `backup-stage.tmp`);
+      store_segment.go/store_seal.go hist `.tmp`.
+    - Left: wal/writer.go:797 O_CREATE|O_EXCL fails on any existing entry,
+      a link included; store_open.go:429 lock file is O_CREATE without
+      O_TRUNC beside dbFile and never written (flock only);
+      store_record.go:316 recording file O_EXCL; store_restore.go:590
+      `root.OpenFile` O_EXCL inside an os.Root over the fresh `.restoring`;
+      server.go:6476 and :5305 are not the store; utils.go copyFile has no
+      non-test caller in jobqueue.
+    - S3 downloads (orchestrator ruling, after round 1): s3Target.download,
+      fetchFile and sameObjects write `local` through muxfys DownloadFile ->
+      minio v7.3.0 FGetObject, which stages a `.part.minio` file beside
+      `local` and renames it over `local`, so a link there is replaced, not
+      followed; it Stats (follows) `local` and refuses a directory, or a
+      link to one, unnamed ("fileName is a directory."). Each now runs
+      `refuseNotRegular(local, errStoreNameTaken)` first, so a planted link,
+      directory or dangling link is refused, named and left; sameObjects'
+      refusal of `backup-pre.tmp` also removes the `backup.tmp` it fetched
+      first and skips its os.Remove of `backup-pre.tmp`.
+  - Red (S3, round 2; all three checks removed in a scratch copy): new
+    cases in TestStoreWritersRefuseNotRegular (fakeS3Objects; download to
+    `backup-check.tmp`, fetchFile to `backup.tmp`, sameObjects to
+    `backup-pre.tmp`) FAIL 9/9: symlink and dangling link nil (the link
+    renamed over and then, for fetch/compare, removed), directory `rename
+    .../<sha>.part.minio .../backup-check.tmp: file exists`.
+  - Behaviour changes: those writers now fail with errStoreNameTaken (not
+    EISDIR or a silent write-through) on a non-regular entry; dirTarget
+    downloads now create files with dbFilePermission rather than
+    os.Create's 0666 before umask.
+  - Spec: Recovery step 3 amended 2026-12-06; Checkpoints amended
+    2026-12-06.
+- [x] Recovery's corruption errors name a symlinked dbFile's target, not
+  dbFile as configured: newestCheckpoint (store_checkpoint.go ~256 "no
+  checkpoint in %s has a valid trailer"), walEndCorrupt / "has no header"
+  (store_recover.go ~265-268) and checkTornHeader (~292).
+  - Source: PR review pass 7, area A2 (finding 2).
+  - Red: `TestPRRP7A2RecoveryErrorsNameConfigured`: `store is corrupt: no
+    checkpoint in .../002/target.db has a valid trailer`; `store is corrupt:
+    wal file .../002/target.db/00000001.wal is damaged at 28, before its
+    durable end 217`.
+  - Orchestrator ruling: keep the configured name where recovery can reach
+    it; word recovery and checkpoint corruption errors under it
+    consistently; the walTailTruncated and walTornHeader warnings too.
+  - Red (HEAD code, new cases in `TestStoreOpenSymlinkedDBFileErrors`,
+    whole messages): FAIL 8/8: `no checkpoint in .../target.db has a valid
+    trailer`; `wal file .../target.db/00000001.wal is damaged at 28, before
+    its durable end 222`; `... has no header`; `... starts with a damaged
+    header, followed by 194 bytes`; the tail-truncated, torn-header and
+    walFrom-absent warnings' `file` and the foreign-tmp warning's `dir`
+    named `.../target.db`.
+  - Approach: `logStore.name` (dbFile as configured; recoverLogStore sets
+    it from its `name`). Files are named by number only, as
+    checkWALSequence/checkLogStart/readWALFile already did: walEndCorrupt
+    and checkTornHeader take the file number; the store directory is named
+    as configured: newestCheckpoint(dir, name). settleWALEnd became a
+    method; its torn-header and tail-truncated warnings, the walFrom-absent
+    warning and removeTmpFiles' foreign-tmp warning log under s.name. Other
+    errStoreCorrupt sites on the open/recovery path already use numbers or
+    the configured name.
+  - Spec: Recovery step 4 amended 2026-12-06.
+  - Files (both items): jobqueue/store_fsutil.go, store_backup.go,
+    store_backup_parts.go, store_checkpoint.go, store_convert.go,
+    store_segment.go, store_seal.go, store_recover.go, store_log.go,
+    store_checkpoint_test.go, store_checkpoint_backlog_test.go,
+    store_open_test.go, .docs/customdb/spec.md.
+  - Mutants (both items; scratch `<scratchpad>/ckpttmp/mut`, removed; `-run
+    'TestLogStoreCheckpointTmpNotRegular|TestStoreWritersRefuseNotRegular|
+    TestStoreOpenSymlinkedDBFileErrors|TestDirTargetWritesNoLink|
+    TestHistSegmentOpenTmpNotRegular'`): KILLED: writeCheckpoint direct
+    open; writeFileDurably direct; conversion checkpoint direct; appendParts
+    direct; download os.Create; openStoreFile without the Lstat (O_NOFOLLOW
+    only); refuseNotRegular with Stat; openStoreFile ignoring `taken`;
+    writeCheckpoint removing the entry on an open error; createHistSegment
+    direct; writePacedFile direct; newestCheckpoint naming dir; s.name =
+    dir; torn-header, tail-truncated, walFrom-absent and foreign-tmp warns
+    under the target; damaged-at and torn-header errors naming a path.
+    SURVIVED (accepted, equivalent unless swapped between Lstat and open):
+    openStoreFile without O_NOFOLLOW.
+  - Mutants (S3, round 2, `-run TestStoreWritersRefuseNotRegular`; scratch
+    copy removed): download without the check KILLED; fetchFile without it
+    KILLED; sameObjects without it KILLED; sameObjects' refusal not removing
+    its fetched `backup.tmp` KILLED; all three removed KILLED.
+  - Speed: one Lstat per checkpoint and per VERSION/IDENTITY/backup-cuts
+    write; measured on the store's NFS (/nfs/hgi/wr/sb10-bigdb/customdb):
+    3-4us cached, 281us for a never-seen name, against a checkpoint of
+    tens of MB every 5 minutes. Negligible; no speed gate run.
+  - Gates (both items, uncommitted tree): `go vet ./...` clean with tags
+    netgo; netgo,race; netgo,reliability; netgo,reliability_repro;
+    netgo,reliability_repro,reliability. `make lint` 3 times, each with a
+    fresh GOLANGCI_LINT_CACHE: 0, 0, 0 issues (after the new tests reused
+    bkNamesKinds instead of a second table, which goconst flagged).
+    cleanorder on every edited .go file. farmgate (runs/ckpttmp/summary.txt;
+    race.log read, no DATA RACE, FAIL or panic, then pruned to
+    summary.txt): test PASS (1397 passed, 26 skipped, 37 packages), race
+    PASS (1397 passed, 25 skipped). go.sum unchanged.
+  - Gates (round 2, after the S3 checks): targeted tests pass; `go vet
+    ./...` clean with all 5 tag sets; `make lint` 3 times, fresh caches: 0,
+    0, 0 issues; cleanorder on the edited files. farmgate
+    (runs/ckpttmp2/summary.txt; race.log read, no DATA RACE, FAIL or panic;
+    both pruned to summary.txt): race PASS (1397 passed, 25 skipped); test
+    FAIL rc=2: `TestStoreFoldNotOnReplyPath` (store_fold_test.go:1949) max
+    archive latency `504.235097ms` not less than 500ms, on farm22-hgi01
+    under the full suite. That path (archiveCompletion while the folder is
+    blocked) opens nothing through openStoreFile or the S3 downloads.
+    Load-matched A/B (HEAD vs this tree, run concurrently): 20 vs 20 runs
+    unloaded, then 4 parallel instances x 10 runs per side (load ~5.5): 0
+    failures on either side, so the 4ms overrun did not reproduce on
+    either. Rerun of the test gate on identical code
+    (runs/ckpttmp2-test/summary.txt): test PASS (1397 passed, 26 skipped,
+    37 packages). Recorded as a load-sensitive timing bound, not caused by
+    this change; not masked. go.sum unchanged.
+  - Review (fresh reviewer): FAIL on F1 (blocking): `replayFile`
+    (store_recover.go:199) opened each wal file O_RDWR unguarded, and
+    truncateWALTail / the torn path truncate that handle, so a link
+    swapped in after the open's check would have its target truncated.
+    Non-blocking: name runtime refusals under s.name; collectFileRecords
+    returned the raw open error (target path); histSegmentTmpTaken
+    duplicated refuseNotRegular; record the rename-into-place window.
+  - Fixes (round 3):
+    - F1: replayFile opens through `openStoreFile(..., os.O_RDWR,
+      errStoreNameTaken)`. Red (mutant restoring the plain O_RDWR open):
+      new case in TestStoreOpenSymlinkedDBFileErrors swaps wal file 1
+      (with a 10-byte garbage tail) for a link to a copy outside the
+      store from logDirReadHook, which first fires in removeTmpFiles,
+      after refuseStoreNamesTaken (os.ReadDir, no hook); see mutants.
+    - Audit widened (O_RDWR, O_WRONLY, O_APPEND, Truncate, WriteAt in
+      non-test jobqueue and jobqueue/wal): store_recover.go:199 replayFile
+      O_RDWR now guarded; store_recover.go:275 `f.Truncate` acts on that
+      guarded handle; store_segment.go:516 `f.Truncate` acts on reset's
+      guarded handle; store_convert.go:1836 `WriteAt` is on newStoreBuild's
+      guarded checkpoint handle; wal/writer.go:742 `WriteAt` is on the
+      writer's own O_EXCL file; store_open.go:429 lock O_RDWR|O_CREATE
+      (never written, kept); server.go:6476 not the store; every other
+      O_WRONLY/O_RDWR/O_APPEND hit is an openStoreFile call or O_EXCL
+      (store_record.go:316, store_restore.go:590, wal/writer.go:797).
+    - Runtime refusals: `nameTakenError` (store_fsutil.go) carries the
+      path; `logStore.underName(err)` renames an entry in s.dir under
+      s.name. Applied in writeCheckpoint, replayFile, recover's
+      loadHistOpen, openSegmentFor's createHistSegment, sealOpen's and
+      foldIntoSegment's reset, and the backup-cuts write.
+    - collectFileRecords: a missing file is `errStoreCorrupt: wal file
+      NNNNNNNN is missing` / `checkpoint NNNNNNNN is missing`
+      (`refFileName`), not the raw open error.
+    - `histSegmentTmpTaken` removed: refuseNotRegular is now
+      `notRegular` (returns fs.ErrNotExist for nothing there) filtered;
+      loadHistOpen calls notRegular.
+    - Renames into place after a guarded open (publishCheckpoint,
+      writeFileDurably, seal, compaction's placeMerged) move whatever is at
+      the `.tmp` then: a swap between open and rename is renamed into
+      place, never written through, and refused at the next open. Same
+      accepted swap-only class as the O_NOFOLLOW survivor; recorded in
+      the spec amendment.
+    - New cases in TestStoreOpenSymlinkedDBFileErrors (whole messages,
+      under the symlinked dbFile): the wal swap (refused, link and copy
+      left, copy not truncated); a link at the open segment's name planted
+      from logDirReadHook (loadHistOpen's refusal under dbFile); a link at
+      the next `.ckpt.tmp` (checkpoint refusal under dbFile); a removed wal
+      file read through collectRecords (`wal file 00000001 is missing`);
+      with the folder paused, a link at segment 1's `.tmp` before a fold
+      (openSegmentFor's refusal), and a fold whose logFoldWrittenHook swaps
+      the open segment for a link and fails (foldIntoSegment's reset
+      refusal, joined with the hook's error, link left); a link at
+      `backup-cuts.tmp` planted from logDirReadHook before a torn-tail
+      truncation (noteRecoveryCut's refusal).
+    - Spec: Recovery step 3 amendment (2026-12-06) extended.
+  - Mutants (round 3; scratch copy, removed; `-run` the symlinked-dbFile,
+    writer, checkpoint, hist, dirTarget, LogStoreRecover, StoreOpenRefuses
+    and LogStoreTorn tests): replayFile O_RDWR unguarded KILLED (F1);
+    refusal not under s.name in writeCheckpoint KILLED, replayFile
+    KILLED, loadHistOpen KILLED, openSegmentFor KILLED, foldIntoSegment
+    KILLED, backup-cuts KILLED; underName a no-op KILLED;
+    collectFileRecords returning the raw error KILLED; notRegular taking
+    nothing there for regular KILLED (28 tests). SURVIVED: sealOpen's
+    reset refusal not under s.name: reaching it needs a seal that fails
+    before its rename and a swap of the open segment before the reset, and
+    no hook makes a seal fail (a read-only directory fails the rename but
+    also stops the swap); kept for consistency, untested.
+  - Gates (round 3): `go vet ./...` clean with all 5 tag sets. `make lint`
+    3 times, fresh caches: 0, 0, 0 issues (after 5 wsl blank lines in the
+    new test cases, which a first set of 3 runs reported). cleanorder on
+    the edited files. farmgate (runs/ckpttmp3/summary.txt; race.log and
+    test.log read, no DATA RACE, FAIL or panic, then pruned to
+    summary.txt): test PASS (1397 passed, 26 skipped, 37 packages), race
+    PASS (1397 passed, 25 skipped). go.sum unchanged.
+  - Review round 3 (fresh reviewer): FAIL, two findings with red tests
+    (scratchpad `ckpttmprev2-zz_rev_test.go.txt`). F1: a backup tick's
+    refusal named a symlinked dbFile's target: `TestRevTickRefusalUnderName`
+    (dangling link at `target.db/backup-upload.tmp`, then `backupTick`)
+    named `.../target.db/backup-upload.tmp`; errBackupStageTaken was a
+    plain fmt.Errorf, so not renameable; underName renamed only the first
+    refusal; compaction's merge refusal named the target. F2: the sealOpen
+    survivor is reachable: `TestRevSealResetUnderName` (fold, close the
+    open segment's file, swap it for a link, `sealNow`: writeTail's Flush
+    fails and reset refuses the link).
+  - Fixes (round 4):
+    - `namedUnder(err, dir, name)` (store_fsutil.go) walks the whole error
+      tree (`walkErrors`: single and multi Unwrap) collecting every
+      nameTakenError in dir, and returns a `renamedError` wrapping err
+      whose message replaces each such path with the path under name, so
+      wrappers whose messages fmt.Errorf fixed at creation are renamed too
+      (an in-place rename of the inner refusal, as round 3 did, left a
+      `fmt.Errorf("...: %w", ...)` wrapper's message unrenamed; found by
+      TestNamedUnder). `logStore.underName` is namedUnder(err, s.dir,
+      s.name). A refusal outside dir (a leftover beside the target, a
+      restore's `<target>.restoring`) keeps its real path.
+    - backupTick names its returned error once, at the top level (deferred
+      s.underName).
+    - inBackupStage returns `&nameTakenError{taken: errBackupStageTaken,
+      path: stage}` (no advice suffix: the sentinel gives it), so it is
+      renamed; nameTakenError gained an `advice` field (notRegular's is
+      "; move them aside").
+    - compactStoreDir: `namedUnder(mergeSmallSegments(cfg.dbFile),
+      cfg.dbFile, cfg.configuredDBFile)`. compactLog's refusals are already
+      named where its checkpoint, fold and seal make them; a second
+      s.underName there was an equivalent mutant (survived), so dropped.
+    - Spec Recovery step 3 amendment (2026-12-06) now lists exactly which
+      refusals are named under dbFile as configured, and that a restore's
+      wal-part assembly in `<dbFile>.restoring` and leftovers beside a
+      linked dbFile keep their real paths.
+    - Tests (whole messages): TestLogStoreBackupTickRefusalsUnderName
+      (store_backup_tick_test.go; the reviewer's tick case, and a file at
+      `backup-stage.tmp` refused by the first tick after a reopen);
+      TestStoreCompactRefusalUnderName (store_compact_test.go; a dangling
+      link at the merge's `00000003.hist.tmp` planted from logDirReadHook
+      after the open's check, under a symlinked dbFile, segments left);
+      TestNamedUnder (store_open_test.go; a fmt.Errorf-wrapped join of two
+      refusals in the target and a leftover beside it); the reviewer's
+      seal case in TestStoreOpenSymlinkedDBFileErrors.
+  - Mutants (round 4; scratch copy, removed): sealOpen's `return err`
+    (store_seal.go:759) KILLED (was the round-3 survivor); backupTick
+    without underName KILLED; stage refusal a plain fmt.Errorf KILLED;
+    namedUnder renaming only the first refusal KILLED; compaction merge
+    refusal not renamed KILLED; renamedError giving the unrenamed message
+    KILLED; compactLog error not renamed SURVIVED (equivalent: its sites
+    already rename), so that call was removed.
+  - Gates (round 4): `go vet ./...` clean with all 5 tag sets. `make lint`
+    3 times, fresh caches: 0, 0, 0 issues (after 2 wsl blank lines a first
+    set of 3 runs reported). cleanorder on the edited files. farmgate
+    (runs/ckpttmp4/summary.txt; logs read, then pruned): test PASS (1400
+    passed, 26 skipped, 37 packages); race FAIL rc=2:
+    `TestHistoryLimitQueryAllocationIndependentOfHistory`
+    (store_history_limit_test.go:570) `15448` not less than `13664`, a
+    process-wide TotalAlloc comparison of history limit queries, a path
+    this change does not touch. Load-matched race A/B (HEAD vs this tree,
+    2 parallel instances x 5 runs per side): 0/10 vs 0/10 failures; the
+    new tests run in one race process with it, 3 times: no failure. Race
+    rerun on identical code (runs/ckpttmp4-race/summary.txt; race.log
+    read, no DATA RACE, FAIL or panic, pruned): race PASS (1400 passed, 25
+    skipped). Recorded as a load-sensitive allocation bound, not caused by
+    this change; not masked. go.sum unchanged.

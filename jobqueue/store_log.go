@@ -1264,6 +1264,11 @@ type logArchive struct {
 type logStore struct {
 	dir string
 
+	// name is dbFile as configured, which dir is the target of if it is a
+	// symbolic link: recovery's errors and logs name the store, and its files,
+	// under it (see recoverLogStore).
+	name string
+
 	// identity tells this store's incremental backup from another store's
 	// (see storeIdentity).
 	identity string

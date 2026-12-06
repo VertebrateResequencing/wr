@@ -889,6 +889,64 @@ func TestLogStoreCheckpointKeepsEmptyEnv(t *testing.T) {
 	})
 }
 
+func TestLogStoreCheckpointTmpNotRegular(t *testing.T) {
+	if runnermode || servermode {
+		return
+	}
+
+	ctx := context.Background()
+
+	for _, kind := range bkNamesKinds() {
+		Convey("Given a log store checkpointed once, then changed, with "+kind.desc+" put at its next "+
+			"checkpoint's .tmp name while it runs", t, func() {
+			dir := filepath.Join(t.TempDir(), "store")
+			s := openLogStoreIn(ctx, dir)
+
+			_, err := s.storeNewJobsGuarded(ctx, testLogJobs("ckpt tmp taken", "ckpttmp", 20), false, nil)
+			So(err, ShouldBeNil)
+
+			first := checkpointed(s)
+
+			_, err = s.storeNewJobsGuarded(ctx, testLogJobs("ckpt tmp taken more", "ckpttmp", 5), false, nil)
+			So(err, ShouldBeNil)
+
+			walsBefore, err := walFileNumbers(dir)
+			So(err, ShouldBeNil)
+
+			file, _ := s.w.Durable()
+			tmp := checkpointPath(dir, file+1) + storeTmpExt
+			outside, entry := plantNotRegular(t, kind, tmp)
+
+			Convey("the checkpoint refuses it, naming it, before deleting any wal file or the previous "+
+				"checkpoint, leaves it, and the store reopens with every job once it is moved aside", func() {
+				err = s.checkpoint()
+				So(err, ShouldWrap, errStoreNameTaken)
+				So(err.Error(), ShouldEqual, errStoreNameTaken.Error()+": "+tmp+"; move them aside")
+				soPlantedLeft(tmp, entry, outside)
+
+				So(s.checkpointFrom(), ShouldEqual, first)
+				So(checkpointPath(dir, first), shouldExist)
+				So(checkpointPath(dir, file+1), shouldNotExist)
+
+				walsAfter, errw := walFileNumbers(dir)
+				So(errw, ShouldBeNil)
+				So(walsAfter, ShouldHaveLength, len(walsBefore)+1)
+				So(walsAfter[:len(walsBefore)], ShouldResemble, walsBefore)
+
+				So(s.close(ctx), ShouldBeNil)
+				So(os.RemoveAll(tmp), ShouldBeNil)
+
+				reopened, erro := openLogStore(ctx, dir)
+				So(erro, ShouldBeNil)
+
+				Reset(func() { So(reopened.close(ctx), ShouldBeNil) })
+
+				So(inspectedCount(reopened, kindLive), ShouldEqual, 25)
+			})
+		})
+	}
+}
+
 // rewriteTrailerOffset sets block offset i of the trailer of the checkpoint at
 // path to off, framing the trailer again, so its CRC still matches.
 func rewriteTrailerOffset(path string, i int, off uint64) {

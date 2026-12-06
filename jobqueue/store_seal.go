@@ -561,7 +561,7 @@ func (o *histOpen) readFolds(f *os.File) (time.Time, error) {
 // or a symbolic link, which the open has already refused (see
 // refuseStoreNamesTaken) unless it was put there since, is errStoreNameTaken,
 // naming it, and left: not read, removed or written through (see
-// histSegmentTmpTaken). Every other .hist.tmp in dir that is a regular file,
+// notRegular). Every other .hist.tmp in dir that is a regular file,
 // which no open segment can be, is removed. A frame of the file is read only
 // if a whole fold frame follows it, and a block's CRC is checked but its
 // records are not read: the fold frames hold what the footer needs.
@@ -572,7 +572,7 @@ func loadHistOpen(dir string, n uint32, ch codec.Handle) (*histSegmentWriter, er
 
 	path := histSegmentPath(dir, n) + storeTmpExt
 
-	err := histSegmentTmpTaken(path)
+	err := notRegular(path, errStoreNameTaken)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, nil //nolint:nilnil // no open segment is not an error
 	}
@@ -591,7 +591,7 @@ func loadHistOpen(dir string, n uint32, ch codec.Handle) (*histSegmentWriter, er
 	}
 
 	w := &histSegmentWriter{dir: dir, n: n, ch: ch, open: o, started: started, raw: o.raw}
-	if w.f, err = openHistSegmentTmp(path, 0); err != nil {
+	if w.f, err = openStoreFile(path, os.O_WRONLY, errStoreNameTaken); err != nil {
 		return nil, err
 	}
 
@@ -756,7 +756,7 @@ func (s *logStore) sealOpen() error {
 				err = errors.Join(err, w.reset())
 			}
 
-			return err
+			return s.underName(err)
 		}
 	default:
 		if err := syncDir(s.dir); err != nil {
@@ -872,7 +872,7 @@ func (s *logStore) openSegmentFor() (*histSegmentWriter, error) {
 
 	w, err := createHistSegment(s.dir, n, s.ch)
 	if err != nil {
-		return nil, err
+		return nil, s.underName(err)
 	}
 
 	s.open = w
@@ -1033,7 +1033,7 @@ func (s *logStore) foldIntoSegment(f *historyFold) error {
 	}
 
 	if err != nil {
-		return errors.Join(err, w.reset())
+		return s.underName(errors.Join(err, w.reset()))
 	}
 
 	s.publishOpenSamples(update)

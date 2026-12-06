@@ -4247,3 +4247,55 @@ func TestLogStoreRestoreAfterCrashMidSegmentPut(t *testing.T) {
 		})
 	})
 }
+
+// TestLogStoreBackupTickRefusalsUnderName proves that a tick's refusal of
+// something other than a regular file at a name it writes in the store's
+// directory names it under the db file as configured, not the target of a
+// symbolic link at it, as the open's refusal does.
+func TestLogStoreBackupTickRefusalsUnderName(t *testing.T) {
+	if runnermode || servermode {
+		return
+	}
+
+	ctx := context.Background()
+
+	Convey("Given a log store backed up to S3 at the target of a symbolic link at the db file", t, func() {
+		withManualBackupTicks()
+		withFakeS3Objects()
+
+		cfg := incBackupConfig(t, internal.Development)
+		target := filepath.Join(t.TempDir(), "target.db")
+		So(os.Symlink(target, cfg.dbFile), ShouldBeNil)
+		cfg.dbBkFile = storeWipeS3Backup
+		cfg.forceBackups = true
+
+		s := openIncBackupStore(ctx, cfg)
+		addIncTestJobs(ctx, s, "tick names", 3)
+
+		Convey("a tick refuses a dangling symbolic link put at its upload name, naming it under the db file",
+			func() {
+				So(s.checkpoint(), ShouldBeNil)
+				So(os.Symlink(filepath.Join(t.TempDir(), "absent"), filepath.Join(target, backupUploadName)),
+					ShouldBeNil)
+
+				err := s.backupTick()
+				So(err, ShouldWrap, errStoreNameTaken)
+				So(err.Error(), ShouldEqual, errStoreNameTaken.Error()+": "+
+					filepath.Join(cfg.dbFile, backupUploadName)+"; move them aside")
+			})
+
+		Convey("once ticked and reopened with a file put at its backup stage's name, the first tick refuses "+
+			"it, naming it under the db file", func() {
+			So(s.backupTick(), ShouldBeNil)
+			So(s.close(ctx), ShouldBeNil)
+
+			plantFileHolding(filepath.Join(target, backupStageName), "precious")
+
+			reopened := openIncBackupStore(ctx, cfg)
+
+			err := reopened.backupTick()
+			So(err, ShouldWrap, errBackupStageTaken)
+			So(err.Error(), ShouldEqual, errBackupStageTaken.Error()+": "+filepath.Join(cfg.dbFile, backupStageName))
+		})
+	})
+}

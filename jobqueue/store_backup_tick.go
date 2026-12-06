@@ -1099,7 +1099,9 @@ func (s *logStore) finishBackups() {
 //
 // The wal bytes go before C so that a crash between never leaves a backup whose
 // newest checkpoint's walFrom file is missing.
-func (s *logStore) backupTick() error {
+func (s *logStore) backupTick() (err error) {
+	defer func() { err = s.underName(err) }()
+
 	b := s.inc
 
 	b.tickMu.Lock()
@@ -1107,7 +1109,7 @@ func (s *logStore) backupTick() error {
 
 	b.startGating()
 
-	if err := s.prepareBackupOnce(); err != nil {
+	if err = s.prepareBackupOnce(); err != nil {
 		return err
 	}
 
@@ -1451,7 +1453,7 @@ func (s *logStore) inBackupStage(fn func(stage string) error) error {
 	case err != nil:
 		return err
 	case !info.IsDir():
-		return fmt.Errorf("%w: %s", errBackupStageTaken, stage)
+		return &nameTakenError{taken: errBackupStageTaken, path: stage}
 	default:
 		if err = os.RemoveAll(stage); err != nil {
 			return err
@@ -1676,7 +1678,7 @@ func (s *logStore) noteRecoveryCut(n uint32, end int64) error {
 		content = fmt.Appendf(content, "%0*x %d\n", wal.SegmentDigits, file, s.recoveryCuts[file])
 	}
 
-	return writeFileDurably(filepath.Join(s.dir, recoveryCutsFile), content)
+	return s.underName(writeFileDurably(filepath.Join(s.dir, recoveryCutsFile), content))
 }
 
 // reshipSpanning ships again, under its own name, the last part of wal file n

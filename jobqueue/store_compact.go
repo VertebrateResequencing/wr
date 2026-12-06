@@ -637,11 +637,13 @@ func compactStoreDir(ctx context.Context, cfg storeConfig) error {
 	s.manualCheckpoints = true
 	s.startBackground()
 
+	// compactLog's refusals are named under cfg.configuredDBFile where its
+	// checkpoint, fold and seal make them (see logStore.underName).
 	if err = errors.Join(s.compactLog(), s.close(ctx)); err != nil {
 		return err
 	}
 
-	return mergeSmallSegments(cfg.dbFile)
+	return namedUnder(mergeSmallSegments(cfg.dbFile), cfg.dbFile, cfg.configuredDBFile)
 }
 
 // sealedRaw returns the raw bytes the last fold frame of sealed segment f

@@ -36,6 +36,7 @@ import (
 	"runtime/debug"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -1247,4 +1248,55 @@ func writeBackedUpSegments(ctx context.Context, cfg storeConfig, shipped int) []
 	So(s.close(ctx), ShouldBeNil)
 
 	return all
+}
+
+// TestStoreCompactRefusalUnderName proves that compaction's refusal of
+// something other than a regular file at its merge's name, put there after
+// the open's check, names it under the db file as given, not the target of a
+// symbolic link at it.
+func TestStoreCompactRefusalUnderName(t *testing.T) {
+	if runnermode || servermode {
+		return
+	}
+
+	ctx := context.Background()
+
+	Convey("Given 3 small segments in a store at the target of a symbolic link at the db file, and a "+
+		"symbolic link put at the merge's .tmp name once recovery lists the directory", t, func() {
+		pauseLogFolder()
+
+		target := filepath.Join(t.TempDir(), "target.db")
+		s := openLogStoreIn(ctx, target)
+		writeMovedTwice(ctx, s, []string{convertMovedFromRG, convertRG2, convertMovedToRG})
+		So(s.close(ctx), ShouldBeNil)
+		So(histNumbers(target), ShouldResemble, []uint32{1, 2, 3})
+
+		dbFile := filepath.Join(t.TempDir(), convertDBName)
+		So(os.Symlink(target, dbFile), ShouldBeNil)
+
+		name := filepath.Base(histSegmentPath(target, 3)) + storeTmpExt
+		merged := filepath.Join(target, name)
+
+		var planted atomic.Bool
+
+		plant := func() {
+			if planted.CompareAndSwap(false, true) {
+				So(os.Symlink(filepath.Join(t.TempDir(), "absent"), merged), ShouldBeNil)
+			}
+		}
+
+		logDirReadHook.Store(&plant)
+		Reset(func() { logDirReadHook.Store(nil) })
+
+		Convey("compacting refuses it, naming it under the db file, and leaves it and the segments", func() {
+			_, err := CompactDBFileStats(dbFile)
+
+			So(planted.Load(), ShouldBeTrue)
+			So(err, ShouldWrap, errStoreNameTaken)
+			So(err.Error(), ShouldEqual, errStoreNameTaken.Error()+": "+filepath.Join(dbFile, name)+
+				"; move them aside")
+			So(merged, shouldExist)
+			So(histNumbers(target), ShouldResemble, []uint32{1, 2, 3})
+		})
+	})
 }

@@ -824,6 +824,43 @@ whether `openStore` (including E2's recovery of `.restoring`), E6 compact,
    by the folder or by E6 compact: either fails naming it and leaves it.
    A regular file there is written over, as a create that failed before
    its first commit can leave one.
+   Amended 2026-12-06 (PR review pass 7, A2): the same holds for every
+   file the store creates or truncates, in its directory or one wr made
+   for it: a checkpoint's `.ckpt.tmp` (Checkpoints, step 3), the `.tmp`
+   of `VERSION`, `IDENTITY`, `backup-cuts` and a conversion's `SOURCE`, a
+   conversion's checkpoint, a wal file a restore assembles from parts in
+   `.restoring` (E2), and a file a backup's download makes in the store
+   directory, `.restoring` or `backup-stage.tmp`. Each is opened through
+   one helper (`openStoreFile`), which looks (`Lstat`) and then opens
+   without following a link (`O_NOFOLLOW`); minio writes an S3 download,
+   staging it and renaming it into place, so that download only looks.
+   Something other than a regular file there, such as one put there after
+   the open's check, fails with `errStoreNameTaken` naming it, and is left
+   as it is, with nothing written through it and no cleanup removing it.
+   Before this, a symbolic link at a checkpoint's `.tmp` was written
+   through, overwriting the file it pointed to, renamed into place as the
+   `.ckpt`, and the wal files below the cut deleted, leaving a store the
+   next open refused.
+   The wal writer creates its files `O_EXCL`, which already fails on any
+   entry there, and the lock file beside `dbFile` is never written.
+   Recovery opens each wal file it replays, which step 4 may truncate,
+   through the same helper. These refusals name the entry under `dbFile`
+   as configured, as the open's check does, even within a wrapped or
+   joined error: those of recovery (a replayed wal file, the open
+   segment, `backup-cuts`), of a running store (a checkpoint's
+   `.ckpt.tmp`, a fold's or seal's segment `.tmp`), of a backup tick
+   (its S3 upload staging, its downloads into the store directory, and
+   `backup-stage.tmp`, refused as `errBackupStageTaken` if it is not a
+   directory), and of E6 compact (its fold, seal and checkpoint, and a
+   merge's `.tmp`). A restore's wal-part assembly in `<dbFile>.restoring`
+   and the leftovers beside a linked `dbFile` (E2) are named by their
+   real paths, beside the link's target, as ruled for leftovers. A rename into place after a guarded open (a checkpoint's
+   `.ckpt.tmp` to `.ckpt`, a durable write's `.tmp`, the seal's and
+   compaction's segment renames) moves whatever is then at the `.tmp`
+   name: an entry swapped in between the open and the rename is renamed
+   into place, never written through, and the next open refuses it. That
+   window, like a link swapped in between the look and the open, is
+   accepted.
 4. Damage rules over that range: a file followed by another is valid up to
    the `prevEnd` of the first later file with a whole header, if that
    header names it; if it names an earlier file, it skips this one as spent
@@ -884,6 +921,16 @@ whether `openStore` (including E2's recovery of `.restoring`), E6 compact,
    file 1 (its header is durable from the writer's start) in the tick
    that ships `VERSION`, before it, and drops no part of a wal file until
    it holds a checkpoint.
+   Amended 2026-12-06 (PR review pass 7, A2): recovery's corruption
+   errors name a wal file or checkpoint by its number, as the missing-file
+   and wrong-header errors already did, and the store as `dbFile` as
+   configured, not the target of a symbolic link at it: "no checkpoint in
+   `<dbFile>` has a valid trailer", "wal file `NNNNNNNN` is damaged at
+   ..., before its durable end ...", "has no header" and "starts with a
+   damaged header, followed by N bytes". The warnings of a truncated tail,
+   a removed torn file, an absent `walFrom` file and a `.tmp` left
+   (step 1) name the file or directory under `dbFile` as configured.
+   Before this, these named the link's target (E2 amendment 2026-11-29).
 5. Set the seq counter to 1 + the maximum seq seen in the checkpoint
    header, the scanned wal records and history (Phase 1: `history.bolt`
    `meta`'s highest folded `complete` seq; Phase 2: the highest in the
@@ -988,6 +1035,16 @@ recovery dropped (Recovery step 4's lost deletes) that it holds with no
 record as late as their key's completion, so they ride along in no later
 checkpoint. Only those keys: at a cut, an entry whose delete or rerun
 record is after the cut looks the same.
+
+Amended 2026-12-06 (PR review pass 7, A2): step 3 writes the
+`NNNNNNNN.ckpt.tmp` only if a regular file or nothing is at that name, and
+never through a symbolic link put there after it looked (Recovery, step 3,
+amendment of 2026-12-06). Anything else fails the checkpoint with
+`errStoreNameTaken` naming it, before step 4, so no checkpoint or wal file
+is deleted, the entry is left, and once it is moved aside the store opens
+with every write. Before this, the checkpoint wrote through a symbolic link
+there, renamed the link into place as the `.ckpt` and deleted the wal files
+below the cut.
 
 ### Folder and history
 

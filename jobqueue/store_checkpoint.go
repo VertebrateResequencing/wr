@@ -238,8 +238,9 @@ func openCheckpoint(dir string, n uint32) (checkpointHeader, []uint64, *os.File,
 
 // newestCheckpoint opens the newest checkpoint in dir with a valid trailer,
 // returning its number, header and block offsets, or a nil file if dir has no
-// checkpoint. Checkpoint files with none valid is errStoreCorrupt.
-func newestCheckpoint(dir string) (uint32, checkpointHeader, []uint64, *os.File, error) {
+// checkpoint. Checkpoint files with none valid is errStoreCorrupt, naming dir
+// as name: dbFile as configured.
+func newestCheckpoint(dir, name string) (uint32, checkpointHeader, []uint64, *os.File, error) {
 	numbers, err := checkpointNumbers(dir)
 	if err != nil {
 		return 0, checkpointHeader{}, nil, nil, err
@@ -253,7 +254,7 @@ func newestCheckpoint(dir string) (uint32, checkpointHeader, []uint64, *os.File,
 	}
 
 	if len(numbers) > 0 {
-		err = fmt.Errorf("%w: no checkpoint in %s has a valid trailer", errStoreCorrupt, dir)
+		err = fmt.Errorf("%w: no checkpoint in %s has a valid trailer", errStoreCorrupt, name)
 	}
 
 	return 0, checkpointHeader{}, nil, nil, err
@@ -1122,7 +1123,7 @@ func (e *logLive) swapRefs(swapped func(wal.Ref) wal.Ref) {
 // block that is damaged or holds a record that does not parse; an error
 // reading the checkpoint is returned as it is.
 func (s *logStore) loadCheckpoint() (checkpointHeader, error) {
-	n, header, offsets, f, err := newestCheckpoint(s.dir)
+	n, header, offsets, f, err := newestCheckpoint(s.dir, s.name)
 	if err != nil || f == nil {
 		return checkpointHeader{}, err
 	}
@@ -1312,7 +1313,9 @@ func (s *logStore) checkpointLocked() error {
 // writeCheckpoint writes the checkpoint cut at walFrom, its backlog starting
 // at histFrom, merging the previous checkpoint with the wal files before the
 // cut (spec "Checkpoints", steps 2 and 3 up to the rename), and returns the
-// new Ref of each record it copied, by its old Ref.
+// new Ref of each record it copied, by its old Ref. Something other than a
+// regular file at the checkpoint's .tmp name is errStoreNameTaken, and left
+// (see openStoreFile), so the checkpoint fails before anything is deleted.
 func (s *logStore) writeCheckpoint(walFrom uint32, histFrom historyPos) (map[wal.Ref]wal.Ref, error) {
 	m, err := s.newCheckpointMerge(walFrom, histFrom)
 	if err != nil {
@@ -1328,9 +1331,9 @@ func (s *logStore) writeCheckpoint(walFrom uint32, histFrom historyPos) (map[wal
 	path := checkpointPath(s.dir, walFrom)
 	tmp := path + storeTmpExt
 
-	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, dbFilePermission)
+	f, err := openStoreFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, errStoreNameTaken)
 	if err != nil {
-		return nil, err
+		return nil, s.underName(err)
 	}
 
 	swap, err := m.write(f)

@@ -121,9 +121,10 @@ func assembleWALFile(dir string, n uint32, parts []backupPart) error {
 }
 
 // appendParts appends the content of each of parts, files in dir, to the file
-// at path, creating it if need be, and fsyncs it.
+// at path, creating it if need be, and fsyncs it. Something other than a
+// regular file at path is errStoreNameTaken, and left (see openStoreFile).
 func appendParts(dir, path string, parts []backupPart) error {
-	out, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_APPEND, dbFilePermission)
+	out, err := openStoreFile(path, os.O_WRONLY|os.O_CREATE|os.O_APPEND, errStoreNameTaken)
 	if err != nil {
 		return err
 	}

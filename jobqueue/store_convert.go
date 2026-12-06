@@ -1394,14 +1394,16 @@ func openBoltSource(path string) (src *bolt.DB, err error) {
 	return src, nil
 }
 
-// newStoreBuild opens the checkpoint in dir for writing.
+// newStoreBuild opens the checkpoint in dir for writing. Something other than
+// a regular file at its name is errStoreNameTaken, and left (see
+// openStoreFile).
 func newStoreBuild(ctx context.Context, dir string, upgrade *dbUpgradeReporter) (*storeBuild, error) {
 	b := &storeBuild{ctx: ctx, upgrade: upgrade, ch: new(codec.BincHandle), dir: dir,
 		looked: make(map[logKey]struct{}), lookedGroups: make(map[string]struct{}),
 		header: checkpointHeader{walFrom: convertWalFrom, histFrom: convertFolded()}}
 
-	ckpt, err := os.OpenFile(checkpointPath(dir, convertWalFrom), os.O_WRONLY|os.O_CREATE|os.O_TRUNC,
-		dbFilePermission)
+	ckpt, err := openStoreFile(checkpointPath(dir, convertWalFrom), os.O_WRONLY|os.O_CREATE|os.O_TRUNC,
+		errStoreNameTaken)
 	if err != nil {
 		return nil, err
 	}
