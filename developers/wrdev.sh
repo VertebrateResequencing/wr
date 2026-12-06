@@ -4390,7 +4390,9 @@ cmd_prodsim() {  # prodsim [hours] [simMinuteSecs] [scale] - PRODUCTION-SHAPED S
     # the default (log) store's db is a directory: remove an earlier run's, and, with no
     # fixture to copy, make it empty, since wr creates a new store in an empty directory
     # but not through a dangling symlink (mkdir: file exists)
-    dbpath="$WRDEV_PRODSIM_DBDIR/db"; rm -rf "${dbpath:?}"
+    # also an earlier run's kept bbolt file and any conversion left part-way: the store
+    # converts at the link's target, so they sit beside it as db.bolt-pre-* and db.converting
+    dbpath="$WRDEV_PRODSIM_DBDIR/db"; rm -rf "${dbpath:?}" "${dbpath:?}".*
     [ -n "${WRDEV_PRODSIM_DB:-}" ] || mkdir "$dbpath" || die "could not make $dbpath"
     ln -s "$dbpath" "$PROD_RUN/db" || die "could not link $PROD_RUN/db"
   fi
@@ -4586,7 +4588,7 @@ prodsim_cleanup() {  # idempotent: stop the restarter, prodsim, our manager, and
   if [ "${WRDEV_PRODSIM_KEEP_DB:-0}" != "1" ]; then
     # the log store's db and its backup are directories
     rm -rf "${PROD_RUN:?}/db" "${PROD_RUN:?}/db".* "${PROD_RUN:?}/db_bk"* 2>/dev/null
-    [ -n "${WRDEV_PRODSIM_DBDIR:-}" ] && rm -rf "${WRDEV_PRODSIM_DBDIR:?}/db" 2>/dev/null
+    [ -n "${WRDEV_PRODSIM_DBDIR:-}" ] && rm -rf "${WRDEV_PRODSIM_DBDIR:?}/db" "${WRDEV_PRODSIM_DBDIR:?}/db".* 2>/dev/null
     [ -n "${WRDEV_PROD_BKFILE:-}" ] && rm -rf "${WRDEV_PROD_BKFILE:?}" "${WRDEV_PROD_BKFILE:?}".* 2>/dev/null
     echo "  removed the working DB; outputs kept in ${PS_OUT:-?}"
   fi

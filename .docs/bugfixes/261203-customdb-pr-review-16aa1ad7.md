@@ -6062,3 +6062,18 @@
     passed, 25 skipped). go.sum unchanged.
   - Files: jobqueue/store_convert.go, jobqueue/store_convert_test.go,
     jobqueue/store_open_test.go, .docs/customdb/spec.md.
+
+- [x] A second prodsim run or soak in the same `WRDEV_PRODSIM_DBDIR` with a
+  bbolt fixture fails to start: the store converts at the link's target, so
+  the kept `db.bolt-pre-<version>` lands beside `$WRDEV_PRODSIM_DBDIR/db`,
+  which neither wrdev.sh's prodsim setup nor `prodsim_cleanup` removed, and
+  the next conversion refuses with errBoltPreExists (a regression of the 1g.6
+  incidental's `db.*` glob, which only covered `$PROD_RUN/db.*`).
+  - Source: PR review pass 7, area A9.
+  - Red: scratchpad `p7-a9/repro.sh` (verbatim setup and cleanup, two runs,
+    converting via CompactDBFileStats): run 2 `the name a database conversion
+    keeps the bbolt file under is taken: .../run/dbdir/db.bolt-pre-dev`.
+  - Fixed: developers/wrdev.sh's setup and cleanup also remove
+    `$WRDEV_PRODSIM_DBDIR/db.*` (guarded with `:?`). The repro with the
+    fixed lines converts in both runs, as does a variant with no cleanup at
+    all (a crashed or KEEP_DB run). farmgate test (runs/prodsimdbdir).
