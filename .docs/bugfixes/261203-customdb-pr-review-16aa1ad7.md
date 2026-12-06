@@ -6077,3 +6077,516 @@
     `$WRDEV_PRODSIM_DBDIR/db.*` (guarded with `:?`). The repro with the
     fixed lines converts in both runs, as does a variant with no cleanup at
     all (a crashed or KEEP_DB run). farmgate test (runs/prodsimdbdir).
+
+- [x] A live read through a symlinked dbFile names the link's target:
+  `segmentFile` (store_log.go ~1816) returns `os.Open(recordFilePath(s.dir,
+  n))`'s *PathError unchanged, so every live read (liveJobsOf via
+  readFrameJobBodies, so a `wr add`'s dependentJobs; readStd, so
+  retrieveJobStd's log) names `<target>/0000000N.wal` on an EMFILE/ESTALE/
+  EACCES. History reads (historyOpenFile) may share the gap. This is the
+  runtime-read remainder of the class the open/recovery (e8754ac3) and
+  restore (28391de3) fixes closed; close the class, not the one site.
+  - Source: PR review pass 8, area A1.
+  - Red: `TestP8A1LiveReadErrorNamesConfigured` (symlinked dbFile, chmod 0
+    the target's wal/ckpt, `s.liveJobsOf`): `open .../002/target.db/
+    00000001.wal: permission denied`.
+  - Orchestrator ruling: close the class: rename *fs.PathError and
+    *os.LinkError paths in s.dir under s.name the way renamedError does
+    refusals, idempotently, keeping errors.Is/As; apply at the boundaries
+    where runtime store errors leave the logStore; audit the filesystem
+    calls; numbered recovery/checkpoint errors unchanged.
+  - Red (HEAD code with the new tests, scratch copy removed):
+    TestStoreRuntimeErrorsNameConfigured, linked dbFile: an add to a dep
+    group reading a live dependent (storeNewJobsGuarded -> dependentJobs ->
+    liveJobsOf) `open .../target.db/00000001.wal: permission denied`;
+    retrieveJobStd's log `err="open .../target.db/00000001.wal: permission
+    denied\nopen ...` (stdout and stderr reads); a history query with
+    reads of `.hist` failing (wal.SetTestReadHook, EIO) `history segment
+    00000001: read .../target.db/00000001.hist: input/output error`.
+    Unlinked dbFile cases passed unchanged. TestNamedUnder's PathError,
+    LinkError and join cases named the target.
+  - Approach:
+    - namedUnder (store_fsutil.go) now renames, in the whole tree, a
+      nameTakenError's path, an *fs.PathError's Path and both of an
+      *os.LinkError's Old and New (an *os.SyscallError names no path),
+      when inside dir; paths outside keep theirs. walkErrors takes a
+      visitor that can prune: it does not descend into a *renamedError,
+      so namedUnder of an already-named error returns it unchanged (the
+      same value), and naming at more than one boundary never re-wraps.
+      errors.Is/As still reach the original errors.
+    - Boundary choice: every method of the store interface (store.go,
+      with depReader) that returns an error now names it once on the
+      way out: `defer s.nameErr(&retErr)` (30 methods; named results added,
+      `err` kept where already named). Not a decorator type around
+      *logStore: code and tests type-assert the store to *logStore, and a
+      decorator would not cover errors the logStore logs itself. Errors
+      that leave the store only as log lines are named at those log
+      sites: fold, checkpoint (note), wal write (writeFailed), backup tick
+      (finishBackups; noteFailure gets backupTick's already-named error;
+      backupGone), queued and durable change failures, modify, exit
+      update, and retrieveJobStd. Recovery: recoverLogStore names its
+      recover and wal.NewWriter errors (open, E6 compact, ReadStore,
+      ExportStore all recover through it). E6: compactLocked names every
+      error under the dbFile it was given (deferred, after resolving it),
+      compactStoreDir names compactLog's. ReadStore names readJobs'.
+    - Cost: one deferred nil check per store call on success; measured
+      below.
+  - Audit (os.Open/OpenFile/ReadFile/Stat/Lstat/ReadDir/Remove/RemoveAll/
+    Rename/Truncate in non-test jobqueue store*.go, 104 sites in 74
+    functions):
+    - Runtime reads and writes of a running store, all reached only from
+      store interface methods or background work (now named at the method
+      boundary or the log site): segmentFile (live reads, std),
+      historyOpenFile/readHistSection/readSegmentRaw/readHistFooter (history
+      reads), openCheckpoint/checkpointMerge, deleteRedundant and the other
+      `(s *logStore)` file calls, histSegmentWriter/loadHistOpen/
+      removeOtherHistTmps (fold, seal), syncDir, renameChecked,
+      removeIfExists, openStoreFile, writePacedFile, dirTarget/s3Target and
+      downloadBackupFile/backupContent/fileSum/copyFileTo/tarFile (backup
+      ticks and `backup`), readFileStart/readFileAt.
+    - Recovery: prepareStoreDir/refuseStoreNamesTaken/checkStoreDir (name
+      already), readWALPrefix/truncateWALTail/removeTmpEntry/
+      storeIdentity/readHistOpen (named by recoverLogStore's return;
+      numbered errors unchanged). Corrected in round 3:
+      readRecoveryCuts's own fmt.Errorf named the resolved
+      `<target>/backup-cuts` as text, which namedUnder does not rename (it
+      renames only path-carrying error values); it now takes the
+      configured name.
+    - Open path outside any logStore, already naming dbFile as configured
+      (unreadableOr, earlier items) or leftovers by their real paths as
+      ruled: dbFileFormOf, takeStoreLock, undoRestoreLeftovers, putBack,
+      setAside, prepareRestore, restoreLogStore, replaceWithRestored,
+      extractStoreBackup, refuseCorruptBeside/refuseLeftoverNotWrs/
+      refuseHistoryBolt/refuseRestoringOverForeign/refuseNotRemovable,
+      boltConversion and the conversion helpers (isBoltFile,
+      hasSecondBoltMeta, rereadBoltPageSize, pendingConversion,
+      clearConverting, removeConvertSource, boltPreSiblings), the
+      development wipe (removeStoreFiles, removeStoreDirFiles, removeOwned,
+      dirHoldsNothing, isEmptyDir), linkTarget, assembleWALFile/walPartsIn/
+      appendFileTo (in `.restoring`, real path as ruled). Corrected in
+      round 5: the development wipe and linkTarget were NOT named (the wipe
+      wrapped raw PathErrors on paths in the target; a failed link
+      resolution gave `lstat <target>`); both now are.
+    - (The "not covered" exception for an open-path ErrDBUnreadable's
+      inner cause, recorded here earlier, was removed in round 4: the
+      error openLogStoreInOrder returns is now named whole.)
+      newRecordingStore's recording file is outside the store.
+  - Tests: TestStoreRuntimeErrorsNameConfigured (store_open_test.go), for a
+    linked and an unlinked dbFile, whole messages: the live-dependent add;
+    retrieveJobStd's log line; a history query with `.hist` reads failing;
+    an open and a compaction with wal file 1 unreadable (ErrDBUnreadable
+    naming `(open <dbFile>/00000001.wal: permission denied)`); a
+    compaction of a store whose directory is unreadable (`open <dbFile>:
+    permission denied`). TestNamedUnder gained PathError (errors.Is
+    fs.ErrPermission, errors.As the same *fs.PathError), LinkError (both
+    paths), a join with a path beside the target kept, and idempotence
+    (the same value back; unlinked returns err itself).
+  - Mutants (scratch copy, removed): no boundary wrap (nameErr no-op)
+    KILLED; storeNewJobsGuarded without its underName KILLED; PathError not renamed KILLED; LinkError's second path not
+    renamed KILLED; non-idempotent wrap (no renamedError prune) KILLED;
+    retrieveJobStd log not renamed KILLED; recoverLogStore's recover error
+    not renamed KILLED (after adding the unreadable-wal open case);
+    compactLocked not renamed KILLED (after adding the unreadable-directory
+    case; compaction's wal error is already named by recoverLogStore).
+  - Spec: Recovery step 3 amendment's named-refusal list replaced by the
+    general rule (amended 2026-12-06, PR review pass 8, A1).
+  - Lint-driven shape: storeNewJobsGuarded and storeLimitGroups call
+    addNewJobs / writeLimitGroups and return `s.underName(err)` (a
+    deferred wrap tipped them over funlen); namedUnder's type switch moved
+    to `pathsOf` (gocyclo); checkIfLive's `//nolint:nilerr` became unused
+    and was removed.
+  - Speed: the wrap is a deferred nil check on success; `go build
+    -gcflags=-m` shows no named result moved to the heap (no allocation).
+    Interleaved A/B, HEAD vs this tree, 6 runs each (load ~3):
+    BenchmarkAddJobs median 23.00 vs 23.23ms, BenchmarkUpdateJobState
+    10 runs each 11.04 vs 11.07ms, BenchmarkArchiveJobs 89.78 vs 88.17ms:
+    no change beyond noise.
+  - Gates: `go vet ./...` clean with all 5 tag sets. `make lint` 3 times,
+    fresh caches: 0, 0, 0 issues (after the shape changes above and one
+    goconst on a test literal). cleanorder on the edited files. farmgate
+    (runs/pathnames/summary.txt, speed-results/ kept; logs read, then
+    pruned): test PASS (1402 passed, 26 skipped, 37 packages); speed PASS
+    ("no benchmark or scenario worsened by more than 10% at p<0.05 beyond
+    its own limit"; only the existing accepted RepGroupFullDetails/cold
+    items); race FAIL rc=2: TestHistoryLimitQueryAllocationIndependentOfHistory
+    (`17608` not less than `13568`), as in runs/ckpttmp4. go.sum unchanged.
+  - That race failure is pre-existing, not this change's: load-matched A/B
+    of the race lane's tests (`-race -run '^Test[A-K]'`, the jq_default_a_k
+    lane approximately) on 54a06f5a (before e8754ac3), HEAD and this tree,
+    run concurrently, twice each: it FAILED 6 of 6 (pre4 34888/34808,
+    HEAD 39352/34184, this tree 37192/34152 bytes, each about 2.5x the
+    bound), while it passes run alone (10 of 10 on each side, round 4).
+    The test compares process-wide runtime.MemStats.TotalAlloc, which
+    other tests' background goroutines in the same process add to. One of
+    the six runs (this tree) also failed TestHistoryQueryAllocationAfter-
+    FoldShrinks (3640 vs 3344); that test alone, HEAD vs this tree, 9 runs
+    each concurrently: 0 vs 0 failures. Reported to the caller as an
+    incidental test defect; not masked or changed here.
+- [ ] `TestHistoryLimitQueryAllocationIndependentOfHistory` fails the farmgate
+  race lane deterministically: it bounds process-wide
+  `runtime.MemStats.TotalAlloc`, which other tests' background goroutines in
+  the same process add to, so under the race lane it measures about 2.5x its
+  bound (`17608` not less than `13568`, runs/ckpttmp4 and runs/pathnames).
+  `TestHistoryQueryAllocationAfterFoldShrinks` shares the method (one
+  failure, 3640 vs 3344). Make both measure only the code under test, so
+  they still catch an allocation regression proportional to history but no
+  longer depend on what else runs in the process.
+  - Source: incidental, found by the live-read naming item's gates.
+  - Red: race lane tests `-race -run '^Test[A-K]'` run concurrently on
+    54a06f5a, HEAD and the working tree, twice each: failed 6 of 6; alone it
+    passes 10 of 10.
+  - Review (fresh reviewer): FAIL, verified by the orchestrator. (1)
+    Prefix rename: namedUnder renamed a path equal to dir (Rel "." is
+    local), adding the pair dir->name to a strings.Replacer over the whole
+    message, which then rewrote every substring starting with dir: a
+    LinkError{rename, T.bolt-pre-v1, T} gave `rename L.bolt-pre-v1 L`, and
+    `T.restoring/x` and `T2/f` in a join were renamed too; reachable from
+    compactLocked through convertOnOpen's renameBack. (2) The pendingCommit
+    reserveRunState returns (logStateCommit.WaitWithin) gave c.err /
+    c.w.err unnamed (a wal sync PathError on the target), which the server
+    logs in abandonReservation. (3) refuseCorruptBeside, reached from
+    compactLocked (and a start) with the resolved target, named
+    `<target> and <target>.corrupt`.
+  - Fixes:
+    - namedUnder no longer replaces paths: for each refusal, *fs.PathError
+      and *os.LinkError in the tree it builds a copy with its paths passed
+      through `under` (dir itself or a path inside it -> under name; any
+      other unchanged) and replaces that error's own whole message by the
+      copy's (`renamedMessage`), so no text outside those messages, and no
+      path merely starting with dir's, can change. dir itself is still
+      named as configured.
+    - logStateCommit carries its logStore and WaitWithin returns
+      `c.s.underName(...)` for both the append and the write error.
+    - undoRestoreLeftovers takes the name to give dbFile; refuseCorruptBeside
+      names it (cfg.configuredDBFile at a start, the given dbFile in
+      compaction) and the `.corrupt` by its real path.
+  - Deferred-error channels re-audited (what the store hands out that can
+    carry an error later): pendingCommit from reserveRunState (now named);
+    expectJobExitUpdate's func() returns nothing; registerRerunGuard's
+    *rerunGuard has no error-returning methods; storedNewJobs,
+    liveDependents, resolvedJob, archiveOutcome, completeJobsPage and
+    runStateRecovery hold no error, channel or func of errors;
+    queueJobChange calls the caller's change and logs its own failure
+    (named); `backup(w)` returns its error (named); the wal writer's
+    writeFailed callback only logs (named); recordingStore passes the
+    inner store's results through. No other channel found.
+  - Tests: TestNamedUnder: an *os.LinkError renaming `<target>.bolt-pre-x`
+    to the target gives `rename <target>.bolt-pre-x <name>: ...`; a join of
+    PathErrors on the target, `<target>.restoring/x` and `<target>2/f`
+    names only the first. TestStoreRuntimeErrorsNameConfigured (linked and
+    unlinked): a reservation whose wal sync fails (wal.SetTestSyncHook
+    returning a PathError) has its commit's WaitWithin fail with `wal: sync
+    segment 00000001: sync <dbFile>/00000001.wal: input/output error`.
+    TestStoreOpenSymlinkedDBFileErrors: a regular file at the target with a
+    `.corrupt` beside it: openStore and CompactDBFileStats both refuse with
+    `errCorruptBesideDBFile: <dbFile> and <target>.corrupt; both have been
+    left untouched, ...`.
+  - Mutants (scratch copy, removed): prefix rename restored (`under`
+    mapping any path starting with dir's) KILLED (TestNamedUnder); commit
+    wait's write error not named KILLED; corrupt-beside refusal naming the
+    resolved target KILLED; compaction passing the target as the name
+    KILLED; a start passing the target as the name KILLED; rerun on the new
+    code: no boundary wrap KILLED, PathError not renamed KILLED, LinkError's
+    second path not renamed KILLED, non-idempotent wrap KILLED.
+  - Spec: the 2026-12-06 general rule now covers the reservation commit,
+    the directory itself, whole-message rewriting with paths starting with
+    the directory's kept, and the `.corrupt` refusal's naming.
+  - Gates (this round): `go vet ./...` clean with all 5 tag sets. `make
+    lint` 3 times, fresh caches: 0, 0, 0 issues (after a `pathOpOpen` test
+    const for goconst). cleanorder on the edited files. farmgate
+    (runs/pathnames2/summary.txt, speed-results/ kept; logs read, then
+    pruned): test PASS (1402 passed, 26 skipped, 37 packages), race PASS
+    (1402 passed, 25 skipped; no DATA RACE, FAIL or panic; the routed
+    allocation tests did not fail this run), speed PASS (only the existing
+    accepted RepGroupFullDetails/cold items). go.sum unchanged.
+  - Re-review round 3: FAIL. (1, blocking) readRecoveryCuts formatted
+    `filepath.Join(s.dir, recoveryCutsFile)` into its own fmt.Errorf
+    twice, so a malformed backup-cuts named `<target>/backup-cuts` at a
+    start and in compaction (the audit above wrongly counted it covered:
+    namedUnder renames path-carrying error values, not formatted text).
+    Remnants: (2) a start's undoRestoreLeftovers error about the target
+    reached unreadableOr unnamed; (3) errCorruptBesideDBFile ended "and
+    start wr again" in compaction too; (4) putBackSynced logged `db` as the
+    resolved target; (5) WaitWithin's c.err branch was untested (its
+    unnamed mutant survived).
+  - Fixes (round 3):
+    - readRecoveryCuts(dir, name) formats the configured path; startRecovery
+      passes s.name.
+    - openLogStoreAt names undoRestoreLeftovers' error
+      (`namedUnder(err, cfg.dbFile, cfg.configuredDBFile)`) before
+      unreadableOr.
+    - errCorruptBesideDBFile's message ends "so keep the one holding the
+      data, remove the other"; adviseStart adds " and start wr again" for
+      it at a manager start only, as for errStoreNameTaken.
+    - putBackSetAside(ctx, dbFile, name) (PutBackSetAsideDB, the cloud
+      deploy's, passes dbFile as both) and putBackSynced log `db` as name.
+    - WaitWithin's c.err: in production it holds only errDBClosed or a
+      block-encoding error, neither naming a path, so it is covered by a
+      direct test of the commit (TestLogStateCommitNamesAppendError).
+    - Sweep (every fmt.Errorf/errors.New/log key in jobqueue/store*.go and
+      jobqueue/wal formatting s.dir, a path joined from it, or a resolved
+      dbFile): wal formats only file numbers and offsets (paths come only
+      in wrapped PathErrors, renamed). Found and fixed besides
+      readRecoveryCuts: the conversion's sourceNotRegular, resume
+      (errBadConvertSource), checkDBFileFree (errConvertDBFileTaken),
+      checkKeptBolt (errConvertKeptBoltGone) and keptBoltNotRegular named
+      `c.dbFile`, the resolved target, where they mean dbFile; they now
+      name `c.name` (configured), keeping `.converting`, SOURCE and the
+      pre file at their real paths as leftovers. Checked and already as
+      configured or not store paths: checkDBSchemaVersion and
+      boltOpenErrorThatIsNotCorruption (c.name / sourceName), failed
+      (c.name), checkFreeSpaceFor (name, configuredDir), refuseNotStoreDir
+      and the history.bolt and VERSION errors (name), checkStoreDir (name),
+      lock errors (beside the configured dbFile), wipe refusals
+      (configured), backup-location errors (backup paths, not the store),
+      requireVersionMember (tar member name), readFileStart's
+      errNotRegularFile (only filtered out by ownedIn or replaced by
+      sourceNotRegular), mayFollowLink (configured dbFile). Log keys: the
+      recovery warnings use s.name; "recovering: opened database" uses
+      cfg.configuredDBFile; devWipeKept uses the configured dbFile or
+      dbBkFile; backup-tick logs name the backup location; putBackSynced
+      fixed above. No other site found.
+  - Tests (round 3, whole messages):
+    TestStoreRuntimeErrorsNameConfigured (linked and unlinked):
+    backup-cuts holding "garbage\n": openStore and CompactDBFileStats
+    both fail with `<dbFile>/backup-cuts holds "garbage\n", ... then
+    delete <dbFile>/backup-cuts to let it open`.
+    TestStoreOpenSymlinkedDBFileErrors: nothing at the target, a
+    `.corrupt` beside it and the target's directory read-only: a start
+    fails `could not open the database <dbFile> (rename <target>.corrupt
+    <dbFile>: permission denied); ...`; nothing at the target and a
+    `.sync` beside it: the put-back warning logs `db=<dbFile>`
+    `sync=<target>.sync`; the `.corrupt` refusal: a start ends "remove the
+    other and start wr again", compaction "remove the other"; an
+    interrupted conversion with a file at the target: errConvertDBFileTaken
+    and (kept bbolt file gone) errConvertKeptBoltGone naming `<dbFile>`
+    and the leftovers at their real paths.
+    TestLogStateCommitNamesAppendError: a commit whose append failed with
+    a PathError on `<target>/00000001.wal` waits to `open
+    <dbFile>/00000001.wal: input/output error`.
+  - Mutants (round 3; scratch copy, removed): readRecoveryCuts naming the
+    resolved path KILLED; a start's undoRestoreLeftovers error not named
+    KILLED; corrupt-beside advice back in the base error KILLED;
+    adviseStart not advising corrupt-beside KILLED; putBackSynced logging
+    the target KILLED; commit wait's append error not named KILLED;
+    errConvertDBFileTaken naming c.dbFile KILLED (after adding its test;
+    first SURVIVED); errConvertKeptBoltGone naming c.dbFile KILLED;
+    rerun: prefix rename KILLED, commit write error not named KILLED,
+    corrupt-beside naming the target KILLED, no boundary wrap KILLED,
+    PathError not renamed KILLED, LinkError's second path KILLED,
+    non-idempotent wrap KILLED. Not separately mutated: the same c.dbFile
+    -> c.name substitution in sourceNotRegular, resume and
+    keptBoltNotRegular (untested under a linked dbFile).
+  - Spec: the general rule now says the store's own formatted messages
+    naming such a path or dbFile name it as configured, and that the
+    `.corrupt` refusal advises starting wr again only at a manager start.
+  - Lint-driven shape (round 3): adviseStart's sentinel list moved to a
+    helper for gocyclo/lll (round 4: `startAdvice`, returning the suffix).
+  - Gates (round 3): `go vet ./...` clean with all 5 tag sets. `make lint`
+    3 times, fresh caches: 0, 0, 0 issues. cleanorder on the edited files.
+    farmgate (runs/pathnames3/summary.txt, speed-results/ kept; logs read,
+    then pruned): test PASS (1403 passed, 26 skipped, 37 packages), race
+    PASS (1403 passed, 25 skipped; no DATA RACE, FAIL or panic; neither
+    routed allocation test failed), speed PASS (only the existing accepted
+    RepGroupFullDetails/cold items). go.sum unchanged.
+  - Re-review round 4: FAIL. With L a link to T, a production start still
+    named T: `chmod 0 T/VERSION` -> `(open T/VERSION: permission denied)`
+    and `chmod 0 T` -> `(open T: ...)` (recoverLogStore returned
+    prepareStoreDir's error unnamed, so the audit's "name already" for it
+    was wrong); a backup tar or a bbolt file at T with mode 0 -> `(open T:
+    ...)` (dbFileFormOf/hasTarMagic, convertOnOpen, outside any logStore);
+    a bbolt file at T with both meta pages damaged -> `store is corrupt:
+    bbolt database L: could not read the bbolt database being converted:
+    T: checksum error` (openBoltSource formatted its path as text). An
+    unlinked start's `.corrupt` refusal had lost HEAD's comma ("remove the
+    other, and start wr again"). Ruling: close the class; the declared
+    "not covered" ErrDBUnreadable exception goes.
+  - Fixes (round 4):
+    - openLogStoreInOrder returns `namedUnder(err, cfg.dbFile,
+      cfg.configuredDBFile)` (joined with the lock's release): every
+      manager-start error, its ErrDBUnreadable cause included (the
+      parenthesised cause is the wrapped error's own message, so the
+      whole-message rename reaches it), from undoRestoreLeftovers,
+      convertOnOpen, dbFileFormOf, restore and recovery. Leftovers and the
+      pre file keep their real paths through `under`. The round-3
+      namedUnder inside openLogStoreAt is now this one.
+    - recoverLogStore names prepareStoreDir's error (its only naming for
+      ReadStore and ExportStore).
+    - openBoltSource(path, name), boltSourceSchema(path, name) and
+      buildStoreFromBolt(ctx, boltFile, name, dir, upgrade) format name:
+      the conversion passes c.sourceName() (dbFile as configured, or the
+      kept pre file's real path); a restore of a bbolt backup passes the
+      backup's name.
+    - startAdvice: errCorruptBesideDBFile gets ", and start wr again" at a
+      manager start, so an unlinked start's message is byte-identical to
+      HEAD's; compaction gives none (the ruled exception, named in the
+      spec).
+    - finishBackups' redundant underName removed (backupTick names its
+      error).
+    - The "not covered" exception is removed from this checklist's audit
+      and the spec.
+  - Tests (round 4, whole messages): TestStoreRuntimeErrorsNameConfigured,
+    linked and unlinked: VERSION unreadable (ReadStore `open
+    <dbFile>/VERSION: permission denied`; a start `could not open the
+    database <dbFile> (open <dbFile>/VERSION: permission denied); ...`);
+    the store directory unreadable (`(open <dbFile>: permission
+    denied)`); an unreadable bbolt file at the target (`(open <dbFile>:
+    permission denied)`); a bbolt file at the target with both meta pages
+    damaged and no backup (`store is corrupt: bbolt database <dbFile>:
+    could not read the bbolt database being converted: <dbFile>: checksum
+    error`); a `.corrupt` beside a regular file at the target (start ends
+    "remove the other, and start wr again", compaction "remove the
+    other"). TestStoreOpenSymlinkedDBFileErrors, linked: SOURCE a
+    directory (sourceNotRegular), SOURCE naming "elsewhere"
+    (errBadConvertSource) and the kept bbolt file a directory
+    (keptBoltNotRegular), each naming `<dbFile>` and the leftovers at
+    their real paths.
+  - Mutants (round 4; scratch copy, removed): openLogStoreInOrder error
+    not named KILLED; recoverLogStore's prepareStoreDir error not named
+    KILLED (after adding the ReadStore assertion; at a start it is
+    equivalent to the open-path naming, first SURVIVED); openBoltSource
+    formatting the real path KILLED; validate passing the real path as
+    name KILLED; sourceNotRegular, resume and keptBoltNotRegular naming
+    c.dbFile each KILLED; start advice without the comma KILLED. Rerun,
+    all KILLED: readRecoveryCuts real path, corrupt advice in the base
+    error, putBackSynced target, commit append and write errors unnamed,
+    corrupt-beside naming the target, prefix rename, no boundary wrap,
+    PathError not renamed, LinkError's second path, non-idempotent wrap,
+    errConvertDBFileTaken and errConvertKeptBoltGone naming c.dbFile.
+  - Gates (round 4): `go vet ./...` clean with all 5 tag sets. `make lint`
+    3 times, fresh caches: 0, 0, 0 issues (after 3 wsl and 4 lll fixes in
+    the new tests). cleanorder on the edited files. farmgate
+    (runs/pathnames4/summary.txt, speed-results/ kept; logs read, then
+    pruned): test PASS (1403 passed, 26 skipped, 37 packages), race PASS
+    (1403 passed, 25 skipped; no DATA RACE, FAIL or panic; neither routed
+    allocation test failed), speed PASS (only the existing accepted
+    RepGroupFullDetails/cold items). go.sum unchanged.
+  - Re-review round 5: FAIL. (1) A development wipe at a manager start
+    (wipeDevStore, before openLogStoreInOrder) named the target: `wipe
+    development db L: unlinkat T/00000001.wal: permission denied`, `...
+    open T: ...`. (2) A start whose link resolution failed said `(lstat T:
+    permission denied)` where compaction and ReadStore say `stat L: ...`.
+    (3) 11 of the reviewer's 16 naming-site mutants survived: no test
+    reached most boundary and log-site namings. (4) A ~115-column spec
+    line.
+  - Fixes (round 5):
+    - openStoreUnwrapped names the wipe's error (namedUnder(err,
+      cfg.dbFile, cfg.configuredDBFile)).
+    - resolveDBFile names a link-target lookup's error as dbFile, as
+      configured (namedUnder(err, path, dbFile)), for a start, compaction
+      and ReadStore/ExportStore alike, the only callers; restore works on
+      the resolved cfg.dbFile and a backup location is not resolved.
+    - recoverLogStore names its error once, around recoverLogStoreAt
+      (prepareStoreDir, recovery, the writer's open), so the
+      recovery-only inner namings (replayFile, loadHistory,
+      noteRecoveryCut) and compactStoreDir's two (compactLocked names
+      all) were removed as redundant (their mutants were equivalent).
+    - Spec: the general rule names the link following and the development
+      wipe; the long line reflowed.
+  - Tests (round 5): TestStoreRuntimeErrorsNameConfigured, linked and
+    unlinked: a development start with the store directory read-only
+    (`wipe development db <dbFile>: unlinkat <dbFile>/00000001.wal:
+    permission denied`) then unreadable (`... open <dbFile>: permission
+    denied`). TestStoreOpenSymlinkedDBFileErrors, linked, the target's
+    directory unreadable: a start `could not open the database <dbFile>
+    (lstat <dbFile>: permission denied); ...`, compaction and ReadStore
+    `stat <dbFile>: permission denied`. New store_errnames_test.go
+    (shared helpers linkedErrNamesStore, soNamedAsConfigured,
+    failReadsUnder, walSyncFailer; tables of errNamesCase):
+    TestStoreMethodErrorsNameConfigured, under a linked dbFile: with
+    reads of the target failing (wal.SetTestReadHook, EIO)
+    retrieveCompleteJobsByKeys, ...ByRepGroup, retrieveOldest..., ...
+    StatusByRepGroup, ...Recent, spendArchivedBytesByRepGroup, an add
+    reading a live dependent, backup; with the target's wal and
+    checkpoints unreadable, recoverIncompleteJobs; with the next wal
+    sync failing (a PathError on the target's wal file), storeNewJobs-
+    Guarded, storeEnv, storeLimitGroups, storeRepGroupLookups,
+    updateJobRunStateDurable, updateJobAfterChangeDurable,
+    updateJobAfterExitDurable, archiveCompletion, deleteLiveJobs,
+    modifyLiveJobs, storeLiveForRerun, storeRunningRerunMarks; each
+    error names a file under dbFile and nothing under the target.
+    TestStoreLoggedErrorsNameConfigured: the wal-write-failed log (sync
+    failure), the modify log, the fold-failed log, the std-read log, the
+    background checkpointer's failure log (rename hook returning a
+    LinkError in the target), and the backup-gone log
+    (startAgainIfIdentityGone with IDENTITY removed from the backup).
+    TestReadStoreErrorsNameConfigured: history reads failing once
+    ReadStore reads its live jobs (armed by logSegmentFileHook), so the
+    error comes from readJobs: `wal: read frame at 0: read
+    <dbFile>/00000001.hist: input/output error`.
+  - Mutants, one per naming site (scratch copy, removed; generated by
+    removing each `defer s.nameErr` and unwrapping each underName /
+    namedUnder call; run against the naming tests): 52 sites, 39 KILLED
+    (ReadStore's after its test was reworked). KILLED: openStoreUnwrapped
+    (wipe), resolveDBFile, openLogStoreInOrder, recoverLogStore,
+    compactLocked, ReadStore, backupTick, startAgainIfIdentityGone,
+    runCheckpointer, writeCheckpoint, foldFailed, writeFailed,
+    modifyLiveJobs' log, retrieveJobStd's log, storeLimitGroups,
+    storeNewJobsGuarded, both WaitWithin namings, sealOpen,
+    openSegmentFor, foldIntoSegment, and nameErr in backup,
+    retrieveCompleteJobsRecent/ByKeys/ByRepGroup, retrieveOldest...,
+    ...StatusByRepGroup, spendArchivedBytesByRepGroup, deleteLiveJobs,
+    modifyLiveJobs, storeLiveForRerun, storeRunningRerunMarks, storeEnv,
+    storeRepGroupLookups, updateJobRunStateDurable,
+    updateJobAfterChangeDurable, updateJobAfterExitDurable,
+    archiveCompletion, recoverIncompleteJobs. SURVIVED, unreachable by any
+    induced failure, with reason: nameErr in
+    retrieveLastCompletionTimeByRepGroup, retrieveRepGroups, checkIfLive,
+    checkIfComplete, depGroupEverSeen, depGroupsEverSeen,
+    retrieveStoredLimits and resolveDependencies (answered from in-memory
+    state; their only errors are errDBClosed or a malformed key, which
+    give no path); reserveRunState (only a malformed key; its durability
+    error comes through WaitWithin, whose namings are KILLED); close was
+    listed here as unreachable, wrongly (see round 6); the updateJobAfterExit,
+    appendChange and queueJobChange logs (an append error, which only
+    an encoding failure, errDBClosed or a malformed key gives; a failed
+    sync goes to writeFailed). These stay for uniformity at the
+    boundary.
+  - Gates (round 5): `go vet ./...` clean with all 5 tag sets. `make lint`
+    3 times, fresh caches: 0, 0, 0 issues (after naming the table cases
+    "name()", a pathOpRename test const, wsl blank lines and one lll
+    wrap). cleanorder on the edited files. farmgate
+    (runs/pathnames5/summary.txt, speed-results/ kept; logs read, then
+    pruned): test PASS (1406 passed, 26 skipped, 37 packages), race PASS
+    (1406 passed, 25 skipped; no DATA RACE, FAIL or panic; neither routed
+    allocation test failed), speed PASS (only the existing accepted
+    RepGroupFullDetails/cold items). go.sum unchanged.
+  - Re-review round 6: code correct; two gaps. (1) close can carry a
+    target path: it joins the writer's close, the folder's stop and
+    closeFiles' errors, and closing an already-closed read file is a
+    PathError on it, so its nameErr was reachable, not unreachable as
+    round 5 listed. (2) The bbolt-backup restore now passes the backup's
+    location as the name (store_restore.go fillFromFile ->
+    buildStoreFromBolt), so an S3 bbolt backup's read or corrupt error
+    names the S3 key, not its download in `.restoring`; ruled a second
+    accepted exception to "unlinked messages unchanged" (the configured
+    source, as fillFromFile's contract and 28391de3 intend).
+  - Fixes (round 6, tests and spec only):
+    - TestStoreMethodErrorsNameConfigured: a store at a linked dbFile
+      whose std read fills s.files, those files then closed under it:
+      close fails wrapping os.ErrClosed, naming them under dbFile and
+      nothing under the target.
+    - TestStoreOpenRestoreS3: a production store with no db file and an
+      old bbolt backup with both meta pages damaged as the backup key's
+      one object: the open fails with `could not read the bbolt database
+      being converted: wr/db_bk: checksum error` (the key), leaving no db
+      file and no restore leftovers.
+    - Spec: "unlinked messages unchanged, but for two", naming the S3
+      bbolt-backup exception.
+    - Tidy-ups: the linked `.corrupt`-beside case duplicated in
+      TestStoreOpenSymlinkedDBFileErrors removed (the linked and unlinked
+      one in TestStoreRuntimeErrorsNameConfigured stays); the reservation
+      case uses walSyncFailer; a shared chmodUnreadable helper replaces
+      the two glob-and-chmod loops.
+  - Mutants (round 6; scratch copy, removed): close's nameErr removed
+    KILLED (TestStoreMethodErrorsNameConfigured); the bbolt restore
+    passing its download path as the name KILLED
+    (TestStoreOpenRestoreS3); rerun after the walSyncFailer reuse,
+    WaitWithin's write error not named KILLED. The unreachable list is
+    now 12 sites (close removed from it).
+  - Gates (round 6): `go vet ./...` clean with all 5 tag sets. `make lint`
+    3 times, fresh caches: 0, 0, 0 issues. cleanorder on the edited test
+    files. farmgate (runs/pathnames6/summary.txt; logs read, then
+    pruned): test PASS (1406 passed, 26 skipped, 37 packages), race PASS
+    (1406 passed, 25 skipped; no DATA RACE, FAIL or panic). No speed run:
+    only tests and the spec changed. go.sum unchanged.

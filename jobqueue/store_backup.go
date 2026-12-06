@@ -1077,7 +1077,9 @@ func (s *logStore) tarSegments(tw *tar.Writer) error {
 // It holds ckptMu throughout, so no checkpoint deletes a file it copies, at
 // the cost of delaying a checkpoint due meanwhile until it ends. A close
 // meanwhile waits for it (see close).
-func (s *logStore) backup(w io.Writer) error {
+func (s *logStore) backup(w io.Writer) (retErr error) {
+	defer s.nameErr(&retErr)
+
 	if !s.startBackup() {
 		return errDBClosed
 	}

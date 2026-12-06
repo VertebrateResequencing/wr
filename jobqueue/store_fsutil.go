@@ -75,27 +75,66 @@ func notRegular(path string, taken error) error {
 	return nil
 }
 
-// namedUnder returns err with the path of every refusal in its tree of an
-// entry in dir (see nameTakenError) named under name, the path dir was
-// configured as (dir being the target of a symbolic link at it), wherever its
-// message gives it, wrappers' messages included. A refusal of a path outside
-// dir, such as a leftover beside it, keeps its real path.
+// renamedMessage returns e's own message and that of a copy of e with each
+// path it gives passed through under, if e is an error that gives paths
+// namedUnder names (a refusal, an *fs.PathError or an *os.LinkError), else the
+// same message twice; and whether the errors e wraps should be looked at too,
+// which they should not be in a *renamedError, whose paths are already named.
+func renamedMessage(e error, under func(string) string) (string, string, bool) {
+	var renamed error
+
+	//nolint:errorlint // walkErrors visits each error of the tree
+	switch e := e.(type) {
+	case *renamedError:
+		return "", "", false
+	case *nameTakenError:
+		c := *e
+		c.path = under(e.path)
+		renamed = &c
+	case *fs.PathError:
+		renamed = &fs.PathError{Op: e.Op, Path: under(e.Path), Err: e.Err}
+	case *os.LinkError:
+		renamed = &os.LinkError{Op: e.Op, Old: under(e.Old), New: under(e.New), Err: e.Err}
+	default:
+		return "", "", true
+	}
+
+	return e.Error(), renamed.Error(), true
+}
+
+// namedUnder returns err with every path in its tree of an entry in dir, or
+// dir itself, named under name, the path dir was configured as (dir being the
+// target of a symbolic link at it), wherever its message gives it, wrappers'
+// messages included: a refusal's (see nameTakenError), an *fs.PathError's and
+// both of an *os.LinkError's. (An *os.SyscallError names no path.) A path
+// outside dir, such as a leftover beside it, keeps its real path, even one
+// that starts with dir's: each such error's own message is replaced whole by
+// that of a copy with its paths named, so no other text is touched. errors.Is
+// and errors.As still see err's tree, and it returns err itself if no path
+// needs renaming, as when err was already named (see renamedError), so it can
+// be applied again at each boundary an error crosses.
 func namedUnder(err error, dir, name string) error {
 	if err == nil || dir == name {
 		return err
 	}
 
+	under := func(path string) string {
+		if rel, errr := filepath.Rel(dir, path); errr == nil && filepath.IsLocal(rel) {
+			return filepath.Join(name, rel)
+		}
+
+		return path
+	}
+
 	var renames []string
 
-	walkErrors(err, func(e error) {
-		taken, ok := e.(*nameTakenError) //nolint:errorlint // walkErrors visits each error of the tree
-		if !ok {
-			return
+	walkErrors(err, func(e error) bool {
+		old, renamed, descend := renamedMessage(e, under)
+		if old != renamed {
+			renames = append(renames, old, renamed)
 		}
 
-		if rel, errr := filepath.Rel(dir, taken.path); errr == nil && filepath.IsLocal(rel) {
-			renames = append(renames, taken.path, filepath.Join(name, rel))
-		}
+		return descend
 	})
 
 	if len(renames) == 0 {
@@ -105,14 +144,12 @@ func namedUnder(err error, dir, name string) error {
 	return &renamedError{err: err, names: strings.NewReplacer(renames...)}
 }
 
-// walkErrors calls fn with err and every error its tree wraps, as errors.Is
-// visits them.
-func walkErrors(err error, fn func(error)) {
-	if err == nil {
+// walkErrors calls fn with err and, while fn returns true for it, every error
+// its tree wraps, as errors.Is visits them.
+func walkErrors(err error, fn func(error) bool) {
+	if err == nil || !fn(err) {
 		return
 	}
-
-	fn(err)
 
 	//nolint:errorlint // walks the tree itself, as errors.As stops at the first match
 	switch e := err.(type) {
@@ -125,8 +162,8 @@ func walkErrors(err error, fn func(error)) {
 	}
 }
 
-// renamedError is err, whose message gives refusals' paths as names replaces
-// them (see namedUnder).
+// renamedError is err, whose message gives the messages names replaces as it
+// replaces them (see namedUnder).
 type renamedError struct {
 	err   error
 	names *strings.Replacer
@@ -234,9 +271,18 @@ func syncDir(dir string) error {
 	return errors.Join(d.Sync(), d.Close())
 }
 
-// underName returns err with the path of every refusal it holds of an entry
-// in s.dir (see nameTakenError) named under s.name, dbFile as configured, as
-// the open's refusal names it (see refuseStoreNamesTaken).
+// underName returns err with every path it gives of an entry in s.dir named
+// under s.name, dbFile as configured, as the open's refusal names it (see
+// refuseStoreNamesTaken and namedUnder).
 func (s *logStore) underName(err error) error {
 	return namedUnder(err, s.dir, s.name)
+}
+
+// nameErr sets *err to s.underName(*err), for each method of the store
+// interface to defer, so that every error leaving the store names its files
+// under dbFile as configured, wherever in the store it arose.
+func (s *logStore) nameErr(err *error) {
+	if *err != nil {
+		*err = s.underName(*err)
+	}
 }

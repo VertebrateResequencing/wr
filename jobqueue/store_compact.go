@@ -539,18 +539,18 @@ func CompactDBFileStats(dbFile string) (stats CompactStats, err error) {
 	return stats, errors.Join(err, lock.release())
 }
 
-// compactLocked is CompactDBFileStats once it holds the lock.
-func compactLocked(ctx context.Context, dbFile string) (CompactStats, error) {
-	var stats CompactStats
-
+// compactLocked is CompactDBFileStats once it holds the lock. Its errors name
+// paths in the store under dbFile as given (see namedUnder).
+func compactLocked(ctx context.Context, dbFile string) (stats CompactStats, err error) {
 	cfg := storeConfig{dbFile: dbFile, configuredDBFile: dbFile}
 
-	var err error
 	if cfg.dbFile, err = resolveDBFile(dbFile); err != nil {
 		return stats, err
 	}
 
-	if err = undoRestoreLeftovers(ctx, cfg.dbFile); err != nil {
+	defer func() { err = namedUnder(err, cfg.dbFile, dbFile) }()
+
+	if err = undoRestoreLeftovers(ctx, cfg.dbFile, dbFile); err != nil {
 		return stats, err
 	}
 
@@ -622,6 +622,7 @@ func storeFilesBytes(dir string) (int64, error) {
 // and checkpoints before its cut, leaving one empty wal file, then merges
 // each contiguous run of small sealed segments (see mergeSmallSegments). One
 // that is not a store directory is errNotStoreDir, naming cfg.configuredDBFile.
+// Its caller, compactLocked, names its other errors' paths as configured.
 func compactStoreDir(ctx context.Context, cfg storeConfig) error {
 	if err := checkStoreDir(cfg.dbFile, cfg.configuredDBFile); err != nil {
 		return err
@@ -637,13 +638,11 @@ func compactStoreDir(ctx context.Context, cfg storeConfig) error {
 	s.manualCheckpoints = true
 	s.startBackground()
 
-	// compactLog's refusals are named under cfg.configuredDBFile where its
-	// checkpoint, fold and seal make them (see logStore.underName).
 	if err = errors.Join(s.compactLog(), s.close(ctx)); err != nil {
 		return err
 	}
 
-	return namedUnder(mergeSmallSegments(cfg.dbFile), cfg.dbFile, cfg.configuredDBFile)
+	return mergeSmallSegments(cfg.dbFile)
 }
 
 // sealedRaw returns the raw bytes the last fold frame of sealed segment f

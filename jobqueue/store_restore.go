@@ -82,12 +82,13 @@ func callRestoreHook(at restorePoint) error {
 // directory, the restored store a restore's rename to dbFile leaves, so the
 // restore, if still needed, runs again from the original dbFile. A ".corrupt"
 // beside a dbFile that is not a directory was not left by a restore, so it
-// returns errCorruptBesideDBFile, removing nothing. A ".sync" put back is
+// returns errCorruptBesideDBFile, removing nothing, naming dbFile as name, as
+// configured, and the ".corrupt" by its real path. A ".sync" put back is
 // logged, so a stale one used in place of dbBkFile can be seen. Before any of
 // this, it refuses any ".converting", ".restoring" or ".corrupt" of a type no
 // conversion or restore leaves (see refuseLeftoversNotWrs), so that it, and
 // the conversion that follows, remove and rename nothing wr did not leave.
-func undoRestoreLeftovers(ctx context.Context, dbFile string) error {
+func undoRestoreLeftovers(ctx context.Context, dbFile, name string) error {
 	if err := refuseLeftoversNotWrs(dbFile); err != nil {
 		return err
 	}
@@ -98,9 +99,9 @@ func undoRestoreLeftovers(ctx context.Context, dbFile string) error {
 
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
-		err = PutBackSetAsideDB(ctx, dbFile)
+		err = putBackSetAside(ctx, dbFile, name)
 	case err == nil && !info.IsDir():
-		err = refuseCorruptBeside(dbFile, corrupt)
+		err = refuseCorruptBeside(name, corrupt)
 	}
 
 	if err != nil {
@@ -145,11 +146,17 @@ func refuseLeftoversNotWrs(dbFile string) error {
 // database the next local manager start would open, and never uploads, or
 // blocks reading, a named pipe or what a symbolic link leads to.
 func PutBackSetAsideDB(ctx context.Context, dbFile string) error {
+	return putBackSetAside(ctx, dbFile, dbFile)
+}
+
+// putBackSetAside is PutBackSetAsideDB, logging dbFile as name, as
+// configured.
+func putBackSetAside(ctx context.Context, dbFile, name string) error {
 	if _, err := putBack(dbFile+storeCorruptSuffix, dbFile, true); err != nil {
 		return err
 	}
 
-	return putBackSynced(ctx, dbFile)
+	return putBackSynced(ctx, dbFile, name)
 }
 
 // refuseCorruptBeside returns errCorruptBesideDBFile, naming dbFile and
@@ -165,7 +172,7 @@ func refuseCorruptBeside(dbFile, corrupt string) error {
 	}
 
 	return fmt.Errorf("%w: %s and %s; both have been left untouched, so keep the one holding the data, "+
-		"remove the other, and start wr again", errCorruptBesideDBFile, dbFile, corrupt)
+		"remove the other", errCorruptBesideDBFile, dbFile, corrupt)
 }
 
 // refuseLeftoverNotWrs returns errLeftoverNotWrs, naming path, if it is there
@@ -200,15 +207,15 @@ func leftoverNotWrsWhat(dirOK, fileOK bool) string {
 }
 
 // putBackSynced puts back the dbFile + ".sync" a cloud teardown left, which
-// is the regular file a backup writes (see putBack), logging a warning if it
-// did.
-func putBackSynced(ctx context.Context, dbFile string) error {
+// is the regular file a backup writes (see putBack), logging a warning, naming
+// dbFile as name, as configured, if it did.
+func putBackSynced(ctx context.Context, dbFile, name string) error {
 	synced := dbFile + SyncedDBSuffix
 
 	moved, err := putBack(synced, dbFile, false)
 	if moved {
 		clog.Warn(ctx, "recovering: recovered the database from an interrupted teardown's .sync file",
-			"db", dbFile, "sync", synced)
+			"db", name, "sync", synced)
 	}
 
 	return err
@@ -534,7 +541,7 @@ func fillFromFile(ctx context.Context, cfg storeConfig, restoring, path, name st
 	}
 
 	upgrade := newDBUpgradeReporter(ctx, cfg.configuredDBFile)
-	err = buildStoreFromBolt(ctx, path, restoring, upgrade)
+	err = buildStoreFromBolt(ctx, path, name, restoring, upgrade)
 	upgrade.finish(err)
 
 	return err

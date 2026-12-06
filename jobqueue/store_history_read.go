@@ -155,7 +155,9 @@ type historyRecent struct {
 // retrieveCompleteJobsRecent returns the archived jobs that are not live and
 // ended at or after cutoff, in ascending end time order (then key order), as
 // the bbolt store's endTimeToKey walk gave them.
-func (s *logStore) retrieveCompleteJobsRecent(cutoff time.Time) ([]*Job, error) {
+func (s *logStore) retrieveCompleteJobsRecent(cutoff time.Time) (_ []*Job, retErr error) {
+	defer s.nameErr(&retErr)
+
 	var recent []historyRecent
 
 	err := s.viewHistory("", func(r *historyRead) error {
@@ -890,7 +892,9 @@ func (s *logStore) historyJobs(keys []logKey) (map[logKey]*Job, error) {
 // whose entry cannot be decoded, is skipped, as the bbolt store skipped it;
 // any other failure to read an entry, such as a corrupt block or an I/O error,
 // is returned, so that it is not taken for the job having no entry.
-func (s *logStore) retrieveCompleteJobsByKeys(keys []string) ([]*Job, error) {
+func (s *logStore) retrieveCompleteJobsByKeys(keys []string) (_ []*Job, retErr error) {
+	defer s.nameErr(&retErr)
+
 	parsed := make([]logKey, 0, len(keys))
 
 	for _, key := range keys {
@@ -977,7 +981,9 @@ func (s *logStore) viewHistoryKeys(keys []logKey, fn func(r *historyRead) error)
 
 // retrieveCompleteJobsByRepGroup returns the history entry's job of each key
 // looked up under repgroup that is not live, in key order.
-func (s *logStore) retrieveCompleteJobsByRepGroup(repgroup string) ([]*Job, error) {
+func (s *logStore) retrieveCompleteJobsByRepGroup(repgroup string) (_ []*Job, retErr error) {
+	defer s.nameErr(&retErr)
+
 	var jobs []*Job
 
 	err := s.viewHistory(repgroup, func(r *historyRead) error {
@@ -1000,7 +1006,9 @@ func (s *logStore) retrieveCompleteJobsByRepGroup(repgroup string) ([]*Job, erro
 // Folded records are counted by their facets alone (see store_facets.go).
 func (s *logStore) retrieveOldestCompleteJobsByRepGroup(repgroup string,
 	query completeJobsQuery,
-) (*completeJobsPage, error) {
+) (_ *completeJobsPage, retErr error) {
+	defer s.nameErr(&retErr)
+
 	page := &completeJobsPage{fetched: make(map[string]int), counted: make(map[string]int)}
 
 	err := s.viewHistory(repgroup, func(r *historyRead) error {
@@ -1020,7 +1028,9 @@ func (s *logStore) retrieveOldestCompleteJobsByRepGroup(repgroup string,
 // their usage too, read from folded records' usage fields alone.
 func (s *logStore) retrieveCompleteJobStatusByRepGroup(repgroup string,
 	includeDetails bool,
-) (*RepGroupStatus, error) {
+) (_ *RepGroupStatus, retErr error) {
+	defer s.nameErr(&retErr)
+
 	summary := NewRepGroupStatus()
 
 	err := s.viewHistory(repgroup, func(r *historyRead) error {
@@ -1038,7 +1048,9 @@ func (s *logStore) retrieveCompleteJobStatusByRepGroup(repgroup string,
 // are in the segments, reading each block once, so when the budget trips, how
 // many it has priced can differ from how many the bbolt store had, as the
 // prices can.
-func (s *logStore) spendArchivedBytesByRepGroup(repgroup string, budget *archivedBytesBudget) error {
+func (s *logStore) spendArchivedBytesByRepGroup(repgroup string, budget *archivedBytesBudget) (retErr error) {
+	defer s.nameErr(&retErr)
+
 	return s.viewHistory(repgroup, func(r *historyRead) error {
 		keys, err := r.repGroupKeys()
 		if err != nil {
@@ -1217,7 +1229,9 @@ func (s *logStore) sampleCount() int {
 // retrieveLastCompletionTimeByRepGroup returns, as UTC instants to the second,
 // the latest EndTime of a completion under each of repGroups that has one,
 // live or not, or errDBClosed once s is closed.
-func (s *logStore) retrieveLastCompletionTimeByRepGroup(repGroups []string) (map[string]time.Time, error) {
+func (s *logStore) retrieveLastCompletionTimeByRepGroup(repGroups []string) (_ map[string]time.Time, retErr error) {
+	defer s.nameErr(&retErr)
+
 	if s.isClosed() {
 		return nil, errDBClosed
 	}
@@ -1276,7 +1290,9 @@ func (s *logStore) repGroupHasHistory(repGroup string) bool {
 // retrieveRepGroups returns, sorted, the rep group of every rglookup record:
 // every rep group a job has ever been added under; or errDBClosed once s is
 // closed.
-func (s *logStore) retrieveRepGroups() ([]string, error) {
+func (s *logStore) retrieveRepGroups() (_ []string, retErr error) {
+	defer s.nameErr(&retErr)
+
 	if s.isClosed() {
 		return nil, errDBClosed
 	}

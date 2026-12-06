@@ -470,11 +470,12 @@ func unreadableOr(err error, dbFile string) error {
 // self-contained backup (see openSelfContainedLogStore) or a store. A corrupt
 // store, a corrupt bbolt file, or anything else at dbFile is restored from
 // backup (see restoreCorruptLogStore). The store holds lock until it closes; if
-// it cannot be opened, lock is released.
+// it cannot be opened, lock is released, and the error names dbFile and every
+// path in it as configured (see namedUnder), however deep its cause.
 func openLogStoreInOrder(ctx context.Context, cfg storeConfig, lock *storeLock) (*logStore, string, error) {
 	s, msg, err := openLogStoreAt(ctx, cfg)
 	if err != nil {
-		return nil, msg, errors.Join(err, lock.release())
+		return nil, msg, errors.Join(namedUnder(err, cfg.dbFile, cfg.configuredDBFile), lock.release())
 	}
 
 	s.lock = lock
@@ -484,7 +485,7 @@ func openLogStoreInOrder(ctx context.Context, cfg storeConfig, lock *storeLock) 
 
 // openLogStoreAt is openLogStoreInOrder without the lock.
 func openLogStoreAt(ctx context.Context, cfg storeConfig) (*logStore, string, error) {
-	if err := undoRestoreLeftovers(ctx, cfg.dbFile); err != nil {
+	if err := undoRestoreLeftovers(ctx, cfg.dbFile, cfg.configuredDBFile); err != nil {
 		return nil, "", unreadableOr(err, cfg.configuredDBFile)
 	}
 

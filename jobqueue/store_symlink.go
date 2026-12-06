@@ -50,14 +50,15 @@ const storeMaxLinks = 40
 // link, and build the store beside it rather than where it points. A ".corrupt"
 // beside a dbFile that is a link was not left by a restore, which works at the
 // target, so it is refused as beside any dbFile that is not a store directory
-// (see refuseCorruptBeside).
+// (see refuseCorruptBeside). An error looking at a link's target names it as
+// dbFile, as configured, as an error opening dbFile through the links would.
 func resolveDBFile(dbFile string) (string, error) {
 	path := dbFile
 
 	for followed := 0; ; followed++ {
 		target, err := linkTarget(path)
 		if err != nil || target == "" {
-			return path, err
+			return path, namedUnder(err, path, dbFile)
 		}
 
 		if err = mayFollowLink(dbFile, followed); err != nil {

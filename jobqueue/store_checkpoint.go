@@ -893,7 +893,7 @@ func (s *logStore) runCheckpointer() {
 		}
 
 		if err := due.run(s); err != nil && !errors.Is(err, errDBClosed) {
-			failed.note(s.ctx, err)
+			failed.note(s.ctx, s.underName(err))
 		}
 	}
 }

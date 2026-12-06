@@ -145,6 +145,16 @@ var restoreCrashPoints = []struct { //nolint:gochecknoglobals // a test table
 	{"after the rename to the db file", restoreAtReplaced, 1, true},
 }
 
+const (
+	// pathOpOpen is the Op of the *fs.PathError of an open, as os.Open
+	// makes.
+	pathOpOpen = "open"
+
+	// pathOpRename is the Op of the *os.LinkError of a rename, as os.Rename
+	// makes.
+	pathOpRename = "rename"
+)
+
 // errRenameRetried is the error of a rename, in TestStoreRenameChecked, that a
 // network filesystem retried.
 var errRenameRetried = errors.New("rename retried over the network")
@@ -254,6 +264,31 @@ func TestStoreRenameChecked(t *testing.T) {
 	})
 }
 
+// TestLogStateCommitNamesAppendError proves that a reservation's commit whose
+// record failed to append, as with errDBClosed, returns that error with its
+// paths named under the db file as configured, as its write error is.
+func TestLogStateCommitNamesAppendError(t *testing.T) {
+	Convey("Given a store at the target of a symbolic link at the db file, and a commit whose record failed "+
+		"to append with an error naming wal file 1 in the target", t, func() {
+		dir := filepath.Join(t.TempDir(), "target.db")
+		name := filepath.Join(t.TempDir(), "queue.db")
+		s := &logStore{dir: dir, name: name}
+
+		appended := make(chan struct{})
+		close(appended)
+
+		commit := &logStateCommit{appended: appended, s: s,
+			err: &fs.PathError{Op: pathOpOpen, Path: wal.SegmentPath(dir, 1), Err: syscall.EIO}}
+
+		Convey("its wait fails naming the file under the db file", func() {
+			done, err := commit.WaitWithin(0)
+			So(done, ShouldBeTrue)
+			So(err, ShouldWrap, syscall.EIO)
+			So(err.Error(), ShouldEqual, "open "+wal.SegmentPath(name, 1)+": input/output error")
+		})
+	})
+}
+
 // TestNamedUnder proves that every refusal in an error's tree of an entry in
 // a linked db file's target is named under the db file as configured, and a
 // refusal of a path outside it keeps its own.
@@ -277,6 +312,69 @@ func TestNamedUnder(t *testing.T) {
 					errLeftoverNotWrs.Error()+": "+beside+"; move them aside")
 			})
 		})
+
+	Convey("Given file errors naming paths in the target of a link at the db file and beside it", t, func() {
+		dir := filepath.Join(t.TempDir(), "target.db")
+		name := filepath.Join(t.TempDir(), "queue.db")
+		wal1 := filepath.Join(dir, "00000001.wal")
+		beside := dir + storeRestoringSuffix
+
+		pathErr := &fs.PathError{Op: pathOpOpen, Path: wal1, Err: syscall.EACCES}
+		linkErr := &os.LinkError{Op: pathOpRename, Old: filepath.Join(dir, "x.tmp"), New: filepath.Join(dir, "x"),
+			Err: syscall.EXDEV}
+		outside := &fs.PathError{Op: "lstat", Path: beside, Err: syscall.ENOENT}
+
+		Convey("namedUnder names a *fs.PathError's path under the db file, keeping errors.Is and As", func() {
+			err := namedUnder(fmt.Errorf("read: %w", pathErr), dir, name)
+			So(err.Error(), ShouldEqual, "read: open "+filepath.Join(name, "00000001.wal")+": permission denied")
+			So(errors.Is(err, fs.ErrPermission), ShouldBeTrue)
+
+			got, ok := errors.AsType[*fs.PathError](err)
+			So(ok, ShouldBeTrue)
+			So(got, ShouldEqual, pathErr)
+		})
+
+		Convey("namedUnder names both paths of an *os.LinkError under the db file", func() {
+			So(namedUnder(linkErr, dir, name).Error(), ShouldEqual, "rename "+filepath.Join(name, "x.tmp")+" "+
+				filepath.Join(name, "x")+": invalid cross-device link")
+		})
+
+		Convey("namedUnder names the target itself in an *os.LinkError, leaving a path beside it that starts "+
+			"with the target's as it is", func() {
+			pre := dir + storeBoltPreInfix + "x"
+			So(namedUnder(&os.LinkError{Op: pathOpRename, Old: pre, New: dir, Err: syscall.EIO}, dir, name).Error(),
+				ShouldEqual, "rename "+pre+" "+name+": input/output error")
+		})
+
+		Convey("namedUnder names the target itself in a join, leaving paths beside it and in a sibling whose "+
+			"name starts with the target's as they are", func() {
+			restoring := filepath.Join(dir+storeRestoringSuffix, "x")
+			sibling := filepath.Join(dir+"2", "f")
+
+			So(namedUnder(errors.Join(&fs.PathError{Op: pathOpOpen, Path: dir, Err: syscall.EIO},
+				&fs.PathError{Op: pathOpOpen, Path: restoring, Err: syscall.EIO},
+				&fs.PathError{Op: pathOpOpen, Path: sibling, Err: syscall.EIO}), dir, name).Error(), ShouldEqual,
+				"open "+name+": input/output error\nopen "+restoring+": input/output error\nopen "+sibling+
+					": input/output error")
+		})
+
+		Convey("namedUnder names each error of a join, leaving a path beside the target as it is", func() {
+			So(namedUnder(errors.Join(pathErr, linkErr, outside), dir, name).Error(), ShouldEqual,
+				"open "+filepath.Join(name, "00000001.wal")+": permission denied\n"+
+					"rename "+filepath.Join(name, "x.tmp")+" "+filepath.Join(name, "x")+": invalid cross-device link\n"+
+					"lstat "+beside+": no such file or directory")
+		})
+
+		Convey("namedUnder of an error already named, or naming nothing in the target, or of an unlinked db "+
+			"file, returns it as it is", func() {
+			once := namedUnder(pathErr, dir, name)
+			So(namedUnder(once, dir, name), ShouldEqual, once)
+			So(namedUnder(fmt.Errorf("again: %w", once), dir, name).Error(), ShouldEqual,
+				"again: "+once.Error())
+			So(namedUnder(outside, dir, name), ShouldEqual, outside)
+			So(namedUnder(pathErr, dir, dir), ShouldEqual, pathErr)
+		})
+	})
 }
 
 // damageHistTrailer flips a byte of the magic of the trailer of the sealed
@@ -317,6 +415,314 @@ func dirNames(t *testing.T, dir string) []string {
 	}
 
 	return names
+}
+
+// TestStoreRuntimeErrorsNameConfigured proves that a read error of a running
+// store names the file under the db file as configured, not the target of a
+// symbolic link at it, and that an unlinked db file's errors are unchanged.
+func TestStoreRuntimeErrorsNameConfigured(t *testing.T) {
+	if runnermode || servermode {
+		return
+	}
+
+	ctx := context.Background()
+
+	for _, linked := range []bool{true, false} {
+		desc := "an unlinked db file"
+		if linked {
+			desc = "a db file that is a symbolic link to a directory elsewhere"
+		}
+
+		Convey("Given a store at "+desc, t, func() {
+			cfg, _ := logStoreOpenConfig(t)
+			target := cfg.dbFile
+
+			if linked {
+				target = filepath.Join(t.TempDir(), "target.db")
+				So(os.Symlink(target, cfg.dbFile), ShouldBeNil)
+			}
+
+			unreadable := func(patterns ...string) { chmodUnreadable(target, patterns...) }
+
+			conveyUnlessRoot("holding a job of a dep group and a dependent of it, reopened with its wal files "+
+				"unreadable, an add to the dep group, reading the dependent, fails naming wal file 1 under "+
+				"the db file", func() {
+				s, err := openLogStoreLocked(ctx, cfg)
+				So(err, ShouldBeNil)
+
+				member := testDBJob("echo member", storeOpenRepGroup)
+				member.DepGroups = []string{"rtdg"}
+				dependent := testDBJob("echo dependent", storeOpenRepGroup)
+				dependent.Dependencies = Dependencies{NewDepGroupDependency("rtdg")}
+
+				_, err = s.storeNewJobsGuarded(ctx, []*Job{member, dependent}, false, nil)
+				So(err, ShouldBeNil)
+				So(s.close(ctx), ShouldBeNil)
+
+				reopened, err := openLogStoreLocked(ctx, cfg)
+				So(err, ShouldBeNil)
+				Reset(func() { So(reopened.close(ctx), ShouldBeNil) })
+
+				unreadable("*"+wal.SegmentExt, "*"+checkpointFileExt)
+
+				another := testDBJob("echo another member", storeOpenRepGroup)
+				another.DepGroups = []string{"rtdg"}
+
+				_, err = reopened.storeNewJobsGuarded(ctx, []*Job{another}, false, nil)
+				So(err, ShouldWrap, fs.ErrPermission)
+				So(err.Error(), ShouldEqual, "open "+wal.SegmentPath(cfg.dbFile, 1)+": permission denied")
+			})
+
+			conveyUnlessRoot("holding a job's std, reopened with its wal files unreadable, a read of the std "+
+				"logs the error naming wal file 1 under the db file", func() {
+				logPath, logCtx := managerLogContext(t, ctx)
+
+				s, err := openLogStoreLocked(ctx, cfg)
+				So(err, ShouldBeNil)
+
+				job := testDBJob("echo std", storeOpenRepGroup)
+				_, err = s.storeNewJobsGuarded(ctx, []*Job{job}, false, nil)
+				So(err, ShouldBeNil)
+				So(s.updateJobAfterExitDurable(job, []byte("out"), []byte("err"), true), ShouldBeNil)
+				So(s.close(ctx), ShouldBeNil)
+
+				reopened, err := openLogStoreLocked(ctx, cfg)
+				So(err, ShouldBeNil)
+				Reset(func() { So(reopened.close(ctx), ShouldBeNil) })
+
+				unreadable("*"+wal.SegmentExt, "*"+checkpointFileExt)
+
+				stdo, stde := reopened.retrieveJobStd(logCtx, job.Key())
+				So(stdo, ShouldBeNil)
+				So(stde, ShouldBeNil)
+
+				lines := logLinesContaining(readLogFile(t, logPath), "Database retrieve failed")
+				So(lines, ShouldHaveLength, 1)
+				// the stdout and stderr reads each fail
+				denied := "open " + wal.SegmentPath(cfg.dbFile, 1) + ": permission denied"
+				So(lines[0], ShouldContainSubstring, ` err="`+denied+`\n`+denied+`" `)
+			})
+
+			conveyUnlessRoot("closed with wal file 1 unreadable, an open and a compaction fail naming it under "+
+				"the db file", func() {
+				s, err := openLogStoreLocked(ctx, cfg)
+				So(err, ShouldBeNil)
+
+				_, err = s.storeNewJobsGuarded(ctx, []*Job{testDBJob("echo closed", storeOpenRepGroup)}, false, nil)
+				So(err, ShouldBeNil)
+				So(s.close(ctx), ShouldBeNil)
+
+				unreadable("00000001" + wal.SegmentExt)
+
+				denied := "open " + wal.SegmentPath(cfg.dbFile, 1) + ": permission denied"
+
+				_, _, err = openStore(ctx, cfg)
+				So(err, ShouldWrap, ErrDBUnreadable)
+				So(err.Error(), ShouldEqual, ErrDBUnreadable.Error()+" "+cfg.dbFile+" ("+denied+"); it has been "+
+					"left untouched, so resolve the reported problem and start wr again")
+
+				_, err = CompactDBFileStats(cfg.dbFile)
+				So(err, ShouldWrap, fs.ErrPermission)
+				So(err.Error(), ShouldEqual, denied)
+			})
+
+			conveyUnlessRoot("closed with its directory unreadable, a compaction fails naming the db file", func() {
+				s, err := openLogStoreLocked(ctx, cfg)
+				So(err, ShouldBeNil)
+				So(s.close(ctx), ShouldBeNil)
+
+				So(os.Chmod(target, 0), ShouldBeNil)
+				Reset(func() { So(os.Chmod(target, logStoreDirPerm), ShouldBeNil) })
+
+				_, err = CompactDBFileStats(cfg.dbFile)
+				So(err, ShouldWrap, fs.ErrPermission)
+				So(err.Error(), ShouldEqual, "open "+cfg.dbFile+": permission denied")
+			})
+
+			Convey("holding a job, a reservation whose wal sync fails gives a commit whose wait fails naming "+
+				"the wal file under the db file", func() {
+				armed := walSyncFailer()
+
+				s, err := openLogStoreLocked(ctx, cfg)
+				So(err, ShouldBeNil)
+				Reset(func() { So(s.close(ctx), ShouldBeNil) })
+
+				job := testDBJob("echo reserve", storeOpenRepGroup)
+				_, err = s.storeNewJobsGuarded(ctx, []*Job{job}, false, nil)
+				So(err, ShouldBeNil)
+
+				armed.Store(true)
+
+				job.State = JobStateReserved
+				commit, err := s.reserveRunState(job)
+				So(err, ShouldBeNil)
+
+				done, err := commit.WaitWithin(foldTestWait)
+				So(done, ShouldBeTrue)
+				So(err, ShouldWrap, syscall.EIO)
+				So(err.Error(), ShouldEqual, "wal: sync segment 00000001: sync "+wal.SegmentPath(cfg.dbFile, 1)+
+					": input/output error")
+			})
+
+			Convey("closed with "+recoveryCutsFile+" holding garbage, an open and a compaction fail naming it "+
+				"under the db file", func() {
+				s, err := openLogStoreLocked(ctx, cfg)
+				So(err, ShouldBeNil)
+				So(s.close(ctx), ShouldBeNil)
+
+				plantFileHolding(filepath.Join(target, recoveryCutsFile), "garbage\n")
+
+				cuts := filepath.Join(cfg.dbFile, recoveryCutsFile)
+				want := cuts + ` holds "garbage\n", not a wal file number and offset: expected integer; the ` +
+					"backup may no longer match this store, so move the backup aside (if it has one), then delete " +
+					cuts + " to let it open"
+
+				_, _, err = openStore(ctx, cfg)
+				So(err, ShouldNotBeNil)
+				So(err.Error(), ShouldEqual, want)
+
+				_, err = CompactDBFileStats(cfg.dbFile)
+				So(err, ShouldNotBeNil)
+				So(err.Error(), ShouldEqual, want)
+			})
+
+			conveyUnlessRoot("closed with its "+storeVersionFile+" unreadable, a read of the stopped store and a "+
+				"start fail naming it under the db file", func() {
+				s, err := openLogStoreLocked(ctx, cfg)
+				So(err, ShouldBeNil)
+				So(s.close(ctx), ShouldBeNil)
+
+				unreadable(storeVersionFile)
+
+				err = ReadStore(cfg.dbFile, func(bool, *Job) error { return nil })
+				So(err, ShouldWrap, fs.ErrPermission)
+				So(err.Error(), ShouldEqual, "open "+filepath.Join(cfg.dbFile, storeVersionFile)+": permission denied")
+
+				_, _, err = openStore(ctx, cfg)
+				So(err, ShouldWrap, ErrDBUnreadable)
+				So(err.Error(), ShouldEqual, ErrDBUnreadable.Error()+" "+cfg.dbFile+
+					" (open "+filepath.Join(cfg.dbFile, storeVersionFile)+
+					": permission denied); it has been left untouched, so resolve the reported problem and start wr again")
+			})
+
+			conveyUnlessRoot("closed with its directory unreadable, a start fails naming the db file", func() {
+				s, err := openLogStoreLocked(ctx, cfg)
+				So(err, ShouldBeNil)
+				So(s.close(ctx), ShouldBeNil)
+
+				So(os.Chmod(target, 0), ShouldBeNil)
+				Reset(func() { So(os.Chmod(target, logStoreDirPerm), ShouldBeNil) })
+
+				_, _, err = openStore(ctx, cfg)
+				So(err, ShouldWrap, ErrDBUnreadable)
+				So(err.Error(), ShouldEqual, ErrDBUnreadable.Error()+" "+cfg.dbFile+
+					" (open "+cfg.dbFile+": permission denied); it has "+
+					"been left untouched, so resolve the reported problem and start wr again")
+			})
+
+			conveyUnlessRoot("with an unreadable bbolt file at the target, a start fails naming the db file",
+				func() {
+					So(os.RemoveAll(target), ShouldBeNil)
+					writeProgressFixture(target)
+					So(os.Chmod(target, 0), ShouldBeNil)
+					Reset(func() { So(os.Chmod(target, dbFilePermission), ShouldBeNil) })
+
+					_, _, err := openStore(ctx, cfg)
+					So(err, ShouldWrap, ErrDBUnreadable)
+					So(err.Error(), ShouldEqual, ErrDBUnreadable.Error()+" "+cfg.dbFile+
+						" (open "+cfg.dbFile+": permission denied); it "+
+						"has been left untouched, so resolve the reported problem and start wr again")
+				})
+
+			Convey("with a bbolt file at the target whose meta pages are both damaged, and no backup, a start "+
+				"fails naming the db file", func() {
+				So(os.RemoveAll(target), ShouldBeNil)
+				writeProgressFixture(target)
+				damageBoltMetaPages(target)
+
+				_, _, err := openStore(ctx, cfg)
+				So(err, ShouldWrap, errStoreCorrupt)
+				So(err.Error(), ShouldEqual, errStoreCorrupt.Error()+": bbolt database "+cfg.dbFile+
+					": "+errConvertSourceRead.Error()+
+					": "+cfg.dbFile+": checksum error")
+			})
+
+			Convey("with a regular file at the target and a .corrupt beside the target, a start and a "+
+				"compaction refuse them, the start advising to start wr again", func() {
+				So(os.RemoveAll(target), ShouldBeNil)
+				corrupt := target + storeCorruptSuffix
+				plantFileHolding(target, "not a store")
+				plantFileHolding(corrupt, "set aside")
+
+				refusal := errCorruptBesideDBFile.Error() + ": " + cfg.dbFile + " and " + corrupt + "; both have " +
+					"been left untouched, so keep the one holding the data, remove the other"
+
+				_, _, err := openStore(ctx, cfg)
+				So(err, ShouldWrap, errCorruptBesideDBFile)
+				So(err.Error(), ShouldEqual, refusal+", and start wr again")
+
+				_, err = CompactDBFileStats(cfg.dbFile)
+				So(err, ShouldWrap, errCorruptBesideDBFile)
+				So(err.Error(), ShouldEqual, refusal)
+			})
+
+			conveyUnlessRoot("closed with its directory read-only, then unreadable, a development start's wipe "+
+				"fails naming the db file", func() {
+				s, err := openLogStoreLocked(ctx, cfg)
+				So(err, ShouldBeNil)
+				So(s.close(ctx), ShouldBeNil)
+
+				cfg.wipeDevDB = true
+
+				So(os.Chmod(target, 0o555), ShouldBeNil)
+				Reset(func() { So(os.Chmod(target, logStoreDirPerm), ShouldBeNil) })
+
+				_, _, err = openStore(ctx, cfg)
+				So(err, ShouldWrap, fs.ErrPermission)
+				So(err.Error(), ShouldEqual, "wipe development db "+cfg.dbFile+": unlinkat "+wal.SegmentPath(cfg.dbFile, 1)+
+					": permission denied")
+
+				So(os.Chmod(target, 0), ShouldBeNil)
+
+				_, _, err = openStore(ctx, cfg)
+				So(err, ShouldWrap, fs.ErrPermission)
+				So(err.Error(), ShouldEqual, "wipe development db "+cfg.dbFile+": open "+cfg.dbFile+": permission denied")
+			})
+
+			Convey("holding a sealed history segment whose reads fail, a query of its rep group fails naming "+
+				"the segment under the db file", func() {
+				pauseLogFolder()
+
+				s, err := openLogStoreLocked(ctx, cfg)
+				So(err, ShouldBeNil)
+				Reset(func() { So(s.close(ctx), ShouldBeNil) })
+
+				job := testDBJob("echo history", storeOpenRepGroup)
+				_, err = s.storeNewJobsGuarded(ctx, []*Job{job}, false, nil)
+				So(err, ShouldBeNil)
+
+				job.State, job.Exited, job.EndTime = JobStateComplete, true, time.Now().Truncate(time.Second)
+				_, err = s.archiveCompletion(job.Key(), job)
+				So(err, ShouldBeNil)
+				So(s.foldNow(), ShouldBeNil)
+				So(s.sealNow(), ShouldBeNil)
+
+				restore := wal.SetTestReadHook(func(name string) error {
+					if strings.HasSuffix(name, histFileExt) {
+						return syscall.EIO
+					}
+
+					return nil
+				})
+				Reset(restore)
+
+				_, err = s.retrieveCompleteJobsByRepGroup(storeOpenRepGroup)
+				So(err, ShouldWrap, syscall.EIO)
+				So(err.Error(), ShouldEqual, "history segment 00000001: read "+
+					histSegmentPath(cfg.dbFile, 1)+": input/output error")
+			})
+		})
+	}
 }
 
 // TestStoreLockErrorAdvice covers ErrDBUnreadable from a compaction, an export
@@ -1913,6 +2319,28 @@ func TestStoreOpenRestoreS3(t *testing.T) {
 		So(result.err, ShouldWrap, errNotEnoughSpace)
 		So(result.err.Error(), ShouldEqual, fmt.Sprintf("%s: converting %s needs %d bytes free in %s, which has %d",
 			errNotEnoughSpace, storeWipeS3ProdKey, need, dir, need-1))
+		So(cfg.dbFile, shouldNotExist)
+		soNoRestoreLeftovers(cfg.dbFile)
+	})
+
+	Convey("Given a production log store with no db file, and an old bbolt backup whose meta pages are both "+
+		"damaged as the one object at the backup's key in a fake S3 bucket, an open fails naming the key, not "+
+		"its deleted download", t, func() {
+		cfg, _ := logStoreOpenConfig(t)
+		cfg.deployment = internal.Production
+		cfg.dbBkFile = storeWipeS3Backup
+
+		bolt, _ := boltRestoreBackup(t)
+		damaged := filepath.Join(t.TempDir(), "damaged.db")
+		copyTestFile(bolt, damaged)
+		damageBoltMetaPages(damaged)
+
+		fake := withFakeS3Objects()
+		putFileObject(fake, damaged, storeWipeS3ProdKey)
+
+		result := openRestoring(ctx, cfg)
+		So(result.err, ShouldNotBeNil)
+		So(result.err.Error(), ShouldEqual, errConvertSourceRead.Error()+": "+storeWipeS3ProdKey+": checksum error")
 		So(cfg.dbFile, shouldNotExist)
 		soNoRestoreLeftovers(cfg.dbFile)
 	})
@@ -3620,6 +4048,140 @@ func TestStoreOpenSymlinkedDBFileErrors(t *testing.T) {
 			So(err, ShouldWrap, errStoreNameTaken)
 			So(err.Error(), ShouldEqual, errStoreNameTaken.Error()+": "+
 				filepath.Join(cfg.dbFile, storeVersionFile+storeTmpExt)+"; move them aside and start wr again")
+		})
+
+		conveyUnlessRoot("with nothing at the target, a .corrupt beside it and the target's directory "+
+			"read-only, a start that cannot put the .corrupt back fails naming the db file as configured", func() {
+			corrupt := target + storeCorruptSuffix
+			plantFileHolding(corrupt, "set aside")
+
+			parent := filepath.Dir(target)
+			So(os.Chmod(parent, 0o555), ShouldBeNil)
+			Reset(func() { So(os.Chmod(parent, logStoreDirPerm), ShouldBeNil) })
+
+			_, _, err := openStore(ctx, cfg)
+			So(err, ShouldWrap, ErrDBUnreadable)
+			So(err.Error(), ShouldEqual, ErrDBUnreadable.Error()+" "+cfg.dbFile+" (rename "+corrupt+" "+
+				cfg.dbFile+": permission denied); it has been left untouched, so resolve the reported problem "+
+				"and start wr again")
+		})
+
+		Convey("with nothing at the target and a .sync beside it, a start puts it back, logging the db file as "+
+			"configured", func() {
+			logPath, logCtx := managerLogContext(t, ctx)
+			synced := target + SyncedDBSuffix
+			plantFileHolding(synced, "not a database")
+
+			s, _, err := openStore(logCtx, cfg)
+			if err == nil {
+				So(s.close(ctx), ShouldBeNil)
+			}
+
+			lines := logLinesContaining(readLogFile(t, logPath), "interrupted teardown's .sync file")
+			So(lines, ShouldHaveLength, 1)
+			So(logLineValue(lines[0], "db"), ShouldEqual, cfg.dbFile)
+			So(logLineValue(lines[0], "sync"), ShouldEqual, synced)
+		})
+
+		Convey("with an interrupted conversion of the target whose SOURCE is a directory, an open refuses, "+
+			"naming the db file as configured", func() {
+			source := filepath.Join(target+storeConvertingSuffix, storeConvertSourceFile)
+			So(os.MkdirAll(source, logStoreDirPerm), ShouldBeNil)
+			plantFileHolding(target, "not the store")
+
+			converting := target + storeConvertingSuffix
+
+			_, _, err := openStore(ctx, cfg)
+			So(err, ShouldWrap, errNotRegularFile)
+
+			So(err.Error(), ShouldEqual, ErrDBUnreadable.Error()+" "+source+" ("+errNotRegularFile.Error()+"); an "+
+				"interrupted conversion writes it as a regular file naming the bbolt file it kept, so move it "+
+				"away and put that back to resume converting it, or remove "+converting+" if "+cfg.dbFile+
+				" is the database to use; it, "+converting+" and "+cfg.dbFile+" have been left untouched")
+		})
+
+		Convey("with an interrupted conversion of the target whose SOURCE names no kept bbolt file, an open "+
+			"refuses, naming the db file as configured", func() {
+			source := filepath.Join(target+storeConvertingSuffix, storeConvertSourceFile)
+			plantFileHolding(source, "elsewhere")
+			plantFileHolding(target, "not the store")
+
+			converting := target + storeConvertingSuffix
+
+			_, _, err := openStore(ctx, cfg)
+			So(err, ShouldWrap, errBadConvertSource)
+
+			So(err.Error(), ShouldEqual, errBadConvertSource.Error()+": "+source+` names "elsewhere", not a `+
+				"bbolt file kept beside "+cfg.dbFile+"; it, "+converting+" and "+cfg.dbFile+" are left as they are")
+		})
+
+		Convey("with an interrupted conversion of the target whose kept bbolt file is a directory, an open "+
+			"refuses, naming the db file as configured", func() {
+			pre := target + storeBoltPreInfix + convertDevVersion
+			source := filepath.Join(target+storeConvertingSuffix, storeConvertSourceFile)
+			plantFileHolding(source, filepath.Base(pre))
+			So(os.MkdirAll(pre, logStoreDirPerm), ShouldBeNil)
+			plantFileHolding(target, "not the store")
+
+			converting := target + storeConvertingSuffix
+
+			_, _, err := openStore(ctx, cfg)
+			So(err, ShouldWrap, errConvertKeptBoltNotRegular)
+
+			So(err.Error(), ShouldEqual, ErrDBUnreadable.Error()+" "+pre+" ("+errConvertKeptBoltNotRegular.Error()+
+				": is a directory); "+source+" names it, so move it away and put the bbolt file back at "+pre+
+				" to resume converting it; it, "+converting+" and "+cfg.dbFile+" have been left untouched")
+		})
+
+		Convey("with an interrupted conversion of the target whose kept bbolt file is gone and a file the "+
+			"conversion never wrote at the target, an open refuses, naming the db file as configured", func() {
+			pre := target + storeBoltPreInfix + convertDevVersion
+			source := filepath.Join(target+storeConvertingSuffix, storeConvertSourceFile)
+			plantFileHolding(source, filepath.Base(pre))
+			plantFileHolding(target, "not the store")
+
+			_, _, err := openStore(ctx, cfg)
+			converting := target + storeConvertingSuffix
+
+			So(err, ShouldWrap, errConvertKeptBoltGone)
+			So(err.Error(), ShouldEqual, errConvertKeptBoltGone.Error()+": "+source+" names "+pre+", which is not "+
+				"there, and "+cfg.dbFile+" is not a bbolt file; put the bbolt file back at "+pre+" to resume "+
+				"converting it, or remove "+converting+" if "+cfg.dbFile+" is the database to use; "+converting+
+				", "+storeConvertSourceFile+" and "+cfg.dbFile+" are left as they are")
+		})
+
+		Convey("with an interrupted conversion of the target whose kept bbolt file is beside it and a file the "+
+			"conversion never wrote at the target, an open refuses, naming the db file as configured", func() {
+			pre := target + storeBoltPreInfix + convertDevVersion
+			plantFileHolding(filepath.Join(target+storeConvertingSuffix, storeConvertSourceFile), filepath.Base(pre))
+			plantFileHolding(pre, "kept bbolt file")
+			plantFileHolding(target, "not the store")
+
+			_, _, err := openStore(ctx, cfg)
+			So(err, ShouldWrap, errConvertDBFileTaken)
+			So(err.Error(), ShouldEqual, errConvertDBFileTaken.Error()+": "+cfg.dbFile+"; the bbolt file is left at "+
+				pre+" and the conversion in "+target+storeConvertingSuffix+", to resume once whatever is at "+
+				cfg.dbFile+" is moved away")
+		})
+
+		conveyUnlessRoot("with the target's directory unreadable, a start, a compaction and a read fail naming "+
+			"the db file as configured", func() {
+			parent := filepath.Dir(target)
+			So(os.Chmod(parent, 0), ShouldBeNil)
+			Reset(func() { So(os.Chmod(parent, logStoreDirPerm), ShouldBeNil) })
+
+			_, _, err := openStore(ctx, cfg)
+			So(err, ShouldWrap, ErrDBUnreadable)
+			So(err.Error(), ShouldEqual, ErrDBUnreadable.Error()+" "+cfg.dbFile+" (lstat "+cfg.dbFile+": permission denied); "+
+				"it has been left untouched, so resolve the reported problem and start wr again")
+
+			_, err = CompactDBFileStats(cfg.dbFile)
+			So(err, ShouldWrap, fs.ErrPermission)
+			So(err.Error(), ShouldEqual, "stat "+cfg.dbFile+": permission denied")
+
+			err = ReadStore(cfg.dbFile, func(bool, *Job) error { return nil })
+			So(err, ShouldWrap, fs.ErrPermission)
+			So(err.Error(), ShouldEqual, "stat "+cfg.dbFile+": permission denied")
 		})
 
 		Convey("with a directory at the target holding only a file no store writes", func() {

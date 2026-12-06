@@ -31,6 +31,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"slices"
 	"time"
 
 	"github.com/VertebrateResequencing/wr/clog"
@@ -241,7 +242,7 @@ func openStoreUnwrapped(ctx context.Context, cfg storeConfig) (s store, msg stri
 	}
 
 	if err = wipeDevStore(ctx, cfg); err != nil {
-		return nil, "", errors.Join(err, lock.release())
+		return nil, "", errors.Join(namedUnder(err, cfg.dbFile, cfg.configuredDBFile), lock.release())
 	}
 
 	return openLogStoreInOrder(ctx, cfg, lock)
@@ -279,14 +280,13 @@ func lockStoreResolving(ctx context.Context, cfg *storeConfig) (*storeLock, erro
 // adviseStart returns err, of a manager start's open of dbFile, as
 // configured, saying what to do if it is errNotStoreOrFile, or the
 // ErrDBUnreadable of a dbUnreadableError, whose messages give no advice, or
-// adding "and start wr again" to the advice of errStoreNameTaken, of a
-// restore's errBackupNameTaken, or of errLeftoverNotWrs, to move their
-// entries aside, as other users of a store directory, such as `wr manager
-// compact`, and a backup tick start no manager, so advice to start wr again
-// does not fit them.
+// adding "and start wr again" to the advice of a refusal whose advice does
+// not say so (see startAdvice), as other users of a store directory,
+// such as `wr manager compact`, and a backup tick start no manager, so advice
+// to start wr again does not fit them.
 func adviseStart(err error, dbFile string) error {
-	if errors.Is(err, errStoreNameTaken) || errors.Is(err, errBackupNameTaken) || errors.Is(err, errLeftoverNotWrs) {
-		return fmt.Errorf("%w and start wr again", err)
+	if advice := startAdvice(err); advice != "" {
+		return fmt.Errorf("%w%s", err, advice)
 	}
 
 	if unreadable, ok := errors.AsType[*dbUnreadableError](err); ok && unreadable != nil {
@@ -298,4 +298,21 @@ func adviseStart(err error, dbFile string) error {
 	}
 
 	return fmt.Errorf("%w; move %s aside or configure another managerdbfile, and start wr again", err, dbFile)
+}
+
+// startAdvice returns what a manager start adds to the advice of a refusal
+// that says what to do but not to start wr again: " and start wr again" to
+// that of errStoreNameTaken, a restore's errBackupNameTaken or
+// errLeftoverNotWrs, to move their entries aside, and ", and start wr again"
+// to errCorruptBesideDBFile's list of what to do; or "" for any other error.
+func startAdvice(err error) string {
+	switch {
+	case errors.Is(err, errCorruptBesideDBFile):
+		return ", and start wr again"
+	case slices.ContainsFunc([]error{errStoreNameTaken, errBackupNameTaken, errLeftoverNotWrs},
+		func(refusal error) bool { return errors.Is(err, refusal) }):
+		return " and start wr again"
+	default:
+		return ""
+	}
 }

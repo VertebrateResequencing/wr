@@ -429,6 +429,74 @@ func (s *logStore) addedKeyState(k logKey, checkComplete bool) (live, handedOut,
 	return false, false, checkComplete && s.hasHistory(k)
 }
 
+// writeLimitGroups is storeLimitGroups without naming its error's paths as
+// configured.
+func (s *logStore) writeLimitGroups(groups map[string]*limiter.GroupData) (changed, removed []string, err error) {
+	s.limitMu.Lock()
+	defer s.limitMu.Unlock()
+
+	var f logFrames
+
+	s.mu.RLock()
+
+	for group, limitG := range groups {
+		outcome, write := planLimitGroup(s.state.limitBytes(group), limitG)
+		changed, removed = recordLimitGroupOutcome(outcome, group, changed, removed)
+
+		if write == limitGroupWriteNone {
+			continue
+		}
+
+		f.group()
+
+		seq, gone := s.nextSeq(), write == limitGroupWriteDelete
+		f.add(appendLimitRecord(f.rec, seq, group, limitG.Limit(), gone),
+			logOp{typ: logRecLimit, seq: seq, name: group, limit: limitG.Limit(), removed: gone})
+	}
+
+	s.mu.RUnlock()
+
+	if len(f.ops) == 0 {
+		return changed, removed, nil
+	}
+
+	return changed, removed, s.writeAndWait(&f)
+}
+
+// addNewJobs is storeNewJobsGuarded without naming its error's paths as
+// configured.
+func (s *logStore) addNewJobs(jobs []*Job, ignoreAdded bool, guard *rerunGuard) (storedNewJobs, error) {
+	keys, err := jobLogKeys(jobs)
+	if err != nil {
+		return storedNewJobs{}, err
+	}
+
+	add, claim, err := s.planClaimedAdd(jobs, keys, ignoreAdded)
+	defer claim.release()
+
+	stored := add.stored()
+
+	if err != nil {
+		return stored, err
+	}
+
+	atRisk := guardDependentsRead(guard, add.jobsToUpdate, add.memberKey())
+	if len(add.frames.ops) == 0 {
+		return stored, nil
+	}
+
+	w, pb, err := s.appendAdd(&add.frames, guard, atRisk, claim)
+	if err == nil {
+		err = s.finishAdd(w, pb, claim)
+	}
+
+	// pb.put holds the keys of the add's first block and, as finishAdd adds
+	// them, those of each further block of deferred put-backs made durable.
+	stored.dependents.putBack = pb.put
+
+	return stored, err
+}
+
 // jobOfFlat returns the job of a flat spec, decoded with ch, and a flat run
 // state.
 func jobOfFlat(spec, state []byte, ch codec.Handle) (*Job, error) {
@@ -547,11 +615,13 @@ func (s *logStore) writeFramesCounted(f *logFrames, after func(), counted *bool)
 
 // logStateCommit is the durability of a state record appendState appends:
 // appended is closed once the record has been appended, as w, or failed to be,
-// with err.
+// with err. s names the paths of the error WaitWithin returns, which leaves the
+// store through it, under dbFile as configured (see logStore.underName).
 type logStateCommit struct {
 	appended chan struct{}
 	w        *logWrite
 	err      error
+	s        *logStore
 }
 
 // append makes job's state record, as k's, with frames, and appends it.
@@ -569,7 +639,8 @@ func (c *logStateCommit) append(s *logStore, job *Job, k logKey,
 }
 
 // WaitWithin waits at most d for the record to be appended and its write to
-// finish, returning whether it has and, if so, the write's error.
+// finish, returning whether it has and, if so, the write's error, its paths
+// named under dbFile as configured.
 func (c *logStateCommit) WaitWithin(d time.Duration) (bool, error) {
 	var timeout <-chan time.Time
 
@@ -585,14 +656,14 @@ func (c *logStateCommit) WaitWithin(d time.Duration) (bool, error) {
 	}
 
 	if c.err != nil {
-		return true, c.err
+		return true, c.s.underName(c.err)
 	}
 
 	if !closedBefore(c.w.fin, timeout) {
 		return false, nil
 	}
 
-	return true, c.w.err
+	return true, c.s.underName(c.w.err)
 }
 
 // closedBefore reports whether ch is closed, or closes before timeout fires; a
@@ -680,7 +751,9 @@ func (s *logStore) addDelete(f *logFrames, k logKey) {
 // store's did, it leaves history as it is: a complete key stays complete, and
 // every key keeps its place in the reverse dep group index under the dep
 // groups its live spec depended on (see addRemovedDeps).
-func (s *logStore) deleteLiveJobs(_ context.Context, keys []string) error {
+func (s *logStore) deleteLiveJobs(_ context.Context, keys []string) (retErr error) {
+	defer s.nameErr(&retErr)
+
 	if len(keys) == 0 {
 		return nil
 	}
@@ -781,7 +854,9 @@ func (s *logStore) appendRemoval(build func(f *logFrames) error) (*logWrite, err
 // new key live, where the bbolt store's, removing every old key before storing
 // any new one, left both B and C. The server never asks for that: it skips a
 // modify whose new key is already queued (JobModifier.skipForDuplicateKey).
-func (s *logStore) modifyLiveJobs(ctx context.Context, oldKeys []string, jobs []*Job) error {
+func (s *logStore) modifyLiveJobs(ctx context.Context, oldKeys []string, jobs []*Job) (retErr error) {
+	defer s.nameErr(&retErr)
+
 	olds, news, err := modifyKeys(oldKeys, jobs)
 	if err != nil || len(jobs) == 0 {
 		return err
@@ -794,7 +869,7 @@ func (s *logStore) modifyLiveJobs(ctx context.Context, oldKeys []string, jobs []
 
 	err = s.writeModifies(olds, news, jobs)
 	if err != nil {
-		clog.Error(ctx, "Database error during modify", "err", err)
+		clog.Error(ctx, "Database error during modify", "err", s.underName(err))
 	}
 
 	return err
@@ -959,7 +1034,9 @@ func (s *logStore) addModifiedJob(f *logFrames, job *Job, k logKey, depGroups ma
 // logClaim), so it puts back a job whose archive is in flight once that
 // archive has applied, and a transition or exit of one meanwhile waits for it
 // (see reviving).
-func (s *logStore) storeLiveForRerun(jobs []*Job) error {
+func (s *logStore) storeLiveForRerun(jobs []*Job) (retErr error) {
+	defer s.nameErr(&retErr)
+
 	if len(jobs) == 0 {
 		return nil
 	}
@@ -1021,7 +1098,9 @@ func (s *logStore) addRerunLive(f *logFrames, job *Job, k logKey) error {
 // durable. As the bbolt store's did, it skips a job no longer live, no longer
 // marked, or with a successful completion being archived: that archive decides
 // under the job's read lock, so it sees the mark and keeps the job live.
-func (s *logStore) storeRunningRerunMarks(jobs []*Job) error {
+func (s *logStore) storeRunningRerunMarks(jobs []*Job) (retErr error) {
+	defer s.nameErr(&retErr)
+
 	var f logFrames
 
 	finished, err := s.addRerunMarks(&f, jobs)
@@ -1197,7 +1276,9 @@ func (s *logStore) addExitRecords(f *logFrames, k logKey, seq uint64, rs *logRun
 // is making job's key live (see reviving), the record is appended on a
 // goroutine of its own once that write has finished, so a caller waiting a
 // bounded time for the reservation to be durable waits no longer for that.
-func (s *logStore) reserveRunState(job *Job) (pendingCommit, error) {
+func (s *logStore) reserveRunState(job *Job) (_ pendingCommit, retErr error) {
+	defer s.nameErr(&retErr)
+
 	k, err := parseLogKey(job.Key())
 	if err != nil {
 		return nil, err
@@ -1211,7 +1292,7 @@ func (s *logStore) reserveRunState(job *Job) (pendingCommit, error) {
 // that: the record is then appended on a goroutine of its own once that write
 // has finished.
 func (s *logStore) appendState(job *Job, k logKey) *logStateCommit {
-	c := &logStateCommit{appended: make(chan struct{})}
+	c := &logStateCommit{appended: make(chan struct{}), s: s}
 
 	if s.lockIfNotReviving(job, k) != nil {
 		go c.append(s, job, k, s.stateFrames)
@@ -1230,7 +1311,9 @@ func (s *logStore) appendState(job *Job, k logKey) *logStateCommit {
 // WaitingForDepGroups. ctx is checked before each job.
 func (s *logStore) resolveDependencies(ctx context.Context, jobs []*Job,
 	groups depGroupState,
-) ([]resolvedJob, error) {
+) (_ []resolvedJob, retErr error) {
+	defer s.nameErr(&retErr)
+
 	resolved := make([]resolvedJob, 0, len(jobs))
 
 	for _, job := range jobs {
@@ -1655,7 +1738,7 @@ func (s *logStore) writeFailed(err error) {
 	s.failLogged = time.Now()
 	failures := s.failures.Swap(0)
 
-	clog.Error(s.ctx, walWriteFailedLogMsg, "err", err, "failures", failures)
+	clog.Error(s.ctx, walWriteFailedLogMsg, "err", s.underName(err), "failures", failures)
 }
 
 // reportStats logs the log writer's "db writer" line every statsEvery until
@@ -1735,7 +1818,9 @@ func (s *logStore) writeOpen(f *logFrames, after func()) (*logWrite, error) {
 // incremental backups, it waits for a tick in progress, then, after the
 // writer's last commit, runs one final tick (spec E4), so close leaves a
 // final backup.
-func (s *logStore) close(ctx context.Context) error {
+func (s *logStore) close(ctx context.Context) (retErr error) {
+	defer s.nameErr(&retErr)
+
 	s.changes.wait()
 
 	s.closeMu.Lock()
@@ -1850,10 +1935,12 @@ func (s *logStore) jobOf(spec, state []byte) (*Job, error) {
 
 // checkIfLive tells you if the keyed job is live. A key no job can have is not
 // live, as in bbolt, rather than an error: callers pass keys from clients.
-func (s *logStore) checkIfLive(key string) (bool, error) {
+func (s *logStore) checkIfLive(key string) (_ bool, retErr error) {
+	defer s.nameErr(&retErr)
+
 	k, err := parseLogKey(key)
 	if err != nil {
-		return false, nil //nolint:nilerr // a malformed key names no job
+		return false, nil
 	}
 
 	return s.liveKey(k), nil
@@ -1861,7 +1948,9 @@ func (s *logStore) checkIfLive(key string) (bool, error) {
 
 // checkIfComplete tells you if the keyed job has a history entry. A key no job
 // can have is not complete (see checkIfLive).
-func (s *logStore) checkIfComplete(key string) (bool, error) {
+func (s *logStore) checkIfComplete(key string) (_ bool, retErr error) {
+	defer s.nameErr(&retErr)
+
 	k, err := parseLogKey(key)
 	if err != nil {
 		return false, nil // a malformed key names no job
@@ -1874,7 +1963,9 @@ func (s *logStore) checkIfComplete(key string) (bool, error) {
 }
 
 // depGroupEverSeen says whether a job with depGroup has ever been added.
-func (s *logStore) depGroupEverSeen(depGroup string) (bool, error) {
+func (s *logStore) depGroupEverSeen(depGroup string) (_ bool, retErr error) {
+	defer s.nameErr(&retErr)
+
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
@@ -1884,7 +1975,9 @@ func (s *logStore) depGroupEverSeen(depGroup string) (bool, error) {
 }
 
 // depGroupsEverSeen is depGroupEverSeen for each of depGroups.
-func (s *logStore) depGroupsEverSeen(depGroups []string) (map[string]bool, error) {
+func (s *logStore) depGroupsEverSeen(depGroups []string) (_ map[string]bool, retErr error) {
+	defer s.nameErr(&retErr)
+
 	seen := make(map[string]bool, len(depGroups))
 
 	s.mu.RLock()
@@ -1899,7 +1992,9 @@ func (s *logStore) depGroupsEverSeen(depGroups []string) (map[string]bool, error
 
 // storeEnv stores env unless it is already stored, returning the key it can be
 // retrieved by.
-func (s *logStore) storeEnv(env []byte) (string, error) {
+func (s *logStore) storeEnv(env []byte) (_ string, retErr error) {
+	defer s.nameErr(&retErr)
+
 	envkey := byteKey(env)
 
 	s.mu.RLock()
@@ -1934,35 +2029,9 @@ func (s *logStore) retrieveEnv(_ context.Context, envkey string) []byte {
 // given an invalid limit, as the bbolt store did: it returns the groups whose
 // limit is new or different, and those removed.
 func (s *logStore) storeLimitGroups(groups map[string]*limiter.GroupData) (changed, removed []string, err error) {
-	s.limitMu.Lock()
-	defer s.limitMu.Unlock()
+	changed, removed, err = s.writeLimitGroups(groups)
 
-	var f logFrames
-
-	s.mu.RLock()
-
-	for group, limitG := range groups {
-		outcome, write := planLimitGroup(s.state.limitBytes(group), limitG)
-		changed, removed = recordLimitGroupOutcome(outcome, group, changed, removed)
-
-		if write == limitGroupWriteNone {
-			continue
-		}
-
-		f.group()
-
-		seq, gone := s.nextSeq(), write == limitGroupWriteDelete
-		f.add(appendLimitRecord(f.rec, seq, group, limitG.Limit(), gone),
-			logOp{typ: logRecLimit, seq: seq, name: group, limit: limitG.Limit(), removed: gone})
-	}
-
-	s.mu.RUnlock()
-
-	if len(f.ops) == 0 {
-		return changed, removed, nil
-	}
-
-	return changed, removed, s.writeAndWait(&f)
+	return changed, removed, s.underName(err)
 }
 
 // retrieveLimitGroup returns the stored limit of group, or, as the bbolt store
@@ -1985,7 +2054,9 @@ func (s *logStore) retrieveLimitGroup(_ context.Context, group string) *limiter.
 
 // retrieveStoredLimits returns the limit stored for each of groups, in order,
 // or -1 for one with none.
-func (s *logStore) retrieveStoredLimits(groups []string) ([]int64, error) {
+func (s *logStore) retrieveStoredLimits(groups []string) (_ []int64, retErr error) {
+	defer s.nameErr(&retErr)
+
 	limits := make([]int64, len(groups))
 
 	s.mu.RLock()
@@ -2007,7 +2078,9 @@ func (s *logStore) retrieveStoredLimits(groups []string) ([]int64, error) {
 // found by it once complete. It is for queued jobs added again under another
 // RepGroup. It claims their keys (see logClaim), as a modify, which drops an
 // old key's lookups, does.
-func (s *logStore) storeRepGroupLookups(_ context.Context, jobs []*Job) error {
+func (s *logStore) storeRepGroupLookups(_ context.Context, jobs []*Job) (retErr error) {
+	defer s.nameErr(&retErr)
+
 	if len(jobs) == 0 {
 		return nil
 	}
@@ -2068,14 +2141,18 @@ func (s *logStore) addState(f *logFrames, typ logRecordType, k logKey, rs *logRu
 
 // updateJobRunStateDurable records job's run state and waits until it is
 // durable.
-func (s *logStore) updateJobRunStateDurable(job *Job) error {
+func (s *logStore) updateJobRunStateDurable(job *Job) (retErr error) {
+	defer s.nameErr(&retErr)
+
 	return s.writeJobState(job)
 }
 
 // updateJobAfterChangeDurable records job's state after a change and waits
 // until it is durable. Everything a transition changes is in its run state, so
 // it writes one state record, as updateJobRunStateDurable does.
-func (s *logStore) updateJobAfterChangeDurable(job *Job) error {
+func (s *logStore) updateJobAfterChangeDurable(job *Job) (retErr error) {
+	defer s.nameErr(&retErr)
+
 	return s.writeJobState(job)
 }
 
@@ -2117,12 +2194,14 @@ func (s *logStore) awaitStateWrites(k logKey) {
 // only if it failed or forceStorage) and exit sample, without waiting for it.
 func (s *logStore) updateJobAfterExit(ctx context.Context, job *Job, stdo, stde []byte, forceStorage bool) {
 	if _, err := s.appendExit(job, stdo, stde, forceStorage); err != nil && !errors.Is(err, errDBClosed) {
-		clog.Error(ctx, "Database operation updateJobAfterExit failed", "err", err)
+		clog.Error(ctx, "Database operation updateJobAfterExit failed", "err", s.underName(err))
 	}
 }
 
 // updateJobAfterExitDurable is updateJobAfterExit, waiting until it is durable.
-func (s *logStore) updateJobAfterExitDurable(job *Job, stdo, stde []byte, forceStorage bool) error {
+func (s *logStore) updateJobAfterExitDurable(job *Job, stdo, stde []byte, forceStorage bool) (retErr error) {
+	defer s.nameErr(&retErr)
+
 	w, err := s.appendExit(job, stdo, stde, forceStorage)
 	if err != nil {
 		return err
@@ -2215,7 +2294,7 @@ func (s *logStore) retrieveJobStd(ctx context.Context, jobkey string) (stdo, std
 
 	std, err := s.readStd(k)
 	if err != nil {
-		clog.Error(ctx, "Database retrieve failed", "err", err)
+		clog.Error(ctx, "Database retrieve failed", "err", s.underName(err))
 	}
 
 	return std[stdOut], std[stdErr]
@@ -2251,7 +2330,9 @@ func (s *logStore) releaseRerunGuard(g *rerunGuard) {
 // claims key from before it decides until it has applied (see logClaim), so it
 // decides after any add, delete, modify or put-back of key in flight has
 // applied, and none decides until it has.
-func (s *logStore) archiveCompletion(key string, job *Job) (archiveOutcome, error) {
+func (s *logStore) archiveCompletion(key string, job *Job) (_ archiveOutcome, retErr error) {
+	defer s.nameErr(&retErr)
+
 	k, err := parseLogKey(key)
 	if err != nil {
 		return archiveNotWritten, err
@@ -2411,35 +2492,9 @@ func (s *logStore) settleArchive(k logKey, settled chan struct{}) {
 func (s *logStore) storeNewJobsGuarded(_ context.Context, jobs []*Job, ignoreAdded bool,
 	guard *rerunGuard,
 ) (storedNewJobs, error) {
-	keys, err := jobLogKeys(jobs)
-	if err != nil {
-		return storedNewJobs{}, err
-	}
+	stored, err := s.addNewJobs(jobs, ignoreAdded, guard)
 
-	add, claim, err := s.planClaimedAdd(jobs, keys, ignoreAdded)
-	defer claim.release()
-
-	stored := add.stored()
-
-	if err != nil {
-		return stored, err
-	}
-
-	atRisk := guardDependentsRead(guard, add.jobsToUpdate, add.memberKey())
-	if len(add.frames.ops) == 0 {
-		return stored, nil
-	}
-
-	w, pb, err := s.appendAdd(&add.frames, guard, atRisk, claim)
-	if err == nil {
-		err = s.finishAdd(w, pb, claim)
-	}
-
-	// pb.put holds the keys of the add's first block and, as finishAdd adds
-	// them, those of each further block of deferred put-backs made durable.
-	stored.dependents.putBack = pb.put
-
-	return stored, err
+	return stored, s.underName(err)
 }
 
 // planAdd builds an add's records: spec and state records of each job to

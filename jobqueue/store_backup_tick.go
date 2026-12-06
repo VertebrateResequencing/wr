@@ -167,8 +167,9 @@ var errBackupClaimed = errors.New("the backup no longer holds this store's ident
 const minimumTimeBetweenBackups = 30 * time.Second
 
 // readRecoveryCuts returns the cuts recoveryCutsFile in dir notes, by wal file
-// number; none if it is not there.
-func readRecoveryCuts(dir string) (map[uint32]int64, error) {
+// number; none if it is not there. A malformed file is named under name, dir
+// as configured.
+func readRecoveryCuts(dir, name string) (map[uint32]int64, error) {
 	cuts := make(map[uint32]int64)
 	path := filepath.Join(dir, recoveryCutsFile)
 
@@ -190,7 +191,7 @@ func readRecoveryCuts(dir string) (map[uint32]int64, error) {
 		if _, err = fmt.Sscanf(line, "%x %d\n", &n, &end); err != nil {
 			return nil, fmt.Errorf("%s holds %q, not a wal file number and offset: %w; the backup may no "+
 				"longer match this store, so move the backup aside (if it has one), then delete %s to let it "+
-				"open", path, line, err, path)
+				"open", filepath.Join(name, recoveryCutsFile), line, err, filepath.Join(name, recoveryCutsFile))
 		}
 
 		cuts[n] = end
@@ -1216,7 +1217,7 @@ func (s *logStore) startAgainIfIdentityGone(readErr error) error {
 		return readErr
 	}
 
-	clog.Warn(s.ctx, backupGoneLogMsg, "backup", b.target.describe(), "err", readErr)
+	clog.Warn(s.ctx, backupGoneLogMsg, "backup", b.target.describe(), "err", s.underName(readErr))
 
 	b.prepared, b.claimed = false, false
 
@@ -1678,7 +1679,7 @@ func (s *logStore) noteRecoveryCut(n uint32, end int64) error {
 		content = fmt.Appendf(content, "%0*x %d\n", wal.SegmentDigits, file, s.recoveryCuts[file])
 	}
 
-	return s.underName(writeFileDurably(filepath.Join(s.dir, recoveryCutsFile), content))
+	return writeFileDurably(filepath.Join(s.dir, recoveryCutsFile), content)
 }
 
 // reshipSpanning ships again, under its own name, the last part of wal file n

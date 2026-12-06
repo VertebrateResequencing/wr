@@ -530,7 +530,7 @@ func (s *logStore) foldFailed(err error) {
 	s.foldFailLogged = time.Now()
 	s.foldFailures.Add(-failures)
 
-	clog.Error(s.ctx, foldFailedLogMsg, "err", err, "failures", failures)
+	clog.Error(s.ctx, foldFailedLogMsg, "err", s.underName(err), "failures", failures)
 }
 
 // stopFolder stops the folder goroutine and makes foldNow return errDBClosed,

@@ -844,23 +844,46 @@ whether `openStore` (including E2's recovery of `.restoring`), E6 compact,
    The wal writer creates its files `O_EXCL`, which already fails on any
    entry there, and the lock file beside `dbFile` is never written.
    Recovery opens each wal file it replays, which step 4 may truncate,
-   through the same helper. These refusals name the entry under `dbFile`
-   as configured, as the open's check does, even within a wrapped or
-   joined error: those of recovery (a replayed wal file, the open
-   segment, `backup-cuts`), of a running store (a checkpoint's
-   `.ckpt.tmp`, a fold's or seal's segment `.tmp`), of a backup tick
-   (its S3 upload staging, its downloads into the store directory, and
-   `backup-stage.tmp`, refused as `errBackupStageTaken` if it is not a
-   directory), and of E6 compact (its fold, seal and checkpoint, and a
-   merge's `.tmp`). A restore's wal-part assembly in `<dbFile>.restoring`
-   and the leftovers beside a linked `dbFile` (E2) are named by their
-   real paths, beside the link's target, as ruled for leftovers. A rename into place after a guarded open (a checkpoint's
-   `.ckpt.tmp` to `.ckpt`, a durable write's `.tmp`, the seal's and
-   compaction's segment renames) moves whatever is then at the `.tmp`
-   name: an entry swapped in between the open and the rename is renamed
-   into place, never written through, and the next open refuses it. That
-   window, like a link swapped in between the look and the open, is
-   accepted.
+   through the same helper. Amended 2026-12-06 (PR review pass 8, A1),
+   as a general rule: every error that leaves the store, from recovery,
+   from any method of the store, from the commit a reservation returns
+   when it is waited on, from a background fold, seal, checkpoint, wal
+   write or backup tick (in its log line), from E6 compact and from
+   `ReadStore` and `ExportStore`, names the store directory and each
+   file in it under `dbFile` as configured, not the target of a
+   symbolic link at it, wherever its message gives the path: a refusal
+   of a non-regular entry, an `*fs.PathError` (an open, read, sync,
+   stat or remove of it) and either path of an `*os.LinkError` (a
+   rename), even within a wrapped or joined error, keeping what
+   `errors.Is` and `errors.As` find; and a message the store itself
+   formats naming such a path or `dbFile`, such as that of a malformed
+   `backup-cuts` or a conversion's, names it as configured too. Only the
+   path-carrying errors' own messages are rewritten, so no other text
+   changes, and a path outside the store directory keeps its real path,
+   even one whose name starts with the directory's: a restore's
+   `<dbFile>.restoring`, a conversion's `.bolt-pre-` file and the
+   leftovers beside a linked `dbFile` (E2), as ruled for leftovers. The
+   refusal of a `.corrupt` beside a `dbFile` that is not a directory
+   names `dbFile` as configured and the `.corrupt` by its real path, at
+   a start and in E6 compact, and advises starting wr again only at a
+   manager start. The error of a manager start's whole open path, the
+   following of a link at `dbFile`, a development wipe, conversion and
+   restore included, names every path in the store, and `dbFile` itself,
+   as configured, however deep its cause; an error looking at a link's
+   target names `dbFile`, as opening `dbFile` through the link would.
+   Errors that already name a wal file or checkpoint by number (step 4)
+   keep doing so. An unlinked `dbFile`'s messages are unchanged, but for
+   two: E6 compact's refusal of a `.corrupt` beside a `dbFile` that is
+   not a directory no longer advises starting wr again; and an error
+   reading an old bbolt backup that a restore downloaded from S3 names
+   the backup's key, its configured source, not the download in
+   `.restoring`. A rename into place after a guarded open (a
+   checkpoint's `.ckpt.tmp` to `.ckpt`, a
+   durable write's `.tmp`, the seal's and compaction's segment renames)
+   moves whatever is then at the `.tmp` name: an entry swapped in between
+   the open and the rename is renamed into place, never written through, and
+   the next open refuses it. That window, like a link swapped in between
+   the look and the open, is accepted.
 4. Damage rules over that range: a file followed by another is valid up to
    the `prevEnd` of the first later file with a whole header, if that
    header names it; if it names an earlier file, it skips this one as spent

@@ -73,7 +73,7 @@ func ReadStore(dbDir string, fn func(live bool, job *Job) error) error {
 		return err
 	}
 
-	return errors.Join(s.readJobs(fn), s.close(s.ctx))
+	return errors.Join(s.underName(s.readJobs(fn)), s.close(s.ctx))
 }
 
 // openStoppedStore opens the stopped log store at dbDir for ExportStore and

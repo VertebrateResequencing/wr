@@ -313,8 +313,8 @@ func (c *boltConversion) sourceNotRegular() error {
 	return fmt.Errorf("%w %s (%w); an interrupted conversion writes it as a regular file naming the bbolt "+
 		"file it kept, so move it away and put that back to resume converting it, or remove %s if %s is the "+
 		"database to use; it, %s and %s have been left untouched", ErrDBUnreadable,
-		filepath.Join(c.converting, storeConvertSourceFile), errNotRegularFile, c.converting, c.dbFile,
-		c.converting, c.dbFile)
+		filepath.Join(c.converting, storeConvertSourceFile), errNotRegularFile, c.converting, c.name,
+		c.converting, c.name)
 }
 
 // resume sets c to resume the interrupted conversion whose SOURCE names name:
@@ -329,8 +329,8 @@ func (c *boltConversion) resume(name string) (*boltConversion, error) {
 	kept := strings.HasPrefix(name, filepath.Base(c.dbFile)+storeBoltPreInfix)
 	if !kept || strings.ContainsRune(name, os.PathSeparator) || len(name) > storeConvertSourceMax {
 		return nil, fmt.Errorf("%w: %s names %q, not a bbolt file kept beside %s; it, %s and %s are left as "+
-			"they are", errBadConvertSource, filepath.Join(c.converting, storeConvertSourceFile), name, c.dbFile,
-			c.converting, c.dbFile)
+			"they are", errBadConvertSource, filepath.Join(c.converting, storeConvertSourceFile), name, c.name,
+			c.converting, c.name)
 	}
 
 	c.pre = filepath.Join(filepath.Dir(c.dbFile), name)
@@ -404,7 +404,7 @@ func (c *boltConversion) checkDBFileFree() error {
 	_, err := os.Lstat(c.dbFile)
 	if err == nil {
 		return fmt.Errorf("%w: %s; the bbolt file is left at %s and the conversion in %s, to resume once "+
-			"whatever is at %s is moved away", errConvertDBFileTaken, c.dbFile, c.pre, c.converting, c.dbFile)
+			"whatever is at %s is moved away", errConvertDBFileTaken, c.name, c.pre, c.converting, c.name)
 	}
 
 	if errors.Is(err, fs.ErrNotExist) {
@@ -437,7 +437,7 @@ func (c *boltConversion) checkKeptBolt() error {
 	return fmt.Errorf("%w: %s names %s, which is not there, and %s is not a bbolt file; put the bbolt file "+
 		"back at %s to resume converting it, or remove %s if %s is the database to use; %s, %s and %s are left "+
 		"as they are", errConvertKeptBoltGone, filepath.Join(c.converting, storeConvertSourceFile), c.pre,
-		c.dbFile, c.pre, c.converting, c.dbFile, c.converting, storeConvertSourceFile, c.dbFile)
+		c.name, c.pre, c.converting, c.name, c.converting, storeConvertSourceFile, c.name)
 }
 
 // keptBoltNotRegular returns ErrDBUnreadable wrapping
@@ -451,13 +451,13 @@ func (c *boltConversion) keptBoltNotRegular(mode fs.FileMode) error {
 
 	return fmt.Errorf("%w %s (%w); %s names it, so move it away and put the bbolt file back at %s to resume "+
 		"converting it; it, %s and %s have been left untouched", ErrDBUnreadable, c.pre, cause,
-		filepath.Join(c.converting, storeConvertSourceFile), c.pre, c.converting, c.dbFile)
+		filepath.Join(c.converting, storeConvertSourceFile), c.pre, c.converting, c.name)
 }
 
 // validate is step 0: it opens the bbolt file read-only, which checks its
 // meta pages, and refuses a malformed or too new schema stamp.
 func (c *boltConversion) validate() error {
-	version, err := boltSourceSchema(c.source)
+	version, err := boltSourceSchema(c.source, c.sourceName())
 	if err != nil {
 		return err
 	}
@@ -467,16 +467,16 @@ func (c *boltConversion) validate() error {
 
 // boltSourceSchema returns the schema version of the bbolt file at path,
 // opened read-only. An error opening or reading it, or a panic of bbolt's,
-// wraps errConvertSourceRead.
-func boltSourceSchema(path string) (version uint64, err error) {
-	src, err := openBoltSource(path)
+// wraps errConvertSourceRead, naming path as name.
+func boltSourceSchema(path, name string) (version uint64, err error) {
+	src, err := openBoltSource(path, name)
 	if err != nil {
 		return 0, err
 	}
 
 	defer func() {
 		if r := recover(); r != nil {
-			err = fmt.Errorf("%w: %s: %v", errConvertSourceRead, path, r)
+			err = fmt.Errorf("%w: %s: %v", errConvertSourceRead, name, r)
 		}
 
 		err = errors.Join(err, src.Close())
@@ -1327,7 +1327,9 @@ func convertBoltDB(ctx context.Context, dbFile, name string, upgrade *dbUpgradeR
 		c.checkRoom,
 		c.begin,
 		c.setAside,
-		func() error { return c.failed(buildStoreFromBolt(ctx, c.source, c.converting, upgrade)) },
+		func() error {
+			return c.failed(buildStoreFromBolt(ctx, c.source, c.sourceName(), c.converting, upgrade))
+		},
 		func() error { return callConvertHook(convertAtBuilt) },
 		c.publish,
 	}
@@ -1351,9 +1353,10 @@ func convertBoltDB(ctx context.Context, dbFile, name string, upgrade *dbUpgradeR
 // completion. An error or panic of bbolt's reading boltFile wraps
 // errConvertSourceRead, and a record bbolt reads that the build cannot
 // errBoltUnconvertible; any other error is the build's own, such as
-// errConvertPanicked for a panic of its own reading boltFile.
-func buildStoreFromBolt(ctx context.Context, boltFile, dir string, upgrade *dbUpgradeReporter) (err error) {
-	src, err := openBoltSource(boltFile)
+// errConvertPanicked for a panic of its own reading boltFile. Its errors name
+// boltFile as name.
+func buildStoreFromBolt(ctx context.Context, boltFile, name, dir string, upgrade *dbUpgradeReporter) (err error) {
+	src, err := openBoltSource(boltFile, name)
 	if err != nil {
 		return err
 	}
@@ -1382,7 +1385,8 @@ func buildStoreFromBolt(ctx context.Context, boltFile, dir string, upgrade *dbUp
 }
 
 // openBoltSource opens the bbolt file at path read-only, so the open writes
-// nothing. An error, or a panic of bbolt's, wraps errConvertSourceRead.
+// nothing. An error, or a panic of bbolt's, wraps errConvertSourceRead, naming
+// path as name: dbFile as configured, when path is the target of a link at it.
 //
 // bbolt drops an error reading the file for its page size and returns
 // ErrInvalid, as for a damaged file, but a read error is no evidence of
@@ -1393,10 +1397,10 @@ func buildStoreFromBolt(ctx context.Context, boltFile, dir string, upgrade *dbUp
 // they all succeed, the file is opened again, as a failure that has passed
 // (a read that failed and now succeeds) is not damage either: only
 // ErrInvalid from both opens, with the reads succeeding between them, is.
-func openBoltSource(path string) (src *bolt.DB, err error) {
+func openBoltSource(path, name string) (src *bolt.DB, err error) {
 	defer func() {
 		if r := recover(); r != nil {
-			src, err = nil, fmt.Errorf("%w: %s: %v", errConvertSourceRead, path, r)
+			src, err = nil, fmt.Errorf("%w: %s: %v", errConvertSourceRead, name, r)
 		}
 	}()
 
@@ -1410,7 +1414,7 @@ func openBoltSource(path string) (src *bolt.DB, err error) {
 	}
 
 	if err != nil {
-		return nil, fmt.Errorf("%w: %s: %w", errConvertSourceRead, path, err)
+		return nil, fmt.Errorf("%w: %s: %w", errConvertSourceRead, name, err)
 	}
 
 	return src, nil

@@ -198,7 +198,7 @@ func (r *walFileReplay) record(ref wal.Ref, rec []byte) error {
 func (s *logStore) replayFile(ctx context.Context, n uint32, limit int64, last, whole bool) (bool, int64, error) {
 	f, err := openStoreFile(wal.SegmentPath(s.dir, n), os.O_RDWR, errStoreNameTaken)
 	if err != nil {
-		return false, 0, s.underName(err)
+		return false, 0, err
 	}
 
 	defer f.Close()
@@ -479,8 +479,17 @@ func refFrames(refs map[wal.Ref]bool) map[uint32]map[uint64]bool {
 
 // recoverLogStore is openBackedLogStore without starting the store's
 // background goroutines, which the caller then starts (see startBackground),
-// doing with redundant files as redundant says.
+// doing with redundant files as redundant says. Its error names every path in
+// dir under name, dir as configured (see namedUnder).
 func recoverLogStore(ctx context.Context, dir, name string, inc *incBackup,
+	redundant redundantFiles) (*logStore, error) {
+	s, err := recoverLogStoreAt(ctx, dir, name, inc, redundant)
+
+	return s, namedUnder(err, dir, name)
+}
+
+// recoverLogStoreAt is recoverLogStore without naming its error's paths.
+func recoverLogStoreAt(ctx context.Context, dir, name string, inc *incBackup,
 	redundant redundantFiles) (*logStore, error) {
 	identity, err := prepareStoreDir(dir, name)
 	if err != nil {
@@ -892,7 +901,7 @@ func (s *logStore) loadHistory() (historyPos, uint64, error) {
 	}
 
 	if s.open, err = loadHistOpen(s.dir, n, s.ch); err != nil {
-		return historyPos{}, 0, s.underName(err)
+		return historyPos{}, 0, err
 	}
 
 	if s.open != nil {
@@ -981,7 +990,7 @@ func (s *logStore) startRecovery() error {
 		return err
 	}
 
-	cuts, err := readRecoveryCuts(s.dir)
+	cuts, err := readRecoveryCuts(s.dir, s.name)
 	if err == nil {
 		s.recoveryCuts = cuts
 	}
@@ -1046,7 +1055,9 @@ func (s *logStore) loadCheckpointAfter(folded historyPos) (uint32, error) {
 
 // recoverIncompleteJobs returns every live job, as its latest durable spec and
 // state; every one has its latest state record applied.
-func (s *logStore) recoverIncompleteJobs() ([]*Job, runStateRecovery, error) {
+func (s *logStore) recoverIncompleteJobs() (_ []*Job, _ runStateRecovery, retErr error) {
+	defer s.nameErr(&retErr)
+
 	jobs, err := s.liveJobs()
 
 	return jobs, runStateRecovery{applied: len(jobs)}, err

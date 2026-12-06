@@ -79,7 +79,7 @@ func (s *logStore) appendChange(c *logQueuedChange) {
 	if err != nil {
 		finished()
 
-		clog.Error(s.ctx, "Database operation updateJobAfterChange failed", "err", err)
+		clog.Error(s.ctx, "Database operation updateJobAfterChange failed", "err", s.underName(err))
 	}
 }
 
@@ -100,7 +100,7 @@ func (s *logStore) queueJobChange(ctx context.Context, job *Job, change func(*Jo
 
 	k, err := parseLogKey(job.Key())
 	if err != nil {
-		clog.Error(ctx, "Database operation updateJobAfterChange failed", "err", err)
+		clog.Error(ctx, "Database operation updateJobAfterChange failed", "err", s.underName(err))
 
 		return
 	}
