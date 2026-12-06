@@ -5381,3 +5381,9 @@
     `errStartNeverReturned` doc now says it stands in for the error of a
     runner's Execute that did not return within the test's wait (its only
     use, archive_before_start_test.go). Comment-only; no test.
+
+- [x] `.golangci.yml`'s G703 exclusion comment says compaction sizes "the
+  configured dbFile's tree", stale since 57bf34dd (storeFilesBytes sizes only
+  top-level store-written files).
+  - Source: PR review pass 6, area A9 (smell).
+  - Fixed: comment reworded; farmgate test+lint (runs/golcicomment).
