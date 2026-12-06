@@ -3400,6 +3400,18 @@ replaced that might be the only copy of data:
   (`openStore`) adds "move `<managerdbfile>` aside or configure another
   managerdbfile, and start wr again": `wr manager compact`, export and
   read start no manager, so "start wr again" does not fit them.
+- Amended 2026-12-06 (PR review pass 6, A6): likewise, an
+  `ErrDBUnreadable` that names a file and says nothing about what it
+  holds ("could not open the database `<path>` (`<cause>`); it has been
+  left untouched") gives no advice, whoever reads the file: a manager
+  start, `wr manager compact`, an export, a read, a backup tick or a
+  restore. Only a manager start (`openStore`) adds ", so resolve the
+  reported problem and start wr again", so its message is as before.
+  Compact, export and read take the lock as a manager start does, so an
+  error opening or locking the lock file is that `ErrDBUnreadable` too.
+  Before this, every such error carried the advice, so `wr manager
+  compact` on a bbolt `dbFile` it could not read, or a backup tick on a
+  one-file backup it could not read, advised starting wr again.
 
 **Package:** `jobqueue/`
 **File:** `jobqueue/store_open.go`, `jobqueue/store_restore.go`,
@@ -3774,9 +3786,9 @@ undecoded with its facets, and its rglookups in its postings frames
 alone, where readers read them; its one fold frame notes its bytes.
 Compact takes the lock and converts as a manager start does (E2,
 amended 2026-11-29), at a link's target, with the lock and the
-`.upgrade` sidecar beside `dbFile` as configured, but its lock errors
-are the open's or flock's own, not `ErrDBUnreadable`'s advice to start
-wr again. It compacts only an existing `dbFile`: with nothing there it
+`.upgrade` sidecar beside `dbFile` as configured; its errors give no
+advice to start wr again, which only a manager start adds (E2, amended
+2026-12-06). It compacts only an existing `dbFile`: with nothing there it
 returns `os.Stat`'s error and creates nothing, putting back no `.corrupt`
 or `.sync` that a manager start would (E2 order, step 2). Its checkpoint
 is the only one it makes. Nothing is decoded,

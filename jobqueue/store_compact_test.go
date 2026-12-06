@@ -489,11 +489,13 @@ func TestStoreCompact(t *testing.T) {
 		So(os.Chmod(dir, 0o500), ShouldBeNil)
 		Reset(func() { So(os.Chmod(dir, dbUnreadableDirMode), ShouldBeNil) })
 
-		Convey("CompactDBFileStats fails creating the lock, saying only that, and leaves dbFile unchanged", func() {
+		Convey("CompactDBFileStats fails creating the lock, with ErrDBUnreadable and no advice to start wr, "+
+			"and leaves dbFile unchanged", func() {
 			_, err := CompactDBFileStats(dbFile)
 			So(err, ShouldWrap, fs.ErrPermission)
-			So(errors.Is(err, ErrDBUnreadable), ShouldBeFalse)
-			So(err.Error(), ShouldEqual, "open "+dbFile+storeLockSuffix+": permission denied")
+			So(err, ShouldWrap, ErrDBUnreadable)
+			So(err.Error(), ShouldEqual, ErrDBUnreadable.Error()+" "+dbFile+" (open "+dbFile+storeLockSuffix+
+				": permission denied); it has been left untouched")
 			So(sha256Of(dbFile), ShouldEqual, original)
 			So(besideDBFile(dbFile), ShouldResemble, []string{convertDBName})
 		})

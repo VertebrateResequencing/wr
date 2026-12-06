@@ -1275,6 +1275,7 @@ func TestStoreConvert(t *testing.T) {
 					for range 2 {
 						s, _, err := openStore(ctx, convertStoreConfig(dbFile))
 						soLeftAsItWas(s, err, occupant.cause, beside, backup)
+						So(err.Error(), ShouldEndWith, " and "+dbFile+" have been left untouched")
 						occupant.left(aside)
 						So(sha256Of(aside), ShouldEqual, original)
 					}

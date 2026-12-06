@@ -293,9 +293,10 @@ func dirNames(t *testing.T, dir string) []string {
 	return names
 }
 
-// TestStoreLockErrorAdvice covers an export or read of a stopped store that
-// cannot take the store's lock: neither starts a manager, so, like a
-// compaction, neither may advise starting wr again.
+// TestStoreLockErrorAdvice covers ErrDBUnreadable from a compaction, an export
+// or a read of a stopped store that cannot take the store's lock, or, for a
+// compaction, cannot read its bbolt db file: none starts a manager, so none
+// may advise starting wr again, which only a manager start adds.
 func TestStoreLockErrorAdvice(t *testing.T) {
 	if runnermode || servermode {
 		return
@@ -304,6 +305,14 @@ func TestStoreLockErrorAdvice(t *testing.T) {
 	dbUnreadableSkipIfRoot(t)
 
 	ctx := context.Background()
+
+	const startAdvice = ", so resolve the reported problem and start wr again"
+
+	compact := func(dbFile string) error {
+		_, err := CompactDBFileStats(dbFile)
+
+		return err
+	}
 
 	Convey("Given a stopped store whose lock file cannot be created beside it", t, func() {
 		parent := t.TempDir()
@@ -319,20 +328,62 @@ func TestStoreLockErrorAdvice(t *testing.T) {
 
 		So(os.Chmod(parent, 0o555), ShouldBeNil)
 
+		unreadable := ErrDBUnreadable.Error() + " " + dir + " (open " + dir + storeLockSuffix +
+			": permission denied); it has been left untouched"
+
 		for _, use := range []struct {
 			name string
 			fn   func() error
 		}{
+			{"a compaction", func() error { return compact(dir) }},
 			{"an export", func() error { return ExportStore(dir, io.Discard) }},
 			{"a read", func() error { return ReadStore(dir, func(bool, *Job) error { return nil }) }},
 		} {
-			Convey(use.name+" fails naming the lock file, with no advice about starting wr", func() {
-				err := use.fn()
-				So(err, ShouldWrap, os.ErrPermission)
-				So(err.Error(), ShouldContainSubstring, dir+storeLockSuffix)
-				So(err.Error(), ShouldNotContainSubstring, "start wr again")
-			})
+			Convey(use.name+" fails with ErrDBUnreadable naming the lock file, with no advice about starting wr",
+				func() {
+					err := use.fn()
+					So(err, ShouldWrap, ErrDBUnreadable)
+					So(err, ShouldWrap, os.ErrPermission)
+					So(err.Error(), ShouldEqual, unreadable)
+				})
 		}
+
+		Convey("a manager start fails saying so, and to resolve it and start wr again", func() {
+			result := openStoreBounded(ctx, storeConfig{dbFile: dir, deployment: internal.Development})
+			closeOpenResult(ctx, result)
+
+			So(result.err, ShouldWrap, ErrDBUnreadable)
+			So(result.err.Error(), ShouldEqual, unreadable+startAdvice)
+		})
+	})
+
+	Convey("Given a bbolt db file that cannot be read", t, func() {
+		dbFile := filepath.Join(t.TempDir(), "db")
+		So(os.WriteFile(dbFile, make([]byte, 8192), dbFilePermission), ShouldBeNil)
+
+		Reset(func() { So(os.Chmod(dbFile, dbFilePermission), ShouldBeNil) })
+
+		So(os.Chmod(dbFile, 0), ShouldBeNil)
+
+		unreadable := ErrDBUnreadable.Error() + " " + dbFile + " (open " + dbFile +
+			": permission denied); it has been left untouched"
+
+		Convey("a compaction fails with ErrDBUnreadable, with no advice about starting wr, and never as "+
+			"a corrupt database", func() {
+			err := compact(dbFile)
+			So(err, ShouldWrap, ErrDBUnreadable)
+			So(errors.Is(err, errStoreCorrupt), ShouldBeFalse)
+			So(err.Error(), ShouldEqual, unreadable)
+		})
+
+		Convey("a manager start fails saying so, and to resolve it and start wr again", func() {
+			result := openStoreBounded(ctx, storeConfig{dbFile: dbFile, deployment: internal.Development})
+			closeOpenResult(ctx, result)
+
+			So(result.err, ShouldWrap, ErrDBUnreadable)
+			So(errors.Is(result.err, errStoreCorrupt), ShouldBeFalse)
+			So(result.err.Error(), ShouldEqual, unreadable+startAdvice)
+		})
 	})
 }
 

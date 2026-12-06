@@ -278,10 +278,28 @@ func openLogStoreFor(ctx context.Context, cfg storeConfig) (*logStore, error) {
 
 // unreadableError returns err, which says nothing about what dbFile holds, as
 // ErrDBUnreadable naming dbFile, as openErrorThatIsNotCorruption words the
-// errors it claims.
+// errors it claims (see dbUnreadableError).
 func unreadableError(err error, dbFile string) error {
-	return fmt.Errorf("%w %s (%w); it has been left untouched, so resolve "+
-		"the reported problem and start wr again", ErrDBUnreadable, dbFile, err)
+	return &dbUnreadableError{name: dbFile, err: err}
+}
+
+// dbUnreadableError is ErrDBUnreadable for err, which says nothing about what
+// the file name holds. It says the file has been left untouched, but gives no
+// advice to start wr again, which a manager start adds (see adviseStart), as a
+// compaction, an export, a read and a backup tick start no manager.
+type dbUnreadableError struct {
+	name string
+	err  error
+}
+
+// Error names the file and says what went wrong.
+func (e *dbUnreadableError) Error() string {
+	return fmt.Sprintf("%s %s (%s); it has been left untouched", ErrDBUnreadable, e.name, e.err)
+}
+
+// Unwrap returns ErrDBUnreadable and the error it was made from.
+func (e *dbUnreadableError) Unwrap() []error {
+	return []error{ErrDBUnreadable, e.err}
 }
 
 // hasTarMagic reports whether the regular file at path holds a tar header's
@@ -379,9 +397,11 @@ type storeLock struct {
 }
 
 // lockStore takes the exclusive lock on dbFile's store, which openStore does
-// before anything else, so a manager that cannot take it has changed nothing.
-// A lock another holds is tried again until managerDBOpenTimeout, then
-// ErrDBLocked. The path is dbFile as given, not resolved.
+// before anything else, so a manager that cannot take it has changed nothing,
+// as do `wr manager compact` (see CompactDBFileStats), an export and a read
+// (see openStoppedStore). A lock another holds is tried again until
+// managerDBOpenTimeout, then ErrDBLocked. Another error is returned as
+// unreadableOr words it. The path is dbFile as given, not resolved.
 //
 // The lock is flock(2), as the bbolt store's was: Linux NFS clients carry it
 // to the server as a whole-file POSIX lock, so it excludes managers on other
@@ -396,9 +416,7 @@ func lockStore(ctx context.Context, dbFile string) (*storeLock, error) {
 }
 
 // takeStoreLock is lockStore with an error other than ErrDBLocked as the lock
-// file's open or flock gave it, rather than worded for a manager start, for
-// users of a stopped store that start no manager: `wr manager compact` (see
-// CompactDBFileStats), an export and a read (see openStoppedStore).
+// file's open or flock gave it.
 func takeStoreLock(ctx context.Context, dbFile string) (*storeLock, error) {
 	path := dbFile + storeLockSuffix
 

@@ -529,9 +529,7 @@ func CompactDBFileStats(dbFile string) (stats CompactStats, err error) {
 
 	ctx := context.Background()
 
-	// its errors are not worded as a manager start's (see lockStore), whose
-	// advice to start wr again does not fit a compaction.
-	lock, err := takeStoreLock(ctx, dbFile)
+	lock, err := lockStore(ctx, dbFile)
 	if err != nil {
 		return stats, err
 	}

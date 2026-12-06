@@ -5049,3 +5049,102 @@
     read, no DATA RACE, FAIL or panic, then pruned to summary.txt): test
     PASS (1391 passed, 26 skipped, 37 packages), race PASS (1391 passed,
     25 skipped). go.sum unchanged.
+
+- [x] `wr manager compact` on an unreadable bbolt dbFile says "resolve the
+  reported problem and start wr again": the conversion read path
+  (`convertOnOpen` -> ... -> `hasBoltMagic` -> `readFileAt` ->
+  `unreadableOr` -> `unreadableError`, store_open.go ~282) bakes the manager
+  start advice into ErrDBUnreadable, so compaction (and, unproven, the backup
+  tick's `moveAside`/`uploadBolt` and restore's `hasBoltMagic` calls) give
+  start advice outside a manager start. Develop's compact returned bbolt's
+  raw open error.
+  - Source: PR review pass 6, area A6.
+  - Red: scratchpad `p6-a6/zz_p6a6_test.go.txt`
+    (`TestP6A6CompactUnreadableAdvice`, dbFile chmod 000): `Expected 'could
+    not open the database .../001/db (open .../001/db: permission denied);
+    it has been left untouched, so resolve the reported problem and start wr
+    again' NOT to contain substring 'start wr again' (but it did)!`
+  - Ruling (coordinator): start advice only for a manager start (E2,
+    amended 2026-12-05); fix at the root: ErrDBUnreadable is worded
+    without the advice and `adviseStart` adds it, so a manager start's
+    message is byte-identical; compaction, export/read, the backup tick
+    and the restore give none; remove per-path special-casing this makes
+    redundant; never let a read error become errStoreCorrupt.
+  - Red (repo, before the fix, scratchpad `advice/red.log`):
+    `TestStoreLockErrorAdvice`'s new "Given a bbolt db file that cannot be
+    read" compaction leaf got `could not open the database .../005/db (open
+    .../005/db: permission denied); it has been left untouched, so resolve
+    the reported problem and start wr again`; the new
+    `TestLogStoreIncrementalBackupUnreadableBolt` (mode-0 regular file at a
+    local db_bk; the tick's `dirTarget.moveAside` -> `hasBoltMagic`) got the
+    same advice naming db_bk; the lock leaves for compaction, export and
+    read failed, the error being the raw `open .../store.lock: permission
+    denied`, not ErrDBUnreadable. Both manager-start leaves passed (the
+    unchanged message).
+  - Approach: `unreadableError` returns a `*dbUnreadableError` whose text
+    is "could not open the database <name> (<cause>); it has been left
+    untouched" and which unwraps to ErrDBUnreadable and the cause.
+    `adviseStart` (openStore, the manager start only) appends ", so
+    resolve the reported problem and start wr again" to an error holding
+    one (`errors.AsType`), so a start's message is as before. Only that
+    type gets it: `keptBoltNotRegular`'s ErrDBUnreadable, which never had
+    the advice, still has none. The special-casing made redundant:
+    `takeStoreLock` was used by compaction and `openStoppedStore` only to
+    avoid the advice (incidentals 2d.2, pass 4 A9); both now use
+    `lockStore`, so a lock-file error is the same advice-free
+    ErrDBUnreadable everywhere (`takeStoreLock` stays as lockStore's
+    helper). `TestStoreCompact`'s unwritable-directory leaf now expects
+    that ErrDBUnreadable. Not reachable: `uploadBolt` reads the S3 object
+    wr itself just downloaded into the stage, so it cannot be unreadable;
+    the restore (`fillFromFile`) runs only inside a manager start, whose
+    message keeps the advice via adviseStart.
+  - Producers checked: `unreadableError` (via `openErrorThatIsNotCorruption`,
+    `boltOpenErrorThatIsNotCorruption`, `fillRestoring`), `unreadableOr`
+    (store.go lockStoreResolving; store_open.go dbFileFormOf, openLogStore
+    paths, readFileAt, lockStore; store_convert.go 276/355/406/1931;
+    store_restore.go 261/295), `keptBoltNotRegular` (own advice, no
+    start advice). Consumers: `unreadableOr` (errors.Is), `adviseStart`,
+    tests. No consumer in cmd/ or developers/; no other "start wr again"
+    tied to ErrDBUnreadable.
+  - Behaviour changes: compaction, export, read and a backup tick no
+    longer advise starting wr again on an unreadable file; compaction,
+    export and read lock-file errors are now ErrDBUnreadable ("could not
+    open the database <db> (open <db>.lock: ...); it has been left
+    untouched") instead of the raw open error; the conversion's "database
+    upgrade failed" log line at a manager start no longer carries the
+    advice (it is logged before openStore adds it). A manager start's
+    returned message is unchanged, except if a second, joined error (a
+    failed lock release or `.restoring` removal) follows the unreadable
+    one, when the advice now comes last.
+  - Spec: E2 "Amended 2026-12-06 (PR review pass 6, A6)"; E6's compact
+    lock sentence now says its errors give no start advice.
+  - Tests: `TestStoreLockErrorAdvice` (compaction leaf added to the lock
+    case, exact message for all three, manager-start leaf with the exact
+    full advice; new unreadable-bbolt case: compaction exact, not
+    errStoreCorrupt, manager start exact with advice);
+    `TestLogStoreIncrementalBackupUnreadableBolt` (new); `TestStoreCompact`
+    (lock leaf); `TestStoreConvert` kept-bolt leaves assert the message
+    ends "... have been left untouched" (no start advice).
+  - Mutants (scratch copies `<scratchpad>/advice/mut`, `mut2`, removed;
+    `-run 'TestStoreLockErrorAdvice$|TestLogStoreIncrementalBackupUnreadableBolt$|
+    TestStoreCompact$|TestStoreConvert$|TestStoreConvertSymlinkedDBFileErrors$|
+    TestStoreOpenUnreadable$'`, baseline passes): adviseStart adds no
+    advice KILLED; Error() keeps the advice (root unfixed) KILLED;
+    adviseStart advises any ErrDBUnreadable (keptBoltNotRegular too)
+    KILLED; compaction takes the lock raw KILLED; export/read take the
+    lock raw KILLED; Unwrap drops ErrDBUnreadable KILLED; Unwrap drops the
+    cause KILLED; advice text altered (byte identity) KILLED. M1 and M3
+    rerun after the errcheck fix to adviseStart's condition: KILLED.
+  - Gates (uncommitted tree): `go vet ./...` clean with tags netgo;
+    netgo,race; netgo,reliability; netgo,reliability_repro;
+    netgo,reliability_repro,reliability. `make lint` 3 times, each with a
+    fresh GOLANGCI_LINT_CACHE: 0, 0, 0 issues (after the first run's
+    errcheck on `_, ok := errors.AsType`, fixed as `isBoltReadError`
+    does). cleanorder on every edited .go file. farmgate
+    (runs/advice/summary.txt; race.log read, no DATA RACE, FAIL or
+    panic, then pruned to summary.txt): test PASS (1392 passed, 26
+    skipped, 37 packages), race PASS (1392 passed, 25 skipped). go.sum
+    unchanged.
+  - Files: jobqueue/store.go, store_open.go, store_compact.go,
+    store_export.go; tests store_open_test.go, store_backup_tick_test.go,
+    store_compact_test.go, store_convert_test.go; .docs/customdb/spec.md.

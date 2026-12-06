@@ -3369,6 +3369,47 @@ func tickGapsWhileShipping(ctx context.Context, s *logStore) []time.Duration {
 	return gaps
 }
 
+// TestLogStoreIncrementalBackupUnreadableBolt covers a tick that cannot read
+// the one-file backup it would move aside: it starts no manager, so it gives
+// no advice to start wr again.
+func TestLogStoreIncrementalBackupUnreadableBolt(t *testing.T) {
+	if runnermode || servermode {
+		return
+	}
+
+	dbUnreadableSkipIfRoot(t)
+
+	ctx := context.Background()
+
+	Convey("Given a log store in production deployment and a regular file that cannot be read at a local "+
+		"db_bk", t, func() {
+		withManualBackupTicks()
+
+		cfg := incBackupConfig(t, internal.Production)
+		s := openIncBackupStore(ctx, cfg)
+		So(os.WriteFile(cfg.dbBkFile, make([]byte, 8192), dbFilePermission), ShouldBeNil)
+		addIncTestJobs(ctx, s, "inc unreadable", 5)
+
+		Reset(func() { So(os.Chmod(cfg.dbBkFile, dbFilePermission), ShouldBeNil) })
+
+		So(os.Chmod(cfg.dbBkFile, 0), ShouldBeNil)
+
+		Convey("a tick fails with ErrDBUnreadable, with no advice about starting wr, and leaves the file in "+
+			"place", func() {
+			err := s.backupTick()
+			So(err, ShouldWrap, ErrDBUnreadable)
+			So(err.Error(), ShouldEqual, ErrDBUnreadable.Error()+" "+cfg.dbBkFile+" (open "+cfg.dbBkFile+
+				": permission denied); it has been left untouched")
+			So(cfg.dbBkFile+storeBoltPreInfix+convertVersion(), shouldNotExist)
+
+			info, err := os.Stat(cfg.dbBkFile)
+			So(err, ShouldBeNil)
+			So(info.Mode().IsRegular(), ShouldBeTrue)
+			So(info.Size(), ShouldEqual, 8192)
+		})
+	})
+}
+
 func TestLogStoreIncrementalBackupS3DownloadKilled(t *testing.T) {
 	if runnermode || servermode {
 		return
