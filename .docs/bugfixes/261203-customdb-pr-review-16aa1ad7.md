@@ -5825,3 +5825,174 @@
     over 10%). go.sum unchanged.
   - Files (round 2): jobqueue/store_history.go,
     jobqueue/store_history_read.go, jobqueue/store_history_blocks_test.go.
+
+- [x] Restoring a self-contained backup through a symlinked dbFile names the
+  link's target in its errors (`openSelfContainedLogStore` passes
+  `dirTarget{path: cfg.dbFile}`; `fillFromFile`/`extractStoreBackup`/the
+  missing-VERSION error name that path), and the missing-VERSION error gives
+  incremental-backup advice ("a first backup, or one started again, cut
+  short") about the dbFile itself. An S3 one-file backup that is neither tar
+  nor bbolt is named by its deleted temporary download
+  (`<dbFile>.restoring/backup.tmp`), not its S3 key.
+  - Source: PR review pass 7, area A5 (findings 1, 2).
+  - Red: `TestP7A5SelfContainedThroughLinkNamesTarget`: `not a
+    self-contained backup: .../002/target.db holds "sub/VERSION"`;
+    `TestP7A5SelfContainedNoVersionThroughLinkNamesTarget`: `... backup
+    .../002/target.db holds no VERSION, as a first backup, or one started
+    again, cut short ...`; `TestP7A5S3OneFileNotABackupNamesDownload`: `not a
+    store backup, self-contained backup or bbolt file:
+    .../queue.db.restoring/backup.tmp`.
+  - Red (implementor's own, the reviewer's not kept; whole messages): five
+    leaves in `TestStoreOpenSymlinkedDBFileErrors` (store_open_test.go),
+    dbFile a link to `<tmp>/NNN/target.db`, a tar holding `sub/VERSION`,
+    `VERSION` twice, `VERSION` then a second header cut off part way, or
+    only `IDENTITY`; and a Convey in `TestStoreOpenRestoreS3`, 8KiB of junk
+    as the one object at `storeWipeS3ProdKey`, production, no dbFile. Run
+    against HEAD's code, all five failed: the first four named
+    `.../target.db` (`holds "sub/VERSION"`, `holds "VERSION" more than
+    once: openat VERSION: file exists`, `: unexpected EOF`); the
+    IDENTITY-only one was `errNotABackup` "backup .../target.db holds no
+    VERSION, as a first backup, or one started again, cut short before it
+    was whole does not; move it aside ...: stat
+    .../target.db.restoring/VERSION: no such file or directory"; the S3
+    one was "not a store backup, self-contained backup or bbolt file:
+    .../queue.db.restoring/backup.tmp".
+  - Fix:
+    - `dirTarget` gained `name`, what messages call it in place of path;
+      `location()` is `cmp.Or(name, path)` and `describe()` uses it.
+      `openSelfContainedLogStore` passes `dirTarget{path: cfg.dbFile,
+      name: cfg.configuredDBFile}`.
+    - `fillRestoring` passes `backup.location()` into
+      `fillFromFile(ctx, cfg, restoring, path, name)`, which uses it for
+      `hasTarMagic`, `hasBoltMagic`, `errNotABackup` and
+      `extractStoreBackup(path, name, dir)` (and so `extractTar` and
+      `extractBackupMember`). So a self-contained dbFile is named as
+      configured, a one-file backup by `dbBkFile` or its S3 key (as
+      `location()` names it in the existing restore messages), never the
+      download.
+    - `requireVersionMember` (store_restore.go), run by
+      `extractStoreBackup` once the tar is extracted, refuses one with no
+      VERSION as `errNotSelfContainedBackup`: "<name> holds no VERSION;
+      move it aside to let the store start without it", with no
+      first-backup clause. This covers a self-contained dbFile and a
+      one-file tar backup alike. prepareRestore's incremental wording
+      (`errNotABackup`) is unchanged and now reached only by a store
+      backup, local or S3.
+    - Inner causes (a stat or open error in `.restoring`) keep their real
+      paths, per the ruling.
+  - Messages (link `queue.db` -> `.../target.db`), before -> after:
+    `not a self-contained backup: .../target.db holds "sub/VERSION"` ->
+    `... .../queue.db holds "sub/VERSION"` (likewise "more than once" and
+    `: unexpected EOF`); `not a store backup, self-contained backup or
+    bbolt file: backup .../target.db holds no VERSION, as a first backup,
+    or one started again, cut short before it was whole does not; move it
+    aside to let the store start without it: stat
+    .../target.db.restoring/VERSION: no such file or directory` -> `not a
+    self-contained backup: .../queue.db holds no VERSION; move it aside to
+    let the store start without it`; S3: `not a store backup,
+    self-contained backup or bbolt file: .../queue.db.restoring/backup.tmp`
+    -> `... bbolt file: wr/db_bk`.
+  - Spec: E2 amendment dated 2026-12-06 (PR review pass 7, A5).
+  - Mutants (scratch copy from `git archive HEAD` + `git diff`, removed;
+    `-run 'TestStoreOpen|TestStoreExport|TestStoreConvert'`): fillRestoring
+    passing path KILLED; self-contained target without name KILLED;
+    location preferring path KILLED; no requireVersionMember call KILLED;
+    stat of IDENTITY in place of VERSION KILLED; missing VERSION not
+    refused KILLED; VERSION refusal naming something else KILLED;
+    extractStoreBackup passing path KILLED; errNotABackup naming path
+    KILLED; truncated-tar error naming something else KILLED; duplicate
+    error naming the member for the tar KILLED; VERSION refusal wrapping
+    errNotABackup KILLED. SURVIVED: `hasTarMagic(path, path)` and
+    `hasBoltMagic(path, path)` in fillFromFile. Each differs only on a
+    read error, and fillFromFile reads a file that just read cleanly: the
+    self-contained dbFile's magic was read by `dbFileFormOf`, and an S3
+    download was just written. No seam fails `readFileAt`, and one only
+    for this is not worth adding. Kept for consistency.
+  - Gates: `go vet ./...` clean with all 5 tag sets. `make lint` 3 times,
+    fresh caches: 0, 0, 0 issues (after a gocyclo hit on extractTar,
+    which first held the VERSION check, now `requireVersionMember`, and 2
+    wsl blank lines in the new leaves, reported by a first run).
+    cleanorder on the edited .go files. farmgate (runs/restname/summary.txt;
+    test.log and race.log read, no DATA RACE, FAIL or panic, then pruned
+    to summary.txt): test PASS (1401 passed, 26 skipped, 37 packages),
+    race PASS (1401 passed, 25 skipped). go.sum unchanged.
+  - Files: jobqueue/store_restore.go, jobqueue/store_backup.go,
+    jobqueue/store_open_test.go, jobqueue/store_export_test.go,
+    .docs/customdb/spec.md.
+  - Round 2 (incidental found in round 1, fixed in this item on the
+    coordinator's ruling): a bbolt one-file backup too big for the free
+    space failed `checkFreeSpaceFor` with errNotEnoughSpace naming the S3
+    download (`converting <dbFile>.restoring/backup.tmp needs N bytes free
+    in ...`) and, for a linked dbFile, only the target's directory. E1's
+    conversion of a bbolt file at a linked dbFile, the function's other
+    caller, named the target and its directory the same way, so it got the
+    same fix.
+    - Red (whole messages, against round 1's code; scratchpad
+      `restname/red2.log`): `TestStoreOpenRestoreS3`, a bbolt object at
+      `storeWipeS3ProdKey`, `reportFreeSpace(size-1)`: named
+      `.../queue.db.restoring/backup.tmp`; `TestStoreOpenSymlinkedDBFileErrors`,
+      nothing at the target and a local bbolt `dbBkFile`: `... needs 65536
+      bytes free in .../016, which has 65535` (the target's directory
+      only); `TestStoreConvertSymlinkedDBFileErrors`, a bbolt file at the
+      target: `converting .../004/target.db needs 65536 bytes free in
+      .../004, which has 65535`.
+    - Fix: `checkFreeSpaceFor(boltFile, name, dir, configuredDir)` names
+      the file as `name` and the directory as `configuredDir`, adding
+      ` (on <dir>)` when the measured directory differs; byte counts kept.
+      fillFromFile passes the backup's `name` and
+      `filepath.Dir(cfg.configuredDBFile)`; `checkRoom` passes
+      `c.sourceName()` (dbFile as configured while the file is there, the
+      pre name after step 3) and `filepath.Dir(c.name)`.
+    - Messages after: S3 `converting wr/db_bk needs 65536 bytes free in
+      <dir>, which has 65535`; linked restore `converting <backup> needs
+      65536 bytes free in <dir of queue.db> (on <dir of target.db>), which
+      has 65535`; linked conversion `converting .../queue.db needs 65536
+      bytes free in .../003 (on .../004), which has 65535`.
+    - Mutants (scratch copy, removed; same -run set): no ` (on dir)`
+      KILLED; inverted dir comparison KILLED; error naming boltFile
+      KILLED; restore passing path as name KILLED; restore's configured
+      dir the resolved one KILLED; conversion naming c.source KILLED;
+      conversion's configured dir the resolved one KILLED.
+    - Spec: the same E2 amendment (2026-12-06, pass 7, A5) now covers
+      errNotEnoughSpace's naming, for restore and E1 conversion.
+    - Gates (round 2): `go vet ./...` clean with all 5 tag sets. `make
+      lint` 3 times, fresh caches: 0, 0, 0 issues. cleanorder on the
+      edited .go files. farmgate (runs/restname2/summary.txt; test.log and
+      race.log read, no DATA RACE, FAIL or panic, then pruned to
+      summary.txt): test PASS (1401 passed, 26 skipped, 37 packages), race
+      PASS (1401 passed, 25 skipped). go.sum unchanged.
+    - Files (round 2): jobqueue/store_convert.go, jobqueue/store_restore.go,
+      jobqueue/store_open_test.go, jobqueue/store_convert_test.go,
+      .docs/customdb/spec.md.
+  - Review round 2 (fresh reviewer): FAIL, test gap only, code right. F1:
+    the free-space message after conversion step 3 was not pinned; mutant
+    `c.sourceName()` -> `c.name` in `checkRoom` (store_convert.go:609)
+    survived `TestStoreOpen|TestStoreExport|TestStoreConvert`. Reviewer's
+    probe: scratchpad `restnamerev/zz_probe_test.go.txt`. Also the doc
+    comment of TestStoreConvertSymlinkedDBFileErrors sat above
+    TestStoreConvertLongestPreName (as at HEAD).
+  - Fixes (round 3):
+    - TestStoreConvertSymlinkedDBFileErrors: the reviewer's leaf (bbolt at
+      the target, crash at convertAtRenamed, then the resuming open with
+      one byte too little free): whole message `converting
+      <target>.bolt-pre-<v> needs N bytes free in <Dir(dbFile as
+      configured)> (on <Dir(target)>), which has N-1`, link kept.
+    - TestStoreConvert: the unlinked twin (crash after step 3, resume with
+      one byte too little): `converting <dbFile>.bolt-pre-<v> needs N
+      bytes free in <dir>, which has N-1`, pre file unchanged.
+    - The doc comment moved above TestStoreConvertSymlinkedDBFileErrors,
+      now also naming the post-step-3 free-space case;
+      TestStoreConvertLongestPreName got its own.
+    - Spec amendment: after E1 step 3 the error names the kept pre file,
+      as `ErrDBLocked` does.
+  - Mutant (round 3; scratch copy, removed; same -run set):
+    `c.sourceName()` -> `c.name` in checkRoom KILLED (TestStoreConvert and
+    TestStoreConvertSymlinkedDBFileErrors).
+  - Gates (round 3): `go vet ./...` clean with all 5 tag sets. `make lint`
+    3 times, fresh caches: 0, 0, 0 issues. cleanorder on
+    store_convert_test.go. farmgate (runs/restname3/summary.txt; test.log
+    and race.log read, no DATA RACE, FAIL or panic, then pruned to
+    summary.txt): test PASS (1401 passed, 26 skipped, 37 packages), race
+    PASS (1401 passed, 25 skipped). go.sum unchanged.
+  - Files (round 3): jobqueue/store_convert_test.go,
+    .docs/customdb/spec.md.

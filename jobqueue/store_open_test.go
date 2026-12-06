@@ -31,6 +31,7 @@ package jobqueue
 
 import (
 	"archive/tar"
+	"bytes"
 	"cmp"
 	"context"
 	"errors"
@@ -1874,6 +1875,48 @@ func TestStoreOpenRestoreS3(t *testing.T) {
 		}
 	})
 
+	Convey("Given a production log store with no db file, and 8KiB that is neither a tar nor bbolt as the one "+
+		"object at the backup's key in a fake S3 bucket, an open fails with errNotABackup naming the key, not "+
+		"its deleted download", t, func() {
+		cfg, _ := logStoreOpenConfig(t)
+		cfg.deployment = internal.Production
+		cfg.dbBkFile = storeWipeS3Backup
+
+		fake := withFakeS3Objects()
+		fake.putData(storeWipeS3ProdKey, bytes.Repeat([]byte("junk"), 2048))
+
+		result := openRestoring(ctx, cfg)
+		So(result.err, ShouldWrap, errNotABackup)
+		So(result.err.Error(), ShouldEqual, errNotABackup.Error()+": "+storeWipeS3ProdKey)
+		So(cfg.dbFile, shouldNotExist)
+		soNoRestoreLeftovers(cfg.dbFile)
+	})
+
+	Convey("Given a production log store with no db file, and an old bbolt backup larger than the free space "+
+		"as the one object at the backup's key in a fake S3 bucket, an open fails with errNotEnoughSpace naming "+
+		"the key, not its deleted download", t, func() {
+		cfg, dir := logStoreOpenConfig(t)
+		cfg.deployment = internal.Production
+		cfg.dbBkFile = storeWipeS3Backup
+
+		bolt, _ := boltRestoreBackup(t)
+		fake := withFakeS3Objects()
+		putFileObject(fake, bolt, storeWipeS3ProdKey)
+
+		info, err := os.Stat(bolt)
+		So(err, ShouldBeNil)
+
+		need := uint64(info.Size()) //nolint:gosec // a file size
+		reportFreeSpace(need - 1)
+
+		result := openRestoring(ctx, cfg)
+		So(result.err, ShouldWrap, errNotEnoughSpace)
+		So(result.err.Error(), ShouldEqual, fmt.Sprintf("%s: converting %s needs %d bytes free in %s, which has %d",
+			errNotEnoughSpace, storeWipeS3ProdKey, need, dir, need-1))
+		So(cfg.dbFile, shouldNotExist)
+		soNoRestoreLeftovers(cfg.dbFile)
+	})
+
 	Convey("Given a production log store with no db file, and only a folder marker under the backup's key in "+
 		"a fake S3 bucket, as an empty folder made for the backup leaves", t, func() {
 		f := newRestoreFixture(ctx, t)
@@ -3082,6 +3125,93 @@ func TestStoreOpenSymlinkedDBFileErrors(t *testing.T) {
 			_, _, err := openStore(ctx, cfg)
 			So(err, ShouldWrap, ErrDBUnreadable)
 			So(err.Error(), ShouldStartWith, ErrDBUnreadable.Error()+" "+cfg.dbFile+" (")
+		})
+
+		for name, tc := range map[string]struct {
+			hdrs []*tar.Header
+			cut  int64
+			says string
+		}{
+			"a member named in a directory": {
+				hdrs: []*tar.Header{{Name: "sub/" + storeVersionFile, Typeflag: tar.TypeReg, Mode: 0o600}},
+				says: fmt.Sprintf(" holds %q", "sub/"+storeVersionFile),
+			},
+			"two members of one name": {
+				hdrs: []*tar.Header{
+					{Name: storeVersionFile, Typeflag: tar.TypeReg, Mode: 0o600},
+					{Name: storeVersionFile, Typeflag: tar.TypeReg, Mode: 0o600},
+				},
+				says: fmt.Sprintf(" holds %q more than once: openat %s: file exists", storeVersionFile,
+					storeVersionFile),
+			},
+			"a second member cut off part way through its header": {
+				hdrs: []*tar.Header{
+					{Name: storeVersionFile, Typeflag: tar.TypeReg, Mode: 0o600},
+					{Name: storeIdentityFile, Typeflag: tar.TypeReg, Mode: 0o600},
+				},
+				cut:  2*tarBlockLen + tarBlockLen/2,
+				says: ": " + io.ErrUnexpectedEOF.Error(),
+			},
+		} {
+			Convey("with a tar at the target holding "+name+", an open fails with errNotSelfContainedBackup "+
+				"naming the db file as configured, leaving the file and the link", func() {
+				writeTarOf(target, tc.hdrs...)
+
+				if tc.cut > 0 {
+					So(os.Truncate(target, tc.cut), ShouldBeNil)
+				}
+
+				original, err := os.ReadFile(target)
+				So(err, ShouldBeNil)
+
+				_, _, err = openStore(ctx, cfg)
+				So(err, ShouldWrap, errNotSelfContainedBackup)
+				So(err.Error(), ShouldEqual, errNotSelfContainedBackup.Error()+": "+cfg.dbFile+tc.says)
+
+				kept, errr := os.ReadFile(target)
+				So(errr, ShouldBeNil)
+				So(kept, ShouldResemble, original)
+				soLinkTo(cfg.dbFile, target)
+				soNoRestoreLeftovers(target)
+			})
+		}
+
+		Convey("with a tar at the target holding only IDENTITY, an open fails with errNotSelfContainedBackup "+
+			"naming the db file as configured, with no advice about an incremental backup", func() {
+			writeTarOf(target, &tar.Header{Name: storeIdentityFile, Typeflag: tar.TypeReg, Mode: 0o600})
+			original, err := os.ReadFile(target)
+			So(err, ShouldBeNil)
+
+			_, _, err = openStore(ctx, cfg)
+			So(err, ShouldWrap, errNotSelfContainedBackup)
+			So(err.Error(), ShouldEqual, errNotSelfContainedBackup.Error()+": "+cfg.dbFile+" holds no "+
+				storeVersionFile+"; move it aside to let the store start without it")
+
+			kept, errr := os.ReadFile(target)
+			So(errr, ShouldBeNil)
+			So(kept, ShouldResemble, original)
+			soLinkTo(cfg.dbFile, target)
+			soNoRestoreLeftovers(target)
+		})
+
+		Convey("with nothing at the target and an old bbolt backup larger than the free space, an open fails "+
+			"with errNotEnoughSpace naming the backup and the db file's directory as configured, and the "+
+			"target's directory whose space it measured", func() {
+			backup, _ := boltRestoreBackup(t)
+			cfg.dbBkFile = backup
+
+			info, err := os.Stat(backup)
+			So(err, ShouldBeNil)
+
+			need := uint64(info.Size()) //nolint:gosec // a file size
+			reportFreeSpace(need - 1)
+
+			_, _, err = openStore(ctx, cfg)
+			So(err, ShouldWrap, errNotEnoughSpace)
+			So(err.Error(), ShouldEqual, fmt.Sprintf("%s: converting %s needs %d bytes free in %s (on %s), which "+
+				"has %d", errNotEnoughSpace, backup, need, filepath.Dir(cfg.dbFile), filepath.Dir(target), need-1))
+			So(target, shouldNotExist)
+			soNoRestoreLeftovers(target)
 		})
 
 		Convey("with a store at the target that has lost its VERSION, and no backup, an open fails with "+

@@ -3501,6 +3501,34 @@ replaced that might be the only copy of data:
   whatever was at `.restoring` or at `.corrupt` beside a store
   directory, and whatever non-directory was at `.converting`, and put
   back whatever was at `.corrupt` with no `dbFile`.
+- Amended 2026-12-06 (PR review pass 7, A5): a restore's errors about
+  what a one-file backup holds name the backup as the user configured
+  it. For a self-contained file at `dbFile` (step 5), that is `dbFile`
+  as configured, never a link's target. For a backup, it is `dbBkFile`,
+  or the S3 key, never the temporary download in `.restoring`. Those
+  errors are a file that is neither a tar nor bbolt (`errNotABackup`),
+  a tar that is not a self-contained backup
+  (`errNotSelfContainedBackup`), an `ErrDBUnreadable` reading either
+  magic, and a bbolt backup too big for the free space
+  (`errNotEnoughSpace`). That last names the directory of `dbFile` as
+  configured, followed by "(on `<dir>`)" naming the directory whose
+  space was measured when a link leads elsewhere; E1's conversion of a
+  bbolt file at a linked `dbFile` words it the same way, naming `dbFile`
+  as configured. After E1 step 3 (a resumed conversion), it names the
+  kept pre file instead, where the file now is, as `ErrDBLocked` does. A
+  self-contained backup always holds `VERSION`, so a
+  tar without one is `errNotSelfContainedBackup`: "`<name>` holds no
+  `VERSION`; move it aside to let the store start without it". It is
+  not `errNotABackup` with step 2's advice about a first backup cut
+  short, which fits only a store backup and still applies to one, local
+  or on S3. A cause inside such an error, such as a failed `stat` in
+  `.restoring`, may still name its real path. Before this, a
+  self-contained `dbFile` reached through a link was named by its
+  target, a tar without `VERSION` got the store-backup advice, and an
+  S3 one-file backup that was neither a tar nor bbolt, or a bbolt one
+  too big for the free space, was named by its download,
+  `<dbFile>.restoring/backup.tmp`, which the failed restore then
+  deleted; the free-space error named only the target's directory.
 
 **Package:** `jobqueue/`
 **File:** `jobqueue/store_open.go`, `jobqueue/store_restore.go`,

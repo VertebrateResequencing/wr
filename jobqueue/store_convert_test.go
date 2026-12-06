@@ -548,6 +548,28 @@ func TestStoreConvert(t *testing.T) {
 			So(sha256Of(dbFile+convertPreSuffix), ShouldEqual, original)
 		})
 
+		Convey("when the conversion crashed after step 3 and free space is 1 byte less than the bbolt file's "+
+			"size, the resuming start fails with errNotEnoughSpace naming the kept pre file", func() {
+			crashConvertAt(convertAtRenamed, 1)
+
+			_, _, err := openStore(ctx, convertStoreConfig(dbFile))
+			So(err, ShouldWrap, errConvertTestCrash)
+			logConvertHook.Store(nil)
+
+			pre := dbFile + convertPreSuffix
+			info, err := os.Stat(pre)
+			So(err, ShouldBeNil)
+
+			need := uint64(info.Size()) //nolint:gosec // a file size
+			reportFreeSpace(need - 1)
+
+			_, _, err = openStore(ctx, convertStoreConfig(dbFile))
+			So(err, ShouldWrap, errNotEnoughSpace)
+			So(err.Error(), ShouldEqual, fmt.Sprintf("%s: converting %s needs %d bytes free in %s, which has %d",
+				errNotEnoughSpace, pre, need, dir, need-1))
+			So(sha256Of(pre), ShouldEqual, original)
+		})
+
 		Convey("when free space is 1 byte less than the bbolt file's size, starting fails with "+
 			"errNotEnoughSpace and changes nothing (E1 test 4)", func() {
 			info, err := os.Stat(dbFile)
@@ -2233,6 +2255,12 @@ func isBoltInvalid(err error) bool {
 	return errors.Is(err, berrors.ErrInvalid)
 }
 
+// TestStoreConvertSymlinkedDBFileErrors covers spec 2d.2 for a conversion: a
+// db file that is a symbolic link is converted at its target, but the
+// conversion's errors name the db file as configured, except where they are
+// about the kept pre file: the file to unlock, or, after step 3, the file whose
+// size needs free space. It is here, not beside
+// TestStoreOpenSymlinkedDBFileErrors, because it reaches bbolt (spec F5).
 func TestStoreConvertSymlinkedDBFileErrors(t *testing.T) {
 	if runnermode || servermode {
 		return
@@ -2254,6 +2282,48 @@ func TestStoreConvertSymlinkedDBFileErrors(t *testing.T) {
 			So(err, ShouldWrap, errDBSchemaTooNew)
 			So(err.Error(), ShouldEqual, fmt.Sprintf("%s: %s has schema version %d, this wr supports up to %d; "+
 				"use a newer wr", errDBSchemaTooNew, cfg.dbFile, currentDBSchemaVersion+1, currentDBSchemaVersion))
+		})
+
+		Convey("with a bbolt file at the target larger than the free space, an open fails with "+
+			"errNotEnoughSpace naming the db file and its directory as configured, and the target's directory "+
+			"whose space it measured", func() {
+			writeConvertFixture(target)
+
+			info, err := os.Stat(target)
+			So(err, ShouldBeNil)
+
+			need := uint64(info.Size()) //nolint:gosec // a file size
+			reportFreeSpace(need - 1)
+
+			_, _, err = openStore(ctx, cfg)
+			So(err, ShouldWrap, errNotEnoughSpace)
+			So(err.Error(), ShouldEqual, fmt.Sprintf("%s: converting %s needs %d bytes free in %s (on %s), which "+
+				"has %d", errNotEnoughSpace, cfg.dbFile, need, filepath.Dir(cfg.dbFile), filepath.Dir(target),
+				need-1))
+		})
+
+		Convey("with a bbolt file at the target whose conversion crashed after step 3, and less free space "+
+			"than it, the resuming open fails with errNotEnoughSpace naming the kept pre file at the target and "+
+			"the db file's directory as configured, on the target's", func() {
+			writeConvertFixture(target)
+			crashConvertAt(convertAtRenamed, 1)
+
+			_, _, err := openStore(ctx, cfg)
+			So(err, ShouldWrap, errConvertTestCrash)
+			logConvertHook.Store(nil)
+
+			pre := target + convertPreSuffix
+			info, err := os.Stat(pre)
+			So(err, ShouldBeNil)
+
+			need := uint64(info.Size()) //nolint:gosec // a file size
+			reportFreeSpace(need - 1)
+
+			_, _, err = openStore(ctx, cfg)
+			So(err, ShouldWrap, errNotEnoughSpace)
+			So(err.Error(), ShouldEqual, fmt.Sprintf("%s: converting %s needs %d bytes free in %s (on %s), which "+
+				"has %d", errNotEnoughSpace, pre, need, filepath.Dir(cfg.dbFile), filepath.Dir(target), need-1))
+			soLinkTo(cfg.dbFile, target)
 		})
 
 		Convey("with a bbolt file at the target whose top-level root page is damaged, and no backup, an open "+
@@ -2381,11 +2451,9 @@ type boltConvertAnswers struct {
 	Answers   map[string]string
 }
 
-// TestStoreConvertSymlinkedDBFileErrors covers spec 2d.2 for a conversion: a
-// db file that is a symbolic link is converted at its target, but the
-// conversion's errors name the db file as configured, except where the file to
-// unlock is the kept pre file. It is here, not beside
-// TestStoreOpenSymlinkedDBFileErrors, because it reaches bbolt (spec F5).
+// TestStoreConvertLongestPreName proves that the conversion of a bbolt file
+// whose pre name is exactly the longest a SOURCE may hold resumes after a crash
+// after step 3, and that a SOURCE one byte longer is refused.
 func TestStoreConvertLongestPreName(t *testing.T) {
 	if runnermode || servermode {
 		return

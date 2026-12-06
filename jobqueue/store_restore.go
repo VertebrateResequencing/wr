@@ -248,7 +248,7 @@ func putBack(setAside, dbFile string, dirOK bool) (bool, error) {
 // into a store directory there, removing the file, and opens it. If the file
 // cannot be restored it is left as it was.
 func openSelfContainedLogStore(ctx context.Context, cfg storeConfig) (*logStore, string, error) {
-	if err := restoreLogStore(ctx, cfg, dirTarget{path: cfg.dbFile}); err != nil {
+	if err := restoreLogStore(ctx, cfg, dirTarget{path: cfg.dbFile, name: cfg.configuredDBFile}); err != nil {
 		return nil, "", err
 	}
 
@@ -386,6 +386,8 @@ func prepareRestore(ctx context.Context, cfg storeConfig, restoring string, back
 		return err
 	}
 
+	// Only a store backup gets here without VERSION: requireVersionMember
+	// refuses a self-contained one that lacks it, and a bbolt build writes one.
 	if _, err := os.Stat(filepath.Join(restoring, storeVersionFile)); err != nil {
 		return fmt.Errorf("%w: backup %s holds no %s, as a first backup, or one started again, cut short "+
 			"before it was whole does not; move it aside to let the store start without it: %w", errNotABackup,
@@ -422,7 +424,7 @@ func fillRestoring(ctx context.Context, cfg storeConfig, restoring string, backu
 		return err
 	}
 
-	err = errors.Join(fillFromFile(ctx, cfg, restoring, path), done())
+	err = errors.Join(fillFromFile(ctx, cfg, restoring, path, backup.location()), done())
 	if isBoltReadError(err) {
 		return unreadableError(err, backup.location())
 	}
@@ -502,30 +504,32 @@ func warnRestoreSkipped(ctx context.Context, backup backupTarget, skipped, dirs 
 	}
 }
 
-// fillFromFile fills restoring from the one-file backup at path: the members
-// of a self-contained backup, or a store built from a bbolt file, once
-// cfg.dbFile's filesystem is known to have room for it, reporting the build's
-// progress in the upgrade sidecar of cfg.configuredDBFile.
-func fillFromFile(ctx context.Context, cfg storeConfig, restoring, path string) error {
-	isTar, err := hasTarMagic(path, path)
+// fillFromFile fills restoring from the one-file backup at path, which its
+// errors call name, the backup's location (path itself is a temporary download
+// of an S3 backup, or a link's target): the members of a self-contained
+// backup, or a store built from a bbolt file, once cfg.dbFile's filesystem is
+// known to have room for it, reporting the build's progress in the upgrade
+// sidecar of cfg.configuredDBFile.
+func fillFromFile(ctx context.Context, cfg storeConfig, restoring, path, name string) error {
+	isTar, err := hasTarMagic(path, name)
 	if err != nil {
 		return err
 	}
 
 	if isTar {
-		return extractStoreBackup(path, restoring)
+		return extractStoreBackup(path, name, restoring)
 	}
 
-	isBolt, err := hasBoltMagic(path, path)
+	isBolt, err := hasBoltMagic(path, name)
 	if err != nil {
 		return err
 	}
 
 	if !isBolt {
-		return fmt.Errorf("%w: %s", errNotABackup, path)
+		return fmt.Errorf("%w: %s", errNotABackup, name)
 	}
 
-	if err = checkFreeSpaceFor(path, filepath.Dir(cfg.dbFile)); err != nil {
+	if err = checkFreeSpaceFor(path, name, filepath.Dir(cfg.dbFile), filepath.Dir(cfg.configuredDBFile)); err != nil {
 		return err
 	}
 
@@ -536,10 +540,10 @@ func fillFromFile(ctx context.Context, cfg storeConfig, restoring, path string) 
 	return err
 }
 
-// extractStoreBackup writes each member of the self-contained backup at path
-// into dir, refusing a file that is not a tar of regular files named without
-// a directory.
-func extractStoreBackup(path, dir string) error {
+// extractStoreBackup writes each member of the self-contained backup at path,
+// which its errors call name, into dir, refusing a file that is not a tar of
+// regular files named without a directory, one of them VERSION.
+func extractStoreBackup(path, name, dir string) error {
 	f, err := os.Open(path)
 	if err != nil {
 		return err
@@ -550,22 +554,28 @@ func extractStoreBackup(path, dir string) error {
 		return errors.Join(err, f.Close())
 	}
 
-	return errors.Join(extractTar(tar.NewReader(f), root, path), root.Close(), f.Close())
+	err = extractTar(tar.NewReader(f), root, name)
+	if err == nil {
+		err = requireVersionMember(root, name)
+	}
+
+	return errors.Join(err, root.Close(), f.Close())
 }
 
-// extractTar writes each member of tr, the tar at path, into root.
-func extractTar(tr *tar.Reader, root *os.Root, path string) error {
+// extractTar writes each member of tr, the tar its errors call name, into
+// root.
+func extractTar(tr *tar.Reader, root *os.Root, name string) error {
 	hdr, err := tr.Next()
 	if err != nil {
-		return fmt.Errorf("%w: %s: %w", errNotSelfContainedBackup, path, err)
+		return fmt.Errorf("%w: %s: %w", errNotSelfContainedBackup, name, err)
 	}
 
 	for ; err == nil; hdr, err = tr.Next() {
 		if !isBackupMember(hdr) {
-			return fmt.Errorf("%w: %s holds %q", errNotSelfContainedBackup, path, hdr.Name)
+			return fmt.Errorf("%w: %s holds %q", errNotSelfContainedBackup, name, hdr.Name)
 		}
 
-		if err = extractBackupMember(tr, root, path, hdr.Name); err != nil {
+		if err = extractBackupMember(tr, root, name, hdr.Name); err != nil {
 			return err
 		}
 	}
@@ -574,7 +584,7 @@ func extractTar(tr *tar.Reader, root *os.Root, path string) error {
 		return nil
 	}
 
-	return fmt.Errorf("%w: %s: %w", errNotSelfContainedBackup, path, err)
+	return fmt.Errorf("%w: %s: %w", errNotSelfContainedBackup, name, err)
 }
 
 // isBackupMember reports whether hdr can be a member of a self-contained
@@ -584,12 +594,12 @@ func isBackupMember(hdr *tar.Header) bool {
 	return hdr.Typeflag == tar.TypeReg && filepath.Base(hdr.Name) == hdr.Name && hdr.Name != "." && hdr.Name != ".."
 }
 
-// extractBackupMember writes the rest of tr's current member, of the tar at
-// path, to name in root, refusing a name an earlier member had.
-func extractBackupMember(tr *tar.Reader, root *os.Root, path, name string) error {
+// extractBackupMember writes the rest of tr's current member, of the tar its
+// errors call tarName, to name in root, refusing a name an earlier member had.
+func extractBackupMember(tr *tar.Reader, root *os.Root, tarName, name string) error {
 	out, err := root.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, dbFilePermission)
 	if errors.Is(err, fs.ErrExist) {
-		return fmt.Errorf("%w: %s holds %q more than once: %w", errNotSelfContainedBackup, path, name, err)
+		return fmt.Errorf("%w: %s holds %q more than once: %w", errNotSelfContainedBackup, tarName, name, err)
 	}
 
 	if err != nil {
@@ -602,6 +612,20 @@ func extractBackupMember(tr *tar.Reader, root *os.Root, path, name string) error
 	}
 
 	return callRestoreHook(restoreAtCopied)
+}
+
+// requireVersionMember refuses the self-contained backup its error calls name,
+// extracted into root, if it held no VERSION: a self-contained backup always
+// holds one, and, unlike an incremental backup, none is a first backup cut
+// short.
+func requireVersionMember(root *os.Root, name string) error {
+	_, err := root.Stat(storeVersionFile)
+	if errors.Is(err, fs.ErrNotExist) {
+		return fmt.Errorf("%w: %s holds no %s; move it aside to let the store start without it",
+			errNotSelfContainedBackup, name, storeVersionFile)
+	}
+
+	return err
 }
 
 // syncTree fsyncs every regular file and directory under dir, dir included.

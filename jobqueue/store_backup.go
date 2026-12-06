@@ -31,6 +31,7 @@ package jobqueue
 
 import (
 	"archive/tar"
+	"cmp"
 	"crypto/sha256"
 	"errors"
 	"fmt"
@@ -626,9 +627,12 @@ func (t s3Target) walkUnder(prefix string, fn func(entry muxfys.RemoteAttr) erro
 	return nil
 }
 
-// dirTarget is a backupTarget at a local path.
+// dirTarget is a backupTarget at a local path. name, if set, is what messages
+// call it in place of path: a self-contained dbFile's as configured, when path
+// is a link's target.
 type dirTarget struct {
 	path string
+	name string
 }
 
 // removeAll removes the backup at t.path, a file, or a directory's files a
@@ -856,14 +860,14 @@ func (t dirTarget) fetchFile(string) (string, func() error, error) {
 	return t.path, func() error { return nil }, nil
 }
 
-// describe returns "backup file <path>".
+// describe returns "backup file <location>".
 func (t dirTarget) describe() string {
-	return "backup file " + t.path
+	return "backup file " + t.location()
 }
 
-// location returns t.path.
+// location returns t.name, or t.path if it has none.
 func (t dirTarget) location() string {
-	return t.path
+	return cmp.Or(t.name, t.path)
 }
 
 // backupCopyWriter streams a big write to f - a backup file, a checkpoint or a

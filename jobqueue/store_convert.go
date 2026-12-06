@@ -606,13 +606,15 @@ func (c *boltConversion) checkRoom() error {
 		return err
 	}
 
-	return checkFreeSpaceFor(c.source, filepath.Dir(c.dbFile))
+	return checkFreeSpaceFor(c.source, c.sourceName(), filepath.Dir(c.dbFile), filepath.Dir(c.name))
 }
 
 // checkFreeSpaceFor returns errNotEnoughSpace, naming the bytes needed and
 // available, if dir's filesystem has less free space than the size of the
-// bbolt file at boltFile, which a store built from it may take.
-func checkFreeSpaceFor(boltFile, dir string) error {
+// bbolt file at boltFile, which a store built from it may take. The error
+// calls the file name and dir configuredDir, the directory of dbFile as
+// configured, adding dir when dbFile is a link leading elsewhere.
+func checkFreeSpaceFor(boltFile, name, dir, configuredDir string) error {
 	info, err := os.Stat(boltFile)
 	if err != nil {
 		return err
@@ -624,8 +626,13 @@ func checkFreeSpaceFor(boltFile, dir string) error {
 	}
 
 	if need := uint64(info.Size()); free < need { //nolint:gosec // a file size
+		where := configuredDir
+		if dir != configuredDir {
+			where += " (on " + dir + ")"
+		}
+
 		return fmt.Errorf("%w: converting %s needs %d bytes free in %s, which has %d", errNotEnoughSpace,
-			boltFile, need, dir, free)
+			name, need, where, free)
 	}
 
 	return nil

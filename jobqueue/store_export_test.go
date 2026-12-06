@@ -677,7 +677,7 @@ func reservedCrashImage(ctx context.Context, t *testing.T) (string, string) {
 
 	dbDir := filepath.Join(t.TempDir(), "db")
 	So(os.Mkdir(dbDir, 0o700), ShouldBeNil)
-	So(extractStoreBackup(image, dbDir), ShouldBeNil)
+	So(extractStoreBackup(image, image, dbDir), ShouldBeNil)
 
 	hostname, err := os.Hostname()
 	So(err, ShouldBeNil)
