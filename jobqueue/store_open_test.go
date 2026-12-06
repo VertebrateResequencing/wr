@@ -157,7 +157,7 @@ func TestStorePutBack(t *testing.T) {
 		setAside := filepath.Join(dir, "queue.db"+storeCorruptSuffix)
 
 		Convey("putBack returns the error from looking for the db file", func() {
-			_, err := putBack(setAside, dbFile)
+			_, err := putBack(setAside, dbFile, true)
 			So(err, ShouldWrap, syscall.ENAMETOOLONG)
 		})
 	})
@@ -166,7 +166,7 @@ func TestStorePutBack(t *testing.T) {
 		dir := t.TempDir()
 
 		Convey("putBack puts nothing back and returns no error", func() {
-			moved, err := putBack(filepath.Join(dir, "queue.db.corrupt"), filepath.Join(dir, "queue.db"))
+			moved, err := putBack(filepath.Join(dir, "queue.db.corrupt"), filepath.Join(dir, "queue.db"), true)
 			So(err, ShouldBeNil)
 			So(moved, ShouldBeFalse)
 		})
@@ -3483,4 +3483,241 @@ func TestStoreNotStoreDirectoryAdvice(t *testing.T) {
 			So(storeDirIdentity(t, dir), ShouldResemble, before)
 		})
 	})
+}
+
+func TestStoreOpenRefusesLeftoversNotWrs(t *testing.T) {
+	if runnermode || servermode {
+		return
+	}
+
+	ctx := context.Background()
+
+	leftovers := []struct {
+		suffix  string
+		fileToo bool
+	}{
+		{storeConvertingSuffix, false}, {storeRestoringSuffix, false}, {storeCorruptSuffix, true},
+	}
+
+	kinds := []struct {
+		name    string
+		plant   func(path string)
+		regular bool
+	}{
+		{storeWipePipeKind, func(path string) { So(syscall.Mkfifo(path, dbFilePermission), ShouldBeNil) }, false},
+		{storeWipeSocketKind, func(path string) { plantSocket("", path) }, false},
+		{storeLinkToDirKind, func(path string) { So(os.Symlink(t.TempDir(), path), ShouldBeNil) },
+			false},
+		{"a regular file", func(path string) { plantFileHolding(path, "precious") }, true},
+	}
+
+	refusal := func(path string, fileToo bool) string {
+		what := " is not a directory, the only thing wr leaves there"
+		if fileToo {
+			what = " is neither a directory nor a regular file, the only things wr leaves there"
+		}
+
+		return errLeftoverNotWrs.Error() + ": " + path + what + "; it has been left untouched, so move it aside"
+	}
+
+	for _, leftover := range leftovers {
+		for _, kind := range kinds {
+			if kind.regular && leftover.fileToo {
+				continue
+			}
+
+			Convey("Given a closed log store with a backup, and "+kind.name+" at its db file plus "+
+				leftover.suffix+", beside the other leftover directories wr makes", t, func() {
+				cfg, dir := logStoreOpenConfig(t)
+				closedLogStoreWithBackup(ctx, cfg)
+
+				for _, other := range leftovers {
+					if other.suffix != leftover.suffix {
+						plantFileHolding(filepath.Join(cfg.dbFile+other.suffix, "precious.txt"), "precious")
+					}
+				}
+
+				path := cfg.dbFile + leftover.suffix
+				kind.plant(path)
+
+				before := storeDirIdentity(t, dir)
+
+				soRefused := func(err error, advice string) {
+					So(err, ShouldWrap, errLeftoverNotWrs)
+					So(err.Error(), ShouldEqual, refusal(path, leftover.fileToo)+advice)
+					So(errors.Is(err, errStoreCorrupt), ShouldBeFalse)
+					So(storeDirIdentity(t, dir), ShouldResemble, before)
+				}
+
+				Convey("a manager start fails naming it, removing nothing", func() {
+					result := openStoreBounded(ctx, cfg)
+					closeOpenResult(ctx, result)
+
+					soRefused(result.err, " and start wr again")
+				})
+
+				Convey("compacting fails naming it, removing nothing", func() {
+					_, err := CompactDBFileStats(cfg.dbFile)
+					soRefused(err, "")
+				})
+			})
+		}
+	}
+
+	for _, kind := range kinds {
+		if kind.regular {
+			continue
+		}
+
+		Convey("Given a backup, no db file, and "+kind.name+" at the db file plus "+storeCorruptSuffix, t,
+			func() {
+				cfg, dir := logStoreOpenConfig(t)
+				closedLogStoreWithBackup(ctx, cfg)
+				So(os.RemoveAll(cfg.dbFile), ShouldBeNil)
+
+				path := cfg.dbFile + storeCorruptSuffix
+				kind.plant(path)
+
+				before := storeDirIdentity(t, dir)
+
+				Convey("a manager start fails naming it, putting nothing back, restoring nothing and removing "+
+					"nothing", func() {
+					result := openStoreBounded(ctx, cfg)
+					closeOpenResult(ctx, result)
+
+					So(result.err, ShouldWrap, errLeftoverNotWrs)
+					So(result.err.Error(), ShouldEqual, refusal(path, true)+" and start wr again")
+					So(storeDirIdentity(t, dir), ShouldResemble, before)
+				})
+			})
+	}
+
+	for _, leftover := range leftovers[:2] {
+		for _, kind := range kinds {
+			Convey("Given no db file, the store a restore set aside at its plus "+storeCorruptSuffix+", and "+
+				kind.name+" at its plus "+leftover.suffix, t, func() {
+				cfg, dir := logStoreOpenConfig(t)
+				closedLogStoreWithBackup(ctx, cfg)
+				So(os.Rename(cfg.dbFile, cfg.dbFile+storeCorruptSuffix), ShouldBeNil)
+
+				path := cfg.dbFile + leftover.suffix
+				kind.plant(path)
+
+				before := storeDirIdentity(t, dir)
+
+				Convey("a manager start fails naming it before putting the store back", func() {
+					result := openStoreBounded(ctx, cfg)
+					closeOpenResult(ctx, result)
+
+					So(result.err, ShouldWrap, errLeftoverNotWrs)
+					So(result.err.Error(), ShouldEqual, refusal(path, false)+" and start wr again")
+					So(storeDirIdentity(t, dir), ShouldResemble, before)
+				})
+			})
+		}
+	}
+
+	Convey("Given a closed log store with a regular file at its db file plus "+storeCorruptSuffix+
+		", as a restore of a bbolt file sets one aside", t, func() {
+		cfg, _ := logStoreOpenConfig(t)
+		closedLogStoreWithBackup(ctx, cfg)
+		plantFileHolding(cfg.dbFile+storeCorruptSuffix, "bbolt")
+
+		Convey("a manager start removes it and opens the store", func() {
+			result := openStoreBounded(ctx, cfg)
+			closeOpenResult(ctx, result)
+
+			So(result.err, ShouldBeNil)
+			soNoRestoreLeftovers(cfg.dbFile)
+		})
+	})
+}
+
+func TestStorePutBackSetAsideDBNotWrs(t *testing.T) {
+	if runnermode || servermode {
+		return
+	}
+
+	ctx := context.Background()
+
+	kinds := []struct {
+		name  string
+		plant func(path string)
+		dir   bool
+	}{
+		{storeWipePipeKind, func(path string) { So(syscall.Mkfifo(path, dbFilePermission), ShouldBeNil) }, false},
+		{storeWipeSocketKind, func(path string) { plantSocket("", path) }, false},
+		{storeLinkToDirKind, func(path string) { So(os.Symlink(t.TempDir(), path), ShouldBeNil) },
+			false},
+		{"a symbolic link to a regular file", func(path string) {
+			target := filepath.Join(t.TempDir(), "db")
+			plantFileHolding(target, "bbolt")
+			So(os.Symlink(target, path), ShouldBeNil)
+		}, false},
+		{storeWipeDirKind, func(path string) { plantFileHolding(filepath.Join(path, "precious.txt"), "precious") }, true},
+	}
+
+	for _, setAside := range []struct {
+		suffix string
+		dirOK  bool
+		what   string
+	}{
+		{storeCorruptSuffix, true, " is neither a directory nor a regular file, the only things wr leaves there"},
+		{SyncedDBSuffix, false, " is not a regular file, the only thing wr leaves there"},
+	} {
+		for _, kind := range kinds {
+			if kind.dir && setAside.dirOK {
+				continue
+			}
+
+			Convey("Given no db file and "+kind.name+" at the db file plus "+setAside.suffix, t, func() {
+				dir := t.TempDir()
+				dbFile := filepath.Join(dir, "queue.db")
+				path := dbFile + setAside.suffix
+				kind.plant(path)
+
+				before := storeDirIdentity(t, dir)
+				refusal := errLeftoverNotWrs.Error() + ": " + path + setAside.what +
+					"; it has been left untouched, so move it aside"
+
+				Convey("PutBackSetAsideDB, as a cloud deploy calls it, fails naming it and puts nothing back",
+					func() {
+						err := PutBackSetAsideDB(ctx, dbFile)
+						So(err, ShouldWrap, errLeftoverNotWrs)
+						So(err.Error(), ShouldEqual, refusal)
+						So(storeDirIdentity(t, dir), ShouldResemble, before)
+					})
+
+				Convey("a manager start fails naming it, putting nothing back and creating no store", func() {
+					cfg := storeConfig{dbFile: dbFile, dbBkFile: filepath.Join(dir, "absent"),
+						deployment: internal.Development}
+					plantFile(dbFile + storeLockSuffix)
+
+					before = storeDirIdentity(t, dir)
+
+					result := openStoreBounded(ctx, cfg)
+					closeOpenResult(ctx, result)
+
+					So(result.err, ShouldWrap, errLeftoverNotWrs)
+					So(result.err.Error(), ShouldEqual, refusal+" and start wr again")
+					So(storeDirIdentity(t, dir), ShouldResemble, before)
+				})
+			})
+		}
+	}
+
+	Convey("Given a db file and a named pipe at the db file plus "+SyncedDBSuffix+", which nothing puts back", t,
+		func() {
+			dir := t.TempDir()
+			dbFile := filepath.Join(dir, "queue.db")
+			plantFileHolding(dbFile, "db")
+			So(syscall.Mkfifo(dbFile+SyncedDBSuffix, dbFilePermission), ShouldBeNil)
+
+			before := storeDirIdentity(t, dir)
+
+			Convey("PutBackSetAsideDB does nothing and returns no error", func() {
+				So(PutBackSetAsideDB(ctx, dbFile), ShouldBeNil)
+				So(storeDirIdentity(t, dir), ShouldResemble, before)
+			})
+		})
 }

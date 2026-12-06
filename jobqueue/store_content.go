@@ -479,12 +479,13 @@ func isStoreOnlyName(name string) bool {
 // path, so a caller can tell a file longer than n from one of n bytes. If
 // path is not a regular file, as when another entry replaces one after a
 // listing, it returns errNotRegularFile, having read nothing: a symbolic link
-// is not followed, and a named pipe is opened without waiting for a writer.
+// is not followed, a named pipe is opened without waiting for a writer, and a
+// socket, whose open fails with ENXIO, is not opened.
 func readFileStart(path string, n int64) ([]byte, error) {
 	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 
 	switch {
-	case errors.Is(err, syscall.ELOOP):
+	case errors.Is(err, syscall.ELOOP), errors.Is(err, syscall.ENXIO):
 		return nil, fmt.Errorf("%w: %s", errNotRegularFile, path)
 	case err != nil:
 		return nil, err

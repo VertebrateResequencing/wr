@@ -107,7 +107,7 @@ func planLimitGroupStore(existing []byte, limit int64) (limitGroupOutcome, limit
 	return limitGroupChanged, limitGroupWritePut
 }
 
-// limitGroupOutcome describes what storeLimitGroup did with a single group.
+// limitGroupOutcome describes what planLimitGroup decided for a single group.
 type limitGroupOutcome int
 
 // recordLimitGroupOutcome appends group to changed or removed as its outcome

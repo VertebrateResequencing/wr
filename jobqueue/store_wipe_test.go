@@ -89,6 +89,16 @@ const (
 
 	// storeWipePipeKind names a named pipe in the wipe tests' Conveys.
 	storeWipePipeKind = "a named pipe"
+
+	// storeWipeSocketKind names a socket in the wipe tests' Conveys.
+	storeWipeSocketKind = "a socket"
+
+	// storeWipeDirKind names a directory in the wipe tests' Conveys.
+	storeWipeDirKind = "a directory"
+
+	// storeLinkToDirKind names a symbolic link to a directory in the
+	// leftover tests' Conveys.
+	storeLinkToDirKind = "a symbolic link to a directory"
 )
 
 var (
@@ -1520,8 +1530,8 @@ func storeWipeNotRegularKinds() []storeWipeNotRegularKind {
 
 				return nil, ""
 			}},
-		{name: "a socket", listed: true, special: true, plant: plantSocket},
-		{name: "a directory", openable: true, plant: func(_, path string) (func(), string) {
+		{name: storeWipeSocketKind, listed: true, special: true, plant: plantSocket},
+		{name: storeWipeDirKind, openable: true, plant: func(_, path string) (func(), string) {
 			So(os.Mkdir(path, dbUnreadableDirMode), ShouldBeNil)
 
 			return nil, ""
@@ -1668,7 +1678,7 @@ func TestStoreDevWipeNotRegular(t *testing.T) {
 
 			return nil, ""
 		}},
-		{"a socket", plantSocket},
+		{storeWipeSocketKind, plantSocket},
 	} {
 		for _, leftover := range []struct {
 			suffix   string

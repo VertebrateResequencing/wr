@@ -902,6 +902,74 @@ func TestStoreConvert(t *testing.T) {
 			So(sha256Of(dbFile+convertPreSuffix), ShouldEqual, original)
 		})
 
+		for _, kind := range append(storeWipeNotRegularKinds(), storeWipeNotRegularKind{
+			name: "a symbolic link to a regular file naming the pre name",
+			plant: func(dir, path string) (func(), string) {
+				named := filepath.Join(dir, storeConvertSourceFile)
+				plantFileHolding(named, convertPreName)
+				So(os.Symlink(named, path), ShouldBeNil)
+
+				return nil, named
+			},
+		}) {
+			Convey("when the SOURCE of a conversion that crashed after step 3 has since been swapped for "+
+				kind.name+", starting returns, failing with ErrDBUnreadable naming it, and changes nothing",
+				func() {
+					crashConvertAt(convertAtRenamed, 1)
+
+					_, _, err := openStore(ctx, convertStoreConfig(dbFile))
+					So(err, ShouldWrap, errConvertTestCrash)
+
+					logConvertHook.Store(nil)
+
+					converting := dbFile + storeConvertingSuffix
+					source := filepath.Join(converting, storeConvertSourceFile)
+					So(os.Remove(source), ShouldBeNil)
+
+					unblock, _ := kind.plant(t.TempDir(), source)
+
+					before := storeDirIdentity(t, dir)
+
+					done := make(chan error, 1)
+
+					go func() {
+						_, _, erro := openStore(ctx, convertStoreConfig(dbFile))
+						done <- erro
+					}()
+
+					err, returned := receiveUnblocking(done, fifoOpenWait, unblock)
+					So(returned, ShouldBeTrue)
+					So(err, ShouldWrap, ErrDBUnreadable)
+					So(err, ShouldWrap, errNotRegularFile)
+					So(errors.Is(err, errStoreCorrupt), ShouldBeFalse)
+					So(err.Error(), ShouldEqual, ErrDBUnreadable.Error()+" "+source+" (not a regular file); "+
+						"an interrupted conversion writes it as a regular file naming the bbolt file it kept, so "+
+						"move it away and put that back to resume converting it, or remove "+converting+" if "+
+						dbFile+" is the database to use; it, "+converting+" and "+dbFile+" have been left "+
+						"untouched")
+					So(storeDirIdentity(t, dir), ShouldResemble, before)
+				})
+		}
+
+		Convey("when an interrupted conversion's SOURCE is longer than any file name, every start fails with "+
+			"errBadConvertSource, reading no more of it, and changes nothing", func() {
+			converting := dbFile + storeConvertingSuffix
+			So(os.Mkdir(converting, logStoreDirPerm), ShouldBeNil)
+
+			long := convertPreName + strings.Repeat("x", storeConvertSourceMax)
+			plantFileHolding(filepath.Join(converting, storeConvertSourceFile), long)
+			plantFile(dbFile + storeLockSuffix)
+
+			before := storeDirIdentity(t, dir)
+
+			_, _, err := openStore(ctx, convertStoreConfig(dbFile))
+			So(err, ShouldWrap, errBadConvertSource)
+			So(errors.Is(err, ErrDBUnreadable), ShouldBeFalse)
+			So(err.Error(), ShouldContainSubstring, fmt.Sprintf("%q", long[:storeConvertSourceMax+1]))
+			So(err.Error(), ShouldNotContainSubstring, fmt.Sprintf("%q", long[:storeConvertSourceMax+2]))
+			So(storeDirIdentity(t, dir), ShouldResemble, before)
+		})
+
 		Convey("when an interrupted conversion's SOURCE names a file outside dbFile's pre names, every start "+
 			"fails with errBadConvertSource, not errStoreCorrupt, and changes nothing", func() {
 			converting := dbFile + storeConvertingSuffix
@@ -1148,13 +1216,34 @@ func TestStoreConvert(t *testing.T) {
 				So(target, ShouldEqual, nowhere)
 			})
 
-		Convey("when a regular file is at .converting, no conversion left it: it is removed and dbFile "+
-			"converts", func() {
-			So(os.WriteFile(dbFile+storeConvertingSuffix, []byte("stray"), dbFilePermission), ShouldBeNil)
+		for _, kind := range []struct {
+			name  string
+			plant func(path string)
+		}{
+			{"a regular file", func(path string) { plantFileHolding(path, "stray") }},
+			{storeWipePipeKind, func(path string) { So(syscall.Mkfifo(path, dbFilePermission), ShouldBeNil) }},
+			{storeWipeSocketKind, func(path string) { plantSocket("", path) }},
+			{storeLinkToDirKind, func(path string) { So(os.Symlink(t.TempDir(), path), ShouldBeNil) }},
+		} {
+			Convey("when "+kind.name+" is at .converting, which no conversion leaves, starting fails naming it, "+
+				"converting, removing and restoring nothing", func() {
+				converting := dbFile + storeConvertingSuffix
+				kind.plant(converting)
+				plantFile(dbFile + storeLockSuffix)
 
-			So(convertedAnswers(ctx, dbFile, f), ShouldResemble, fromBolt)
-			So(besideDBFile(dbFile), ShouldResemble, []string{convertDBName, convertPreName, convertLockName})
-		})
+				before := storeDirIdentity(t, dir)
+
+				result := openStoreBounded(ctx, convertStoreConfig(dbFile))
+				closeOpenResult(ctx, result)
+
+				So(result.err, ShouldWrap, errLeftoverNotWrs)
+				So(errors.Is(result.err, errStoreCorrupt), ShouldBeFalse)
+				So(result.err.Error(), ShouldEqual, errLeftoverNotWrs.Error()+": "+converting+" is not a "+
+					"directory, the only thing wr leaves there; it has been left untouched, so move it aside and "+
+					"start wr again")
+				So(storeDirIdentity(t, dir), ShouldResemble, before)
+			})
+		}
 
 		Convey("when dbFile is a FIFO, it is not taken for bbolt, and opening it returns rather than blocks", func() {
 			So(os.Remove(dbFile), ShouldBeNil)
@@ -1239,7 +1328,7 @@ func TestStoreConvert(t *testing.T) {
 				place func(aside string)
 				left  func(aside string)
 			}{
-				{"a directory", syscall.EISDIR, func(string) {
+				{storeWipeDirKind, syscall.EISDIR, func(string) {
 					So(os.Mkdir(pre, logStoreDirPerm), ShouldBeNil)
 					So(os.WriteFile(filepath.Join(pre, inPreDir), []byte("precious"), dbFilePermission),
 						ShouldBeNil)
@@ -2144,11 +2233,6 @@ func isBoltInvalid(err error) bool {
 	return errors.Is(err, berrors.ErrInvalid)
 }
 
-// TestStoreConvertSymlinkedDBFileErrors covers spec 2d.2 for a conversion: a
-// db file that is a symbolic link is converted at its target, but the
-// conversion's errors name the db file as configured, except where the file to
-// unlock is the kept pre file. It is here, not beside
-// TestStoreOpenSymlinkedDBFileErrors, because it reaches bbolt (spec F5).
 func TestStoreConvertSymlinkedDBFileErrors(t *testing.T) {
 	if runnermode || servermode {
 		return
@@ -2295,6 +2379,57 @@ type boltConvertAnswers struct {
 	EnvKeys   []string
 	ReqGroups []string
 	Answers   map[string]string
+}
+
+// TestStoreConvertSymlinkedDBFileErrors covers spec 2d.2 for a conversion: a
+// db file that is a symbolic link is converted at its target, but the
+// conversion's errors name the db file as configured, except where the file to
+// unlock is the kept pre file. It is here, not beside
+// TestStoreOpenSymlinkedDBFileErrors, because it reaches bbolt (spec F5).
+func TestStoreConvertLongestPreName(t *testing.T) {
+	if runnermode || servermode {
+		return
+	}
+
+	ctx := context.Background()
+
+	Convey("Given a bbolt file whose name makes a pre name of exactly the longest a SOURCE may hold", t, func() {
+		dir := t.TempDir()
+		base := strings.Repeat("d", storeConvertSourceMax-len(convertPreSuffix))
+		dbFile := filepath.Join(dir, base)
+		pre := dbFile + convertPreSuffix
+		So(len(filepath.Base(pre)), ShouldEqual, storeConvertSourceMax)
+
+		copyBoltFixtureTo(boltFixtureOneJob, dbFile)
+		original := sha256Of(dbFile)
+
+		crashConvertAt(convertAtRenamed, 1)
+
+		_, _, err := openStore(ctx, convertStoreConfig(dbFile))
+		So(err, ShouldWrap, errConvertTestCrash)
+
+		logConvertHook.Store(nil)
+
+		source := filepath.Join(dbFile+storeConvertingSuffix, storeConvertSourceFile)
+
+		Convey("a start resumes the conversion SOURCE names, keeping the bbolt file at its pre name", func() {
+			s, _, err := openStore(ctx, convertStoreConfig(dbFile))
+			So(err, ShouldBeNil)
+			So(s.close(ctx), ShouldBeNil)
+			So(isStoreDir(dbFile), ShouldBeTrue)
+			So(sha256Of(pre), ShouldEqual, original)
+		})
+
+		Convey("with one byte more in SOURCE, a start fails with errBadConvertSource and changes nothing", func() {
+			So(os.WriteFile(source, []byte(filepath.Base(pre)+"x"), dbFilePermission), ShouldBeNil)
+
+			before := storeDirIdentity(t, dir)
+
+			_, _, err := openStore(ctx, convertStoreConfig(dbFile))
+			So(err, ShouldWrap, errBadConvertSource)
+			So(storeDirIdentity(t, dir), ShouldResemble, before)
+		})
+	})
 }
 
 // copyBoltFixture copies the bbolt fixture of the given name into a new

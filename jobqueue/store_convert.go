@@ -67,6 +67,10 @@ const (
 	// in a store a crash left it in, naming the bbolt file being converted.
 	storeConvertSourceFile = "SOURCE"
 
+	// storeConvertSourceMax is the most bytes of SOURCE that name a file: a
+	// pre name, which is a file name, is at most Linux's NAME_MAX of 255.
+	storeConvertSourceMax = 255
+
 	// boltMetaMagicOffset is where a bbolt meta page's magic is, after its
 	// page header. Its page size is boltMetaPageSizeAt bytes after that, and
 	// ends boltMetaPageSizeEnd bytes after it.
@@ -264,15 +268,20 @@ type boltConversion struct {
 // is none: a resumed one if dbFile + ".converting" holds SOURCE, whose other
 // files it removes, else one of dbFile if it is a bbolt file. A
 // ".converting" without SOURCE, left by a crash before SOURCE was written, is
-// removed. An unreadable dbFile's error names it as name.
+// removed: it is a directory, as an open refuses anything else there first
+// (see refuseLeftoversNotWrs). A SOURCE that is not a regular file is not
+// read (see sourceNotRegular). An unreadable dbFile's error names it as name.
 func pendingConversion(dbFile, name string) (*boltConversion, error) {
 	c := &boltConversion{dbFile: dbFile, name: name, converting: dbFile + storeConvertingSuffix}
 
-	source, err := os.ReadFile(filepath.Join(c.converting, storeConvertSourceFile))
+	source, err := readFileStart(filepath.Join(c.converting, storeConvertSourceFile), storeConvertSourceMax)
+
 	switch {
 	case err == nil:
 		return c.resume(string(source))
-	case !errors.Is(err, fs.ErrNotExist) && !errors.Is(err, syscall.ENOTDIR):
+	case errors.Is(err, errNotRegularFile):
+		return nil, c.sourceNotRegular()
+	case !errors.Is(err, fs.ErrNotExist):
 		return nil, unreadableOr(err, name)
 	}
 
@@ -291,15 +300,30 @@ func pendingConversion(dbFile, name string) (*boltConversion, error) {
 	return c, nil
 }
 
+// sourceNotRegular returns ErrDBUnreadable wrapping errNotRegularFile, naming
+// c's SOURCE, which is not a regular file, such as a directory, a named pipe
+// or a symbolic link, and what to do. No conversion writes anything else
+// there, and it is never read, as opening a named pipe to read it would wait
+// for a writer, and a link may lead anywhere.
+func (c *boltConversion) sourceNotRegular() error {
+	return fmt.Errorf("%w %s (%w); an interrupted conversion writes it as a regular file naming the bbolt "+
+		"file it kept, so move it away and put that back to resume converting it, or remove %s if %s is the "+
+		"database to use; it, %s and %s have been left untouched", ErrDBUnreadable,
+		filepath.Join(c.converting, storeConvertSourceFile), errNotRegularFile, c.converting, c.dbFile,
+		c.converting, c.dbFile)
+}
+
 // resume sets c to resume the interrupted conversion whose SOURCE names name:
-// its bbolt file is at dbFile if step 3 did not run, else at name. If it is at
-// neither, it returns errConvertKeptBoltGone; if it is at name while something
-// is at dbFile, errConvertDBFileTaken, as step 3 leaves nothing there and no
-// store built could be renamed over it (see checkResumableFromPre). Otherwise
-// it removes everything else in c's ".converting", to build afresh.
+// its bbolt file is at dbFile if step 3 did not run, else at name. A name
+// longer than storeConvertSourceMax, or not a pre name of dbFile, is
+// errBadConvertSource. If the bbolt file is at neither, it returns
+// errConvertKeptBoltGone; if it is at name while something is at dbFile,
+// errConvertDBFileTaken, as step 3 leaves nothing there and no store built
+// could be renamed over it (see checkResumableFromPre). Otherwise it removes
+// everything else in c's ".converting", to build afresh.
 func (c *boltConversion) resume(name string) (*boltConversion, error) {
 	kept := strings.HasPrefix(name, filepath.Base(c.dbFile)+storeBoltPreInfix)
-	if !kept || strings.ContainsRune(name, os.PathSeparator) {
+	if !kept || strings.ContainsRune(name, os.PathSeparator) || len(name) > storeConvertSourceMax {
 		return nil, fmt.Errorf("%w: %s names %q, not a bbolt file kept beside %s; it, %s and %s are left as "+
 			"they are", errBadConvertSource, filepath.Join(c.converting, storeConvertSourceFile), name, c.dbFile,
 			c.converting, c.dbFile)

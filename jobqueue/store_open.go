@@ -170,6 +170,12 @@ var (
 	// other than a restore can leave, so either may be the only copy of the
 	// data.
 	errCorruptBesideDBFile = errors.New("a db file that is not a store directory has a set-aside .corrupt beside it")
+
+	// errLeftoverNotWrs is the error of something at a dbFile + ".converting",
+	// ".restoring" or ".corrupt" that no conversion or restore leaves there,
+	// such as a named pipe, so a start does not remove, rename or read it
+	// (see refuseLeftoversNotWrs).
+	errLeftoverNotWrs = errors.New("a name wr leaves beside the db file holds something wr never leaves there")
 )
 
 // dbFileForm is what is at dbFile once any conversion is done.

@@ -3008,6 +3008,21 @@ conversion whose pre name holds something other than a regular file, such
 as a directory or a symlink, fails every start with `ErrDBUnreadable` and
 leaves it, `dbFile`, `.converting` and `SOURCE` as they are.
 
+Amended 2026-12-06 (PR review pass 6, A7): `SOURCE` is read only if it is
+a regular file: its open follows no symbolic link and waits for no writer,
+and the opened file must be a regular one. Anything else at `SOURCE`, such
+as a directory, a named pipe, a socket or a symbolic link, even one to a
+regular file, fails every start with `ErrDBUnreadable`, never
+`errStoreCorrupt`, naming `SOURCE` and saying to move it away and put back
+the regular file naming the kept bbolt file, or remove `.converting` if
+`dbFile` is the database to use. It renames, removes and restores nothing.
+At most 256 bytes of `SOURCE` are read; one longer than 255 bytes, the
+most a file name can be, is `errBadConvertSource`. Before this, a named
+pipe at `SOURCE` hung the start forever with the store lock held, and a
+dangling symbolic link there was taken for a crash before `SOURCE` was
+written, so `.converting` was removed. A `.converting` that is not a
+directory fails the start too (E2 order, step 2); before, it was removed.
+
 Accepts bbolt schema 0, 1 and 2. In step 0 it reads the stamp as
 `readOnlyDBFileSchemaVersion` does and refuses, renaming nothing and creating no
 `.converting`, a malformed stamp (`errBadDBSchemaVersion`) or a newer schema
@@ -3412,6 +3427,23 @@ replaced that might be the only copy of data:
   Before this, every such error carried the advice, so `wr manager
   compact` on a bbolt `dbFile` it could not read, or a backup tick on a
   one-file backup it could not read, advised starting wr again.
+- Amended 2026-12-06 (PR review pass 6, A7): before order step 2 puts
+  back, renames or removes anything, the open, and `wr manager compact`,
+  checks the leftovers' types. A conversion or restore makes
+  `.converting` and `.restoring` only as directories, and `.corrupt` is
+  the `dbFile` a restore set aside: a store directory or a regular file,
+  such as a bbolt file. So a `.converting` or `.restoring` that is
+  not a directory, or a `.corrupt` that is neither a directory nor a
+  regular file, such as a named pipe, a socket or a symbolic link, fails
+  with `errLeftoverNotWrs`, naming it (beside the link's target when
+  `dbFile` is a link) and saying it has been left untouched, so move it
+  aside, with nothing put back, renamed, removed or restored. Putting
+  back a `.sync` with no `dbFile` and no `.corrupt` likewise requires a
+  regular file, the only thing a teardown leaves there (E7). Only a
+  manager start adds "and start wr again". Before this, a start removed
+  whatever was at `.restoring` or at `.corrupt` beside a store
+  directory, and whatever non-directory was at `.converting`, and put
+  back whatever was at `.corrupt` with no `dbFile`.
 
 **Package:** `jobqueue/`
 **File:** `jobqueue/store_open.go`, `jobqueue/store_restore.go`,
@@ -3847,7 +3879,13 @@ As a cloud user, I want deploy and teardown to keep carrying my database.
   start opens the `.sync` file as it (E2 order, step 2), and so does a
   deploy: `bootstrapDBBackupLocation` first calls
   `jobqueue.PutBackSetAsideDB`, which puts back what E2 step 2 would,
-  before deciding whether there is a local database to upload. The S3 branch
+  before deciding whether there is a local database to upload. Amended
+  2026-12-06 (PR review pass 6, A7): like step 2, it puts back no
+  `.corrupt` that is neither a directory nor a regular file and no `.sync`
+  that is not a regular file (`BackupDB` writes only a regular file
+  there), but fails with `errLeftoverNotWrs` naming it, so a deploy dies
+  rather than blocking on a named pipe or uploading what a symbolic link
+  leads to. The S3 branch
   also `os.RemoveAll`s `ManagerDBFile + ".old"` before its rename: today's
   `os.Rename` fails on a stale non-empty `.old` directory or a `.old` file
   when the source is a directory, and only warns, so a local start would

@@ -5148,3 +5148,236 @@
   - Files: jobqueue/store.go, store_open.go, store_compact.go,
     store_export.go; tests store_open_test.go, store_backup_tick_test.go,
     store_compact_test.go, store_convert_test.go; .docs/customdb/spec.md.
+
+- [x] A named pipe at `dbFile.converting/SOURCE` hangs a manager start
+  forever with the store lock held: `pendingConversion`
+  (store_convert.go ~271) `os.ReadFile`s SOURCE whatever its type.
+  - Source: PR review pass 6, area A7 (finding 1).
+  - Red: scratchpad `p6-a7/zz_p6a7_test.go.txt`
+    `TestP6A7FifoAtConvertingSource`: `manager start with a named pipe at
+    .../db.converting/SOURCE did not return within 5s`.
+  - Ruling (coordinator): read SOURCE as `readFileStart` does; a SOURCE
+    that is not a regular file fails the start, naming it, saying it has
+    been left untouched and removing nothing, worded like
+    `keptBoltNotRegular`; a read error never becomes errStoreCorrupt and
+    the start never hangs.
+  - Red (repo, before the fix, scratchpad `convleft/red.log`, summary
+    `convleft/red-summary.txt`; only `errLeftoverNotWrs` and
+    `storeConvertSourceMax` were defined so it compiled): the new
+    TestStoreConvert leaves "when the SOURCE of a conversion that crashed
+    after step 3 has since been swapped for <kind>": a named pipe and a
+    link to one hung (`returned` false after 10s); a socket got the raw
+    `open .../SOURCE: no such device or address`; a directory got
+    ErrDBUnreadable `(read .../SOURCE: is a directory)` without
+    errNotRegularFile; a dangling link was taken for a missing SOURCE, so
+    `.converting` was removed and an empty store opened (nil error, the
+    kept bbolt file orphaned); a link to a regular file naming the pre
+    name was followed and the conversion resumed (then refused by
+    errStoreNameTaken for the SOURCE link). The overlong-SOURCE leaf got
+    `lstat .../queue.db.bolt-pre-devxxx...: file name too long`.
+  - Approach: `pendingConversion` reads SOURCE with
+    `readFileStart(..., storeConvertSourceMax)` (O_NOFOLLOW|O_NONBLOCK,
+    Fstat regular check). `errNotRegularFile` becomes the new
+    `sourceNotRegular`: "could not open the database <.converting>/SOURCE
+    (not a regular file); an interrupted conversion writes it as a regular
+    file naming the bbolt file it kept, so move it away and put that back
+    to resume converting it, or remove <.converting> if <dbFile> is the
+    database to use; it, <.converting> and <dbFile> have been left
+    untouched" (ErrDBUnreadable, own advice, no start advice, as
+    `keptBoltNotRegular`). `readFileStart` now maps ENXIO (a socket's
+    open) to errNotRegularFile, as it does ELOOP. `storeConvertSourceMax`
+    = 255 (NAME_MAX): at most 256 bytes are read, and `resume` refuses a
+    name longer than 255 as errBadConvertSource. The ENOTDIR branch is
+    gone: `.converting` is checked first (next item).
+  - Tests (jobqueue/store_convert_test.go, TestStoreConvert): SOURCE
+    swapped, after a crash after step 3, for each of
+    `storeWipeNotRegularKinds` (named pipe, link to a named pipe, dangling
+    link, socket, directory) plus a link to a regular file naming the pre
+    name: the start returns within `fifoOpenWait` (`receiveUnblocking`
+    unblocks a pipe on timeout), wraps ErrDBUnreadable and
+    errNotRegularFile, not errStoreCorrupt, with the exact message, and
+    the directory is unchanged (`storeDirIdentity`). New leaf: a SOURCE of
+    the pre name plus 255 bytes is errBadConvertSource quoting exactly
+    256 bytes, directory unchanged.
+  - Behaviour changes: a symbolic link at SOURCE, even to a regular file
+    naming the pre name, is no longer followed; a dangling one no longer
+    lets `.converting` be removed; a SOURCE longer than 255 bytes is
+    errBadConvertSource (only 256 bytes are read); `readFileStart` treats
+    a socket (ENXIO) as not a regular file, so `ownedIn` of a VERSION or
+    IDENTITY swapped for a socket after its listing says "not a store's"
+    instead of failing with ENXIO.
+  - Mutants and gates: see the next item.
+- [x] A manager start deletes whatever non-directory sits at
+  `dbFile.converting` (`pendingConversion` RemoveAlls it on ENOTDIR), and
+  `undoRestoreLeftovers` (store_restore.go ~103) RemoveAlls `.restoring` and
+  `.corrupt` whatever their type, though wr never writes a special file
+  there.
+  - Source: PR review pass 6, area A7 (finding 2; `.restoring`/`.corrupt`
+    noted by the same reviewer).
+  - Red: `TestP6A7FifoAtConverting`: `openStore err: <nil>` / `manager start
+    removed the named pipe at .../db.converting it never wrote`.
+  - Ruling (coordinator): wr makes `.converting` and `.restoring` only as
+    directories, so a start removes them only if they are; `.corrupt` may
+    be a set-aside store directory or regular file, so only those are
+    removed; anything else refuses the start, naming it, saying it has
+    been left untouched, removing nothing, all checks before any removal;
+    start advice only via adviseStart.
+  - Ticked items checked: no ticked item has wr leave another type at
+    these names. `prepareRestore` makes `.restoring` with `os.Mkdir`;
+    `begin` makes `.converting` with `os.Mkdir`; `setAside` renames the
+    resolved dbFile, which `dbFileFormOf` has already required to be a
+    directory or regular file, to `.corrupt`. The pass-1 nonstore item's
+    note ("a `.corrupt` beside a foreign `dbFile` directory is removed")
+    still holds for a directory or regular `.corrupt`. One existing leaf
+    pinned the old behaviour: TestStoreConvert "when a regular file is at
+    .converting, no conversion left it: it is removed and dbFile converts"
+    (from fb894fb1, phase 1f.2, not a ticked bugfix); per the ruling it
+    now expects the refusal.
+  - Red (same run as the item above): TestStoreOpenRefusesLeftoversNotWrs
+    (new, jobqueue/store_open_test.go) failed every refusal leaf: all 22
+    manager-start and compaction leaves (11 leftover/kind pairs) returned
+    a nil error where errLeftoverNotWrs was expected (the p6-a7 red test
+    shows the pipe at `.converting` removed); with no dbFile, a pipe and a
+    socket at `.corrupt` were put back as dbFile and then refused as
+    errNotStoreOrFile ("... queue.db is neither a directory nor a regular
+    file"), and a link to a directory was put back and opened (nil). The
+    positive control (regular `.corrupt` removed) passed.
+  - Approach: new sentinel `errLeftoverNotWrs` ("a name wr leaves beside
+    the db file holds something wr never leaves there"), not
+    errNotStoreOrFile, whose start advice is to move dbFile aside or
+    configure another managerdbfile, which does not fit a leftover beside
+    a good dbFile. `undoRestoreLeftovers`, the first step of both a
+    manager start (`openLogStoreAt`) and a compaction (`compactLocked`),
+    first calls the new `refuseLeftoversNotWrs`, which Lstats
+    `.converting` and `.restoring` (absent or directory) and `.corrupt`
+    (absent, directory or regular file), before any put back, rename or
+    removal, there or in the conversion that follows. Message: "<sentinel>:
+    <path> is not a directory, the only thing wr leaves there; it has been
+    left untouched, so move it aside" (`.corrupt`: "is neither a directory
+    nor a regular file, the only things wr leaves there"). `adviseStart`
+    adds " and start wr again", as for errStoreNameTaken. The path is the
+    leftover's own path: dbFile as configured plus its suffix, or beside
+    the link's target when dbFile is a link, which is where it is (as the
+    wipe and E1's messages name leftovers).
+  - Tests: TestStoreOpenRefusesLeftoversNotWrs: for each of `.converting`,
+    `.restoring`, `.corrupt` x {named pipe, socket, link to a directory,
+    regular file (not `.corrupt`)}, beside a closed store with a backup
+    and the other two leftovers as directories holding a file: a manager
+    start and a compaction fail with errLeftoverNotWrs and the exact
+    message (start advice only at the start), not errStoreCorrupt, the
+    directory unchanged (`storeDirIdentity`). With no dbFile, a pipe,
+    socket or link to a directory at `.corrupt`: the start refuses, nothing
+    put back. Positive control: a regular `.corrupt` beside a store is
+    removed and the store opens. TestStoreConvert: a regular file, pipe,
+    socket or link to a directory at `.converting` beside a bbolt dbFile:
+    the start refuses with the exact message, nothing converted, directory
+    unchanged.
+  - Behaviour changes: a manager start and `wr manager compact` refuse,
+    rather than remove, a non-directory `.converting` or `.restoring`
+    (including a regular file or a link to a directory) and a `.corrupt`
+    that is neither a directory nor a regular file, and no longer put back
+    such a `.corrupt` as dbFile. A development wipe keeps its own rule
+    (it removes a link at these names). `PutBackSetAsideDB`, which a
+    cloud deploy (cmd/cloud.go `bootstrapDBBackupLocation`) also calls on
+    its own, now refuses to put back a `.corrupt` that is neither a
+    directory nor a regular file, or a `.sync` that is not a regular file
+    (round 2, below).
+  - Mutants (all three items; scratch copy `<scratchpad>/convleft/mut`
+    from `git archive HEAD` plus `git diff`, removed; `-run
+    'TestStoreOpenRefusesLeftoversNotWrs$|TestStoreConvert$|TestStoreOpenRestore$|TestStoreCompact$|TestStoreDevWipeNotRegular$'`,
+    baseline passes; failing assertions in brackets): M1 SOURCE read with
+    os.ReadFile (root unfixed) KILLED (7); M2 errNotRegularFile not mapped
+    to sourceNotRegular KILLED (6); M3 no leftover check KILLED (29); M4
+    `.converting` allows a regular file KILLED (12); M5 `.restoring`
+    allows a regular file KILLED (8); M6 `.corrupt` refuses a regular file
+    KILLED (15); M7 check after the put back KILLED (3); M8 adviseStart
+    gives errLeftoverNotWrs no start advice KILLED (18); M9 readFileStart
+    without the ENXIO mapping KILLED (1); M10 no SOURCE length check
+    KILLED (1); M11 Stat in place of Lstat KILLED (8); M12 `.converting`
+    checked only in pendingConversion, after the restore removals, KILLED
+    (8); M13 readFileStart without O_NOFOLLOW KILLED (4).
+  - Gates (all three items, uncommitted tree; OS_* unset, empty scratch
+    HOME, shared GOCACHE/GOMODCACHE/GOPATH): `go vet ./...` clean with
+    tags netgo; netgo,race; netgo,reliability; netgo,reliability_repro;
+    netgo,reliability_repro,reliability. `make lint` 3 times, each with a
+    fresh GOLANGCI_LINT_CACHE: 0, 0, 0 issues (after naming the socket
+    kind as the constant `storeWipeSocketKind` for goconst). cleanorder on
+    every edited .go file. farmgate (runs/convleft/summary.txt; race.log
+    read, no DATA RACE, FAIL or panic, then pruned to summary.txt): test
+    PASS (1393 passed, 26 skipped, 37 packages), race PASS (1393 passed,
+    25 skipped). go.sum unchanged.
+  - Files: jobqueue/store.go, store_content.go, store_convert.go,
+    store_open.go, store_restore.go, store_limits.go; tests
+    store_convert_test.go, store_open_test.go, store_wipe_test.go,
+    double_run_fixture_test.go; .docs/customdb/spec.md (E1 and E2
+    amended 2026-12-06, PR review pass 6, A7).
+  - Review round 1: FAIL. F1 (blocking): `PutBackSetAsideDB`, which
+    cmd/cloud.go's `bootstrapDBBackupLocation` calls on its own before a
+    deploy, still renamed a named pipe, socket or symbolic link at
+    `.corrupt` to dbFile, which `uploadLocalDB` then read (a pipe hangs
+    the deploy, a link to a directory is uploaded as the db). F2 (minor):
+    `len(name) > storeConvertSourceMax` survived the `>=` mutant, which is
+    not equivalent, as a real pre name can be exactly 255 bytes.
+  - Round 2 red (run in a scratch copy as mutants of the round-2 tree;
+    pre-F1 code = putBack checking nothing): `TestStorePutBackSetAsideDBNotWrs`
+    failed 14 assertions: `PutBackSetAsideDB` returned nil for every
+    special file or link at `.corrupt` or `.sync` (the reviewer's
+    `TestZZCloudPutBackSpecialCorrupt` case), and a manager start put it
+    back and then failed as errNotStoreOrFile, errStoreCorrupt or (a
+    directory at `.sync`) "not a store directory" instead. F2: with `>=`,
+    `TestStoreConvertLongestPreName`'s resume leaf got errBadConvertSource
+    (`Expected: nil`).
+  - Round 2 approach: `putBack(setAside, dbFile, dirOK)` calls
+    `refuseLeftoverNotWrs(setAside, dirOK, true)` once dbFile is known to
+    be absent, before renaming, so `PutBackSetAsideDB` (start and cloud
+    alike) puts back only a `.corrupt` directory or regular file and a
+    `.sync` regular file: `BackupDB` stages and renames a regular file to
+    `.sync` (cmd/cloud.go `syncLocalDB`), and nothing else writes it.
+    `refuseLeftoverNotWrs` now takes `dirOK, fileOK`; a `.sync` refusal
+    says "is not a regular file, the only thing wr leaves there". Nothing
+    is checked when dbFile exists, as nothing is then put back. No
+    cmd-level test: `bootstrapDBBackupLocation` needs a cloud provider and
+    server and dies on error, so the jobqueue tests of the exported
+    function cover the path cmd/cloud.go takes.
+  - Round 2 tests: `TestStorePutBackSetAsideDBNotWrs` (new): with no
+    dbFile, a named pipe, socket, link to a directory or link to a regular
+    file at `.corrupt`, and those plus a directory at `.sync`:
+    `PutBackSetAsideDB` returns errLeftoverNotWrs with the exact message
+    and a manager start the same plus " and start wr again", the
+    directory unchanged; with a dbFile, a pipe at `.sync` is left and
+    `PutBackSetAsideDB` returns nil. `TestStoreConvertLongestPreName`
+    (new): a dbFile whose pre name is exactly 255 bytes, crashed after
+    step 3, resumes and converts; with one byte more in SOURCE the start
+    is errBadConvertSource, directory unchanged.
+    `TestStoreOpenRefusesLeftoversNotWrs` gains: no dbFile, a set-aside
+    store at `.corrupt`, and each kind at `.converting` or `.restoring`:
+    the start refuses before putting the store back (this kills M7, which
+    the putBack check had made survive). `TestStorePutBack` updated to the
+    new signature.
+  - Round 2 mutants (scratch copy `<scratchpad>/convleft/mut2`, removed;
+    the round-1 `-run` plus `TestStorePutBackSetAsideDBNotWrs$`,
+    `TestStoreConvertLongestPreName$`, `TestStorePutBack$`; baseline
+    passes): F2 `>=` KILLED (1); pre-F1 putBack KILLED (14); M14 `.sync`
+    allows a directory KILLED (10); M15 `.corrupt` put back refuses a
+    directory KILLED (5); M16 putBack refuses a regular file KILLED (17);
+    M17 putBack checks before looking for dbFile KILLED (1); round-1
+    M1-M13 rerun: all KILLED, M7 after the new ordering leaf (8); M3 (34).
+  - Round 2 gates (uncommitted tree): `go vet ./...` clean with all 5 tag
+    sets. `make lint` 3 times, each with a fresh GOLANGCI_LINT_CACHE: 0,
+    0, 0 issues (after naming `storeWipeDirKind` and `storeLinkToDirKind`
+    for goconst, splitting `leftoverNotWrsWhat` out of
+    `refuseLeftoverNotWrs` for gocyclo, and a wsl blank line).
+    cleanorder on every edited .go file. farmgate
+    (runs/convleft2/summary.txt; race.log read, no DATA RACE, FAIL or
+    panic, then pruned to summary.txt): test PASS (1395 passed, 26
+    skipped, 37 packages), race PASS (1395 passed, 25 skipped). go.sum
+    unchanged.
+- [x] Stale comments naming deleted identifiers: store_limits.go:110
+  (`storeLimitGroup`, now `planLimitGroup`) and
+  double_run_fixture_test.go:54-55 (`startDurabilityAckWait`).
+  - Source: PR review pass 6, area A7 (findings 3, 4).
+  - Fix: store_limits.go's `limitGroupOutcome` doc now says "what
+    planLimitGroup decided"; double_run_fixture_test.go's
+    `errStartNeverReturned` doc now says it stands in for the error of a
+    runner's Execute that did not return within the test's wait (its only
+    use, archive_before_start_test.go). Comment-only; no test.

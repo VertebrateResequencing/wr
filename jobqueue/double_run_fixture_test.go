@@ -51,8 +51,8 @@ const (
 	startDurabilityPollTime = 20 * time.Millisecond
 )
 
-// errStartNeverReturned stands in for the Started() error when the call did not
-// come back at all within startDurabilityAckWait.
+// errStartNeverReturned stands in for the error of a runner's Execute that did
+// not return within the test's wait for it.
 var errStartNeverReturned = errors.New("Started() did not return")
 
 // startDurabilityConfig gives a test server its own database, database backup and

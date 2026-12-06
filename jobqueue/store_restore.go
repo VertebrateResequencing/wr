@@ -83,8 +83,15 @@ func callRestoreHook(at restorePoint) error {
 // restore, if still needed, runs again from the original dbFile. A ".corrupt"
 // beside a dbFile that is not a directory was not left by a restore, so it
 // returns errCorruptBesideDBFile, removing nothing. A ".sync" put back is
-// logged, so a stale one used in place of dbBkFile can be seen.
+// logged, so a stale one used in place of dbBkFile can be seen. Before any of
+// this, it refuses any ".converting", ".restoring" or ".corrupt" of a type no
+// conversion or restore leaves (see refuseLeftoversNotWrs), so that it, and
+// the conversion that follows, remove and rename nothing wr did not leave.
 func undoRestoreLeftovers(ctx context.Context, dbFile string) error {
+	if err := refuseLeftoversNotWrs(dbFile); err != nil {
+		return err
+	}
+
 	corrupt := dbFile + storeCorruptSuffix
 
 	info, err := os.Lstat(dbFile)
@@ -103,14 +110,42 @@ func undoRestoreLeftovers(ctx context.Context, dbFile string) error {
 	return errors.Join(os.RemoveAll(dbFile+storeRestoringSuffix), os.RemoveAll(corrupt))
 }
 
+// refuseLeftoversNotWrs returns errLeftoverNotWrs, naming the first and
+// saying it has been left untouched, if dbFile + ".converting" or
+// ".restoring" is there but not a directory, which is all a conversion or
+// restore makes there, or dbFile + ".corrupt" is there but neither a
+// directory nor a regular file, as the dbFile a restore sets aside is a store
+// directory or a regular file, such as a bbolt file. Anything else, such as
+// a named pipe, a socket or a symbolic link, wr never leaves there, so it is
+// not removed, renamed or read. The error gives no advice to start wr again,
+// which a manager start adds (see adviseStart).
+func refuseLeftoversNotWrs(dbFile string) error {
+	for _, leftover := range []struct {
+		suffix string
+		fileOK bool
+	}{
+		{storeConvertingSuffix, false}, {storeRestoringSuffix, false}, {storeCorruptSuffix, true},
+	} {
+		if err := refuseLeftoverNotWrs(dbFile+leftover.suffix, true, leftover.fileOK); err != nil {
+			return err
+		}
+	}
+
+	return nil
+}
+
 // PutBackSetAsideDB puts back, as dbFile, what an interrupted restore or
 // cloud teardown set aside when it left no dbFile (spec E2 order, step 2): a
 // dbFile + ".corrupt", or else a dbFile + ".sync", renamed durably. It does
-// nothing if dbFile exists. A cloud deploy calls it before deciding whether
-// there is a local database to upload, so it sees the database the next local
-// manager start would open.
+// nothing if dbFile exists. A ".corrupt" that is neither a directory nor a
+// regular file, or a ".sync" that is not a regular file, the only things a
+// restore or a teardown leaves there, is not put back, but returns
+// errLeftoverNotWrs, leaving it (see putBack). A cloud deploy calls it before
+// deciding whether there is a local database to upload, so it sees the
+// database the next local manager start would open, and never uploads, or
+// blocks reading, a named pipe or what a symbolic link leads to.
 func PutBackSetAsideDB(ctx context.Context, dbFile string) error {
-	if _, err := putBack(dbFile+storeCorruptSuffix, dbFile); err != nil {
+	if _, err := putBack(dbFile+storeCorruptSuffix, dbFile, true); err != nil {
 		return err
 	}
 
@@ -133,12 +168,44 @@ func refuseCorruptBeside(dbFile, corrupt string) error {
 		"remove the other, and start wr again", errCorruptBesideDBFile, dbFile, corrupt)
 }
 
-// putBackSynced puts back the dbFile + ".sync" a cloud teardown left (see
-// putBack), logging a warning if it did.
+// refuseLeftoverNotWrs returns errLeftoverNotWrs, naming path, if it is there
+// but is neither a directory, if dirOK, nor a regular file, if fileOK.
+func refuseLeftoverNotWrs(path string, dirOK, fileOK bool) error {
+	info, err := os.Lstat(path)
+
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return nil
+	case err != nil:
+		return err
+	case dirOK && info.IsDir(), fileOK && info.Mode().IsRegular():
+		return nil
+	}
+
+	return fmt.Errorf("%w: %s %s wr leaves there; it has been left untouched, so move it aside",
+		errLeftoverNotWrs, path, leftoverNotWrsWhat(dirOK, fileOK))
+}
+
+// leftoverNotWrsWhat says what refuseLeftoverNotWrs's path is not, given
+// which of a directory and a regular file wr leaves there.
+func leftoverNotWrsWhat(dirOK, fileOK bool) string {
+	switch {
+	case dirOK && fileOK:
+		return "is neither a directory nor a regular file, the only things"
+	case fileOK:
+		return "is not a regular file, the only thing"
+	default:
+		return "is not a directory, the only thing"
+	}
+}
+
+// putBackSynced puts back the dbFile + ".sync" a cloud teardown left, which
+// is the regular file a backup writes (see putBack), logging a warning if it
+// did.
 func putBackSynced(ctx context.Context, dbFile string) error {
 	synced := dbFile + SyncedDBSuffix
 
-	moved, err := putBack(synced, dbFile)
+	moved, err := putBack(synced, dbFile, false)
 	if moved {
 		clog.Warn(ctx, "recovering: recovered the database from an interrupted teardown's .sync file",
 			"db", dbFile, "sync", synced)
@@ -148,14 +215,20 @@ func putBackSynced(ctx context.Context, dbFile string) error {
 }
 
 // putBack renames setAside, if it is there and dbFile is not, to dbFile,
-// durably, saying if it did.
-func putBack(setAside, dbFile string) (bool, error) {
+// durably, saying if it did. A setAside that is neither a regular file nor,
+// if dirOK, a directory is errLeftoverNotWrs, and is left (see
+// refuseLeftoverNotWrs).
+func putBack(setAside, dbFile string, dirOK bool) (bool, error) {
 	_, err := os.Lstat(dbFile)
 	if err == nil {
 		return false, nil
 	}
 
 	if !errors.Is(err, fs.ErrNotExist) {
+		return false, err
+	}
+
+	if err = refuseLeftoverNotWrs(setAside, dirOK, true); err != nil {
 		return false, err
 	}
 
