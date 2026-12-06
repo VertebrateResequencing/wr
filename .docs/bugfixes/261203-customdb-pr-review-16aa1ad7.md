@@ -4808,3 +4808,244 @@
     packages), race PASS (1390 passed, 25 skipped). go.sum unchanged.
   - Files: jobqueue/store_history_read.go,
     jobqueue/store_history_blocks_test.go.
+
+- [x] The development wipe hangs forever on a named pipe (or a symlink to
+  one) at VERSION or IDENTITY in the db dir or the backup dir: `ownedIn`
+  (store_content.go ~428) opens the entry to read its start whatever its
+  type, and opening a FIFO for reading blocks. A dangling link there alone
+  fails the wipe with a raw `open .../VERSION: no such file or directory`.
+  - Source: PR review pass 6, area A5 (finding 1).
+  - Red: scratchpad `p6-a5/p6a5_red_test.go`
+    `TestP6A5WipeFifoAtVersionInDBFile` / `...InBackupDir`: `development
+    wipe of a db dir holding a named pipe at VERSION did not return within
+    5s` (both FAIL at 5.02s).
+  - Red (repo): new `TestStoreDevWipeNotRegular` (store_wipe_test.go),
+    each wipe run in a goroutine given 10s (`wipeDevStoreWithin`); on a
+    timeout the test opens the pipe O_RDWR, which never blocks, to unblock
+    the reader, so no goroutine is left. Table {named pipe, symbolic link
+    to one outside the directory, dangling symbolic link} x {VERSION,
+    IDENTITY} x {db dir, backup dir}, each alone and beside a store's
+    `backup-cuts`. Before the fix (scratchpad `fifo/red-evidence.log`,
+    ownedIn's new parameter unused): every pipe and link-to-pipe leaf hung
+    (`development wipe did not return in time`, 16 leaves); the dangling
+    link failed with the raw `open .../VERSION: no such file or directory`
+    (db: `wipe development db ...`; backup: in the warn), also beside
+    `backup-cuts`, as VERSION and IDENTITY sort before it. Also red: ownedIn
+    given a regular entry since swapped for a pipe or a link to one did not
+    return (4 leaves). 30 failures with the compact item's 2, 201s. The
+    socket kind and the writer-held pipe below were added after the fix and
+    are proven by the mutants that kill them.
+  - Approach (ruling 1): `dirContentAt` records, per name, whether the
+    listing's DirEntry type is regular, and `ownedIn(dir, name, regular)`
+    counts a VERSION or IDENTITY that is not as no store's (false, nil),
+    never opening it. As defence against a swap after the listing,
+    `readFileStart` opens O_RDONLY|O_NOFOLLOW|O_NONBLOCK and returns
+    `errNotRegularFile` for ELOOP (a link) or a non-regular Fstat (a pipe),
+    which `ownedIn` also counts as no store's. A directory holding only
+    such an entry is then `storeDirForeign`, so the wipe refuses it as any
+    directory that is not a store's: dbFile fails with errNotStoreOrFile
+    ("holds VERSION and none of a store's files ... left untouched"); a
+    backup is warned of ("Failed to remove database backup file") and
+    left. Beside a store's file the directory is a store's and the wipe
+    removes the entry (the link, not its target), as accepted before. The
+    open path is unchanged: `refuseStoreNamesTaken` still refuses a
+    non-regular store name first.
+  - Tests besides the table: a socket (mknod S_IFSOCK) at the name, which
+    the open defence alone cannot cover (open fails ENXIO), proves the
+    listing check; ownedIn told an entry is regular when it is now a pipe,
+    a link to one, or a dangling link returns (false, nil) within 10s; and
+    a pipe whose writer has written "wr-store 1\n" and keeps it open is
+    still no store's (proves the Fstat check: without it the read takes
+    the VERSION, then blocks).
+  - Spec: E3 "Amended 2026-12-05 (PR review pass 6, A5)".
+  - Files: jobqueue/store_content.go, jobqueue/store_wipe_test.go,
+    .docs/customdb/spec.md.
+  - Review round 1: FAIL on one test gap (F1): the Fstat check was tested
+    with named pipes only, so a mutant testing `ModeNamedPipe` instead of
+    `!IsRegular()` survived. Round 2: the swap table gained a directory
+    kind (VERSION or IDENTITY listed as regular, then a directory): the
+    mutant now fails it with `read .../VERSION: is a directory`, KILLED.
+    N2: the kinds carry per-kind `openable`, `listed` and `special`
+    fields, replacing the `storeWipeOpenableKinds = 3` prefix count, so
+    the list can be reordered.
+- [x] `wr manager compact` fails on a store the manager opens fine when the
+  store dir holds an unreadable subdirectory wr did not write (e.g. a mount
+  point's `lost+found`): `treeBytes` (store_compact.go ~579) WalkDirs the
+  whole tree, returns the first read error, and counts files the store did
+  not write.
+  - Source: PR review pass 6, area A5 (finding 2).
+  - Red: `TestP6A5CompactUnreadableSubdir`: open+close succeeds, then
+    `CompactDBFileStats` fails `open .../queue.db/lost+found: permission
+    denied`.
+  - Red (repo): `TestStoreCompactDirectory`, new Convey "Given a store
+    directory holding, besides its own files, a file no store writes and a
+    subdirectory holding one": BeforeSize was 118 for 72 bytes of store
+    files (`notes.txt` and `sub/a.txt` counted); with a 0-mode `lost+found`
+    holding a file (`conveyUnlessRoot`, mode restored in `Reset`)
+    `CompactDBFileStats` failed `open .../queue.db/lost+found: permission
+    denied`. FAIL.
+  - Approach (ruling 2): `treeBytes` returns a bbolt file's own size (Stat),
+    else `storeFilesBytes(dir)`: the total of the top-level regular files
+    named as a store writes them (`isStoreWritten`), from one `os.ReadDir`,
+    no walk. The backup stage (a subdirectory) is not counted: the
+    CompactStats doc says "a store directory's files". Both sides use
+    treeBytes, so BeforeSize and AfterSize, and `wr manager compact`'s
+    "compacted <db>: X -> Y", count the same files. The test-only callers
+    (reliability_repro fixtures sizing store dirs they made) are unaffected.
+  - Spec: E6 "Amended 2026-12-05 (PR review pass 6, A5)". CompactStats doc
+    unchanged in meaning; treeBytes doc rewritten.
+  - Review round 2 (N1): `treeBytes` renamed `storeBytes` (it sizes the
+    database: a bbolt file, or a store directory's files), doc updated;
+    the two reliability_repro test callers follow.
+  - Files: jobqueue/store_compact.go, jobqueue/store_compact_test.go,
+    .docs/customdb/spec.md.
+  - Mutants (both items; scratch copy `<scratchpad>/fifo/mut`, removed;
+    `-run 'TestStoreDevWipeNotRegular|TestStoreCompactDirectory|
+    TestStoreCompact$|TestStoreDevWipe$|TestStoreRefuseNotStoreBackup|
+    TestStoreOpenDirectoryWithoutVersion|TestStoreOpenUnreadable'`, baseline
+    passes): listing type ignored (regular always true) KILLED (socket);
+    ownedIn ignoring `regular` KILLED; no O_NOFOLLOW KILLED; no O_NONBLOCK
+    KILLED; no Fstat regular check KILLED (writer-held pipe); ELOOP
+    returned raw KILLED; ownedIn returning errNotRegularFile KILLED; a
+    non-regular VERSION/IDENTITY owned KILLED; storeFilesBytes counting
+    every regular file KILLED; old WalkDir treeBytes KILLED; bbolt file
+    sized 0 KILLED. Survivors, equivalent: storeFilesBytes without its
+    IsRegular check (a non-regular store name makes compact fail
+    errStoreNameTaken, discarding the stats, and Info is an Lstat, which
+    reads nothing); an `entry.Info` error skipped rather than returned
+    (only an entry vanishing between ReadDir and Lstat, which the store
+    lock compact holds prevents).
+  - Gates (both items, uncommitted tree): `go vet ./...` clean with tags
+    netgo; netgo,race; netgo,reliability; netgo,reliability_repro;
+    netgo,reliability_repro,reliability. `make lint` 3 times, each with a
+    fresh GOLANGCI_LINT_CACHE: 0, 0, 0 issues (after splitting
+    `storeFilesBytes` out of `treeBytes` for gocyclo). cleanorder on every
+    edited .go file. farmgate (runs/fifo/summary.txt; race.log read, no
+    DATA RACE, FAIL or panic, then pruned to summary.txt): test PASS (1391
+    passed, 26 skipped, 37 packages), race PASS (1391 passed, 25 skipped).
+    go.sum unchanged.
+
+- [x] A development wipe deletes whatever non-directory sits at dbFile,
+  even a named pipe, socket or device node wr never wrote: `removeStoreFiles`
+  (store_wipe.go) `os.Remove`s any non-directory path.
+  - Source: PR review pass 6, review of the A5 FIFO fix (reviewer N3,
+    pre-existing). Probe: a FIFO at dbFile was removed and a new store made.
+  - Ruling (coordinator): at dbFile the wipe removes only a regular file
+    (the bbolt file wr wrote) or a symbolic link (the link only); any other
+    non-directory makes it refuse, naming dbFile as configured and saying
+    it was left untouched, in errNotStoreOrFile's style. The same rule for
+    the backup path.
+  - Red (repo): `TestStoreDevWipeNotRegular` Conveys "Given a development
+    db file that is {a named pipe, a symbolic link to a named pipe, a
+    socket}, with a bbolt file kept for rollback beside it", through
+    `openStoreBounded` (so dbFile is resolved, as in a manager start):
+    all 3 FAIL, the open succeeding (scratchpad `fifo/red-evidence-n3.log`):
+    the wipe removed the pipe or socket, or, for the link, the pipe it led
+    to, and made a new store there. The backup-path twins ("Given a
+    development store whose backup path is ...") passed before the fix:
+    `dirTarget.form` Stats the path and refuses anything neither a
+    directory nor a regular file (errNotABackup, "neither a directory nor
+    a regular file"), so the wipe warns and leaves it before
+    `removeAll`.
+  - Approach: `removeOwned(path, name, storeDir, ...)` first calls the new
+    `refuseNotRemovable(path, name, storeDir)`: an Lstat of path; absent,
+    a directory, a regular file or a symbolic link pass; anything else is
+    `errNotStoreOrFile` (storeDir) or `errNotABackup` ("backup <name>"),
+    "<name> is neither a directory, a regular file nor a symbolic link; it
+    has been left untouched", before anything is removed, leftovers and
+    bolt-pre siblings included. The wipe passes `cfg.configuredDBFile` as
+    name, `dirTarget.removeAll` its path; the wipe wraps it as before
+    ("wipe development db <configured>: ..."). Through dbFile's
+    resolution the wipe sees a link's target, so a link to a pipe is
+    refused, leaving link and pipe (stricter than "the link only", which
+    applies to a link at the backup path, where `form` sees a dangling
+    link as absent and a link to a regular file as a one-file backup).
+    In the backup path the check is defence only: `form` refuses first.
+    `removeStoreFiles`'s `os.Remove` of a non-directory is now reached
+    only for a regular file or link.
+  - Tests besides the reds: backup path a symbolic link to a regular file
+    elsewhere, and a dangling one: the wipe removes the link only, with
+    no warning, keeping the target (pre-existing behaviour, pinned so the
+    symlink allowance cannot be dropped).
+  - Spec: E3 "Also amended 2026-12-05 (PR review pass 6, A5 follow-up)".
+  - Files: jobqueue/store_wipe.go, jobqueue/store_backup.go,
+    jobqueue/store_wipe_test.go, .docs/customdb/spec.md.
+  - Mutants (scratch copy `<scratchpad>/fifo/mut`, removed; `-run
+    'TestStoreDevWipeNotRegular|TestStoreDevWipe$|TestStoreRefuseNotStoreBackup|
+    TestStoreOpenDirectoryWithoutVersion|TestStoreRestoreRemoves|
+    TestLogStoreIncrementalBackupFreshLocation|TestStoreOpenUnreadable'`,
+    baseline passes): F1 (`ModeNamedPipe` for `!IsRegular()` in
+    readFileStart) KILLED; check not applied KILLED; sockets allowed
+    KILLED; named pipes allowed KILLED; error naming the resolved path
+    not the configured one KILLED (link kind); errNotABackup for dbFile
+    KILLED; symbolic links not allowed KILLED (only after the backup-link
+    leaves were added; it first SURVIVED); regular files not allowed
+    KILLED; directories not allowed KILLED; an absent path not allowed
+    KILLED.
+  - Gates (round 2, all three items, uncommitted tree): `go vet ./...`
+    clean with tags netgo; netgo,race; netgo,reliability;
+    netgo,reliability_repro; netgo,reliability_repro,reliability. `make
+    lint` 3 times, each with a fresh GOLANGCI_LINT_CACHE: 0, 0, 0 issues.
+    cleanorder on every edited .go file. farmgate (runs/fifo2/summary.txt;
+    race.log read, no DATA RACE, FAIL or panic, then pruned to
+    summary.txt): test PASS (1391 passed, 26 skipped, 37 packages), race
+    PASS (1391 passed, 25 skipped). go.sum unchanged.
+  - Review round 2: FAIL on N3 (R1, blocking): only `path` was checked;
+    the leftovers beside it (`.converting`, `.restoring`, `.corrupt`,
+    `.sync`) and each non-directory `.bolt-pre-*` sibling still went to
+    `os.RemoveAll` whatever their type, in the wipe and in
+    `dirTarget.removeAll`. Reviewer red (scratchpad
+    `fiforev2/zz_rev_test.go.txt`): a pipe at db + .bolt-pre-dev, .sync,
+    .converting, .restoring and at backup + .bolt-pre-dev was removed and
+    the wipe returned nil. R2 (wording): a dbFile link to a pipe was
+    reported as "<configured> is neither a directory, a regular file nor a
+    symbolic link", which is false of the link.
+  - Ruling (coordinator): every path the wipe removes gets the same check;
+    anything not absent, a directory, a regular file or a symbolic link
+    makes it refuse, naming it as configured plus its suffix, leaving it,
+    all checks before any removal; a link at dbFile is reported as
+    "<configured> leads to <resolved>, which is neither a directory nor a
+    regular file".
+  - Red (repo): `TestStoreDevWipeNotRegular` Conveys "Given a development
+    bbolt {db file, backup} with {a named pipe, a socket} at its path plus
+    <suffix>, beside other leftovers": db with each of .converting,
+    .restoring, .corrupt, .sync, .bolt-pre-dev, .bolt-pre-v0.38.0, backup
+    with each .bolt-pre-*, 16 leaves, each beside regular .corrupt and
+    .bolt-pre-* leftovers; the wipe must return the refusal (db) or warn
+    (backup) and leave the whole directory unchanged (storeDirIdentity).
+    Run against the round-2 code (the mutant dropping the leftover checks,
+    which is that code; scratchpad `fifo/red-evidence-r1.log`): all 16
+    FAIL (db: `wipe development db` returned nil; backup: no "Failed to
+    remove database backup file" warning).
+  - Approach: `removeOwned` builds its leftover paths (`leftoverPaths`:
+    path + each suffix, then `boltPreSiblings`), then
+    `refuseAnyNotRemovable(path, name, storeDir, leftovers)` checks path
+    (named as name) and each leftover (named by its own path, which is
+    name plus its suffix unless dbFile is a link, when the leftovers sit
+    beside the target) before any `os.RemoveAll`. `refuseNotRemovable`
+    words a path other than its name (the target of a dbFile link) as
+    "<name> leads to <path>, which is neither a directory nor a regular
+    file; it has been left untouched", else as before. The dbFile leaf
+    now asserts the whole error, advice included, in both forms
+    (`ShouldEqual`). wipeDevStore's doc now states the symlink allowance
+    and the leftovers.
+  - Spec: E3 "Also amended 2026-12-05" extended to the leftovers, the
+    bolt-pre files, check-all-first, the naming and the link wording.
+  - Mutants (scratch `<scratchpad>/fifo/mut`, removed; `-run
+    'TestStoreDevWipeNotRegular|TestStoreDevWipe$|TestStoreRestoreRemoves|
+    TestStoreOpenUnreadable'`, baseline passes; rerun after the gocyclo
+    split): leftovers not checked KILLED (16 failures); each leftover
+    checked just before its removal (half-wipe) KILLED; only the first
+    leftover checked KILLED; the first leftover skipped KILLED; leftovers
+    named as dbFile KILLED; path checked after the leftovers are removed
+    KILLED; "leads to" form never used KILLED; always used KILLED.
+  - Gates (round 3, all three items, uncommitted tree): `go vet ./...`
+    clean with tags netgo; netgo,race; netgo,reliability;
+    netgo,reliability_repro; netgo,reliability_repro,reliability. `make
+    lint` 3 times, each with a fresh GOLANGCI_LINT_CACHE: 0, 0, 0 issues
+    (after splitting `leftoverPaths` and `refuseAnyNotRemovable` out of
+    `removeOwned` and naming the pipe kind as a constant). cleanorder on
+    every edited .go file. farmgate (runs/fifo3/summary.txt; race.log
+    read, no DATA RACE, FAIL or panic, then pruned to summary.txt): test
+    PASS (1391 passed, 26 skipped, 37 packages), race PASS (1391 passed,
+    25 skipped). go.sum unchanged.

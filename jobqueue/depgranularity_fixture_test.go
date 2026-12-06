@@ -140,7 +140,7 @@ func TestDepGranularityFixture(t *testing.T) {
 		So(counts.bigGroupSeen, ShouldBeTrue)
 		So(counts.blockerSeen, ShouldBeFalse)
 
-		size, err := treeBytes(dir)
+		size, err := storeBytes(dir)
 		So(err, ShouldBeNil)
 
 		//nolint:forbidigo // wrdev.sh dep-granularity-check reads this line

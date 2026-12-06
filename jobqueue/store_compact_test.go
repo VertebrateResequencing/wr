@@ -826,6 +826,61 @@ func TestStoreCompactDirectory(t *testing.T) {
 			So(compactedAnswers(ctx, dbFile, f), ShouldResemble, want)
 		})
 	})
+
+	Convey("Given a store directory holding, besides its own files, a file no store writes and a subdirectory "+
+		"holding one", t, func() {
+		dbFile := filepath.Join(t.TempDir(), convertDBName)
+		So(openLogStoreIn(ctx, dbFile).close(ctx), ShouldBeNil)
+
+		before := testDirBytes(dbFile)
+		foreign := map[string]string{
+			"notes.txt":                   "a file no store writes",
+			filepath.Join("sub", "a.txt"): "a file in a subdirectory",
+		}
+
+		var foreignBytes int64
+
+		for path, content := range foreign {
+			plantFileHolding(filepath.Join(dbFile, path), content)
+			foreignBytes += int64(len(content))
+		}
+
+		Convey("CompactDBFileStats sizes only the store's files, before and after, and keeps the others", func() {
+			stats, err := CompactDBFileStats(dbFile)
+			So(err, ShouldBeNil)
+			So(stats.BeforeSize, ShouldEqual, before)
+			So(stats.AfterSize, ShouldEqual, testDirBytes(dbFile)-foreignBytes)
+
+			for path, content := range foreign {
+				data, errr := os.ReadFile(filepath.Join(dbFile, path))
+				So(errr, ShouldBeNil)
+				So(string(data), ShouldEqual, content)
+			}
+		})
+
+		conveyUnlessRoot("and a lost+found holding a file, which it cannot read, as a mount point's may be, "+
+			"CompactDBFileStats succeeds, sizing only the store's files, and leaves it", func() {
+			lostFound := filepath.Join(dbFile, lostFoundName)
+			lost := "a file fsck found"
+			plantFileHolding(filepath.Join(lostFound, "#1234"), lost)
+			foreignBytes += int64(len(lost))
+
+			Reset(func() { So(os.Chmod(lostFound, dbUnreadableDirMode), ShouldBeNil) })
+
+			So(os.Chmod(lostFound, 0), ShouldBeNil)
+
+			stats, err := CompactDBFileStats(dbFile)
+			So(err, ShouldBeNil)
+			So(stats.BeforeSize, ShouldEqual, before)
+
+			So(os.Chmod(lostFound, dbUnreadableDirMode), ShouldBeNil)
+			So(stats.AfterSize, ShouldEqual, testDirBytes(dbFile)-foreignBytes)
+
+			data, err := os.ReadFile(filepath.Join(lostFound, "#1234"))
+			So(err, ShouldBeNil)
+			So(string(data), ShouldEqual, lost)
+		})
+	})
 }
 
 // writeCompactFixture makes a closed log store at dbFile with

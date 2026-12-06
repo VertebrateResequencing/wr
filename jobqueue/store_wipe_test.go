@@ -43,7 +43,9 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
+	"time"
 
 	"github.com/VertebrateResequencing/muxfys/v5"
 	"github.com/VertebrateResequencing/wr/clog"
@@ -79,6 +81,14 @@ const (
 	// fails every listing, so a wipe that lists without end fails the test
 	// instead of overflowing the stack.
 	storeWipeMaxListings = 1000
+
+	// storeWipeNotRegularWait is how long a development wipe of a directory
+	// of at most two entries, or a read of one, is given to return. It takes
+	// milliseconds; the rest allows for a loaded machine.
+	storeWipeNotRegularWait = 10 * time.Second
+
+	// storeWipePipeKind names a named pipe in the wipe tests' Conveys.
+	storeWipePipeKind = "a named pipe"
 )
 
 var (
@@ -95,6 +105,10 @@ var (
 	// errStoreWipeUnreachable is the error newS3Objects fails with when the
 	// fake S3 cannot be reached.
 	errStoreWipeUnreachable = errors.New("fake S3 unreachable")
+
+	// errStoreWipeHung is what wipeDevStoreWithin returns for a wipe that did
+	// not return in time.
+	errStoreWipeHung = errors.New("development wipe did not return in time")
 )
 
 // shouldExist is a GoConvey assertion that the path actual exists.
@@ -113,6 +127,13 @@ func shouldNotExist(actual any, _ ...any) string {
 	}
 
 	return ""
+}
+
+// plantSocket makes a socket at path, through which nothing listens.
+func plantSocket(_, path string) (func(), string) {
+	So(syscall.Mknod(path, syscall.S_IFSOCK|uint32(dbFilePermission), 0), ShouldBeNil)
+
+	return nil, ""
 }
 
 // fakeS3Objects is an in-memory bucket standing in for S3. Its ListEntries
@@ -1457,4 +1478,432 @@ func (b refuseTestBackup) soLeftNoDownload() {
 	if b.tmp != "" {
 		So(dirEntryNames(b.tmp), ShouldBeEmpty)
 	}
+}
+
+// storeWipeNotRegularKind is an entry that is not a regular file, which plant
+// makes at path, with anything it leads to in dir, returning what unblocks a
+// read of path blocked on a named pipe (nil if none can block), and the path
+// a symbolic link at path leads to ("" if none). openable says an open made
+// to read a regular file can be swapped for it without failing, listed that a
+// directory listing names it as a file, not a directory, and special that it
+// is, or leads to, neither a directory nor a regular file.
+type storeWipeNotRegularKind struct {
+	name     string
+	plant    func(dir, path string) (func(), string)
+	openable bool
+	listed   bool
+	special  bool
+}
+
+// storeWipeNotRegularKinds returns the kinds of entry, not regular files, that
+// a development wipe must judge without reading: a named pipe, a symbolic link
+// to one, a symbolic link to nothing, a socket, which cannot be opened, and a
+// directory, which a listing names as one.
+func storeWipeNotRegularKinds() []storeWipeNotRegularKind {
+	return []storeWipeNotRegularKind{
+		{name: storeWipePipeKind, openable: true, listed: true, special: true, plant: func(_, path string) (func(), string) {
+			So(syscall.Mkfifo(path, dbFilePermission), ShouldBeNil)
+
+			return unblockFifoReader(path), ""
+		}},
+		{name: "a symbolic link to a named pipe", openable: true, listed: true, special: true,
+			plant: func(dir, path string) (func(), string) {
+				fifo := filepath.Join(dir, "pipe")
+				So(syscall.Mkfifo(fifo, dbFilePermission), ShouldBeNil)
+				So(os.Symlink(fifo, path), ShouldBeNil)
+
+				return unblockFifoReader(fifo), fifo
+			}},
+		{name: "a dangling symbolic link", openable: true, listed: true,
+			plant: func(dir, path string) (func(), string) {
+				So(os.Symlink(filepath.Join(dir, "absent"), path), ShouldBeNil)
+
+				return nil, ""
+			}},
+		{name: "a socket", listed: true, special: true, plant: plantSocket},
+		{name: "a directory", openable: true, plant: func(_, path string) (func(), string) {
+			So(os.Mkdir(path, dbUnreadableDirMode), ShouldBeNil)
+
+			return nil, ""
+		}},
+	}
+}
+
+// unblockFifoReader returns a func that unblocks a reader blocked opening the
+// named pipe fifo, by opening it as a writer and closing it again: on Linux,
+// an open for reading and writing never blocks, and counts as a writer.
+func unblockFifoReader(fifo string) func() {
+	return func() {
+		f, err := os.OpenFile(fifo, os.O_RDWR, 0)
+		So(err, ShouldBeNil)
+		So(f.Close(), ShouldBeNil)
+	}
+}
+
+func TestStoreDevWipeNotRegular(t *testing.T) {
+	if runnermode || servermode {
+		return
+	}
+
+	ctx := context.Background()
+
+	for _, kind := range storeWipeNotRegularKinds() {
+		if !kind.listed {
+			continue
+		}
+
+		for _, name := range []string{storeVersionFile, storeIdentityFile} {
+			for _, inBackup := range []bool{false, true} {
+				location := "db"
+				if inBackup {
+					location = "backup"
+				}
+
+				Convey(fmt.Sprintf("Given a development %s directory holding only %s at %s", location, kind.name,
+					name), t, func() {
+					dir := t.TempDir()
+					cfg := storeConfig{
+						deployment: internal.Development, wipeDevDB: true,
+						dbFile: filepath.Join(dir, "data"), configuredDBFile: filepath.Join(dir, "data"),
+						dbBkFile: filepath.Join(dir, testStoreBackupFile),
+					}
+
+					target := cfg.dbFile
+					if inBackup {
+						target = cfg.dbBkFile
+					}
+
+					So(os.Mkdir(target, dbUnreadableDirMode), ShouldBeNil)
+
+					entry := filepath.Join(target, name)
+					unblock, leadsTo := kind.plant(dir, entry)
+
+					Convey("a wipe returns, refusing the directory as not a store's, naming "+name+" and leaving "+
+						"it untouched", func() {
+						before := storeDirIdentity(t, target)
+						capture := captureLogsAtLevel("warn")
+
+						Reset(clog.ToDefault)
+
+						err := wipeDevStoreWithin(ctx, cfg, unblock)
+						refusal := "holds " + name + " and none of a store's files"
+
+						if inBackup {
+							So(err, ShouldBeNil)
+							So(capture.String(), ShouldContainSubstring, `msg="Failed to remove database backup file" path=`+
+								cfg.dbBkFile)
+							So(capture.String(), ShouldContainSubstring, refusal)
+						} else {
+							So(err, ShouldWrap, errNotStoreOrFile)
+							So(err.Error(), ShouldContainSubstring, refusal)
+						}
+
+						So(storeDirIdentity(t, target), ShouldResemble, before)
+					})
+
+					Convey("beside a store's backup-cuts, a wipe returns, removing both and the directory, but not "+
+						"what a link leads to", func() {
+						plantFile(filepath.Join(target, recoveryCutsFile))
+
+						So(wipeDevStoreWithin(ctx, cfg, unblock), ShouldBeNil)
+						So(entry, shouldNotExist)
+						So(target, shouldNotExist)
+
+						if leadsTo != "" {
+							So(leadsTo, shouldExist)
+						}
+					})
+				})
+			}
+		}
+	}
+
+	for _, kind := range storeWipeNotRegularKinds() {
+		if !kind.openable {
+			continue
+		}
+
+		Convey("Given a VERSION and an IDENTITY a directory listing found regular files, but each since swapped "+
+			"for "+kind.name, t, func() {
+			dir := t.TempDir()
+
+			for _, name := range []string{storeVersionFile, storeIdentityFile} {
+				unblock, _ := kind.plant(t.TempDir(), filepath.Join(dir, name))
+
+				Convey("ownedIn returns, saying "+name+" is not a store's", func() {
+					soOwnedInNotWithin(dir, name, unblock)
+				})
+			}
+		})
+	}
+
+	Convey("Given a VERSION a directory listing found a regular file, but since swapped for a named pipe whose "+
+		"writer has written a store's VERSION to it and keeps it open", t, func() {
+		dir := t.TempDir()
+		fifo := filepath.Join(dir, storeVersionFile)
+		So(syscall.Mkfifo(fifo, dbFilePermission), ShouldBeNil)
+
+		// on Linux, an open for reading and writing never blocks
+		writer, err := os.OpenFile(fifo, os.O_RDWR, 0)
+		So(err, ShouldBeNil)
+
+		closeWriter := sync.OnceValue(writer.Close)
+
+		Reset(func() { So(closeWriter(), ShouldBeNil) })
+
+		_, err = writer.WriteString(storeVersionPrefix + "1\n")
+		So(err, ShouldBeNil)
+
+		Convey("ownedIn returns, saying it is not a store's, without reading it", func() {
+			soOwnedInNotWithin(dir, storeVersionFile, func() { So(closeWriter(), ShouldBeNil) })
+		})
+	})
+
+	for _, special := range []struct {
+		name  string
+		plant func(dir, path string) (func(), string)
+	}{
+		{storeWipePipeKind, func(_, path string) (func(), string) {
+			So(syscall.Mkfifo(path, dbFilePermission), ShouldBeNil)
+
+			return nil, ""
+		}},
+		{"a socket", plantSocket},
+	} {
+		for _, leftover := range []struct {
+			suffix   string
+			inBackup bool
+		}{
+			{storeConvertingSuffix, false}, {storeRestoringSuffix, false}, {storeCorruptSuffix, false},
+			{SyncedDBSuffix, false}, {storeWipeBoltPre, false}, {storeWipeBoltPreOld, false},
+			{storeWipeBoltPre, true}, {storeWipeBoltPreOld, true},
+		} {
+			location := "db file"
+			if leftover.inBackup {
+				location = "backup"
+			}
+
+			Convey(fmt.Sprintf("Given a development bbolt %s with %s at its path plus %s, beside other leftovers",
+				location, special.name, leftover.suffix), t, func() {
+				dir := t.TempDir()
+				cfg := storeConfig{
+					deployment: internal.Development, wipeDevDB: true,
+					dbFile: filepath.Join(dir, "data"), configuredDBFile: filepath.Join(dir, "data"),
+					dbBkFile: filepath.Join(dir, testStoreBackupFile),
+				}
+
+				base := cfg.dbFile
+				if leftover.inBackup {
+					base = cfg.dbBkFile
+				} else {
+					plantFileHolding(cfg.dbBkFile, "bbolt")
+				}
+
+				plantFileHolding(base, "bbolt")
+				special.plant(dir, base+leftover.suffix)
+
+				for _, suffix := range []string{storeCorruptSuffix, storeWipeBoltPre, storeWipeBoltPreOld} {
+					if suffix != leftover.suffix && (!leftover.inBackup || suffix != storeCorruptSuffix) {
+						plantFileHolding(base+suffix, "a leftover")
+					}
+				}
+
+				Convey("a wipe refuses it, naming it, and removes nothing", func() {
+					before := storeDirIdentity(t, dir)
+					capture := captureLogsAtLevel("warn")
+
+					Reset(clog.ToDefault)
+
+					err := wipeDevStoreWithin(ctx, cfg, nil)
+
+					reason := base + leftover.suffix + " is neither a directory, a regular file nor a symbolic " +
+						"link; it has been left untouched"
+
+					if leftover.inBackup {
+						So(err, ShouldBeNil)
+						So(capture.String(), ShouldContainSubstring, `msg="Failed to remove database backup file" path=`+
+							cfg.dbBkFile+` err="`+errNotABackup.Error()+": backup "+reason+`"`)
+					} else {
+						So(err, ShouldWrap, errNotStoreOrFile)
+						So(err.Error(), ShouldEqual, "wipe development db "+cfg.configuredDBFile+": "+
+							errNotStoreOrFile.Error()+": "+reason)
+					}
+
+					So(storeDirIdentity(t, dir), ShouldResemble, before)
+				})
+			})
+		}
+	}
+
+	for _, dangling := range []bool{false, true} {
+		Convey(fmt.Sprintf("Given a development store whose backup path is a symbolic link, dangling %v", dangling),
+			t, func() {
+				dir := t.TempDir()
+				cfg := storeConfig{
+					deployment: internal.Development, wipeDevDB: true,
+					dbFile: filepath.Join(dir, "data"), configuredDBFile: filepath.Join(dir, "data"),
+					dbBkFile: filepath.Join(dir, testStoreBackupFile),
+				}
+
+				target := filepath.Join(t.TempDir(), "backup")
+				if !dangling {
+					plantFileHolding(target, "a backup elsewhere")
+				}
+
+				So(os.Symlink(target, cfg.dbBkFile), ShouldBeNil)
+
+				Convey("a wiping open removes the link, not what it leads to, and creates an empty store", func() {
+					warnings := wipingOpenWarnings(ctx, cfg)
+
+					So(warnings, ShouldNotContainSubstring, "Failed to remove database backup file")
+					So(cfg.dbBkFile, shouldNotExist)
+
+					if !dangling {
+						So(target, shouldExist)
+					}
+				})
+			})
+	}
+
+	for _, kind := range storeWipeNotRegularKinds() {
+		if !kind.special {
+			continue
+		}
+
+		Convey("Given a development db file that is "+kind.name+", with a bbolt file kept for rollback beside "+
+			"it", t, func() {
+			dir := t.TempDir()
+			cfg := storeConfig{
+				deployment: internal.Development, wipeDevDB: true,
+				dbFile: filepath.Join(dir, "data"), configuredDBFile: filepath.Join(dir, "data"),
+				dbBkFile: filepath.Join(dir, testStoreBackupFile),
+			}
+
+			_, leadsTo := kind.plant(t.TempDir(), cfg.dbFile)
+			plantFile(cfg.dbFile + storeWipeBoltPre)
+
+			Convey("a wiping open fails, naming the db file as configured, and removes nothing but makes "+
+				"its lock file", func() {
+				before := storeDirIdentity(t, dir)
+
+				result := openStoreBounded(ctx, cfg)
+				closeOpenResult(ctx, result)
+
+				So(result.s, ShouldBeNil)
+				So(result.err, ShouldWrap, errNotStoreOrFile)
+
+				reason := " is neither a directory, a regular file nor a symbolic link"
+				if leadsTo != "" {
+					reason = " leads to " + leadsTo + ", which is neither a directory nor a regular file"
+				}
+
+				So(result.err.Error(), ShouldEqual, "wipe development db "+cfg.configuredDBFile+": "+
+					errNotStoreOrFile.Error()+": "+cfg.configuredDBFile+reason+"; it has been left untouched; move "+
+					cfg.configuredDBFile+" aside or configure another managerdbfile, and start wr again")
+
+				after := storeDirIdentity(t, dir)
+				delete(after, filepath.Base(cfg.dbFile)+storeLockSuffix)
+				So(after, ShouldResemble, before)
+
+				if leadsTo != "" {
+					So(leadsTo, shouldExist)
+				}
+			})
+		})
+
+		Convey("Given a development store whose backup path is "+kind.name, t, func() {
+			dir := t.TempDir()
+			cfg := storeConfig{
+				deployment: internal.Development, wipeDevDB: true,
+				dbFile: filepath.Join(dir, "data"), configuredDBFile: filepath.Join(dir, "data"),
+				dbBkFile: filepath.Join(dir, testStoreBackupFile),
+			}
+
+			_, leadsTo := kind.plant(t.TempDir(), cfg.dbBkFile)
+
+			Convey("a wiping open warns that it could not remove the backup, leaves it, and creates an empty "+
+				"store", func() {
+				info, err := os.Lstat(cfg.dbBkFile)
+				So(err, ShouldBeNil)
+
+				warnings := wipingOpenWarnings(ctx, cfg)
+
+				So(warnings, ShouldContainSubstring, `msg="Failed to remove database backup file" path=`+
+					cfg.dbBkFile)
+				So(warnings, ShouldContainSubstring, "neither a directory nor a regular file")
+
+				after, err := os.Lstat(cfg.dbBkFile)
+				So(err, ShouldBeNil)
+				So(after.Mode().Type(), ShouldEqual, info.Mode().Type())
+
+				if leadsTo != "" {
+					So(leadsTo, shouldExist)
+				}
+			})
+		})
+	}
+}
+
+// wipeDevStoreWithin returns wipeDevStore of cfg, or errStoreWipeHung if it
+// does not return within storeWipeNotRegularWait, when it calls unblock, if
+// not nil, so no goroutine is left behind.
+func wipeDevStoreWithin(ctx context.Context, cfg storeConfig, unblock func()) error {
+	done := make(chan error, 1)
+
+	go func() { done <- wipeDevStore(ctx, cfg) }()
+
+	err, returned := receiveUnblocking(done, storeWipeNotRegularWait, unblock)
+	if !returned {
+		return errStoreWipeHung
+	}
+
+	return err
+}
+
+// soOwnedInNotWithin asserts that ownedIn of name in dir, given as a regular
+// file, returns within storeWipeNotRegularWait, without error, saying it is
+// not a store's; if it does not return, it calls unblock, if not nil.
+func soOwnedInNotWithin(dir, name string, unblock func()) {
+	type result struct {
+		owned bool
+		err   error
+	}
+
+	done := make(chan result, 1)
+
+	go func() {
+		owned, err := ownedIn(dir, name, true)
+		done <- result{owned, err}
+	}()
+
+	got, returned := receiveUnblocking(done, storeWipeNotRegularWait, unblock)
+	So(returned, ShouldBeTrue)
+	So(got.err, ShouldBeNil)
+	So(got.owned, ShouldBeFalse)
+}
+
+// receiveUnblocking returns what done receives within wait, and true, or, if
+// nothing does, false, having called unblock, if not nil, to unblock the
+// sender, and waited up to wait again for it to send.
+func receiveUnblocking[T any](done <-chan T, wait time.Duration, unblock func()) (T, bool) {
+	var zero T
+
+	select {
+	case v := <-done:
+		return v, true
+	case <-time.After(wait):
+	}
+
+	if unblock == nil {
+		return zero, false
+	}
+
+	unblock()
+
+	select {
+	case <-done:
+	case <-time.After(wait):
+	}
+
+	return zero, false
 }

@@ -156,7 +156,7 @@ func seedHistoryStore(t *testing.T, dir, prefix string, groups, perGroup int) (i
 
 	checkSeededStore(t, ctx, dir, int(seq))
 
-	size, err := treeBytes(dir)
+	size, err := storeBytes(dir)
 	if err != nil {
 		t.Fatalf("could not size %s: %s", dir, err)
 	}

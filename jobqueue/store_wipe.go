@@ -54,7 +54,10 @@ import (
 // store, so the open then refuses it, naming one. A dbFile it cannot remove
 // fails the wipe, as an open of a half-removed store would be worse, and so
 // does one that is a directory holding files no store writes and none of a
-// store's, which it leaves untouched (see storeDirContentOf). A backup it
+// store's, which it leaves untouched (see storeDirContentOf), and one, or a
+// leftover or bbolt file beside it, that is neither a directory, a regular
+// file nor a symbolic link, of which only the link is removed (see
+// refuseNotRemovable), which it refuses before removing anything. A backup it
 // cannot remove is logged at warn, as develop's wipe logged it, and left: the
 // open then starts from an empty DB all the same (see restoresFrom).
 func wipeDevStore(ctx context.Context, cfg storeConfig) error {
@@ -66,8 +69,8 @@ func wipeDevStore(ctx context.Context, cfg storeConfig) error {
 
 	err := refuseNotStoreDir(cfg.dbFile, cfg.configuredDBFile)
 	if err == nil {
-		kept, err = removeOwned(cfg.dbFile, true, storeConvertingSuffix, storeRestoringSuffix, storeCorruptSuffix,
-			SyncedDBSuffix)
+		kept, err = removeOwned(cfg.dbFile, cfg.configuredDBFile, true, storeConvertingSuffix, storeRestoringSuffix,
+			storeCorruptSuffix, SyncedDBSuffix)
 	}
 
 	if err != nil {
@@ -96,12 +99,37 @@ func wipesDevStore(cfg storeConfig) bool {
 // rather than a backup's), returning the names of the files it kept in a path
 // that is a directory. An empty path owns nothing, so nothing is removed. The
 // suffixed paths go first, so that a crash part way never leaves a
-// ".converting" whose SOURCE names a bbolt file already removed.
-func removeOwned(path string, storeDir bool, suffixes ...string) ([]string, error) {
+// ".converting" whose SOURCE names a bbolt file already removed. Before
+// removing any of them, it refuses them all if any is not wr's to remove (see
+// refuseNotRemovable), naming path as name, and each other by its own path,
+// which is name plus its suffix unless path is the target of a link at name,
+// so a refusal never leaves a half-wiped store.
+func removeOwned(path, name string, storeDir bool, suffixes ...string) ([]string, error) {
 	if path == "" {
 		return nil, nil
 	}
 
+	paths, err := leftoverPaths(path, suffixes)
+	if err != nil {
+		return nil, err
+	}
+
+	if err = refuseAnyNotRemovable(path, name, storeDir, paths); err != nil {
+		return nil, err
+	}
+
+	for _, p := range paths {
+		if err = os.RemoveAll(p); err != nil {
+			return nil, err
+		}
+	}
+
+	return removeStoreFiles(path, storeDir)
+}
+
+// leftoverPaths returns path + each of suffixes, then every sibling of path
+// whose name is path's followed by storeBoltPreInfix (see boltPreSiblings).
+func leftoverPaths(path string, suffixes []string) ([]string, error) {
 	siblings, err := boltPreSiblings(path)
 	if err != nil {
 		return nil, err
@@ -112,15 +140,7 @@ func removeOwned(path string, storeDir bool, suffixes ...string) ([]string, erro
 		paths = append(paths, path+suffix)
 	}
 
-	paths = append(paths, siblings...)
-
-	for _, p := range paths {
-		if err = os.RemoveAll(p); err != nil {
-			return nil, err
-		}
-	}
-
-	return removeStoreFiles(path, storeDir)
+	return append(paths, siblings...), nil
 }
 
 // boltPreSiblings returns the paths beside path whose names are path's
@@ -147,7 +167,56 @@ func boltPreSiblings(path string) ([]string, error) {
 	return paths, nil
 }
 
-// removeStoreFiles removes path if it is not a directory. If it is, it removes
+// refuseAnyNotRemovable is the first error of refuseNotRemovable of path,
+// naming it as name, then of each of leftovers, naming it by its own path.
+func refuseAnyNotRemovable(path, name string, storeDir bool, leftovers []string) error {
+	if err := refuseNotRemovable(path, name, storeDir); err != nil {
+		return err
+	}
+
+	for _, p := range leftovers {
+		if err := refuseNotRemovable(p, p, storeDir); err != nil {
+			return err
+		}
+	}
+
+	return nil
+}
+
+// refuseNotRemovable returns errNotStoreOrFile if storeDir, else
+// errNotABackup, naming path as name and saying it has been left untouched,
+// if path is neither absent, a directory, a regular file, such as the bbolt
+// file wr wrote, nor a symbolic link, of which only the link is removed: wr
+// writes no named pipe, socket or device there. A path that is not name, as
+// the target of a link at name is, is said to be where name leads.
+func refuseNotRemovable(path, name string, storeDir bool) error {
+	info, err := os.Lstat(path)
+
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return nil
+	case err != nil:
+		return err
+	case info.IsDir(), info.Mode().IsRegular(), info.Mode()&fs.ModeSymlink != 0:
+		return nil
+	}
+
+	taken, what := errNotStoreOrFile, name
+	if !storeDir {
+		taken, what = errNotABackup, "backup "+name
+	}
+
+	if path != name {
+		return fmt.Errorf("%w: %s leads to %s, which is neither a directory nor a regular file; it has been left "+
+			"untouched", taken, what, path)
+	}
+
+	return fmt.Errorf("%w: %s is neither a directory, a regular file nor a symbolic link; it has been left "+
+		"untouched", taken, what)
+}
+
+// removeStoreFiles removes path if it is not a directory: a regular file or a
+// symbolic link, as removeOwned refuses anything else. If it is, it removes
 // each of its files a store writes (see removeStoreDirFiles, which storeDir is
 // passed to), by their whole names, then path if that leaves it empty, and
 // returns the names of the files it kept, which no store writes.

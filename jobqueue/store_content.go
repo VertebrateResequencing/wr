@@ -40,6 +40,10 @@ import (
 	"syscall"
 )
 
+// errNotRegularFile is readFileStart's error for a path that is not a regular
+// file.
+var errNotRegularFile = errors.New("not a regular file")
+
 // lostFoundName is the directory at the root of a filesystem in which fsck
 // puts the files it finds no name for (see holdsNoData).
 const lostFoundName = "lost+found"
@@ -63,9 +67,9 @@ func storeDirContentAt(dir string) (storeDirContent, string, error) {
 
 // dirContentAt is storeDirContentOf the entries of the directory dir, by
 // their names (see storeDirEntryName), owning those ownedIn says it does,
-// failing with ownedIn's read error, and leaving out those that count for
-// nothing (see countsForNothing). An absent dir, or a dir that is not a
-// directory, holds nothing.
+// told which the listing gives as regular files, failing with ownedIn's read
+// error, and leaving out those that count for nothing (see countsForNothing).
+// An absent dir, or a dir that is not a directory, holds nothing.
 func dirContentAt(dir string, storeDir bool) (storeDirContent, string, error) {
 	entries, err := os.ReadDir(dir)
 
@@ -77,14 +81,19 @@ func dirContentAt(dir string, storeDir bool) (storeDirContent, string, error) {
 	}
 
 	names := make([]string, 0, len(entries))
+	regular := make(map[string]bool, len(entries))
 
 	for _, entry := range entries {
-		if !countsForNothing(dir, entry, storeDir) {
-			names = append(names, storeDirEntryName(entry))
+		if countsForNothing(dir, entry, storeDir) {
+			continue
 		}
+
+		name := storeDirEntryName(entry)
+		names = append(names, name)
+		regular[name] = entry.Type().IsRegular()
 	}
 
-	return storeDirContentOf(names, func(name string) (bool, error) { return ownedIn(dir, name) })
+	return storeDirContentOf(names, func(name string) (bool, error) { return ownedIn(dir, name, regular[name]) })
 }
 
 // storeDirContentOf says what a store directory, or a store backup, holding
@@ -419,19 +428,31 @@ func isStoreFileName(name string) bool {
 	return isStoreOnlyName(name)
 }
 
-// ownedIn reports whether the file name in the directory dir shows that dir is
-// a store's: it is a file only a store writes (see isStoreOnlyName), a VERSION
-// naming a store format, or an IDENTITY holding a store's identity. VERSION
-// and IDENTITY are names other software uses too, so their content decides,
-// and the error of reading one is returned: a file it cannot read is not
-// known to be another program's.
-func ownedIn(dir, name string) (bool, error) {
+// ownedIn reports whether the file name in the directory dir, which regular
+// says dir's listing gave as a regular file, shows that dir is a store's: it
+// is a file only a store writes (see isStoreOnlyName), a VERSION naming a
+// store format, or an IDENTITY holding a store's identity. VERSION and
+// IDENTITY are names other software uses too, so their content decides, and
+// the error of reading one is returned: a file it cannot read is not known to
+// be another program's. One that is not a regular file, such as a named pipe
+// or a symbolic link, is no store's, as a store writes only regular files,
+// and is never read: opening a named pipe to read it blocks until something
+// writes to it.
+func ownedIn(dir, name string, regular bool) (bool, error) {
 	if name != storeVersionFile && name != storeIdentityFile {
 		return isStoreOnlyName(name), nil
 	}
 
+	if !regular {
+		return false, nil
+	}
+
 	data, err := readFileStart(filepath.Join(dir, name), storeVersionQuoted)
-	if err != nil {
+
+	switch {
+	case errors.Is(err, errNotRegularFile):
+		return false, nil
+	case err != nil:
 		return false, err
 	}
 
@@ -454,12 +475,28 @@ func isStoreOnlyName(name string) bool {
 	return isWAL || isCheckpoint || isSegment
 }
 
-// readFileStart returns at most the first n+1 bytes of the file at path, so a
-// caller can tell a file longer than n from one of n bytes.
+// readFileStart returns at most the first n+1 bytes of the regular file at
+// path, so a caller can tell a file longer than n from one of n bytes. If
+// path is not a regular file, as when another entry replaces one after a
+// listing, it returns errNotRegularFile, having read nothing: a symbolic link
+// is not followed, and a named pipe is opened without waiting for a writer.
 func readFileStart(path string, n int64) ([]byte, error) {
-	f, err := os.Open(path)
-	if err != nil {
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+
+	switch {
+	case errors.Is(err, syscall.ELOOP):
+		return nil, fmt.Errorf("%w: %s", errNotRegularFile, path)
+	case err != nil:
 		return nil, err
+	}
+
+	info, err := f.Stat()
+
+	switch {
+	case err != nil:
+		return nil, errors.Join(err, f.Close())
+	case !info.Mode().IsRegular():
+		return nil, errors.Join(fmt.Errorf("%w: %s", errNotRegularFile, path), f.Close())
 	}
 
 	data, err := io.ReadAll(io.LimitReader(f, n+1))

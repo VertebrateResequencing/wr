@@ -616,7 +616,7 @@ type dirTarget struct {
 // store writes (see removeStoreFiles), and the bbolt files E1 keeps beside it
 // at path + ".bolt-pre-" + v, returning the names of the files it kept.
 func (t dirTarget) removeAll() ([]string, error) {
-	return removeOwned(t.path, false)
+	return removeOwned(t.path, t.path, false)
 }
 
 // form stats t.path: a directory is a store backup and a regular file a

@@ -39,7 +39,6 @@ import (
 	"io/fs"
 	"math"
 	"os"
-	"path/filepath"
 	"strings"
 	"sync/atomic"
 
@@ -557,7 +556,7 @@ func compactLocked(ctx context.Context, dbFile string) (CompactStats, error) {
 		return stats, err
 	}
 
-	if stats.BeforeSize, err = treeBytes(cfg.dbFile); err != nil {
+	if stats.BeforeSize, err = storeBytes(cfg.dbFile); err != nil {
 		return stats, err
 	}
 
@@ -569,32 +568,51 @@ func compactLocked(ctx context.Context, dbFile string) (CompactStats, error) {
 		return stats, err
 	}
 
-	stats.AfterSize, err = treeBytes(cfg.dbFile)
+	stats.AfterSize, err = storeBytes(cfg.dbFile)
 
 	return stats, err
 }
 
-// treeBytes returns the total size of the files at or under path, or 0 with
+// storeBytes returns the size of the database at path: a bbolt file's own
+// size, or, if path is a store's directory, storeFilesBytes of it; or 0 with
 // the error if it could not size them all.
-func treeBytes(path string) (int64, error) {
+func storeBytes(path string) (int64, error) {
+	info, err := os.Stat(path)
+
+	switch {
+	case err != nil:
+		return 0, err
+	case !info.IsDir():
+		return info.Size(), nil
+	}
+
+	return storeFilesBytes(path)
+}
+
+// storeFilesBytes returns the total size of the regular files in the store
+// directory dir, not in its subdirectories, named as files a store writes
+// (see isStoreWritten). Nothing else in it is the store's, and a
+// subdirectory, such as a mount point's lost+found, may be one it cannot
+// read.
+func storeFilesBytes(dir string) (int64, error) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return 0, err
+	}
+
 	var total int64
 
-	err := filepath.WalkDir(path, func(_ string, entry fs.DirEntry, err error) error {
-		if err != nil || entry.IsDir() {
-			return err
+	for _, entry := range entries {
+		if !entry.Type().IsRegular() || !isStoreWritten(entry.Name()) {
+			continue
 		}
 
 		info, err := entry.Info()
 		if err != nil {
-			return err
+			return 0, err
 		}
 
 		total += info.Size()
-
-		return nil
-	})
-	if err != nil {
-		return 0, err
 	}
 
 	return total, nil

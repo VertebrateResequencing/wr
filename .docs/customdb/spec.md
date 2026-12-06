@@ -3508,6 +3508,35 @@ store among them. Whatever else the DB owns, the `.converting`,
 backup at `dbBkFile` and the `.bolt-pre-*` files, is removed whole, as
 before.
 
+Amended 2026-12-05 (PR review pass 6, A5): in judging whether a directory
+is a store's, the wipe never opens or reads an entry that is not a regular
+file. A `VERSION` or `IDENTITY` that is a named pipe or a symbolic link,
+dangling or not, is no evidence that the directory is a store's, as a
+store writes only regular files. A `dbFile` or backup directory holding
+nothing else is refused as any directory that is not a store's is: the
+refusal names the entry and leaves it untouched. One that also holds a
+store's files is wiped, and the entry is removed with them (a link, not
+what it leads to). Before this, a named pipe there blocked the wipe
+forever, and a dangling link holding the directory alone failed it with
+the open's raw error.
+Also amended 2026-12-05 (PR review pass 6, A5 follow-up): at `dbFile`,
+or a backup's path, the wipe removes only a directory's store files, a
+regular file (the bbolt file wr wrote) or a symbolic link (the link
+only). Anything else there, such as a named pipe, a socket or a device,
+or a `dbFile` link that leads to one, makes it refuse before it removes
+anything: `dbFile` fails the open with `errNotStoreOrFile` naming it as
+configured and saying it has been left untouched; a backup is logged at
+warn and left, as one the wipe cannot remove. Before this, such an entry
+at `dbFile` was removed and a new store made. The same check covers every
+other path the wipe removes: the `.converting`, `.restoring`, `.corrupt`
+and `.sync` leftovers beside `dbFile`, and each `.bolt-pre-*` file beside
+`dbFile` or a backup's path. All are checked before any is removed, so a
+refusal leaves nothing half-wiped; it names the entry by its own path,
+which is `dbFile` as configured plus its suffix unless `dbFile` is a
+link. A `dbFile` link leading to such an entry is named as configured,
+saying where it leads: "<dbFile> leads to <target>, which is neither a
+directory nor a regular file".
+
 ```go
 type backupTarget interface {
 	list() ([]string, error)
@@ -3718,7 +3747,15 @@ it merges, its rglookups and reverse dep group postings alike, and kept in
 the merged footer, where they still drop earlier segments' postings.
 `CompactStats` before/after are the directory's total bytes, and it reports
 nothing else: nothing is decoded, so no record is unreadable (amended
-2026-11-29 below; F5 drops its stripped and unreadable fields). Refusal while
+2026-11-29 below; F5 drops its stripped and unreadable fields). Amended
+2026-12-05 (PR review pass 6, A5): a store directory's bytes, before and
+after, are the total size of its regular files, at the top level only,
+named as files a store writes (`VERSION`, `IDENTITY`, `SOURCE`,
+`history.bolt`, a file only a store writes, any of those followed by
+`.tmp`, and the staging names); a bbolt file's are its size. Compact
+neither counts nor reads a subdirectory, such as the backup stage or a
+mount point's unreadable `lost+found`, nor counts any other file, so
+neither fails nor inflates it. Refusal while
 a manager runs is unchanged. On an
 unconverted bbolt file, compact first runs `convertBoltDB` (same steps,
 free-space check and crash safety as E1), then compacts the new store, so no
