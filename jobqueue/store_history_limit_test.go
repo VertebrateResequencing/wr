@@ -35,7 +35,6 @@ import (
 	"fmt"
 	"math"
 	"os"
-	"runtime"
 	"slices"
 	"testing"
 	"time"
@@ -65,9 +64,8 @@ const (
 
 const (
 	// histAllocSmall is how many completions the allocation test's smaller
-	// rep group has, and histAllocRuns how many queries it measures of each.
+	// rep group has.
 	histAllocSmall = 2000
-	histAllocRuns  = 5
 )
 
 const (
@@ -533,25 +531,13 @@ func writeSpreadSegments(dir string) {
 	}
 }
 
-// histLimitQueryBytes returns the fewest bytes any of histAllocRuns limit 1
-// queries of s allocated, after one that warms s's caches: the fewest, as the
-// store's background goroutines allocate too.
+// histLimitQueryBytes returns the bytes a limit 1 query of s allocates, after
+// one that warms s's caches, counting only what the query allocates, not what
+// other goroutines allocate meanwhile (see bytesAllocatedBy).
 func histLimitQueryBytes(s *logStore) uint64 {
 	histLimitQuery(s, 1, false)
 
-	least := uint64(math.MaxUint64)
-
-	for range histAllocRuns {
-		var before, after runtime.MemStats
-
-		runtime.ReadMemStats(&before)
-		histLimitQuery(s, 1, false)
-		runtime.ReadMemStats(&after)
-
-		least = min(least, after.TotalAlloc-before.TotalAlloc)
-	}
-
-	return least
+	return bytesAllocatedBy(func() { histLimitQuery(s, 1, false) })
 }
 
 func TestHistoryLimitQueryAllocationIndependentOfHistory(t *testing.T) {

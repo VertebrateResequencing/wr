@@ -6222,19 +6222,6 @@
     FoldShrinks (3640 vs 3344); that test alone, HEAD vs this tree, 9 runs
     each concurrently: 0 vs 0 failures. Reported to the caller as an
     incidental test defect; not masked or changed here.
-- [ ] `TestHistoryLimitQueryAllocationIndependentOfHistory` fails the farmgate
-  race lane deterministically: it bounds process-wide
-  `runtime.MemStats.TotalAlloc`, which other tests' background goroutines in
-  the same process add to, so under the race lane it measures about 2.5x its
-  bound (`17608` not less than `13568`, runs/ckpttmp4 and runs/pathnames).
-  `TestHistoryQueryAllocationAfterFoldShrinks` shares the method (one
-  failure, 3640 vs 3344). Make both measure only the code under test, so
-  they still catch an allocation regression proportional to history but no
-  longer depend on what else runs in the process.
-  - Source: incidental, found by the live-read naming item's gates.
-  - Red: race lane tests `-race -run '^Test[A-K]'` run concurrently on
-    54a06f5a, HEAD and the working tree, twice each: failed 6 of 6; alone it
-    passes 10 of 10.
   - Review (fresh reviewer): FAIL, verified by the orchestrator. (1)
     Prefix rename: namedUnder renamed a path equal to dir (Rel "." is
     local), adding the pair dir->name to a strings.Replacer over the whole
@@ -6590,3 +6577,125 @@
     pruned): test PASS (1406 passed, 26 skipped, 37 packages), race PASS
     (1406 passed, 25 skipped; no DATA RACE, FAIL or panic). No speed run:
     only tests and the spec changed. go.sum unchanged.
+- [x] `TestHistoryLimitQueryAllocationIndependentOfHistory` fails the farmgate
+  race lane deterministically: it bounds process-wide
+  `runtime.MemStats.TotalAlloc`, which other tests' background goroutines in
+  the same process add to, so under the race lane it measures about 2.5x its
+  bound (`17608` not less than `13568`, runs/ckpttmp4 and runs/pathnames).
+  `TestHistoryQueryAllocationAfterFoldShrinks` shares the method (one
+  failure, 3640 vs 3344). Make both measure only the code under test, so
+  they still catch an allocation regression proportional to history but no
+  longer depend on what else runs in the process.
+  - Source: incidental, found by the live-read naming item's gates.
+  - Red: race lane tests `-race -run '^Test[A-K]'` run concurrently on
+    54a06f5a, HEAD and the working tree, twice each: failed 6 of 6; alone it
+    passes 10 of 10.
+  - Red command (deterministic): a scratch copy of HEAD with
+    `jobqueue/aa_alloc_noise_test.go` added (not committed), whose
+    TestAAAllocNoise starts, when ALLOC_NOISE=<bytes> is set, a goroutine
+    that outlives it and allocates that many bytes about every 20µs, as an
+    earlier test's lingering goroutine does: `ALLOC_NOISE=1024 go test -tags
+    netgo -count 1 -v ./jobqueue -run
+    '^(TestAAAllocNoise|TestHistoryLimitQueryAllocationIndependentOfHistory|TestHistoryQueryAllocationAfterFoldShrinks)$'`
+    fails TestHistoryLimitQueryAllocationIndependentOfHistory 5 of 5 on
+    HEAD (`Expected '25832' to be less than '18624'`, `'24808'` and
+    `'26856'` vs `'18624'`, `'22968'` vs `'20672'`); with
+    ALLOC_NOISE=16384 it fails 2 of 2 and fails
+    TestHistoryQueryAllocationAfterFoldShrinks 1 of 2 (`Expected '17552' to
+    be less than '2336'`).
+  - Red under load (realistic): HEAD's race binary, 6 copies of `-race
+    -run '^Test[A-H]'` at once on farm22-ibackup01: 1 of 6 failed
+    (`Expected '15080' to be less than '13632'`).
+  - Root cause: the measured window counted every goroutine's allocation.
+    A run of the race binary under the same load, with the heap profile
+    sampling every allocation across histLimitQueryBytes' window, put the
+    bytes beyond the query's own on a mangos `core.(*dialer).redial` ->
+    `mangostlstcp.(*dialer).Dial` -> TLS dial and DNS lookup: a client
+    socket an earlier test never closed, redialling a stopped server. The
+    other goroutines alive then (the two stores' wal writer, folder,
+    checkpointer and stats reporter; 64 idle `queue.(*Queue)` TTR and delay
+    loops; a Server's handleSignals) allocated nothing in the window. The
+    store's own background work is not what pushed it over: the test passes
+    alone.
+  - The lingering goroutines are leaks; two allocate. Probes (scratch copy,
+    a test run after the others that records, by heap profile, what is
+    allocated in a quiet 3s): after all 179 non-race tests that precede the
+    allocation test in `^Test[A-H]`, 134,608 bytes in 3s, almost all under
+    `core.(*dialer).redial`; run one at a time, two tests leave such a
+    redialling client (65,488 bytes in 3s each):
+    - TestArchiveBeforeRetriedStart (jobqueue/archive_before_start_test.go)
+      never disconnects `jq`, its first client, and stops both servers.
+    - TestCommandDependencyMatchesContainerAndMountJobs
+      (jobqueue/dependency_variants_test.go) `defer disconnect(jq)`
+      evaluates jq at the defer, so the client its restart Convey
+      reconnects (`jq = d.connect()`) is never disconnected.
+    Idle leaks (no allocation measured): TestClientAddErrorNamesTheProblem
+    (50) and TestClientRequestErrorLogLevel (14) leave `queue.New` TTR and
+    delay goroutines (the queue is never Destroyed, and they stop only on
+    Destroy, not on ctx); TestClientExecuteUnstartedRunWorkSpace leaves 4
+    stdFilter goroutines; TestDepGranularitySigtermDuringWindow leaves a
+    Server's handleSignals. Reported to the caller as incidental; not fixed
+    here, as the measurement must not depend on every test cleaning up.
+  - Approach: measure only the query's own allocations, so neither the
+    store's background work nor any other test's goroutine can add to them.
+    New jobqueue/alloc_attributed_test.go: `bytesAllocatedBy(fn)` sets
+    runtime.MemProfileRate to 1 (every allocation profiled) while it runs
+    fn under a `//go:noinline` `allocMeasured` frame, and returns the
+    AllocBytes of the heap profile records whose stacks hold that frame,
+    after minus before, each read after a runtime.GC (which publishes the
+    profile as of it). histLimitQueryBytes now returns that for one limit 1
+    query after the warming one; the fewest-of-5 TotalAlloc loop and
+    histAllocRuns are gone. Both tests keep their bounds (bigger history
+    under twice the smaller; grown under twice reopened). Rejected:
+    comparing two sizes in one run or a minimum over more runs (a steady
+    background allocator adds to every window, so neither cancels it);
+    testing.AllocsPerRun (process-wide too, and GOMAXPROCS 1 still lets
+    other goroutines run while the query blocks). Limits, in the helper's
+    doc: it misses what fn allocates on goroutines it starts, and
+    allocations over 128 frames below allocMeasured (the profile's stack
+    depth). Measured quietly, a query's attributed bytes are a little above
+    TotalAlloc's (8536 vs 7168 at 2,000 completions, 10720 vs 9352 at
+    20,000; tiny allocations are profiled one by one) and the same on
+    repeat.
+  - Red after the fix: the noise red passes 5 of 5 at ALLOC_NOISE=1024
+    and 5 of 5 at 16384, both tests. Load-matched A/B, race binaries of HEAD and of this change,
+    6 copies each of `-race -run '^Test[A-H]'` all at once on
+    farm22-ibackup01 (load ~22 on 16 CPUs):
+    TestHistoryLimitQueryAllocationIndependentOfHistory failed 5 of 6 on
+    HEAD (`'15480'` vs `'14144'`, `'17640'` vs `'13984'`, `'17848'`,
+    `'15688'` and `'15512'` vs `'13664'`) and passed 6 of 6 with the
+    change; TestHistoryQueryAllocationAfterFoldShrinks passed 12 of 12.
+    Then 12 copies of the change's race binary at once there: both tests
+    passed 12 of 12 (18 of 18 under load in all).
+  - Mutants (scratch copies of HEAD plus this change; both tests run), all
+    4 KILLED: selectOldest collecting every key first (repGroupKeys, as
+    before 7dd87436) `Expected '1597232' to be less than '257360'`; each
+    offered key stringified `'650816'` vs `'144848'`; every offered segment
+    entry decoded (decode-everything) `'1543772040'` vs `'308937040'`;
+    folds not shrinking the state maps (no shrinkDropped call, the
+    regression bb6c5887 guards) kills both, the shrink test with `'1758032'`
+    vs `'21568'`, `'876248'` vs `'5040'` and `'876336'` vs `'5248'`.
+  - Files: jobqueue/alloc_attributed_test.go,
+    jobqueue/store_history_limit_test.go.
+  - Gates: noise red and load A/B above; go vet clean with all 5 tag sets; make lint 3 times, fresh caches, 0 issues; go.sum unchanged; farmgate (runs/alloctests/summary.txt): test PASS (1406 passed, 26 skipped, 37 packages), race PASS (1406 passed, 25 skipped).
+- [ ] Tests leak mangos clients that redial a stopped server, allocating in
+  the background of every later test in the process (65,488 bytes per 3s
+  each): TestArchiveBeforeRetriedStart never disconnects its first client;
+  TestCommandDependencyMatchesContainerAndMountJobs's `defer disconnect(jq)`
+  captures the pre-restart jq, so the reconnected client is never
+  disconnected. Idle leaks too: TestClientAddErrorNamesTheProblem and
+  TestClientRequestErrorLogLevel leave queue goroutines (queue.New loops stop
+  only on Destroy), TestClientExecuteUnstartedRunWorkSpace leaves stdFilter
+  goroutines, TestDepGranularitySigtermDuringWindow leaves a handleSignals
+  goroutine.
+  - Source: incidental, found by the alloc-test item (heap profile of the
+    measured window put the extra bytes on `core.(*dialer).redial`).
+- [ ] Other allocation tests share the process-wide method and may flake the
+  same way: `bytesAllocated` (jobqueue/store_flat_test.go ~931), `minMallocs`
+  (jobqueue/behaviours_bench_test.go ~206), `memoMallocsDuring`
+  (jobqueue/reliable4_snapshot_memo_test.go ~378).
+  - Source: incidental, found by the alloc-test item.
+- [ ] TestEachInOrder (jobqueue/store_history_blocks_test.go ~429,
+  `maxOutstanding <= eachInOrderAhead`) failed once in about 24 race-lane
+  runs under load: `Expected '9' to be less than or equal to '8'`.
+  - Source: incidental, found by the alloc-test item's load A/B.
