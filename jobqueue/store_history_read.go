@@ -45,6 +45,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/VertebrateResequencing/wr/jobqueue/wal"
@@ -255,6 +256,71 @@ func (r *historyRead) decodableJob(k logKey, segJobs map[logKey][]*Job) (*Job, e
 	}
 
 	return job, err
+}
+
+// completedAs returns, by key, the RepGroup and EndTime of the job of the
+// history entry of each of keys that has one, as r.jobs reads them, each
+// segment block once, but keeping no job, as an add can check millions. Each
+// distinct RepGroup of r's segments is cloned once, as the jobs' strings alias
+// the blocks of the cache, and the RepGroups are few.
+func (r *historyRead) completedAs(keys []logKey) (map[logKey]completedElsewhere, error) {
+	as := make(map[logKey]completedElsewhere, len(keys))
+
+	refs, err := r.segRefsElseJobs(keys, func(k logKey, job *Job) {
+		as[k] = completedElsewhere{repGroup: job.RepGroup, endTime: job.EndTime}
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	repGroups := make(map[string]string)
+
+	err = r.segs.eachRecord(refs, func(rec histJobRecord) error {
+		r.s.archivedDecodes.Add(1)
+
+		job, errj := jobOfFlat(rec.spec, rec.state, r.s.ch)
+		if errj != nil {
+			return errj
+		}
+
+		as[rec.key] = completedElsewhere{repGroup: interned(repGroups, job.RepGroup), endTime: job.EndTime}
+
+		return nil
+	})
+
+	return as, err
+}
+
+// interned returns the copy of name in names, cloning it into names if it has
+// none.
+func interned(names map[string]string, name string) string {
+	if got, ok := names[name]; ok {
+		return got
+	}
+
+	name = strings.Clone(name)
+	names[name] = name
+
+	return name
+}
+
+// unlinked returns those of checks that completedUnder does not link to their
+// RepGroups.
+func (r *historyRead) unlinked(checks []elsewhereCheck) ([]elsewhereCheck, error) {
+	var unlinked []elsewhereCheck
+
+	for _, c := range checks {
+		under, err := r.completedUnder(c.k, c.repGroup)
+		if err != nil {
+			return nil, err
+		}
+
+		if !under {
+			unlinked = append(unlinked, c)
+		}
+	}
+
+	return unlinked, nil
 }
 
 // keyCursorHeap is a heap of keyCursors, by their keys.
@@ -731,22 +797,30 @@ func (r *historyRead) indexOverlay() {
 	})
 }
 
-// completedElsewhere does for k what the bbolt store's
-// checkIfCompleteUnderRepGroupTx did, for a k whose history entry no overlay
-// rglookup links to repGroup: it returns nil if an rglookup in r's segments
-// links it (and no modify not yet folded dropped that), or its entry's rep
-// group is repGroup; else that rep group and the entry's EndTime.
-func (r *historyRead) completedElsewhere(k logKey, repGroup string) (*completedElsewhere, error) {
-	if under, err := r.completedUnder(k, repGroup); under || err != nil {
-		return nil, err
+// completedElsewhere does what the bbolt store's
+// checkIfCompleteUnderRepGroupTx did for each of checks, whose history entries
+// no overlay rglookup links to their RepGroups, setting the elsewhere of its
+// job's completions entry, unless an rglookup in r's segments links it (and no
+// modify not yet folded dropped that), or it has no entry, or its entry's rep
+// group is its RepGroup, to that rep group and the entry's EndTime.
+func (r *historyRead) completedElsewhere(checks []elsewhereCheck, completions []addCompletion) error {
+	unlinked, err := r.unlinked(checks)
+	if err != nil {
+		return err
 	}
 
-	job, err := r.job(k)
-	if err != nil || job == nil || job.RepGroup == repGroup {
-		return nil, err
+	completedAs, err := r.completedAs(checkKeys(unlinked))
+	if err != nil {
+		return err
 	}
 
-	return &completedElsewhere{repGroup: job.RepGroup, endTime: job.EndTime}, nil
+	for _, c := range unlinked {
+		if as, ok := completedAs[c.k]; ok && as.repGroup != c.repGroup {
+			completions[c.i].elsewhere = &as
+		}
+	}
+
+	return nil
 }
 
 // completedUnder reports whether an rglookup in r's segments links k to

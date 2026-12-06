@@ -5682,3 +5682,146 @@
     read, no DATA RACE, FAIL or panic, pruned): race PASS (1400 passed, 25
     skipped). Recorded as a load-sensitive allocation bound, not caused by
     this change; not masked. go.sum unchanged.
+
+- [x] `wr add` of jobs already complete under another rep group reads one
+  segment record per job (`planAdd` -> `countIfComplete` ->
+  `completeUnderRepGroup` -> `completedElsewhere` -> `r.job` ->
+  `histIndex.record`: a `.hist` open/close and a whole block decompress
+  each, one history view per key), so re-adding 10,000 such jobs takes
+  570-630ms on local disk and 2.66-3.02s on NFS vs develop's 88-98ms
+  (~32x, linear in jobs).
+  - Source: PR review pass 7, area A4.
+  - Red: scratchpad `p7-a4/zz_p7a4_test.go.txt` (`TestP7A4ReaddElsewhere`,
+    10,000 jobs in 79 blocks re-added under rg-b): `re-add other rep group:
+    2.693631163s ... blockReads 10000` / `Expected '2.693631163s' to be less
+    than '300ms'` (NFS); 630ms locally. Develop equivalent
+    `p7-a4/zz_p7a4_bolt_test.go.txt`: 88.5-98ms.
+  - Red (test): `TestAddCompleteElsewhereBlockReads`
+    (jobqueue/store_history_blocks_test.go) on HEAD's code (scratch copy,
+    `<scratchpad>/addelse/red-head.log`): `Expected '9999' to be less than
+    or equal to '81'` (10,000 sealed jobs in 81 blocks re-added under
+    another rep group); with that assertion off, the time bound failed
+    too: `Expected '575.734194ms' to be less than '199.993944ms'` (by-key
+    read of the same jobs 25ms). Its other Conveys pass on HEAD, pinning
+    today's results.
+  - Approach: planAdd first settles every job's completion
+    (`completeUnderRepGroups`, store_log.go): per job, as before, its key,
+    its RepGroup under the job's read lock, then hasHistory and the
+    state's rglookup under s.mu; each complete job not looked up there
+    becomes an `elsewhereCheck`. All checks are settled in ONE
+    viewHistoryKeys (`historyRead.completedElsewhere`,
+    store_history_read.go): completedUnder of each (overlay rep group,
+    unlooked, segment postings, as before), then `completedAs` of the
+    unlinked keys: an overlay key (or one with no entry) through `r.job`
+    as before, every segment key (sealed or open) through
+    `histIndex.eachRecord`, each segment file opened once and each block
+    read once, decoding each record with jobOfFlat and keeping only its
+    RepGroup (cloned, as it aliases the cached block) and EndTime, so an
+    add of millions holds no decoded jobs. A job gets an elsewhere only if
+    it has an entry whose rep group differs, as before. planAdd then walks
+    the jobs in order (`planNotComplete`): a complete job is counted in the
+    duplicateCounter (unchanged), the rest planned with planAddJob. No
+    error is skipped: decode errors (errFlatMalformed and
+    errStoreVersionTooNew included, as `r.job` returned them here before),
+    read errors and corrupt blocks fail the add, as before.
+    Ordering: the keys stay claimed for the whole plan and planAdd still
+    reads state before history, and changes no state while planning, so
+    one view over all checks sees what the per-key views did; folds and
+    seals are covered by the view's held refs, as before. Nothing moved
+    onto or off the add's reply path.
+  - Tests (`TestAddCompleteElsewhereBlockReads`, 10,000 jobs with
+    250-byte padded Cmds sealed in one segment, plus 20 of the add's own
+    rep group sealed, one sealed job looked up under the add's rep group
+    before the seal, 3 folded into the open segment and 2 unfolded):
+    re-adding all 10,000 under another rep group reads at most the
+    segment's blocks, takes under 4x a by-key read of the same jobs plus
+    100ms, and gives Complete 10,000, CompleteSameRepGroup 1, OtherRepGroups
+    [{a, 9,999, last EndTime}]; a shuffled mix (sealed other-group jobs,
+    one twice, own sealed jobs, one looked up in state after the seal, the
+    one looked up before it, open and unfolded jobs of two more groups, a
+    live job and a new one) gives the exact breakdown (counts, order,
+    LastCompleted) and keeps only the live and new jobs, in input order; a
+    sealed record planted with flat version 0 fails a re-add under another
+    rep group with errFlatMalformed but not one under its own (3 same); one
+    with flatVersion+1 fails with errStoreVersionTooNew; an EIO on .hist
+    reads, and separately on the log an unfolded entry is read from, fails
+    the add with EIO, not errStoreCorrupt; with the entry's block cached
+    and the footer cache emptied (`dropHistFooters`), an EIO reading the
+    add rep group's postings fails the add. TestStoreModifyDropsRepGroupLookups
+    gained a case: modified keeping its key into rep group C, an add under
+    A counts it complete under its own rep group (entry's rep group equals
+    the add's, with no rglookup under it), before and after the fold and
+    after reopen. TestLogStoreConcurrentAdds's lookup case now calls
+    completeUnderRepGroups. All the new Conveys but the block-read and
+    time bounds pass on HEAD's code, pinning today's results.
+  - Timing (10,000 jobs, 3 runs each; NFS = TMPDIR under
+    /nfs/hgi/wr/sb10-bigdb/customdb/addelse/, since removed): before
+    564-576ms local, 2.64-2.88s NFS, 10,000 block reads; after 43-48ms
+    local, 46ms NFS, 74-79 block reads (of 81-86). Develop's bbolt
+    (`zz_p7a4_bolt_test.go.txt`, same host): 92-117ms local, 87-92ms NFS.
+    Under -race locally: 323-359ms against a 893-917ms bound.
+  - Mutants (scratch copy, removed; -run TestAddCompleteElsewhereBlockReads,
+    TestLogStoreConcurrentAdds, TestHistorySegmentLookups,
+    TestHistorySegmentLookupModified, TestStoreModifyDropsRepGroupLookups,
+    TestLogStoreAddDedupAndDependents, TestStoreArchivedDependentsFromSegments,
+    TestAlreadyCompleteDuplicateAttribution, TestAddDuplicatesReporting,
+    TestRetrieveCompleteJobsByKeysBlockReads): segment keys read per key
+    through r.job KILLED; segment decode error swallowed KILLED;
+    errFlatMalformed skipped KILLED; segment read error ignored KILLED;
+    overlay read error ignored KILLED; completedUnder not consulted KILLED;
+    completedUnder error ignored KILLED (survived until the postings-EIO
+    Convey was added); elsewhere set without comparing rep groups KILLED
+    (survived until the modify-into-C case was added); elsewhere set on the
+    wrong job KILLED; state rglookup ignored KILLED; one history view per
+    job KILLED; view error dropped KILLED; complete jobs planned anyway
+    KILLED. SURVIVED, equivalent in results: RepGroup not cloned from the
+    cached block (the clone only stops the result pinning the block).
+  - Gates: `go vet ./...` clean with tags netgo; netgo,race;
+    netgo,reliability; netgo,reliability_repro;
+    netgo,reliability_repro,reliability. `make lint` 3 times, each with a
+    fresh GOLANGCI_LINT_CACHE: 0, 0, 0 issues. cleanorder on every edited
+    .go file. farmgate (runs/addelse/summary.txt; test.log and race.log
+    read, no DATA RACE, FAIL or panic, then pruned to summary.txt and
+    speed-results/): test PASS (1401 passed, 26 skipped, 37 packages), race
+    PASS (1401 passed, 25 skipped), speed PASS vs d1a4b6d7 (no benchmark or
+    scenario worse beyond its limit; AddJobs -83.6% sec/op; only the
+    already-accepted cold RepGroupFullDetails rows over 10%). go.sum
+    unchanged.
+  - Files: jobqueue/store_log.go, jobqueue/store_history_read.go,
+    jobqueue/store_history_blocks_test.go, jobqueue/store_log_ops_test.go,
+    jobqueue/store_log_add_test.go.
+  - Review round 1 (fresh reviewer): FAIL, test gap only, no code defect.
+    F1: the overlay-over-segment precedence in `overlayCompletedAs` was
+    untested; mutant `r.segRef(k)` -> `r.segs.lookup(k)` survived the whole
+    jobqueue package. Reviewer's red: scratchpad
+    `addelserev/zz_rev_overlay_test.go.txt`
+    (`TestRevAddElsewhereOverlayOutranksSealed`: X sealed under ra, re-added
+    under rb with ignoreAdded false and archived again, unfolded, then
+    re-added under rc: the mutant gave ra and ra's EndTime, not rb).
+  - Fixes (round 2):
+    - New Convey in TestAddCompleteElsewhereBlockReads: a sealed job of
+      elsewhere-a run again and completed under elsewhere-rerun, unfolded,
+      re-added under elsewhere-b, gives exactly Complete 1, OtherRepGroups
+      [{elsewhere-rerun, 1, the rerun's EndTime}].
+    - The "segRef first, else r.job" split is one helper,
+      `historyRead.segRefsElseJobs` (store_history.go), used by both
+      `historyRead.jobs` and `completedAs`; `overlayCompletedAs` is gone.
+    - completedAs interns RepGroups (`interned`): each distinct one is
+      cloned once per add, not per job.
+  - Mutants (round 2; scratch copy, removed; same -run set): segs.lookup in
+    place of segRef in segRefsElseJobs KILLED (by the new Convey); RepGroup
+    interned without cloning SURVIVED (equivalent in results, as round 1's
+    clone mutant).
+  - Gates (round 2): `go vet ./...` clean with all 5 tag sets. `make lint`
+    3 times, fresh caches: 0, 0, 0 issues (after a funlen hit in
+    completedAs, split out as `interned`, which a first set of 3 runs
+    reported). cleanorder on the edited files. farmgate
+    (runs/addelse2/summary.txt; test.log and race.log read, no DATA RACE,
+    FAIL or panic, then pruned to summary.txt and speed-results/): test
+    PASS (1401 passed, 26 skipped, 37 packages), race PASS (1401 passed, 25
+    skipped), speed PASS vs d1a4b6d7 (run as historyRead.jobs, shared with
+    archived-dependent and recent-history reads, changed shape; AddJobs
+    -82.9% sec/op; only the already-accepted cold RepGroupFullDetails rows
+    over 10%). go.sum unchanged.
+  - Files (round 2): jobqueue/store_history.go,
+    jobqueue/store_history_read.go, jobqueue/store_history_blocks_test.go.

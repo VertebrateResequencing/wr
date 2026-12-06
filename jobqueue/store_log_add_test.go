@@ -275,7 +275,13 @@ func TestLogStoreConcurrentAdds(t *testing.T) {
 				underB := testDBJob("echo c2 lookup", "b")
 				errl := s.storeRepGroupLookups(ctx, []*Job{underB})
 
-				_, elsewhere, errc := s.completeUnderRepGroup(underB, underB.Key())
+				var elsewhere *completedElsewhere
+
+				completions, errc := s.completeUnderRepGroups([]*Job{underB}, true)
+				if errc == nil {
+					elsewhere = completions[0].elsewhere
+				}
+
 				done <- lookupResult{errl, errc, elsewhere}
 			}()
 

@@ -57,6 +57,9 @@ const (
 // dependent depends on once added again.
 const removedDepsOtherGroup = "grox"
 
+// errBlocksUnframed is the error failArchiveWrites fails writes with.
+var errBlocksUnframed = errors.New("block cannot be framed")
+
 // heldWrite is a write whose records were made, taking their seqs, but not yet
 // appended: a best-effort or exit write snapshotted before something else and
 // appended after it.
@@ -720,9 +723,6 @@ func failArchiveWrites(key string) error {
 
 	return errBlocksUnframed
 }
-
-// errBlocksUnframed is the error failArchiveWrites fails writes with.
-var errBlocksUnframed = errors.New("block cannot be framed")
 
 // foldHistory writes f into s's open history segment and seals it, as the
 // folder would, for a test that makes a fold itself. f's position, if zero, is
@@ -1959,6 +1959,21 @@ func TestStoreModifyDropsRepGroupLookups(t *testing.T) {
 				So(st.modifyLiveJobs(ctx, []string{job.Key()}, []*Job{moved}), ShouldBeNil)
 
 				each(droppedFromA)
+			})
+
+			Convey("modified keeping its key into rep group C, an add of it under A with ignoreAdded counts it "+
+				"complete under its own rep group", func() {
+				beforeModify()
+
+				inC := modifiedCopy(job, job.Cmd)
+				inC.RepGroup = "c4rgC"
+				So(st.modifyLiveJobs(ctx, []string{job.Key()}, []*Job{inC}), ShouldBeNil)
+
+				each(func(st modifyLookupStore) {
+					stored, erra := st.storeNewJobsGuarded(ctx, []*Job{testDBJob(job.Cmd, "c4rgA")}, true, nil)
+					So(erra, ShouldBeNil)
+					So(stored.alreadyAdded, ShouldResemble, DuplicateBreakdown{Complete: 1, CompleteSameRepGroup: 1})
+				})
 			})
 
 			Convey("looked up under rep group B and then modified keeping its key, an add of it under B with "+

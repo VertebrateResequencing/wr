@@ -241,6 +241,112 @@ func (a *logAdd) keep(job *Job, key string) string {
 	return job.RepGroup
 }
 
+// planNotComplete adds to add each of jobs whose completions entry is not
+// complete (see planAddJob), setting add.alreadyAdded to the breakdown of
+// those that are.
+func (s *logStore) planNotComplete(add *logAdd, jobs []*Job, completions []addCompletion, mayBeComplete bool) error {
+	var dups duplicateCounter
+
+	for i, job := range jobs {
+		if completions[i].complete {
+			dups.count(completions[i].elsewhere)
+
+			continue
+		}
+
+		if err := s.planAddJob(add, job, job.Key(), mayBeComplete); err != nil {
+			return err
+		}
+	}
+
+	add.alreadyAdded = dups.duplicates()
+
+	return nil
+}
+
+// addCompletion is whether an add's job is already complete and, if so and
+// its RepGroup was not looked up under the job's RepGroup, the RepGroup it
+// completed under.
+type addCompletion struct {
+	complete  bool
+	elsewhere *completedElsewhere
+}
+
+// completeUnderRepGroups does what the bbolt store's
+// checkIfCompleteUnderRepGroup did for each of jobs, if ignoreAdded, giving
+// their addCompletions in jobs' order, none complete if not ignoreAdded. It
+// settles those whose history entries it must check in one history read,
+// which reads each segment block once, rather than a read, a segment file open
+// and a block decompress per job.
+func (s *logStore) completeUnderRepGroups(jobs []*Job, ignoreAdded bool) ([]addCompletion, error) {
+	if !ignoreAdded {
+		return make([]addCompletion, len(jobs)), nil
+	}
+
+	completions, checks, err := s.elsewhereChecks(jobs)
+	if err != nil || len(checks) == 0 {
+		return completions, err
+	}
+
+	err = s.viewHistoryKeys(checkKeys(checks), func(r *historyRead) error {
+		return r.completedElsewhere(checks, completions)
+	})
+
+	return completions, err
+}
+
+// checkKeys returns the key of each of checks.
+func checkKeys(checks []elsewhereCheck) []logKey {
+	keys := make([]logKey, len(checks))
+	for i, c := range checks {
+		keys[i] = c.k
+	}
+
+	return keys
+}
+
+// elsewhereChecks returns the addCompletions of jobs, each complete if it has
+// a history entry, and an elsewhereCheck of each complete one not looked up
+// under its RepGroup in s's state.
+func (s *logStore) elsewhereChecks(jobs []*Job) ([]addCompletion, []elsewhereCheck, error) {
+	completions := make([]addCompletion, len(jobs))
+
+	var checks []elsewhereCheck
+
+	for i, job := range jobs {
+		k, err := parseLogKey(job.Key())
+		if err != nil {
+			return nil, nil, err
+		}
+
+		job.RLock()
+		repGroup := job.RepGroup
+		job.RUnlock()
+
+		s.mu.RLock()
+		complete := s.hasHistory(k)
+		_, lookedUp := s.state.repGroupKeys[repGroup][k]
+		s.mu.RUnlock()
+
+		completions[i].complete = complete
+
+		if complete && !lookedUp {
+			checks = append(checks, elsewhereCheck{i: i, k: k, repGroup: repGroup})
+		}
+	}
+
+	return completions, checks, nil
+}
+
+// elsewhereCheck is an add's ith job, of key k and RepGroup repGroup, complete
+// but not looked up under repGroup in s's state, so whose history entry says
+// whether it completed under repGroup.
+type elsewhereCheck struct {
+	i        int
+	k        logKey
+	repGroup string
+}
+
 // undone returns, sorted, the keys of the jobs depending on depGroup not
 // already done, marking them done.
 func (d *logDependentsScan) undone(depGroup string) ([]logKey, error) {
@@ -2343,46 +2449,23 @@ func (s *logStore) storeNewJobsGuarded(_ context.Context, jobs []*Job, ignoreAdd
 func (s *logStore) planAdd(jobs []*Job, ignoreAdded bool, claim *logClaim) (logAdd, error) {
 	add := logAdd{depGroups: make(map[string]bool), newKeys: make(map[string]bool), claim: claim}
 
-	var dups duplicateCounter
-
-	for _, job := range jobs {
-		key := job.Key()
-
-		complete, err := s.countIfComplete(job, key, ignoreAdded, &dups)
-		if err == nil && !complete {
-			err = s.planAddJob(&add, job, key, !ignoreAdded)
-		}
-
-		if err != nil {
-			return add, err
-		}
+	completions, err := s.completeUnderRepGroups(jobs, ignoreAdded)
+	if err != nil {
+		return add, err
 	}
 
-	add.alreadyAdded = dups.duplicates()
+	if err = s.planNotComplete(&add, jobs, completions, !ignoreAdded); err != nil {
+		return add, err
+	}
 
 	if len(add.kept) == 0 {
 		return add, nil
 	}
 
-	err := s.planDependents(&add)
+	err = s.planDependents(&add)
 	add.jobsToQueue = append(add.jobsToQueue, add.kept...)
 
 	return add, err
-}
-
-// countIfComplete reports, if ignoreAdded, whether the keyed job is already
-// complete, counting it in dups if so.
-func (s *logStore) countIfComplete(job *Job, key string, ignoreAdded bool, dups *duplicateCounter) (bool, error) {
-	if !ignoreAdded {
-		return false, nil
-	}
-
-	complete, elsewhere, err := s.completeUnderRepGroup(job, key)
-	if complete && err == nil {
-		dups.count(elsewhere)
-	}
-
-	return complete, err
 }
 
 // planAddJob adds one job the add keeps to it: its rglookup record, and its
@@ -2420,42 +2503,6 @@ func (s *logStore) planAddJob(add *logAdd, job *Job, key string, mayBeComplete b
 	}
 
 	return s.addSpecAndStateLocked(&add.frames, job, k, newLogRunState(job))
-}
-
-// completeUnderRepGroup does what the bbolt store's
-// checkIfCompleteUnderRepGroup did: it returns whether the keyed job is
-// complete and, if its RepGroup was not looked up under job's RepGroup, the
-// RepGroup it completed under.
-func (s *logStore) completeUnderRepGroup(job *Job, key string) (bool, *completedElsewhere, error) {
-	k, err := parseLogKey(key)
-	if err != nil {
-		return false, nil, err
-	}
-
-	job.RLock()
-	repGroup := job.RepGroup
-	job.RUnlock()
-
-	s.mu.RLock()
-	complete := s.hasHistory(k)
-	_, lookedUp := s.state.repGroupKeys[repGroup][k]
-	s.mu.RUnlock()
-
-	if !complete || lookedUp {
-		return complete, nil, nil
-	}
-
-	var elsewhere *completedElsewhere
-
-	err = s.viewHistoryKeys([]logKey{k}, func(r *historyRead) error {
-		var errc error
-
-		elsewhere, errc = r.completedElsewhere(k, repGroup)
-
-		return errc
-	})
-
-	return true, elsewhere, err
 }
 
 // planDependents adds to add a depgroup record for each of its dep groups not

@@ -291,13 +291,11 @@ func sameHistRecord(a, b histRef) bool {
 	return a.seg == b.seg && a.entry.block == b.entry.block && a.entry.idx == b.entry.idx
 }
 
-// jobs returns the history entry's job of each of keys that has one, by key,
-// reading each segment block once (see histIndex.eachRecord) and each overlay
-// frame once (see overlayRecord), counting each it decodes in
-// s.archivedDecodes.
-func (r *historyRead) jobs(keys []logKey) (map[logKey]*Job, error) {
-	jobs := make(map[logKey]*Job, len(keys))
-
+// segRefsElseJobs returns segRef of each of keys that has one, for its caller
+// to read together, each segment block once, and calls fn with the key and job
+// (see job) of each of the others that has an entry: one in r's overlay copy,
+// which outranks any in r's segments.
+func (r *historyRead) segRefsElseJobs(keys []logKey, fn func(k logKey, job *Job)) ([]histRef, error) {
 	var refs []histRef
 
 	for _, k := range keys {
@@ -313,8 +311,23 @@ func (r *historyRead) jobs(keys []logKey) (map[logKey]*Job, error) {
 		}
 
 		if job != nil {
-			jobs[k] = job
+			fn(k, job)
 		}
+	}
+
+	return refs, nil
+}
+
+// jobs returns the history entry's job of each of keys that has one, by key,
+// reading each segment block once (see histIndex.eachRecord) and each overlay
+// frame once (see overlayRecord), counting each it decodes in
+// s.archivedDecodes.
+func (r *historyRead) jobs(keys []logKey) (map[logKey]*Job, error) {
+	jobs := make(map[logKey]*Job, len(keys))
+
+	refs, err := r.segRefsElseJobs(keys, func(k logKey, job *Job) { jobs[k] = job })
+	if err != nil {
+		return nil, err
 	}
 
 	return jobs, r.segJobs(refs, jobs)

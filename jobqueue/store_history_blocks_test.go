@@ -76,6 +76,23 @@ const (
 	// time.
 	byKeysSealedJobs = 1000
 	byKeysFewJobs    = 20
+
+	// elsewhereSealedJobs is how many jobs, with Cmds padded by
+	// elsewhereCmdPad, TestAddCompleteElsewhereBlockReads seals in a segment
+	// of many blocks, and elsewhereOpenJobs and elsewhereOverlayJobs how many
+	// more of other rep groups it folds into the open segment and leaves
+	// unfolded.
+	elsewhereSealedJobs  = 10000
+	elsewhereCmdPad      = 250
+	elsewhereOpenJobs    = 3
+	elsewhereOverlayJobs = 2
+
+	// elsewhereTimeFactor and elsewhereTimeSlack bound the time a re-add of
+	// elsewhereSealedJobs completed under another rep group may take: within
+	// that multiple of a by-key read of their jobs, plus that slack. Reading
+	// one block per job took over 20 times as long as the by-key read.
+	elsewhereTimeFactor = 4
+	elsewhereTimeSlack  = 100 * time.Millisecond
 )
 
 var (
@@ -874,27 +891,7 @@ func TestRetrieveCompleteJobsByKeysBlockReads(t *testing.T) {
 // byKeysArchive adds and archives n jobs of repGroup in s, returning their
 // keys.
 func byKeysArchive(ctx context.Context, s *logStore, repGroup string, n int) []string {
-	jobs := make([]*Job, n)
-	keys := make([]string, n)
-	end := time.Date(2026, 12, 5, 10, 0, 0, 0, time.UTC)
-
-	for i := range jobs {
-		jobs[i] = testDBJob(fmt.Sprintf("echo %s %d", repGroup, i), repGroup)
-		keys[i] = jobs[i].Key()
-	}
-
-	_, err := s.storeNewJobsGuarded(ctx, jobs, false, nil)
-	So(err, ShouldBeNil)
-
-	for i, job := range jobs {
-		job.State, job.Exited = JobStateComplete, true
-		job.EndTime = end.Add(time.Duration(i) * time.Second)
-		job.StartTime = job.EndTime.Add(-time.Minute)
-	}
-
-	So(archiveJobsInStore(s, jobs), ShouldBeNil)
-
-	return keys
+	return jobKeys(archiveCompleted(ctx, s, repGroup, "", n))
 }
 
 // soByKeys asserts that got are the jobs in want of each of keys that has one,
@@ -914,6 +911,279 @@ func soByKeys(got []*Job, want map[string]*Job, keys []string) {
 	// asserted first, as a job holds its Key once that has been called
 	So(got, ShouldResemble, wantJobs)
 	So(jobKeys(got), ShouldResemble, wantKeys)
+}
+
+func TestAddCompleteElsewhereBlockReads(t *testing.T) {
+	if runnermode || servermode {
+		return
+	}
+
+	ctx := context.Background()
+
+	const (
+		sealedRG  = "elsewhere-a"
+		addRG     = "elsewhere-b"
+		openRG    = "elsewhere-c"
+		overlayRG = "elsewhere-d"
+	)
+
+	Convey(fmt.Sprintf("Given %d completions of %s, one also looked up under %s, and %d of %s sealed in a "+
+		"segment of several blocks, %d of %s folded into the open segment, and %d of %s not yet folded",
+		elsewhereSealedJobs, sealedRG, addRG, byKeysFewJobs, addRG, elsewhereOpenJobs, openRG, elsewhereOverlayJobs,
+		overlayRG), t, func() {
+		pauseLogFolder()
+
+		s := openLogStoreIn(ctx, t.TempDir())
+
+		Reset(func() { So(s.close(ctx), ShouldBeNil) })
+
+		sealed := archiveCompleted(ctx, s, sealedRG, strings.Repeat("x", elsewhereCmdPad), elsewhereSealedJobs)
+		own := archiveCompleted(ctx, s, addRG, "", byKeysFewJobs)
+
+		linked := sealed[7]
+		So(s.storeRepGroupLookups(ctx, underRepGroup([]*Job{linked}, addRG)), ShouldBeNil)
+
+		So(s.foldNow(), ShouldBeNil)
+		So(s.sealNow(), ShouldBeNil)
+
+		open := archiveCompleted(ctx, s, openRG, "", elsewhereOpenJobs)
+
+		So(s.foldNow(), ShouldBeNil)
+
+		overlay := archiveCompleted(ctx, s, overlayRG, "", elsewhereOverlayJobs)
+
+		x := s.segs()
+		So(x.segs, ShouldHaveLength, 1)
+		So(x.open, ShouldNotBeNil)
+
+		blocks := int64(len(x.segs[0].blocks))
+		So(blocks, ShouldBeGreaterThan, 1)
+
+		Convey("re-adding every sealed job of "+sealedRG+" under "+addRG+" reads each block of the segment at "+
+			"most once, in a small multiple of the time a by-key read of their jobs takes, and counts each as "+
+			"completed under "+sealedRG+" but the one looked up under "+addRG, func() {
+			readd := underRepGroup(sealed, addRG)
+			keys := jobKeys(readd)
+
+			dropHistBlocks(s)
+
+			start := time.Now()
+			got, err := s.retrieveCompleteJobsByKeys(keys)
+			byKeys := time.Since(start)
+
+			So(err, ShouldBeNil)
+			So(got, ShouldHaveLength, len(keys))
+
+			dropHistBlocks(s)
+
+			before := x.blockReads.Load()
+			start = time.Now()
+			stored, err := s.storeNewJobsGuarded(ctx, readd, true, nil)
+			took := time.Since(start)
+
+			So(err, ShouldBeNil)
+			So(x.blockReads.Load()-before, ShouldBeLessThanOrEqualTo, blocks)
+			So(took, ShouldBeLessThan, elsewhereTimeFactor*byKeys+elsewhereTimeSlack)
+			So(stored.jobsToQueue, ShouldBeEmpty)
+			So(utcDuplicates(stored.alreadyAdded), ShouldResemble, DuplicateBreakdown{
+				Complete:             elsewhereSealedJobs,
+				CompleteSameRepGroup: 1,
+				OtherRepGroups: []DuplicateRepGroup{{RepGroup: sealedRG, Count: elsewhereSealedJobs - 1,
+					LastCompleted: sealed[elsewhereSealedJobs-1].EndTime}},
+			})
+		})
+
+		Convey("re-adding, in mixed order under "+addRG+", sealed, open and unfolded jobs of other rep groups, "+
+			"one twice, sealed ones of "+addRG+", sealed ones of "+sealedRG+" looked up under "+addRG+" before "+
+			"and after the seal, a live job and a new one, counts each complete one under the rep group it "+
+			"completed under, or "+addRG+" if looked up under it, and keeps the rest",
+			func() {
+				looked := sealed[1]
+				So(s.storeRepGroupLookups(ctx, underRepGroup([]*Job{looked}, addRG)), ShouldBeNil)
+
+				live := testDBJob("echo elsewhere live", "elsewhere-live")
+				_, err := s.storeNewJobsGuarded(ctx, []*Job{live}, false, nil)
+				So(err, ShouldBeNil)
+
+				fresh := testDBJob("echo elsewhere new", addRG)
+				others := sealed[2:7]
+				mix := slices.Concat(others, others[:1], own, []*Job{looked, linked}, open, overlay, []*Job{live, fresh})
+				readd := underRepGroup(mix, addRG)
+
+				rng := rand.New(rand.NewPCG(3, 4)) //nolint:gosec // a deterministic test order
+				rng.Shuffle(len(readd), func(i, j int) { readd[i], readd[j] = readd[j], readd[i] })
+
+				var kept []string
+
+				for _, job := range readd {
+					if key := job.Key(); key == live.Key() || key == fresh.Key() {
+						kept = append(kept, key)
+					}
+				}
+
+				stored, err := s.storeNewJobsGuarded(ctx, readd, true, nil)
+				So(err, ShouldBeNil)
+				So(jobKeys(stored.jobsToQueue), ShouldResemble, kept)
+				So(utcDuplicates(stored.alreadyAdded), ShouldResemble, DuplicateBreakdown{
+					Complete:             len(mix) - 2,
+					CompleteSameRepGroup: len(own) + 2,
+					OtherRepGroups: []DuplicateRepGroup{
+						{RepGroup: sealedRG, Count: len(others) + 1, LastCompleted: others[len(others)-1].EndTime},
+						{RepGroup: openRG, Count: len(open), LastCompleted: open[len(open)-1].EndTime},
+						{RepGroup: overlayRG, Count: len(overlay), LastCompleted: overlay[len(overlay)-1].EndTime},
+					},
+				})
+			})
+
+		Convey("a sealed job of "+sealedRG+" run again and completed under another rep group, not yet folded, "+
+			"re-added under "+addRG+" counts as completed under the rep group of that newer entry", func() {
+			const rerunRG = "elsewhere-rerun"
+
+			rerun := underRepGroup(sealed[8:9], rerunRG)
+			_, err := s.storeNewJobsGuarded(ctx, rerun, false, nil)
+			So(err, ShouldBeNil)
+
+			rerun[0].State, rerun[0].Exited = JobStateComplete, true
+			rerun[0].EndTime = time.Date(2026, 12, 6, 10, 0, 0, 0, time.UTC)
+			rerun[0].StartTime = rerun[0].EndTime.Add(-time.Minute)
+			So(archiveJobsInStore(s, rerun), ShouldBeNil)
+
+			stored, err := s.storeNewJobsGuarded(ctx, underRepGroup(sealed[8:9], addRG), true, nil)
+			So(err, ShouldBeNil)
+			So(utcDuplicates(stored.alreadyAdded), ShouldResemble, DuplicateBreakdown{
+				Complete:       1,
+				OtherRepGroups: []DuplicateRepGroup{{RepGroup: rerunRG, Count: 1, LastCompleted: rerun[0].EndTime}},
+			})
+		})
+
+		plant := func(job *Job, version byte) {
+			k, err := parseLogKey(job.Key())
+			So(err, ShouldBeNil)
+
+			ref, found := x.lookup(k)
+			So(found, ShouldBeTrue)
+			So(ref.seg.open, ShouldBeNil)
+
+			plantRecordVersion(x, ref, version)
+			dropHistBlocks(s)
+		}
+
+		Convey("a sealed entry that cannot be decoded fails a re-add under another rep group, which reads it, "+
+			"but not one under its own, which does not", func() {
+			plant(sealed[1], 0)
+
+			_, err := s.storeNewJobsGuarded(ctx, underRepGroup(sealed[:3], addRG), true, nil)
+			So(err, ShouldWrap, errFlatMalformed)
+
+			stored, err := s.storeNewJobsGuarded(ctx, underRepGroup(sealed[:3], sealedRG), true, nil)
+			So(err, ShouldBeNil)
+			So(stored.alreadyAdded, ShouldResemble, DuplicateBreakdown{Complete: 3, CompleteSameRepGroup: 3})
+		})
+
+		Convey("a sealed entry written by a newer release fails a re-add under another rep group", func() {
+			plant(sealed[1], flatVersion+1)
+
+			_, err := s.storeNewJobsGuarded(ctx, underRepGroup(sealed[:3], addRG), true, nil)
+			So(err, ShouldWrap, errStoreVersionTooNew)
+		})
+
+		Convey("a failure to read a block or an unfolded entry fails a re-add under another rep group, not "+
+			"taken for the entry being damaged", func() {
+			dropHistBlocks(s)
+
+			var inHistory atomic.Bool
+
+			restore := wal.SetTestReadHook(func(name string) error {
+				history := strings.HasSuffix(name, histFileExt) || strings.HasSuffix(name, histFileExt+storeTmpExt)
+				if history == inHistory.Load() {
+					return syscall.EIO
+				}
+
+				return nil
+			})
+
+			Reset(restore)
+
+			for _, c := range []struct {
+				history bool
+				job     *Job
+			}{{true, sealed[0]}, {false, overlay[0]}} {
+				inHistory.Store(c.history)
+
+				_, err := s.storeNewJobsGuarded(ctx, underRepGroup([]*Job{sealed[2], c.job}, addRG), true, nil)
+				So(err, ShouldWrap, syscall.EIO)
+				So(errors.Is(err, errStoreCorrupt), ShouldBeFalse)
+			}
+		})
+
+		Convey("a failure to read the postings of the re-add's rep group fails it, though the entry's block "+
+			"is cached", func() {
+			_, err := s.retrieveCompleteJobsByKeys([]string{sealed[0].Key()})
+			So(err, ShouldBeNil)
+
+			dropHistFooters(s)
+
+			restore := wal.SetTestReadHook(func(name string) error {
+				if strings.HasSuffix(name, histFileExt) {
+					return syscall.EIO
+				}
+
+				return nil
+			})
+
+			Reset(restore)
+
+			_, err = s.storeNewJobsGuarded(ctx, underRepGroup(sealed[:1], addRG), true, nil)
+			So(err, ShouldWrap, syscall.EIO)
+		})
+	})
+}
+
+// archiveCompleted adds and archives n jobs of repGroup in s, with Cmds ending
+// in pad, the ith ending i seconds after the same time for every repGroup,
+// returning them.
+func archiveCompleted(ctx context.Context, s *logStore, repGroup, pad string, n int) []*Job {
+	jobs := make([]*Job, n)
+	end := time.Date(2026, 12, 5, 10, 0, 0, 0, time.UTC)
+
+	for i := range jobs {
+		jobs[i] = testDBJob(fmt.Sprintf("echo %s %d%s", repGroup, i, pad), repGroup)
+	}
+
+	_, err := s.storeNewJobsGuarded(ctx, jobs, false, nil)
+	So(err, ShouldBeNil)
+
+	for i, job := range jobs {
+		job.State, job.Exited = JobStateComplete, true
+		job.EndTime = end.Add(time.Duration(i) * time.Second)
+		job.StartTime = job.EndTime.Add(-time.Minute)
+	}
+
+	So(archiveJobsInStore(s, jobs), ShouldBeNil)
+
+	return jobs
+}
+
+// underRepGroup returns a job of each of jobs' Cmds, so of its key, of
+// repGroup.
+func underRepGroup(jobs []*Job, repGroup string) []*Job {
+	under := make([]*Job, len(jobs))
+	for i, job := range jobs {
+		under[i] = testDBJob(job.Cmd, repGroup)
+	}
+
+	return under
+}
+
+// utcDuplicates returns d with each LastCompleted in UTC, so that it compares
+// equal to one of the same instant however it was decoded.
+func utcDuplicates(d DuplicateBreakdown) DuplicateBreakdown {
+	d.OtherRepGroups = slices.Clone(d.OtherRepGroups)
+	for i := range d.OtherRepGroups {
+		d.OtherRepGroups[i].LastCompleted = d.OtherRepGroups[i].LastCompleted.UTC()
+	}
+
+	return d
 }
 
 // plantRecordVersion rewrites the block of x's sealed segment holding the
@@ -958,6 +1228,18 @@ func plantRecordVersion(x *histIndex, ref histRef, version byte) {
 
 	copy(data[off:], block)
 	So(os.WriteFile(path, data, dbFilePermission), ShouldBeNil)
+}
+
+// dropHistFooters empties s's cache of history segment footer sections.
+func dropHistFooters(s *logStore) {
+	c := s.segs().footers
+
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	c.order.Init()
+	clear(c.byN)
+	c.size = 0
 }
 
 // damageCompressedLength damages the start of compressed bytes, where both
