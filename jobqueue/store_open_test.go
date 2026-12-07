@@ -615,7 +615,7 @@ func TestStoreRuntimeErrorsNameConfigured(t *testing.T) {
 				withManualBackupTicks()
 
 				cfg.deployment = internal.Production
-				closedBackedStoreOfTwoSegments(ctx, cfg)
+				closedBackedStoreOfSegments(ctx, cfg, 2)
 				before := segmentContents(cfg.dbBkFile)
 
 				plantFileHolding(filepath.Join(target, mergedSegmentsFile), "garbage\n")
@@ -647,7 +647,7 @@ func TestStoreRuntimeErrorsNameConfigured(t *testing.T) {
 				withManualBackupTicks()
 
 				cfg.deployment = internal.Production
-				closedBackedStoreOfTwoSegments(ctx, cfg)
+				closedBackedStoreOfSegments(ctx, cfg, 2)
 				before := segmentContents(cfg.dbBkFile)
 
 				_, err := CompactDBFileStats(cfg.dbFile, cfg.dbBkFile)

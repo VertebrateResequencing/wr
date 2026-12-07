@@ -3898,26 +3898,51 @@ Amended 2026-12-07 (PR review pass 9, A5): a backup carries on across
 segments the backup holds that the store no longer has, below its newest.
 Their absence proves nothing, as a segment can be lost other than by a
 merge (a delete, a copy missing it), and the backup's may then be its only
-copy. So only a segment `backup-merged` in the store directory names, which
-compaction notes durably before a merge deletes it (E6, amended
-2026-12-07), counts as replaced: by the local segment numbered next after
-it, the merge's. The step ships that segment again, though the backup
-holds one of its number (the merge's old last segment), then deletes the
-replaced segments from the backup and syncs it, then drops from
-`backup-merged`, durably, the numbers neither the store nor the backup
-holds, deleting the file once it names none. A put is durable once it
-returns, so a crash at any point leaves a backup holding every record,
-some maybe twice, which a restore reads as a store reads a merge cut short
-(E6 test 2); a checkpoint names no segment, so no checkpoint or recovery
-cut waits on it. Bytes the backup holds are shipped again only if a crash
-came between that put and those deletes. A segment the store lacks that
-`backup-merged` does not name is kept in the backup, never shipped over,
-and logged at warn, naming it, by the first tick to find that set of
-segments. Tests: `TestCompactThenBackupTickContinues` (directory and fake
-S3 backups, a crash at each op of the tick, and a segment deleted from a
-store that was not compacted, which the backup keeps and restores) and
+copy. So only a segment `backup-merged` in the store directory proves
+replaced counts. Compaction notes there durably, before a merge deletes
+anything (E6, amended 2026-12-07), a line `n m` in 8-digit lower-case hex
+for each segment n the merge replaced, m being the segment it merged n
+into. A segment counts as replaced only if its line names m and the
+store holds m: a line is written only once m is in place, and after that
+the store's m is that segment, unchanged, or a later merge's, which holds
+all it held, so m holds its records. As a deliberate extra guard, not
+part of that proof, a segment is also kept if a line names its m as
+replaced in turn, which only a later merge onto a leftover input leaves.
+Amended again 2026-12-07 (PR review pass 10, A5): number
+adjacency proves nothing, as a compaction killed between its deletes
+leaves inputs beside m, and the next local segment above a replaced one
+may be such an input. The step ships each such m again, though the
+backup holds one of its number (the merge's old last segment), then
+deletes the replaced segments from the backup and syncs it, then drops
+from `backup-merged`, durably, the numbers neither the store nor the
+backup holds, deleting the file once it names none. A put is durable
+once it returns, so a crash at any point leaves a backup holding every
+record, some maybe twice, which a restore reads as a store reads a merge
+cut short (E6 test 2); a checkpoint names no segment, so no checkpoint
+or recovery cut waits on it. Bytes the backup holds are shipped again
+only if a crash came between that put and those deletes. A segment the
+store lacks that `backup-merged` does not prove replaced is kept in the
+backup, never shipped over, and logged at warn, naming it, by the first
+tick to find that set of segments. A line of one number, as compaction
+wrote before pass 10, proves nothing, so its segment is kept so. A
+malformed line, or one whose m is not after its n, fails the tick,
+naming the file under `dbFile` as configured. Tests:
+`TestCompactThenBackupTickContinues` (directory and fake S3 backups, a
+crash at each op of the tick, and a segment deleted from a store that
+was not compacted, which the backup keeps and restores),
 `TestCompactThenBackupTickReshipsOnlyMerged` (a full segment after the
-merged run is not shipped again).
+merged run is not shipped again), `TestCompactKilledMidDeletesThenBackupTick`
+(a merge of 2 or 3 segments killed before its rename, before its note,
+or after it with each subset of its inputs deleted, then a tick: the
+backup restores every completion, holds the store's segments and loses
+only those deleted, each after shipping m; with a fake S3 backup too,
+and a crash at each op of the tick), `TestCompactTwiceThenBackupTick`
+(two compactions before a tick, the second merging the first's merged
+segments, and one merged segment then lost another way, whose replaced
+segments the backup keeps), `TestCompactOntoLeftoverInputThenBackupTick`
+(a later merge onto a leftover input: the backup keeps the segment noted
+merged into it) and `TestCompactBackupMergedNotes` (malformed and
+one-number lines).
 
 **Package:** `jobqueue/`, `cmd/`
 **File:** `jobqueue/store_backup.go`, `jobqueue/store_backup_tick.go`,
@@ -3925,6 +3950,7 @@ merged run is not shipped again).
 **Test file:** `jobqueue/store_backup_tick_test.go`,
 `jobqueue/store_backup_identity_test.go`,
 `jobqueue/store_compact_backup_test.go`,
+`jobqueue/store_compact_backup_crash_test.go`,
 `cmd/manager_stop_shutdown_test.go`
 
 **Acceptance tests:**
@@ -4137,9 +4163,13 @@ merged segments, the new sealed segment, the new wal files and the new
 checkpoint, never deletes `VERSION` (no `startBackupAgain`), then deletes
 the local files kept, as after any tick, and the backup's copies of the
 segments the merges replaced (E4, amended 2026-12-07). For that, each merge
-first adds the numbers of the segments it will delete to `backup-merged` in
-the store directory, durably, after renaming the merged segment into
-place; with no backup location it writes no such file. Until that start
+notes in `backup-merged` in the store directory, durably, after renaming
+the merged segment into place and before deleting anything, each segment
+it will delete with the number of the merged segment (the run's last), and
+notes any segment an earlier merge merged into one of those as merged into
+this one instead, so the proof holds after a second compaction before a
+tick (amended again 2026-12-07, PR review pass 10, A5); with no backup
+location it writes no such file. Until that start
 the store holds those files, so compaction frees less disk then. Without
 a backup location compaction is unchanged, and test 1's single wal file
 holds.
@@ -4147,7 +4177,8 @@ holds.
 **Package:** `jobqueue/`, `cmd/`
 **File:** `jobqueue/store_compact.go`, `cmd/manager.go`
 **Test file:** `jobqueue/store_compact_test.go`,
-`jobqueue/store_compact_backup_test.go`
+`jobqueue/store_compact_backup_test.go`,
+`jobqueue/store_compact_backup_crash_test.go`
 
 **Acceptance tests:**
 

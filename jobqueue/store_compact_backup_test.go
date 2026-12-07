@@ -56,7 +56,7 @@ func TestCompactThenBackupTickContinues(t *testing.T) {
 		withManualBackupTicks()
 
 		cfg := incBackupConfig(t, internal.Production)
-		done := closedBackedStoreOfTwoSegments(ctx, cfg)
+		done := closedBackedStoreOfSegments(ctx, cfg, 2)
 		before := segmentContents(cfg.dbBkFile)
 		So(slices.Sorted(maps.Keys(before)), ShouldResemble, []uint32{1, 2})
 
@@ -149,7 +149,7 @@ func TestCompactThenBackupTickContinues(t *testing.T) {
 			fake := withFakeS3Objects()
 			cfg := incBackupConfig(t, internal.Production)
 			cfg.dbBkFile = storeWipeS3Backup
-			closedBackedStoreOfTwoSegments(ctx, cfg)
+			closedBackedStoreOfSegments(ctx, cfg, 2)
 
 			So(s3HistKeys(fake), ShouldResemble, []string{histName(1), histName(2)})
 
@@ -185,28 +185,6 @@ func TestCompactThenBackupTickContinues(t *testing.T) {
 				So(s3HistKeys(fake), ShouldResemble, []string{histName(1), histName(2)})
 			})
 		})
-}
-
-// closedBackedStoreOfTwoSegments makes the store cfg names, whose folder is
-// paused: 20 completions folded into sealed segment 1, a tick, 20 more folded
-// into segment 2, then a close, whose final tick ships them. It returns the
-// completed jobs.
-func closedBackedStoreOfTwoSegments(ctx context.Context, cfg storeConfig) []*Job {
-	s, err := openLogStoreLocked(ctx, cfg)
-	So(err, ShouldBeNil)
-
-	first := addIncTestJobs(ctx, s, "compact backup first", compactBackedJobs)
-	archiveIncTestJobs(s, first)
-	foldOverlay(s)
-	So(s.backupTick(), ShouldBeNil)
-
-	second := addIncTestJobs(ctx, s, "compact backup second", compactBackedJobs)
-	archiveIncTestJobs(s, second)
-	foldOverlay(s)
-	So(s.close(ctx), ShouldBeNil)
-	So(histNumbers(cfg.dbFile), ShouldResemble, []uint32{1, 2})
-
-	return slices.Concat(first, second)
 }
 
 func TestCompactThenBackupTickReshipsOnlyMerged(t *testing.T) {

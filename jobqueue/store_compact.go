@@ -103,8 +103,9 @@ func readSegmentRaw(dir string, n uint32) (histSegmentRaw, error) {
 // in dir into one segment (see mergeSegments), so that the segments a folder
 // sealed by age, or a store of little history, become as few as segments it
 // fills. Each merge calls noteReplaced, if not nil, as for a store with a
-// backup location, with the segments it replaces (see mergeSegments).
-func mergeSmallSegments(dir string, noteReplaced func(replaced []uint32) error) error {
+// backup location, with the segments it replaces and the one it merges them
+// into (see mergeSegments).
+func mergeSmallSegments(dir string, noteReplaced func(replaced []uint32, into uint32) error) error {
 	numbers, err := histSegmentNumbers(dir)
 	if err != nil {
 		return err
@@ -135,17 +136,18 @@ func mergeSmallSegments(dir string, noteReplaced func(replaced []uint32) error) 
 // segments the merged one repeats, which a key lookup (the newest segment
 // wins) and the queries, which give each key once, read as they read the run.
 // On an error before the rename the .tmp is removed and the run is unchanged.
-// If noteReplaced is not nil, it is called with the others before they are
-// deleted, to note them durably (see mergedSegmentsFile), so that a backup
-// tick deletes the backup's copies of them only once it has shipped the
-// merged segment, and never those of a segment the store lost any other way.
-func mergeSegments(dir string, run []uint32, noteReplaced func(replaced []uint32) error) error {
+// If noteReplaced is not nil, it is called with the others, and the run's
+// last, which the merged segment is numbered, before they are deleted, to
+// note them durably (see mergedSegmentsFile), so that a backup tick deletes
+// the backup's copies of them only once it has shipped the merged segment,
+// and never those of a segment the store lost any other way.
+func mergeSegments(dir string, run []uint32, noteReplaced func(replaced []uint32, into uint32) error) error {
 	if err := placeMerged(dir, run); err != nil {
 		return err
 	}
 
 	if noteReplaced != nil {
-		if err := noteReplaced(run[:len(run)-1]); err != nil {
+		if err := noteReplaced(run[:len(run)-1], run[len(run)-1]); err != nil {
 			return err
 		}
 	}
@@ -670,10 +672,10 @@ func compactStoreDir(ctx context.Context, cfg storeConfig) error {
 		return err
 	}
 
-	var noteReplaced func(replaced []uint32) error
+	var noteReplaced func(replaced []uint32, into uint32) error
 	if cfg.dbBkFile != "" {
-		noteReplaced = func(replaced []uint32) error {
-			return noteMergedSegments(cfg.dbFile, cfg.configuredDBFile, replaced)
+		noteReplaced = func(replaced []uint32, into uint32) error {
+			return noteMergedSegments(cfg.dbFile, cfg.configuredDBFile, replaced, into)
 		}
 	}
 

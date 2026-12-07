@@ -8150,3 +8150,135 @@
     nil-in-production seam; red then green, the swap-back mutant killed,
     vet, lint 3x and farmgate runs/p10reqstat (test and race, 1416 each)
     pass; committed on that check.
+- [x] A compaction killed while deleting a merge's inputs makes the next
+  backup tick delete records from the backup (PR review pass 10 area A5
+  finding 1): mergeSegments (jobqueue/store_compact.go ~157) deletes the
+  inputs in ascending order after noting all in backup-merged, so a crash
+  can leave higher inputs beside the merged segment; mergedAny
+  (store_backup_tick.go ~435) takes the next local segment above a
+  replaced one as the merge by number alone, so for run [1,2,3] merged
+  into 3 and killed after removing 1, the tick re-ships leftover input 2,
+  never ships the merged 3 (the backup holds the old 3), removes the
+  backup's 1 and forgets it: segment 1's completions are gone from the
+  backup, and the same tick's checkpoint deletes the wal parts that held
+  them.
+  - Source: pass 10 A5 reviewer, red TestP10A5MergeCrashMidDeletes
+    (segments 1-3 in store and dir backup, compaction stopped at
+    compactAtMerged, segment 1 removed, reopen, tick: backup segs [2 3],
+    restore holds 40 of 60 completions).
+  - Red command: `CGO_ENABLED=1 go test -tags netgo --count 1 ./jobqueue
+    -run '^TestCompactKilledMidDeletesThenBackupTick$'` (new, in
+    jobqueue/store_compact_backup_crash_test.go) on HEAD plus the test:
+    segments 1-3 of 20 completions each in the store and its directory
+    backup, a compaction merging them into 3 killed at compactAtMerged
+    (its note written), segment 1 then deleted as its merge would have,
+    reopen, tick: the backup restores `Expected: 60 Actual: 40`
+    completions, the tick having put `00000002.hist` (the leftover input)
+    where `00000003.hist` was expected. On HEAD the other new tests fail
+    too: every crash state that deleted an input loses completions, the
+    S3 case and a crash at each tick op lose 20, two compactions before a
+    tick re-ship the leftover 2, and a one-number `backup-merged` makes
+    the tick delete the backup's 1 and 2.
+  - Cause: `backup-merged` held only the numbers a merge replaced, and
+    the tick took the next local segment above each as the segment
+    holding its records (mergedAny), by number adjacency alone. A
+    compaction killed between its input deletes leaves inputs beside the
+    merged segment, so the tick re-shipped a leftover input, never shipped
+    the merged segment (the backup holding the run's old last), and
+    deleted the backup's only copy of a replaced segment's records.
+  - Fix: proof is exact. `backup-merged` holds a line `n m` (8-digit hex)
+    for each segment n a merge replaced, m the segment it merged n into
+    (the run's last), written durably after the rename and before any
+    delete, as before (mergeSegments' noteReplaced now gets `into`).
+    noteMergedSegments also moves to m every existing note whose segment
+    merged into is one of this merge's inputs, so a second compaction
+    before a tick keeps the proof (1->2 becomes 1->4 when 2 and 4 merge
+    into 4). The tick (replacedSegments, new provenMerge) counts a
+    segment the backup holds and the store lacks as replaced only if its
+    note names m, the store holds m and no note names m as replaced;
+    shipSegments re-ships exactly those m (mergedAny removed) and only
+    then removeReplaced deletes the replaced segments (a put is durable
+    once it returns: dirTarget.put syncs the directory). Anything else is
+    kept and warned of, as before (message now "as no merge is proven to
+    have replaced them"). A one-number line, as the unreleased previous
+    format wrote, parses but proves nothing (kept, warned; dropped when
+    the file is next rewritten). A malformed line, including one whose m
+    is not after n (new errMergedNotAfter), fails the tick with the
+    existing message naming the file under dbFile as configured.
+    Inputs are still deleted in ascending order: with exact proof the
+    order does not matter, and the tests cover every subset deleted.
+    Spec E4 and E6 2026-12-07 amendments and DEVELOPERS.md's
+    `backup-merged` row describe the new format and rule.
+  - Tests (jobqueue/store_compact_backup_crash_test.go):
+    TestCompactKilledMidDeletesThenBackupTick, for runs of 3 and 2 with a
+    directory backup, kills the merge before its rename, after its rename
+    but before its note, and after its note with each subset of its
+    inputs deleted; after the next tick the backup restores every
+    completion, holds exactly the store's segments, lost only the deleted
+    inputs, and put the merged segment before removing any; plus the
+    reviewer's case with a fake S3 backup (restored through a directory
+    copy of its objects) and a crash at each op of the tick.
+    TestCompactTwiceThenBackupTick: segments 1-4 compacted into 2 and 4,
+    then into 4 (completed, and killed before deleting 2); the tick puts
+    4 before removing 1, 2 and 3 (or 1 and 3), restoring all 80.
+    TestCompactBackupMergedNotes: seven malformed lines fail the tick,
+    leaving the backup's segments; a one-number file keeps 1 and 2 over
+    two ticks, warning once. closedBackedStoreOfSegments(k) replaces
+    closedBackedStoreOfTwoSegments (callers in store_compact_backup_test.go
+    and store_open_test.go). TestCompactThenBackupTickContinues and
+    TestCompactThenBackupTickReshipsOnlyMerged pass unchanged: a completed
+    compaction makes the same ops (put the merged segment, then remove
+    the replaced).
+  - Mutants (scratch copies of HEAD plus the fix), all 4 KILLED: M1
+    adjacency-only identification restored (provenMerge takes the next
+    local segment above a noted n): 5 failures (40 of 60 restored, S3
+    and tick-crash restores, chain re-ships 2); M2 removeReplaced before
+    the put loop: 11 (order checks, and restores fail in the tick-crash
+    tests, new and TestCompactThenBackupTickContinues'); M3 a one-number
+    line taken as proof (by adjacency): 1 (the backup's 1 and 2
+    removed); M4 the chain update skipped: 2 (the backup keeps 1).
+  - Gates: go vet with the five tag sets clean; `make lint` 3 times,
+    each with a fresh GOLANGCI_LINT_CACHE, 0 issues (go.sum unchanged);
+    farmgate runs/p10mergecrash: test PASS (1419 passed, 26 skipped,
+    farm22-hgi01) and race PASS (1419 passed, 25 skipped,
+    farm22-ibackup01).
+  - Review round 1 (FAIL): the proof's "store holds m" condition was
+    untested; with provenMerge's `!holdsSegment(segs, m)` dropped, the
+    whole `Compact|BackupTick|StoreRuntimeErrors` suite passed. Added to
+    TestCompactTwiceThenBackupTick: after the first compaction (store
+    [2 4], notes `1 2` and `3 4`), segment 2 is deleted from the store
+    another way; the tick keeps the backup's 1 and 2, removes only 3
+    ([1 2 4]) and restores all 80. That mutant (M5) restores
+    `Expected: 80 Actual: 60`: KILLED.
+    The "no note names m as replaced" exclusion is not needed for the
+    proof (a note is written only once m is in place; afterwards the
+    store's m is that segment unchanged or a later merge's, which holds
+    all it held). It stays as a deliberate extra guard; provenMerge's and
+    replacedSegments' comments, spec E4 and DEVELOPERS.md's row now say
+    so. New TestCompactOntoLeftoverInputThenBackupTick builds the one
+    state where it matters: full segment 1 and small 2, 3; a compaction
+    of 2 and 3 into 3 killed before deleting 2; then one of 1 and the
+    leftover 2 into 2, leaving `backup-merged` exactly
+    `00000001 00000002` and `00000002 00000003`; two ticks keep the
+    backup's 1, warn once and restore every completion. With the guard
+    removed (M6) the tick removes 1: KILLED. The warning wording is left
+    as is: it says the backup "may" hold their only copy, which stays
+    true of what the tick proves, and splitting the message by reason
+    would add a second log path for a state only a crash plus a second
+    compaction reaches. closedBackedStoreOfSizes generalises
+    closedBackedStoreOfSegments for the uneven sizes.
+    Mutants rerun on scratch copies over `-run
+    'Compact|BackupTick|StoreRuntimeErrors'`: M1 7 failures, M2 11, M3 1,
+    M4 2, M5 1, M6 1, all KILLED.
+    Gates: go vet with the five tag sets clean; `make lint` 3 times,
+    fresh caches, 0 issues; go.sum unchanged; the changed tests plus
+    TestStoreOpen* under -race -count 3 pass; farmgate
+    runs/p10mergecrash2: test PASS (1420 passed, 26 skipped,
+    farm22-hgi01) and race PASS (1420 passed, 25 skipped,
+    farm22-ibackup01).
+  - Round 2 (orchestrator check, 2026-12-07): round 1's reviewer traced
+    the fix correct at every crash point and failed only the untested
+    "store holds m" condition; round 2 is tests and comments only (the
+    lost-merged-segment case, and the leftover-input-remerged case for the
+    extra guard), M1-M6 all killed, vet, lint 3x and farmgate
+    runs/p10mergecrash2 (test and race, 1420 each) pass.
