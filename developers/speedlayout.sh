@@ -5,8 +5,8 @@
 #
 #   developers/speedlayout.sh <tree> <pkg> <layout> <outdir>
 #
-# A benchmark's speed can depend by up to about 10% on where the linker places
-# the test binary's code, so one test-only commit can move a benchmark with no
+# A benchmark's speed can vary by about 15% with where the linker places the
+# test binary's code, so one test-only commit can move a benchmark with no
 # product change (bugfix 261119 item I). speed.sh therefore builds each
 # package's test binary in several layouts and pools their samples. Layout 0 is
 # the tree as it is: this prints nothing. Layout k > 0 adds k empty Test

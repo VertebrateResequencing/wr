@@ -60,21 +60,21 @@ project adheres to [Semantic Versioning](http://semver.org/).
 - The manager creates the lock file `db.lock` beside its database directory,
   so the directory holding `managerdbfile` must be writable.
 - The manager deletes or overwrites only files it wrote. `wr manager start`
-  refuses a `managerdbfile` directory that holds files wr did not write and
-  none of its own, naming one of them. It also refuses to restore a damaged
-  database directory from backup while the directory holds a file wr did not
-  write. In both cases it leaves everything in place: move the file out and
-  start the manager again. A restore leaves out the files in the backup that
-  wr did not write, and the development wipe deletes only the files wr wrote;
-  each names the rest in a warning. Recovery and backups keep `.tmp` files wr
-  did not write, and name them in a warning. While a backup directory or S3
-  prefix holds a `VERSION` or `IDENTITY` that wr did not write, or holds
-  files or directories wr did not write and none of its own, every backup
-  fails, with an error logged at most once a minute, until those files are
-  moved. An empty directory and `lost+found` hold nothing, so a backup
-  directory holding only those, such as a new mount point, is a new backup.
-  A start that resumes an interrupted conversion refuses, changing nothing,
-  when the kept `db.bolt-pre-<version>` file is gone or something else is at
+  refuses a `managerdbfile` directory that holds files wr did not write and none
+  of its own, naming one of them, or whose `IDENTITY` file wr did not write. It
+  also refuses to restore a damaged database directory from backup while the
+  directory holds a file wr did not write. In each case it leaves everything in
+  place: move the file out and start the manager again. A restore leaves out the
+  files in the backup that wr did not write, and the development wipe deletes
+  only the files wr wrote; each names the rest in a warning. Recovery and
+  backups keep `.tmp` files wr did not write, and name them in a warning. While
+  a backup directory or S3 prefix holds a `VERSION` or `IDENTITY` that wr did
+  not write, or holds files or directories wr did not write and none of its own,
+  every backup fails, with an error logged at most once a minute, until those
+  files are moved. An empty directory and `lost+found` hold nothing, so a backup
+  directory holding only those, such as a new mount point, is a new backup. A
+  start that resumes an interrupted conversion refuses, changing nothing, when
+  the kept `db.bolt-pre-<version>` file is gone or something else is at
   `managerdbfile`, and says what to move or put back.
 - The `managerdbbatchdelay` and `managerdbbatchsize` config options are
   removed, as the new database format has no batched writes to tune. Config
@@ -148,6 +148,10 @@ Performance only.
   commands (about 2ms per 20,000).
 
 #### If the manager crashed
+- A database left empty by a manager killed during its first start is now
+  restored from the backup, or started new if there is none, instead of
+  being started as an empty database whose next backup replaced the good
+  backup.
 - A runner is no longer given a command before the manager has saved that it
   gave it out. If saving took over 10 seconds, the manager gave it out
   anyway, so after a crash another runner could run the same command again
@@ -163,6 +167,12 @@ Performance only.
   made while the manager could not be reached, just as the same client's
   previous request would have timed out, no longer sometimes hangs for good,
   even after the manager is back, instead of failing at its own timeout.
+- `wr cloud deploy` onto an existing server whose manager did not answer no
+  longer destroys that server, and the database on it, when the local
+  database cannot be accessed or the local copy of the cloud ssh key cannot
+  be written. For the database it now warns, as it now also does when the
+  local database cannot be uploaded, and leaves the server's own database in
+  place; for the key it stops, leaving the server as it was.
 
 
 ## [0.39.0] - 2026-10-12

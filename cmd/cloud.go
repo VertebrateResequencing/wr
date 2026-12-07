@@ -1095,6 +1095,21 @@ func handleManagerConnectFailure(provider *cloud.Provider, server *cloud.Server,
 	dieAfterManagerFailure(failureMsg, server.IP)
 }
 
+// bootstrapLocalDBFailure handles a problem, described by msg and a, that
+// stops the local database being uploaded. A server wr may already have
+// started on holds its own database and backup, so it is left running, with a
+// warning; a freshly spawned one is torn down before dying.
+func bootstrapLocalDBFailure(provider *cloud.Provider, wrMayHaveStarted bool, msg string, a ...any) {
+	if wrMayHaveStarted {
+		warn(msg+"; the server keeps its own database", a...)
+
+		return
+	}
+
+	teardown(context.Background(), provider)
+	die(msg, a...)
+}
+
 // bootstrapWriteRemoteConfig creates the remote wr config file, optionally
 // uploading the local database first so the remote manager works on the same
 // ports/domain and uses the right db backup location.
@@ -1134,28 +1149,31 @@ func bootstrapDBBackupLocation(provider *cloud.Provider, server *cloud.Server,
 	// database at <db>.sync and no db; uploading nothing would deploy an empty
 	// remote whose next teardown replaces that file
 	if err := jobqueue.PutBackSetAsideDB(ctx, config.ManagerDBFile); err != nil {
-		teardown(ctx, provider)
-		die("failed to recover the local database set aside beside %s: %s", config.ManagerDBFile, err)
+		bootstrapLocalDBFailure(provider, wrMayHaveStarted,
+			"failed to recover the local database set aside beside %s: %s", config.ManagerDBFile, err)
+
+		return defaultDBBackupName
 	}
 
 	// copy over our database
 	_, errf := os.Stat(config.ManagerDBFile)
 	if errf != nil {
 		if !os.IsNotExist(errf) {
-			teardown(ctx, provider)
-			die("failed to access the local database: %s", errf)
+			bootstrapLocalDBFailure(provider, wrMayHaveStarted, "failed to access the local database: %s", errf)
 		}
 
 		return defaultDBBackupName
 	}
 
 	if errf = uploadLocalDB(ctx, server, config.ManagerDBFile,
-		filepath.Join("./.wr_"+config.Deployment, "db")); errf == nil {
-		info("copied local database to remote server")
-	} else if !wrMayHaveStarted {
-		teardown(ctx, provider)
-		die("failed to upload local database to the server at %s: %s", server.IP, errf)
+		filepath.Join("./.wr_"+config.Deployment, "db")); errf != nil {
+		bootstrapLocalDBFailure(provider, wrMayHaveStarted,
+			"failed to upload local database to the server at %s: %s", server.IP, errf)
+
+		return defaultDBBackupName
 	}
+
+	info("copied local database to remote server")
 
 	return defaultDBBackupName
 }
@@ -1199,21 +1217,9 @@ func bootstrapUploadResourceFiles(provider *cloud.Provider, server *cloud.Server
 		die("failed to upload wr cloud resources file to the server at %s: %s", server.IP, err)
 	}
 
-	localKeyFile := filepath.Join(config.ManagerDir, "cloud_resources."+providerName+".key")
-
-	if err := os.WriteFile(localKeyFile, []byte(provider.PrivateKey()), ownerReadWrite); err != nil {
-		teardown(ctx, provider)
-		die("failed to create key file %s: %s", localKeyFile, err)
-	}
-
-	remoteKeyFile := filepath.Join("./.wr_"+config.Deployment, "cloud_resources."+providerName+".key")
-	if err := server.UploadFile(ctx, localKeyFile, remoteKeyFile); err != nil && !wrMayHaveStarted {
-		teardown(ctx, provider)
-		die("failed to upload wr cloud key file to the server at %s: %s", server.IP, err)
-	}
-
 	chmod600OrWarn(server, remoteResourceFile)
-	chmod600OrWarn(server, remoteKeyFile)
+
+	bootstrapUploadKeyFile(provider, server, provider.PrivateKey(), wrMayHaveStarted)
 }
 
 // bootstrapUploadCertFiles uploads our TLS cert, key and (if present) CA files.
@@ -1254,6 +1260,33 @@ func bootstrapUploadCAFile(provider *cloud.Provider, server *cloud.Server, wrMay
 	}
 
 	chmod600OrWarn(server, remoteCAFile)
+}
+
+// bootstrapUploadKeyFile writes our ssh private key to the local key file and
+// uploads that file to the server.
+func bootstrapUploadKeyFile(provider *cloud.Provider, server *cloud.Server, key string,
+	wrMayHaveStarted bool) {
+	ctx := context.Background()
+	localKeyFile := filepath.Join(config.ManagerDir, "cloud_resources."+providerName+".key")
+
+	// this deploy's ssh port forwarding uses the local key file, and a failed
+	// write can leave it truncated, so the deploy cannot carry on; a server wr
+	// may already have started on is kept, as it holds its own database
+	if err := os.WriteFile(localKeyFile, []byte(key), ownerReadWrite); err != nil {
+		if !wrMayHaveStarted {
+			teardown(ctx, provider)
+		}
+
+		die("failed to create key file %s: %s", localKeyFile, err)
+	}
+
+	remoteKeyFile := filepath.Join("./.wr_"+config.Deployment, "cloud_resources."+providerName+".key")
+	if err := server.UploadFile(ctx, localKeyFile, remoteKeyFile); err != nil && !wrMayHaveStarted {
+		teardown(ctx, provider)
+		die("failed to upload wr cloud key file to the server at %s: %s", server.IP, err)
+	}
+
+	chmod600OrWarn(server, remoteKeyFile)
 }
 
 // chmod600OrWarn runs chmod 600 on the given remote path, warning on failure.

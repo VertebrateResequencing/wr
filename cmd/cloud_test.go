@@ -36,8 +36,10 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime/debug"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"syscall"
 	"testing"
@@ -829,6 +831,213 @@ func recordExportStoreCalls(t *testing.T, payload string, err error) *[]string {
 	}
 
 	return &calls
+}
+
+func TestCloudDeployLocalDBFailure(t *testing.T) {
+	oldConfig := config
+	oldCmdExit := cmdExit
+
+	t.Cleanup(func() {
+		config = oldConfig
+		cmdExit = oldCmdExit
+
+		clog.ToDefault()
+	})
+
+	cmdExit = func(code int) { panic(commandExitPanic{code: code}) }
+
+	Convey("Given a production deployment with a local db backup location and no db file", t, func() {
+		dir := t.TempDir()
+		config = &internal.Config{
+			Deployment:      internal.Production,
+			ManagerDBFile:   filepath.Join(dir, "db"),
+			ManagerDBBkFile: filepath.Join(dir, "db_bk"),
+		}
+		uploads := recordCloudUploads(t)
+		logged := clog.ToBufferAtLevel("warn")
+
+		Convey("and a FIFO at db.corrupt, which cannot be put back", func() {
+			corrupt := config.ManagerDBFile + ".corrupt"
+			So(syscall.Mkfifo(corrupt, ownerReadWrite), ShouldBeNil)
+
+			Convey("deploying onto a server wr may have started on warns once, naming the FIFO, and uploads "+
+				"nothing, without tearing the deployment down", func() {
+				dbBk, toreDown, exitCode := bootstrapDBBackupLocationOnZeroProvider(true)
+				So(toreDown, ShouldBeFalse)
+				So(exitCode, ShouldEqual, 0)
+				So(dbBk, ShouldEqual, defaultDBBackupName)
+				So(*uploads, ShouldBeEmpty)
+				So(logLines(logged.String()), ShouldHaveLength, 1)
+				So(logged.String(), ShouldContainSubstring, corrupt)
+				So(logged.String(), ShouldContainSubstring, "move it aside")
+			})
+
+			Convey("deploying onto a freshly spawned server tears the deployment down", func() {
+				_, toreDown, _ := bootstrapDBBackupLocationOnZeroProvider(false)
+				So(toreDown, ShouldBeTrue)
+				So(*uploads, ShouldBeEmpty)
+			})
+		})
+
+		Convey("and a regular file as the db file's directory, so neither the put-back nor the stat can "+
+			"look in it", func() {
+			parent := filepath.Join(dir, "notadir")
+			So(os.WriteFile(parent, nil, ownerReadWrite), ShouldBeNil)
+
+			config.ManagerDBFile = filepath.Join(parent, "db")
+
+			Convey("deploying onto a server wr may have started on warns once, about the put-back, and "+
+				"uploads nothing, without tearing the deployment down", func() {
+				dbBk, toreDown, exitCode := bootstrapDBBackupLocationOnZeroProvider(true)
+				So(toreDown, ShouldBeFalse)
+				So(exitCode, ShouldEqual, 0)
+				So(dbBk, ShouldEqual, defaultDBBackupName)
+				So(*uploads, ShouldBeEmpty)
+				So(logLines(logged.String()), ShouldHaveLength, 1)
+				So(logged.String(), ShouldContainSubstring, "failed to recover the local database set aside")
+				So(logged.String(), ShouldContainSubstring, syscall.ENOTDIR.Error())
+			})
+		})
+
+		Convey("and a db file that is a symlink to itself, which cannot be accessed", func() {
+			So(os.Symlink("db", config.ManagerDBFile), ShouldBeNil)
+
+			Convey("deploying onto a server wr may have started on warns, naming the db file and the error, "+
+				"and uploads nothing, without tearing the deployment down", func() {
+				dbBk, toreDown, exitCode := bootstrapDBBackupLocationOnZeroProvider(true)
+				So(toreDown, ShouldBeFalse)
+				So(exitCode, ShouldEqual, 0)
+				So(dbBk, ShouldEqual, defaultDBBackupName)
+				So(*uploads, ShouldBeEmpty)
+				So(logged.String(), ShouldContainSubstring, config.ManagerDBFile)
+				So(logged.String(), ShouldContainSubstring, syscall.ELOOP.Error())
+			})
+
+			Convey("deploying onto a freshly spawned server tears the deployment down", func() {
+				_, toreDown, _ := bootstrapDBBackupLocationOnZeroProvider(false)
+				So(toreDown, ShouldBeTrue)
+				So(*uploads, ShouldBeEmpty)
+			})
+		})
+
+		Convey("and a store directory as its db file that ExportStore fails on", func() {
+			So(os.Mkdir(config.ManagerDBFile, ownerReadWriteExecute), ShouldBeNil)
+
+			recordExportStoreCalls(t, "", errCloudTestExport)
+
+			Convey("deploying onto a server wr may have started on warns, naming the error, and uploads "+
+				"nothing, without tearing the deployment down or saying it copied the database", func() {
+				logged = clog.ToBufferAtLevel("info")
+
+				dbBk, toreDown, exitCode := bootstrapDBBackupLocationOnZeroProvider(true)
+				So(toreDown, ShouldBeFalse)
+				So(exitCode, ShouldEqual, 0)
+				So(dbBk, ShouldEqual, defaultDBBackupName)
+				So(*uploads, ShouldBeEmpty)
+				So(logLines(logged.String()), ShouldHaveLength, 1)
+				So(logged.String(), ShouldContainSubstring, "failed to upload local database")
+				So(logged.String(), ShouldContainSubstring, errCloudTestExport.Error())
+			})
+
+			Convey("deploying onto a freshly spawned server tears the deployment down", func() {
+				_, toreDown, _ := bootstrapDBBackupLocationOnZeroProvider(false)
+				So(toreDown, ShouldBeTrue)
+				So(*uploads, ShouldBeEmpty)
+			})
+		})
+	})
+}
+
+// bootstrapDBBackupLocationOnZeroProvider calls bootstrapDBBackupLocation
+// with a zero Provider, whose TearDown panics, returning what it returned and
+// what callOnZeroProvider says.
+func bootstrapDBBackupLocationOnZeroProvider(wrMayHaveStarted bool) (dbBk string, toreDown bool, exitCode int) {
+	toreDown, exitCode = callOnZeroProvider(func() {
+		dbBk = bootstrapDBBackupLocation(&cloud.Provider{}, cloud.NewServer("ubuntu", "192.0.2.10", ""),
+			wrMayHaveStarted)
+	})
+
+	return dbBk, toreDown, exitCode
+}
+
+// logLines returns the non-empty lines of logged.
+func logLines(logged string) []string {
+	return slices.DeleteFunc(strings.Split(logged, "\n"), func(line string) bool { return line == "" })
+}
+
+func TestCloudDeployLocalKeyFileFailure(t *testing.T) {
+	oldConfig := config
+	oldCmdExit := cmdExit
+	oldProviderName := providerName
+
+	t.Cleanup(func() {
+		config = oldConfig
+		cmdExit = oldCmdExit
+		providerName = oldProviderName
+
+		clog.ToDefault()
+	})
+
+	cmdExit = func(code int) { panic(commandExitPanic{code: code}) }
+	providerName = "openstack"
+
+	Convey("Given a local cloud key file that cannot be written, as a directory is at its path", t, func() {
+		dir := t.TempDir()
+		config = &internal.Config{Deployment: internal.Production, ManagerDir: dir}
+		keyFile := filepath.Join(dir, "cloud_resources."+providerName+".key")
+		So(os.Mkdir(keyFile, ownerReadWriteExecute), ShouldBeNil)
+
+		logged := clog.ToBufferAtLevel("error")
+
+		upload := func(wrMayHaveStarted bool) func() {
+			return func() {
+				bootstrapUploadKeyFile(&cloud.Provider{}, cloud.NewServer("ubuntu", "192.0.2.10", ""), "key",
+					wrMayHaveStarted)
+			}
+		}
+
+		Convey("deploying onto a server wr may have started on dies, naming the key file, without tearing "+
+			"the deployment down", func() {
+			toreDown, exitCode := callOnZeroProvider(upload(true))
+			So(toreDown, ShouldBeFalse)
+			So(exitCode, ShouldEqual, 1)
+			So(logged.String(), ShouldContainSubstring, "failed to create key file "+keyFile)
+		})
+
+		Convey("deploying onto a freshly spawned server tears the deployment down", func() {
+			toreDown, _ := callOnZeroProvider(upload(false))
+			So(toreDown, ShouldBeTrue)
+		})
+	})
+}
+
+// callOnZeroProvider calls run, which is given a zero Provider, whose
+// TearDown panics, returning whether it tried to tear the deployment down,
+// and the code it died with (0 if it did not). cmdExit must panic with a
+// commandExitPanic.
+func callOnZeroProvider(run func()) (toreDown bool, exitCode int) {
+	defer func() {
+		recovered := recover()
+		if recovered == nil {
+			return
+		}
+
+		if exitPanic, ok := recovered.(commandExitPanic); ok {
+			exitCode = exitPanic.code
+
+			return
+		}
+
+		if !bytes.Contains(debug.Stack(), []byte("cloud.(*Provider).TearDown")) {
+			panic(recovered)
+		}
+
+		toreDown = true
+	}()
+
+	run()
+
+	return false, 0
 }
 
 func TestCloudTeardownSetsLocalDBAside(t *testing.T) {

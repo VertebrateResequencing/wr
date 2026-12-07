@@ -154,11 +154,10 @@ linters:
       # .tmp entries a read of its own directory lists, and Lstats or opens a
       # history segment's NNNNNNNN.hist.tmp; compaction sizes the store files
       # at the top level of the configured dbFile; and backups download into
-      # its own directory
-      # under fixed names; export and read check that the stopped store's
-      # directory they are given is one. G703 fires on them only when the
-      # reliability_repro tests are linted, as those pass env-given paths (a
-      # gosec taint source) into the store.
+      # its own directory under fixed names; export and read check that the
+      # stopped store's directory they are given is one. G703 fires on them
+      # only when the reliability_repro tests are linted, as those pass
+      # env-given paths (a gosec taint source) into the store.
       - linters:
           - gosec
         path: jobqueue/store_(backup|backup_parts|backup_tick|checkpoint|compact|content|convert|export|fsutil|log|open|recover|restore|seal|segment|symlink|wipe)\.go

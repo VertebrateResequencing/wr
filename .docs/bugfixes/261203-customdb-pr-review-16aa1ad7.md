@@ -7864,3 +7864,137 @@
     each; go.sum unchanged; farmgate (runs/p9emptydb2): test PASS (1412
     passed, 26 skipped, 37 packages), race PASS (1412 passed, 25
     skipped).
+- [x] A redeploy onto an existing server tears that deployment down over a
+  local leftover (PR review pass 9 area A9 finding 1): in
+  bootstrapDBBackupLocation (cmd/cloud.go ~1135) a PutBackSetAsideDB
+  failure (e.g. errLeftoverNotWrs for a non-regular db.corrupt, or a failed
+  rename) calls teardown unconditionally, though wrMayHaveStarted (deploy
+  reusing a server whose manager does not answer) guards every other
+  bootstrap failure, since that server holds its own db and db_bk; the
+  older local stat-error path (~1143) likewise tears down.
+  - Source: pass 9 A9 reviewer, red
+    TestP9A9RedeployDoesNotTearDownForLocalLeftover (no db, a FIFO at
+    db.corrupt, wrMayHaveStarted true, zero Provider: panics in
+    cloud.(*Provider).TearDown from bootstrapDBBackupLocation).
+  - Red (2026-12-07): new TestCloudDeployLocalDBFailure (cmd/cloud_test.go)
+    calls bootstrapDBBackupLocation with a zero Provider, whose TearDown
+    panics, and cmdExit made to panic; its helper
+    bootstrapDBBackupLocationOnZeroProvider tells a teardown (the stack
+    holds `cloud.(*Provider).TearDown`) from a die. With no db and a FIFO
+    at db.corrupt, and with db a symbolic link to itself (os.Stat fails
+    ELOOP, not "not exist", while the put-back's Lstat finds db), the two
+    wrMayHaveStarted true cases failed for the stated reason (toreDown
+    true), and the two freshly spawned server cases passed.
+  - Cause: both the PutBackSetAsideDB failure and the non-"not exist" stat
+    failure called teardown and die whatever wrMayHaveStarted said. Develop
+    had no put-back step, but did tear down on the stat failure for any
+    server, so a redeploy that could not stat the local db destroyed the
+    existing server there too; a freshly spawned server keeps develop's
+    teardown and die.
+  - Fix: `cmd/cloud.go` new bootstrapLocalDBFailure: with wrMayHaveStarted
+    it warns with the failure's message plus "; not uploading it, so the
+    server keeps its own database" and returns, and bootstrapDBBackupLocation
+    returns defaultDBBackupName without uploading; otherwise it tears down
+    and dies with the message as before. The put-back message names the
+    local db file and the error (errLeftoverNotWrs names the leftover); the
+    stat message keeps develop's text, as os.Stat's error already names
+    the file (a mutant adding the path again survived, so it was dropped).
+    CHANGELOG line added under Fixed > "If the manager could not be
+    reached", since develop tore down on the stat path.
+  - Mutants (scratch copy, each FAILED TestCloudDeployLocalDBFailure): M1
+    guard `if wrMayHaveStarted` -> `if false`; M2 -> `if true`; M3 put-back
+    call passes false; M4 stat call passes false; M5 warning removed; M6
+    teardown removed from the fresh-server path.
+  - Review round 1 (2026-12-07): FAIL on two required changes plus two to
+    close the class. R1: on a redeploy a failed upload of the local
+    database was silent, though uploadLocalDB can now fail for local
+    reasons (createExportFile, exportStore or Sync). It now goes through
+    bootstrapLocalDBFailure, whose warning ends "; the server keeps its
+    own database"; new TestCloudDeployLocalDBFailure case (store directory
+    db, exportStore failing): exactly one log line, naming the error, at
+    info level so "copied local database" would show; no teardown, exit 0;
+    a fresh server is torn down. Red: the old upload branch failed it (no
+    warning). (a) The FIFO case and a new case whose db's parent is a
+    regular file (put-back and stat both ENOTDIR) assert exactly one log
+    line, so dropping the `return` after the put-back failure is caught.
+    (b) bootstrapUploadResourceFiles tore down on a failed local write of
+    the cloud key file even on a redeploy (as develop did). Continuing is
+    not safe: this deploy's ssh port forwarding (startForwarding's `ssh -i
+    keyPath`) uses that file, and os.WriteFile truncates it first, so a
+    failed write can leave it unusable, and a later forwarding failure
+    tears down unconditionally. So with wrMayHaveStarted it now dies
+    without teardown; a fresh server still tears down and dies. The write
+    and key upload moved to the new bootstrapUploadKeyFile, which takes
+    the key, so a test can reach it without a Provider's resources (a zero
+    Provider's PrivateKey panics). New TestCloudDeployLocalKeyFileFailure:
+    a directory at the key file's path; redeploy dies with exit 1 naming
+    the file, no teardown; fresh server tears down. Red: the old
+    unconditional teardown failed it. callOnZeroProvider factors the
+    panic classification both tests use. CHANGELOG line extended to the
+    upload and the key file.
+  - Review round 1 mutants (scratch copy, rerun on the final code, each
+    FAILED a changed test): M1-M6 as before (M5 now drops the reworded
+    warning); M7 no `return` after the put-back failure; M8 upload call
+    passes false; M9 key guard `if !wrMayHaveStarted` -> `if false`; M10
+    key failure returns instead of dying; M11 no `return` after the upload
+    failure (first survived, as "copied local database" is logged at info;
+    killed once that case logs at info).
+  - Gates (both items together): `go vet ./...` clean with tags netgo,
+    netgo,race, netgo,reliability, netgo,reliability_repro and
+    netgo,reliability_repro,reliability. `make lint` 3 times, each with a
+    fresh GOLANGCI_LINT_CACHE: 0 issues each (a first run's 2 contextcheck
+    findings, warn and die in a helper taking ctx, were fixed by the helper
+    making its own context, and the mutants rerun on that code); go.sum
+    unchanged. farmgate (runs/p9cloud): test PASS (1413 passed, 26
+    skipped, 37 packages), race PASS (1413 passed, 25 skipped).
+- [x] CHANGELOG omits two user-visible changes and three docs drift (PR
+  review pass 9 area A9 findings 2-4): no entry for an empty dbFile now
+  being restored from the backup (8e56370d) rather than develop starting an
+  empty database the next backup then wrote over the good backup; the
+  refusal list doesn't say start refuses a store directory whose IDENTITY
+  wr did not write (e791c3e5); developers/speedlayout.sh says layouts move
+  a benchmark by about 10% where DEVELOPERS.md and speed.sh say 15%;
+  .golangci.yml ~156-158 has a broken comment wrap; DEVELOPERS.md ~47
+  names recoveredRunningJobs, which exists nowhere (pre-existing).
+  - Red: none, documentation only.
+  - Fix: CHANGELOG.md Unreleased: Fixed > "If the manager crashed" gains,
+    first as the highest impact (the whole backup lost), a database left
+    empty by a manager killed during its first start now being restored
+    from the backup or started new; Changed's refusal paragraph now says
+    start also refuses a `managerdbfile` directory whose `IDENTITY` file wr
+    did not write ("In both cases" -> "In each case"). speedlayout.sh's
+    header now says about 15%, the figure DEVELOPERS.md measured (each
+    tree's six layouts spanned about 15%: base -5.8% to +9.5%, head -6.7%
+    to +10.1% of base's median) and speed.sh states. .golangci.yml's G703
+    comment rewrapped, words unchanged. DEVELOPERS.md now names
+    `recoversIntoRun` (jobqueue/server.go, on HEAD and develop), which
+    puts a recovered running job, or a reserved one with a recorded runner
+    pid and host, back into Run; recoveredRunningJobs was a map #550 added
+    and bugfix 260726-4 removed.
+  - Gates (both items together): `go vet ./...` clean with tags netgo,
+    netgo,race, netgo,reliability, netgo,reliability_repro and
+    netgo,reliability_repro,reliability. `make lint` 3 times, each with a
+    fresh GOLANGCI_LINT_CACHE: 0 issues each (a first run's 2 contextcheck
+    findings, warn and die in a helper taking ctx, were fixed by the helper
+    making its own context, and the mutants rerun on that code); go.sum
+    unchanged. farmgate (runs/p9cloud): test PASS (1413 passed, 26
+    skipped, 37 packages), race PASS (1413 passed, 25 skipped).
+  - Review round 1 (2026-12-07): R2: the Changed refusal paragraph had a
+    119-character line; the whole paragraph is rewrapped to 80 columns.
+  - Review round 1 gates (both items, final code): `go vet ./...` clean
+    with the five tag sets; changed tests (TestCloudDeployLocalDBFailure,
+    TestCloudDeployLocalKeyFileFailure, TestCloudDeployUploadsLocalDB)
+    `-race -count 3` PASS; `make lint` 3 times, fresh caches, 0 issues
+    each (a first run's dupword finding in bootstrapUploadKeyFile's doc
+    comment was reworded); go.sum unchanged; farmgate (runs/p9cloud2):
+    test PASS (1414 passed, 26 skipped, 37 packages), race PASS (1414
+    passed, 25 skipped).
+  - Review round 2 (fresh reviewer, 2026-12-07): code and tests verified
+    (redeploy failures warn once or, for the key file, die without
+    teardown; fresh servers keep develop's teardown; mutants A-C killed;
+    vet, lint, changed tests -race -count 3, farmgate runs/p9cloud2 PASS);
+    FAIL only on the CHANGELOG cloud entry claiming an upload failure used
+    to destroy the server (develop ignored it silently). Orchestrator
+    reworded the entry: the upload failure now warns. Doc-only; gated with
+    this commit. Pre-existing teardowns on other redeploy failures are
+    deferred as .docs/delivery-queue.md row 28.

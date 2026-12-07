@@ -44,7 +44,7 @@ is **secondary**. If a change trades reliability of this flow for anything else,
 it is wrong. Two invariants underpin it and must stay intact:
 
 - **The background recovery window** (`recoverInBackground` / `isRecovering` /
-  `ErrRecovering` / `rescheduleReadyAfterRecovery`; `recoveredRunningJobs`). On
+  `ErrRecovering` / `rescheduleReadyAfterRecovery`; `recoversIntoRun`). On
   restart, still-owned running jobs are recovered into Run so a re-sent archive
   is accepted. This is what makes "give up on `ErrBadJob`" safe.
 - **`ClientRetryTime` = 24h** and the client give-up set = exactly
