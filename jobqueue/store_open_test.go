@@ -4759,6 +4759,53 @@ func TestStoreOpenSymlinkedDBFileErrors(t *testing.T) {
 			})
 		})
 	})
+
+	for name, tc := range map[string]struct {
+		target func(dir string) string
+		errno  syscall.Errno
+	}{
+		"whose directory path runs through a regular file": {
+			target: func(dir string) string {
+				afile := filepath.Join(dir, "afile")
+				So(os.WriteFile(afile, nil, dbFilePermission), ShouldBeNil)
+
+				return filepath.Join(afile, "sub", "target.db")
+			},
+			errno: syscall.ENOTDIR,
+		},
+		"whose directory path loops": {
+			target: func(dir string) string {
+				So(os.Symlink("loop", filepath.Join(dir, "loop")), ShouldBeNil)
+
+				return filepath.Join(dir, "loop", "target.db")
+			},
+			errno: syscall.ELOOP,
+		},
+	} {
+		Convey("Given a db file that is a symbolic link to a path "+name, t, func() {
+			cfg, _ := logStoreOpenConfig(t)
+			target := tc.target(t.TempDir())
+			So(os.Symlink(target, cfg.dbFile), ShouldBeNil)
+
+			opening := "open " + cfg.dbFile + ": " + tc.errno.Error()
+
+			Convey("ResolveDBFile fails with its errno, naming the db file as configured", func() {
+				_, err := ResolveDBFile(cfg.dbFile)
+				So(err, ShouldWrap, tc.errno)
+				So(err.Error(), ShouldEqual, opening)
+			})
+
+			Convey("a start fails with ErrDBUnreadable naming the db file as configured, with a start's "+
+				"advice, leaving the link", func() {
+				_, _, err := openStore(ctx, cfg)
+				So(err, ShouldWrap, ErrDBUnreadable)
+				So(err, ShouldWrap, tc.errno)
+				So(err.Error(), ShouldEqual, ErrDBUnreadable.Error()+" "+cfg.dbFile+" ("+opening+"); it has "+
+					"been left untouched, so resolve the reported problem and start wr again")
+				soLinkTo(cfg.dbFile, target)
+			})
+		})
+	}
 }
 
 // truncateByOne cuts the last byte off the file at path, returning the size it

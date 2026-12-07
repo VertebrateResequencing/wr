@@ -1541,6 +1541,38 @@ func TestCloudSymlinkedLocalDB(t *testing.T) {
 		})
 	})
 
+	Convey("Given a db file that is a symbolic link to a path through a regular file, which cannot be followed",
+		t, func() {
+			dir := t.TempDir()
+			link := filepath.Join(dir, "db")
+			afile := filepath.Join(t.TempDir(), "afile")
+			target := filepath.Join(afile, "sub", "target.db")
+			So(os.WriteFile(afile, nil, ownerReadWrite), ShouldBeNil)
+			So(os.Symlink(target, link), ShouldBeNil)
+
+			logged := clog.ToBufferAtLevel("warn")
+
+			defer clog.ToDefault()
+
+			Convey("a teardown sync warns, naming the db file as configured and the error, and still writes "+
+				"the remote's backup file beside the db file as configured", func() {
+				var backedUp []string
+
+				err := syncLocalDB(link, func(path string) error {
+					backedUp = append(backedUp, path)
+
+					return writingCloudTestBackup(path)
+				})
+				So(err, ShouldWrap, syscall.ENOTDIR)
+				So(err.Error(), ShouldContainSubstring, "the remote database is at "+link+jobqueue.SyncedDBSuffix)
+				So(backedUp, ShouldResemble, []string{link + jobqueue.SyncedDBSuffix})
+				So(logged.String(), ShouldContainSubstring, "could not follow the local database's symbolic link")
+				So(logged.String(), ShouldContainSubstring, "open "+link+": "+syscall.ENOTDIR.Error())
+				soFileHolds(link+jobqueue.SyncedDBSuffix, cloudTestBackupPayload)
+				soLinkTo(link, target)
+			})
+		})
+
 	Convey("Given a db file that is a symbolic link to a bbolt file in another directory", t, func() {
 		dir, targetDir := t.TempDir(), t.TempDir()
 		link, target := filepath.Join(dir, "db"), filepath.Join(targetDir, "target.db")

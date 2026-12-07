@@ -8553,3 +8553,55 @@
     configured path with a warning) and closed mutants A, D and E; all 11
     mutants killed (H shows a start's refusal unchanged); vet, lint 3x and
     farmgate runs/p10cloudlink2 (test and race, 1424 each) pass.
+- [x] A symlinked dbFile whose target's directory path runs through a
+  regular file, or loops, fails the start with an error naming no path (PR
+  review pass 10 area A7 findings 1-2): linkedPath
+  (jobqueue/store_symlink.go ~138) returns filepath.EvalSymlinks' bare
+  ENOTDIR or its "EvalSymlinks: too many links" (not syscall.ELOOP);
+  followDBFileLinks returns it unwrapped, unreadableOr claims neither, so
+  a start fails with "not a directory" or "EvalSymlinks: too many links",
+  naming neither dbFile nor giving advice; develop said "open <dbFile>:
+  not a directory" / "too many levels of symbolic links".
+  - Source: pass 10 A7 reviewer, red TestP10A7LinkThroughFileNamesDBFile
+    (queue.db -> <tmp>/afile/sub/target.db with afile a regular file) and
+    TestP10A7LinkThroughLoopNamesDBFile (queue.db -> <other>/loop/target.db
+    with loop -> loop).
+  - Red: two Conveys added to TestStoreOpenSymlinkedDBFileErrors (a link
+    to <tmp>/afile/sub/target.db with afile a regular file; a link to
+    <other>/loop/target.db with loop -> loop) failed for the stated
+    reason: ResolveDBFile returned "not a directory" and "EvalSymlinks:
+    too many links" (not wrapping ELOOP), and a start returned them
+    without ErrDBUnreadable or advice. A new TestCloudSymlinkedLocalDB
+    Convey (teardown sync of a link through a regular file) failed too:
+    its warning said "... itself: not a directory", naming no path.
+  - Cause: followDBFileLinks returned linkedPath's EvalSymlinks error
+    unwrapped. EvalSymlinks returns a bare syscall.ENOTDIR, Lstat or
+    Readlink path errors, or an errors.New "too many links" with no
+    sentinel (go1.27.1 path/filepath/symlink.go), and
+    openErrorThatIsNotCorruption claimed no ENOTDIR.
+  - Fix: followDBFileLinks now returns `&fs.PathError{Op: "open", Path:
+    dbFile, Err: lookupErrno(err)}`. lookupErrno returns the errno err
+    carries, as an open through the links would fail with, or ELOOP for
+    one with no errno. Only EvalSymlinks' "too many links" carries none,
+    so the code matches no message strings. openErrorThatIsNotCorruption
+    now claims ENOTDIR, which is not evidence of damage. So ResolveDBFile
+    (cloud teardown and deploy) says "open <dbFile>: not a directory" or
+    "open <dbFile>: too many levels of symbolic links", and a start wraps
+    that in ErrDBUnreadable with the usual advice to resolve the problem
+    and start wr again. Teardown's fallback still warns and syncs at the
+    configured path; the new cmd test pins it, with the link kept.
+  - Mutants (scratch copy, the three new tests): A drop the PathError
+    wrapping, B lookupErrno returns err instead of ELOOP, C drop ENOTDIR
+    from openErrorThatIsNotCorruption, D name the resolved path instead
+    of dbFile, E keep EvalSymlinks' error inside the PathError: all 5
+    KILLED.
+  - Gates: TestStore* (jobqueue) and TestCloud* (cmd, -race) pass; go vet
+    with the five tag sets clean; `make lint` 3 times, each with a fresh
+    GOLANGCI_LINT_CACHE, 0 issues (go.sum unchanged); farmgate
+    runs/p10linkerr: test PASS (1424 passed, 26 skipped, farm22-hgi01)
+    and race PASS (1424 passed, 25 skipped, farm22-ibackup01).
+  - Orchestrator check (2026-12-07): the prescribed wrap (PathError naming
+    dbFile, errno or ELOOP) plus ENOTDIR joining the existing not-damage
+    list beside EISDIR and ELOOP; 5 mutants killed; vet, lint 3x and
+    farmgate runs/p10linkerr (test and race, 1424 each) pass; committed on
+    that check.

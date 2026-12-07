@@ -82,7 +82,7 @@ func followDBFileLinks(dbFile string, refuseCorrupt bool) (string, error) {
 		}
 
 		if path, err = linkedPath(path, target); err != nil {
-			return "", err
+			return "", &fs.PathError{Op: "open", Path: dbFile, Err: lookupErrno(err)}
 		}
 	}
 }
@@ -145,4 +145,17 @@ func linkedPath(link, target string) (string, error) {
 	}
 
 	return filepath.Join(resolved, base), nil
+}
+
+// lookupErrno returns the errno that err, of filepath.EvalSymlinks, carries, as
+// an open through the same links would fail with, so dropping the path inside
+// dbFile's links it names; or ELOOP for one that carries none, which is its
+// "too many links", as it has no sentinel for that and its other errors are
+// errnos or those of Lstat and Readlink.
+func lookupErrno(err error) error {
+	if errno, ok := errors.AsType[syscall.Errno](err); ok {
+		return errno
+	}
+
+	return syscall.ELOOP
 }

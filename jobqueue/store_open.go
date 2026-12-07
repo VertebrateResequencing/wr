@@ -490,14 +490,15 @@ func readFileAt(path, name string, off int64, n int) ([]byte, error) {
 func openErrorThatIsNotCorruption(err error, dbFile string) error {
 	switch {
 	case errors.Is(err, fs.ErrPermission), // includes EACCES and EPERM
-		errors.Is(err, syscall.EROFS),  // read-only filesystem
-		errors.Is(err, syscall.EISDIR), // a directory where the database should be
-		errors.Is(err, syscall.EIO),    // the device could not be read
-		errors.Is(err, syscall.EMFILE), // this process is out of file descriptors
-		errors.Is(err, syscall.ENFILE), // the machine is out of file descriptors
-		errors.Is(err, syscall.ENOMEM), // too little memory to map the database
-		errors.Is(err, syscall.ESTALE), // a stale handle on a network filesystem
-		errors.Is(err, syscall.ELOOP):  // symlinks the path could not be resolved through
+		errors.Is(err, syscall.EROFS),   // read-only filesystem
+		errors.Is(err, syscall.EISDIR),  // a directory where the database should be
+		errors.Is(err, syscall.EIO),     // the device could not be read
+		errors.Is(err, syscall.EMFILE),  // this process is out of file descriptors
+		errors.Is(err, syscall.ENFILE),  // the machine is out of file descriptors
+		errors.Is(err, syscall.ENOMEM),  // too little memory to map the database
+		errors.Is(err, syscall.ESTALE),  // a stale handle on a network filesystem
+		errors.Is(err, syscall.ELOOP),   // symlinks the path could not be resolved through
+		errors.Is(err, syscall.ENOTDIR): // a regular file where the path needs a directory
 		return unreadableError(err, dbFile)
 	}
 
