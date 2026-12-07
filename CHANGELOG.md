@@ -76,10 +76,6 @@ project adheres to [Semantic Versioning](http://semver.org/).
   A start that resumes an interrupted conversion refuses, changing nothing,
   when the kept `db.bolt-pre-<version>` file is gone or something else is at
   `managerdbfile`, and says what to move or put back.
-- `wr manager compact` now merges the files holding completed commands and
-  deletes log files whose changes it has folded in, instead of copying the
-  whole database, so it no longer needs twice the database's size in free
-  disk.
 - The `managerdbbatchdelay` and `managerdbbatchsize` config options are
   removed, as the new database format has no batched writes to tune. Config
   files that set them still load.
@@ -137,6 +133,10 @@ Performance only.
   completed commands to compressed files in the background.
 - Backing up the database no longer stalls the manager: each backup copies
   only the files that changed, without holding up the manager's own writes.
+- `wr manager compact` now merges the files holding completed commands and
+  deletes log files whose changes it has folded in, instead of copying the
+  whole database, so it no longer needs twice the database's size in free
+  disk.
 - Runners no longer wait for the manager's scheduling pass before they can
   take newly added, kicked or resumed commands.
 - Runners asking for a command no longer wait while the manager lists every

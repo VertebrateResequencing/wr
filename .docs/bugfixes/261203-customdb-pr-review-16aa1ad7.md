@@ -7426,3 +7426,15 @@
     failure case asserts the whole backup and its bolt-pre sibling are
     unchanged), the mutant is killed 8 of 8 single runs, and vet, lint 3x
     and farmgate runs/p8verfix3 (test and race, 1409 each) pass.
+- [x] The Makefile bench target's comment still says the benchmarks guard
+  BoltDB write-coalescing and report BoltDB writes and pages per job (PR
+  review pass 8 area A7 finding 1, smell); those metrics were retired with
+  bbolt (DEVELOPERS.md says so), and the benchmarks print only ns/op, B/op
+  and allocs/op.
+  - Fix: comment reworded to the log store's group commit and ns/op plus
+    -benchmem allocations; comment-only, gated with the next commit.
+- [x] CHANGELOG lists compact's lower disk need under Changed (PR review
+  pass 8 area A9, style): perf and resource improvements go under Fixed.
+  - Fix: the `wr manager compact` entry moved to Fixed > "With large queues
+    or many runners", after the backup entry; doc-only, gated with the
+    Makefile comment fix.
