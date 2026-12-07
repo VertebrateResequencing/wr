@@ -73,6 +73,8 @@ lets every live job's spec be addressed by file and offset.
     `store_segment.go` (Phase 2). Amended 2026-11-29 (item 2d.1): the
     history queries, which read segments alone, moved from
     `store_history_bolt.go` to `store_history_read.go`.
+    Amended 2026-12-07: the footer builder and the sort helpers moved
+    from `store_segment.go` to `store_segment_builder.go`.
   - `store_open.go`: location, lock, version, restore, dev wipe.
     Amended 2026-12-04: restore moved to `store_restore.go`, the dev wipe
     to `store_wipe.go`, store-content classification to `store_content.go`,
@@ -2853,8 +2855,12 @@ the first segment, a segment's drop of a key also hides that key's
 2026-11-29: a conversion writes segments). Live keys are filtered
 per query as listed under "Folder and history".
 
+Amended 2026-12-07: the footer builder and the sort helpers live in
+`jobqueue/store_segment_builder.go`.
+
 **Package:** `jobqueue/`
-**File:** `jobqueue/store_segment.go`, `jobqueue/store_history.go`
+**File:** `jobqueue/store_segment.go`, `jobqueue/store_segment_builder.go`,
+`jobqueue/store_history.go`
 **Test file:** `jobqueue/store_segment_test.go`,
 `jobqueue/store_history_blocks_test.go`
 

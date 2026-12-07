@@ -7449,3 +7449,48 @@
     asserts it is the later sync's own time (> 0, not the first's). That
     TakeMaxSync starts afresh is already asserted by TakeMaxSync() == 0
     straight after a take, which kills a Swap(0) -> Load() mutant.
+- [x] jobqueue/store_segment.go is 1659 lines with several responsibilities
+  (PR review pass 9 area A3 finding 1, smell): the sealed footer format,
+  the open segment's in-memory footer builder (histFooterBuilder), the
+  segment writer and generic sort helpers, like the store_log.go and
+  store_open.go splits already made by pure moves.
+  - Fix (pure moves, no code changes): whole top-level declarations, with
+    their doc comments, moved by the go/ast mover used for the earlier
+    splits, then goimports and `cleanorder -min-diff` on each file.
+    store_segment.go (1659 to 1156 lines) keeps the sealed footer format
+    and its parsing, the segment writer, `histFoldJob` and
+    `newHistFoldJob` (the writer makes them, store_seal.go reads them) and
+    the rest of its const block. New jobqueue/store_segment_builder.go
+    (547 lines, copyright header and a file comment) holds the
+    `histFooterBuilder` type, `newHistFooterBuilder` and all 18 of the
+    builder's methods that were in store_segment.go (`frozen`, `install`,
+    `drop`, `complete`, `lookup`, `footer`, `job`, `eachJob`, `lookedUp`,
+    `lookedUpUnder`, `repGroupNames`, `freezeDue`, `repGroupEnds`,
+    `noteRepGroup`, `noteGroupEnd`, `revDepPostings`, `noteRevDeps`,
+    `revDepValid`), its entry types `histBuiltJob` (with `facetEntry`),
+    `histBuiltEntry`, `compareBuiltEntryKey` and `histFrozen`, the
+    helpers only `revDepPostings` uses (`addHistPosting`,
+    `sortedHistPostings`), the sort helpers `sortByLogKey`,
+    `mergeSortedBy`, `radixBucketStarts` and `insertionSortByLogKey`, and
+    the constants only those use (`histFreezeMin`, `histFreezeRatio`,
+    `histRadixMin`, `histRadixBuckets`, `histInsertionMax`), each spec with
+    its comment, in one const block. The builder's methods in
+    store_facets.go (`jobClass`, `facetClusters`) stay there.
+    store_segment.go's file comment gains one sentence naming the new file.
+    The spec's file list and D2 (dated 2026-12-07 note, File line) and
+    DEVELOPERS.md's code map name it.
+  - Pure-move proof (a go/ast script): the multiset of top-level
+    declaration texts, doc and line comments included and const/var/type
+    blocks split into their specs, of HEAD's store_segment.go against the
+    two new files is identical (122 each side, 0 differing). Changing one
+    moved constant's value makes it report 2 differing, so it
+    discriminates. A non-blank-line multiset after the import blocks
+    differs only by the new const block's `const (` and `)` lines.
+  - Files: jobqueue/store_segment.go, new jobqueue/store_segment_builder.go,
+    DEVELOPERS.md, .docs/customdb/spec.md.
+  - Gates: `go build ./...` ok; `go vet ./...` clean with tags netgo,
+    netgo,race, netgo,reliability, netgo,reliability_repro and
+    netgo,reliability_repro,reliability. `make lint` 3 times, each with a
+    fresh GOLANGCI_LINT_CACHE: 0 issues each; go.sum unchanged. farmgate
+    (runs/p9segsplit/summary.txt): test PASS (1409 passed, 26 skipped, 37
+    packages), race PASS (1409 passed, 25 skipped).
