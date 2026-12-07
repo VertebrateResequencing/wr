@@ -778,8 +778,9 @@ whether `openStore` (including E2's recovery of `.restoring`), E6 compact,
    wr again). A dangling symbolic link at `VERSION` counts too: compact
    and `ReadStore` give this error, not "has no `VERSION`".
    The names are the wal files and their parts, `.ckpt`, sealed `.hist`,
-   `NNNNNNNN.hist.tmp`, `VERSION`, `IDENTITY`, `backup-cuts`, `SOURCE`
-   and `history.bolt`, and the `.tmp` of each that recovery deletes. The
+   `NNNNNNNN.hist.tmp`, `VERSION`, `IDENTITY`, `backup-cuts`,
+   `backup-merged` (amended 2026-12-07, E6), `SOURCE` and `history.bolt`,
+   and the `.tmp` of each that recovery deletes. The
    `backup-stage.tmp` directory (E2) is not a name a store file uses, so
    it is never refused, and recovery removes it. The error is not
    `errStoreCorrupt`, so E2 restores nothing over it, and nothing is
@@ -835,7 +836,8 @@ whether `openStore` (including E2's recovery of `.restoring`), E6 compact,
    Amended 2026-12-06 (PR review pass 7, A2): the same holds for every
    file the store creates or truncates, in its directory or one wr made
    for it: a checkpoint's `.ckpt.tmp` (Checkpoints, step 3), the `.tmp`
-   of `VERSION`, `IDENTITY`, `backup-cuts` and a conversion's `SOURCE`, a
+   of `VERSION`, `IDENTITY`, `backup-cuts`, `backup-merged` and a
+   conversion's `SOURCE`, a
    conversion's checkpoint, a wal file a restore assembles from parts in
    `.restoring` (E2), and a file a backup's download makes in the store
    directory, `.restoring` or `backup-stage.tmp`. Each is opened through
@@ -865,7 +867,8 @@ whether `openStore` (including E2's recovery of `.restoring`), E6 compact,
    rename), even within a wrapped or joined error, keeping what
    `errors.Is` and `errors.As` find; and a message the store itself
    formats naming such a path or `dbFile`, such as that of a malformed
-   `backup-cuts` or a conversion's, names it as configured too. Only the
+   `backup-cuts` or `backup-merged` or a conversion's, names it as
+   configured too. Only the
    path-carrying errors' own messages are rewritten, so no other text
    changes, and a path outside the store directory keeps its real path,
    even one whose name starts with the directory's: a restore's
@@ -3807,11 +3810,38 @@ type backupTarget interface {
 As an operator, I want backups that copy only new files, so that a backup
 never stalls the manager or rewrites gigabytes.
 
+Amended 2026-12-07 (PR review pass 9, A5): a backup carries on across
+`wr manager compact` (E6). A tick's history step also finds the sealed
+segments the backup holds that the store no longer has, below its newest.
+Their absence proves nothing, as a segment can be lost other than by a
+merge (a delete, a copy missing it), and the backup's may then be its only
+copy. So only a segment `backup-merged` in the store directory names, which
+compaction notes durably before a merge deletes it (E6, amended
+2026-12-07), counts as replaced: by the local segment numbered next after
+it, the merge's. The step ships that segment again, though the backup
+holds one of its number (the merge's old last segment), then deletes the
+replaced segments from the backup and syncs it, then drops from
+`backup-merged`, durably, the numbers neither the store nor the backup
+holds, deleting the file once it names none. A put is durable once it
+returns, so a crash at any point leaves a backup holding every record,
+some maybe twice, which a restore reads as a store reads a merge cut short
+(E6 test 2); a checkpoint names no segment, so no checkpoint or recovery
+cut waits on it. Bytes the backup holds are shipped again only if a crash
+came between that put and those deletes. A segment the store lacks that
+`backup-merged` does not name is kept in the backup, never shipped over,
+and logged at warn, naming it, by the first tick to find that set of
+segments. Tests: `TestCompactThenBackupTickContinues` (directory and fake
+S3 backups, a crash at each op of the tick, and a segment deleted from a
+store that was not compacted, which the backup keeps and restores) and
+`TestCompactThenBackupTickReshipsOnlyMerged` (a full segment after the
+merged run is not shipped again).
+
 **Package:** `jobqueue/`, `cmd/`
 **File:** `jobqueue/store_backup.go`, `jobqueue/store_backup_tick.go`,
 `cmd/root.go`
 **Test file:** `jobqueue/store_backup_tick_test.go`,
 `jobqueue/store_backup_identity_test.go`,
+`jobqueue/store_compact_backup_test.go`,
 `cmd/manager_stop_shutdown_test.go`
 
 **Acceptance tests:**
@@ -4014,9 +4044,27 @@ is the only one it makes. Nothing is decoded,
 so no record is counted unreadable (a conversion refuses an undecodable
 one, E1), and the std a conversion drops is not counted as stripped.
 
+Amended 2026-12-07 (PR review pass 9, A5): `CompactDBFileStats(dbFile,
+dbBkFile string)` takes the backup location as configured
+(`ManagerDBBkFile`, "" for none). With one, compaction's recovery and
+checkpoint delete no wal file or checkpoint (`keepRedundantFiles`, as an
+export keeps them), so the store's first local wal file still continues
+the incremental backup (E4): the next start's first tick ships only the
+merged segments, the new sealed segment, the new wal files and the new
+checkpoint, never deletes `VERSION` (no `startBackupAgain`), then deletes
+the local files kept, as after any tick, and the backup's copies of the
+segments the merges replaced (E4, amended 2026-12-07). For that, each merge
+first adds the numbers of the segments it will delete to `backup-merged` in
+the store directory, durably, after renaming the merged segment into
+place; with no backup location it writes no such file. Until that start
+the store holds those files, so compaction frees less disk then. Without
+a backup location compaction is unchanged, and test 1's single wal file
+holds.
+
 **Package:** `jobqueue/`, `cmd/`
 **File:** `jobqueue/store_compact.go`, `cmd/manager.go`
-**Test file:** `jobqueue/store_compact_test.go`
+**Test file:** `jobqueue/store_compact_test.go`,
+`jobqueue/store_compact_backup_test.go`
 
 **Acceptance tests:**
 

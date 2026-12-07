@@ -267,7 +267,7 @@ func TestManagerCompactRefusesWhileRunning(t *testing.T) {
 		managerCompactExit = func(code int) { exitCode = code }
 
 		compactCalled := false
-		compactDBFile = func(string) (jobqueue.CompactStats, error) {
+		compactDBFile = func(string, string) (jobqueue.CompactStats, error) {
 			compactCalled = true
 
 			return jobqueue.CompactStats{}, nil
@@ -309,7 +309,7 @@ func TestManagerCompactReportsSizes(t *testing.T) {
 		managerCompactExit = func(code int) { exitCode = code }
 
 		stats := jobqueue.CompactStats{BeforeSize: 2500000, AfterSize: 1200000}
-		compactDBFile = func(string) (jobqueue.CompactStats, error) { return stats, nil }
+		compactDBFile = func(string, string) (jobqueue.CompactStats, error) { return stats, nil }
 
 		Convey("with its sizes before and after", func() {
 			logged := clog.ToBufferAtLevel("info")

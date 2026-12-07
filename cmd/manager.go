@@ -653,7 +653,10 @@ wr's database is a directory holding a log of recent changes, checkpoints of
 the jobs not yet complete and segments of completed jobs. This command folds
 the log into the segments, makes a checkpoint, deletes the log files whose
 changes that checkpoint now holds and merges small segments into larger
-ones, reporting the database's size before and after.
+ones, reporting the database's size before and after. With a database backup
+location configured (managerdbbkfile), the log files are kept until the next
+start's backup has copied what it lacks of them, so the backup carries on
+rather than being made again from scratch.
 
 Compaction cannot run online, so the manager must be stopped: it refuses to
 run (exiting non-zero, leaving the database untouched) if a manager is
@@ -683,7 +686,7 @@ than this wr supports, or with a malformed schema stamp.`,
 			return
 		}
 
-		stats, err := compactDBFile(config.ManagerDBFile)
+		stats, err := compactDBFile(config.ManagerDBFile, config.ManagerDBBkFile)
 		if err != nil {
 			clog.Error(context.Background(), fmt.Sprintf("failed to compact the database: %s", err))
 			managerCompactExit(1)

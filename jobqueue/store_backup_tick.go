@@ -126,6 +126,22 @@ const (
 	// makes the backup's copy of the file match (see matchRecoveryCuts). That
 	// tick deletes it.
 	recoveryCutsFile = "backup-cuts"
+
+	// mergedSegmentsFile names the file in a store directory in which `wr
+	// manager compact` of a store with a backup location notes, durably and
+	// before it deletes them, the numbers of the sealed segments each merge
+	// replaced (see mergeSegments), so that a backup tick deletes the
+	// backup's copies of those, and only those, once it has shipped the
+	// segments that replace them (see replacedSegments). Ticks drop the
+	// numbers they no longer need from it, and delete it once it notes none.
+	mergedSegmentsFile = "backup-merged"
+
+	// backupSegmentsKeptLogMsg is logged at warn, with their numbers, by a
+	// tick that finds the backup holds sealed segments the store no longer
+	// has that no merge replaced (see replacedSegments): it keeps them, as
+	// the backup's may be their only copy.
+	backupSegmentsKeptLogMsg = "incremental backup kept sealed segments the store no longer has, as no merge " +
+		"replaced them; the backup may hold their only copy"
 )
 
 // logBackupEvery, if above 0, replaces minimumTimeBetweenBackups (in
@@ -239,6 +255,133 @@ func (b *incBackup) forgetContents(first uint32) {
 	clear(b.done)
 }
 
+// replacedSegments returns the numbers, ascending, of the sealed segments the
+// backup holds that segs, the store's, ascending by number, lacks below its
+// newest: replaced, those mergedSegmentsFile notes a merge replaced, and
+// unproven, the others. A merge numbers its segment the run's last (see
+// mergeSegments), so the segment of segs numbered next after each replaced
+// one holds its records. An unproven one was lost some other way, as by a
+// delete or a copy missing it, so the backup's may be its only copy.
+func (b *incBackup) replacedSegments(segs []*histSegment) (replaced, unproven []uint32) {
+	if len(segs) == 0 {
+		return nil, nil
+	}
+
+	newest := segs[len(segs)-1].n
+
+	for n := range b.hists {
+		if n >= newest || holdsSegment(segs, n) {
+			continue
+		}
+
+		if b.merged[n] {
+			replaced = append(replaced, n)
+		} else {
+			unproven = append(unproven, n)
+		}
+	}
+
+	slices.Sort(replaced)
+	slices.Sort(unproven)
+
+	return replaced, unproven
+}
+
+// holdsSegment reports whether segs, ascending by number, holds segment n.
+func holdsSegment(segs []*histSegment, n uint32) bool {
+	_, found := slices.BinarySearchFunc(segs, n, func(seg *histSegment, n uint32) int { return cmp.Compare(seg.n, n) })
+
+	return found
+}
+
+// removeReplaced deletes from the backup, durably, the segments replaced, as
+// replacedSegments gives, once the caller has shipped the segments that
+// replace them: a put is durable once it returns, so a crash at any point
+// leaves a backup holding each record, maybe twice, which a restore reads as
+// the store reads a merge a crash cut short (see mergeSegments).
+func (b *incBackup) removeReplaced(replaced []uint32) error {
+	if len(replaced) == 0 {
+		return nil
+	}
+
+	for _, n := range replaced {
+		if err := b.target.remove(filepath.Base(histSegmentPath("", n))); err != nil {
+			return err
+		}
+
+		delete(b.hists, n)
+	}
+
+	return b.target.sync()
+}
+
+// noteMergedSegments adds numbers, of sealed segments a merge replaced, to
+// those mergedSegmentsFile in dir notes, durably; name is dir as configured.
+func noteMergedSegments(dir, name string, numbers []uint32) error {
+	merged, err := readMergedSegments(dir, name)
+	if err != nil {
+		return err
+	}
+
+	for _, n := range numbers {
+		merged[n] = true
+	}
+
+	return writeMergedSegments(dir, merged)
+}
+
+// readMergedSegments returns the numbers of the sealed segments
+// mergedSegmentsFile in dir notes a merge replaced; none if it is not there.
+// A malformed file is named under name, dir as configured.
+func readMergedSegments(dir, name string) (map[uint32]bool, error) {
+	merged := make(map[uint32]bool)
+
+	data, err := os.ReadFile(filepath.Join(dir, mergedSegmentsFile))
+	if errors.Is(err, fs.ErrNotExist) {
+		return merged, nil
+	}
+
+	if err != nil {
+		return nil, err
+	}
+
+	for line := range strings.Lines(string(data)) {
+		var n uint32
+
+		if _, err = fmt.Sscanf(line, "%x\n", &n); err != nil {
+			return nil, fmt.Errorf("%s holds %q, not a history segment number: %w; delete it to let backups "+
+				"and compaction go on, after which the backup keeps the segments a compaction merged",
+				filepath.Join(name, mergedSegmentsFile), line, err)
+		}
+
+		merged[n] = true
+	}
+
+	return merged, nil
+}
+
+// writeMergedSegments makes mergedSegmentsFile in dir note merged, durably,
+// deleting it, durably, if merged is empty.
+func writeMergedSegments(dir string, merged map[uint32]bool) error {
+	path := filepath.Join(dir, mergedSegmentsFile)
+
+	if len(merged) == 0 {
+		if err := removeIfExists(path); err != nil {
+			return err
+		}
+
+		return syncDir(dir)
+	}
+
+	var content []byte
+
+	for _, n := range slices.Sorted(maps.Keys(merged)) {
+		content = fmt.Appendf(content, "%0*x\n", wal.SegmentDigits, n)
+	}
+
+	return writeFileDurably(path, content)
+}
+
 // splitOtherStoresFiles returns the names of entries, the files of another
 // store's backup, but VERSION and IDENTITY: rest, those a store writes (see
 // isStoreFileName and isStoreTmpName), by their whole names, and kept, the
@@ -259,6 +402,46 @@ func splitOtherStoresFiles(entries []backupEntry) (rest, kept []string) {
 	return rest, kept
 }
 
+// mergedAny reports whether segs[i] is the segment a merge of any of replaced
+// made: one of them is numbered between segs[i-1] and it.
+func mergedAny(segs []*histSegment, i int, replaced []uint32) bool {
+	return slices.ContainsFunc(replaced, func(n uint32) bool {
+		return n < segs[i].n && (i == 0 || n > segs[i-1].n)
+	})
+}
+
+// warnSegmentsKept logs backupSegmentsKeptLogMsg at warn, naming unproven, the
+// segments the backup keeps though the store lacks them (see
+// replacedSegments), unless the last warning named the same ones.
+func (s *logStore) warnSegmentsKept(unproven []uint32) {
+	b := s.inc
+	if len(unproven) == 0 || slices.Equal(unproven, b.keptWarned) {
+		return
+	}
+
+	b.keptWarned = unproven
+
+	clog.Warn(s.ctx, backupSegmentsKeptLogMsg, "backup", b.target.describe(), "segments", unproven)
+}
+
+// forgetMergedSegments drops from mergedSegmentsFile, durably, the numbers the
+// backup no longer needs: of segments neither the store nor the backup holds.
+// One the store still holds, as a crash between a merge's rename and its
+// deletes leaves, is kept.
+func (s *logStore) forgetMergedSegments(segs []*histSegment) error {
+	b := s.inc
+
+	before := len(b.merged)
+
+	maps.DeleteFunc(b.merged, func(n uint32, _ bool) bool { return !b.hists[n] && !holdsSegment(segs, n) })
+
+	if len(b.merged) == before {
+		return nil
+	}
+
+	return writeMergedSegments(s.dir, b.merged)
+}
+
 // backupRead is what a tick read the backup holds: its files, the names of
 // the leftover .tmp files of a store's among them, and of the other .tmp
 // files, which no store writes (see noteEntries), the names of its
@@ -276,9 +459,15 @@ type backupRead struct {
 // forgetBackupContents), then lists the backup's files (see backupEntries),
 // notes what they are (see noteEntries) and reads its VERSION and IDENTITY,
 // refusing a backup holding files of another program's (see
-// checkBackupFiles), returning what it read.
+// checkBackupFiles), returning what it read. It reads afresh too the segments
+// mergedSegmentsFile notes a merge replaced.
 func (s *logStore) readBackupAfresh() (backupRead, error) {
 	if err := s.forgetBackupContents(); err != nil {
+		return backupRead{}, err
+	}
+
+	var err error
+	if s.inc.merged, err = readMergedSegments(s.dir, s.name); err != nil {
 		return backupRead{}, err
 	}
 
@@ -518,6 +707,12 @@ type incBackup struct {
 	segFolded      historyPos
 	parts          map[uint32][]backupPart
 	sealedEnds     map[uint32]int64
+
+	// merged, read at each readBackupAfresh, holds the numbers of the sealed
+	// segments mergedSegmentsFile notes a merge replaced, and keptWarned the
+	// numbers warnSegmentsKept last logged. tickMu guards both.
+	merged     map[uint32]bool
+	keptWarned []uint32
 
 	// mu, under which nothing else is taken, guards gating, whether the store
 	// keeps what the backup may need, held and heldNext, the local checkpoints
@@ -1793,13 +1988,21 @@ func (s *logStore) shipHistory() error {
 // is never changed once sealed, so the backup copies each once. A segment
 // sealed after the segment index is taken is shipped by a later tick, after
 // that tick's history step, so the invariant that the backup's checkpoint's
-// histFrom is at or below F_b holds (spec E4, step 2).
+// histFrom is at or below F_b holds (spec E4, step 2). A segment that `wr
+// manager compact` merged others into (see mergeSegments) is shipped again,
+// though the backup holds one of its number, as it then holds the merge's last
+// segment, and the backup's copies of the others are deleted only after that,
+// so the backup always holds every record (see replacedSegments). Only the
+// segments mergedSegmentsFile notes a merge replaced count: a segment the
+// store lost any other way is kept in the backup, and logged.
 func (s *logStore) shipSegments() error {
 	b := s.inc
 	segs := s.segs()
+	replaced, unproven := b.replacedSegments(segs.segs)
+	s.warnSegmentsKept(unproven)
 
-	for _, seg := range segs.segs {
-		if b.hists[seg.n] {
+	for i, seg := range segs.segs {
+		if b.hists[seg.n] && !mergedAny(segs.segs, i, replaced) {
 			continue
 		}
 
@@ -1815,7 +2018,11 @@ func (s *logStore) shipSegments() error {
 		b.segShipped, b.segFolded = true, segs.folded
 	}
 
-	return nil
+	if err := b.removeReplaced(replaced); err != nil {
+		return err
+	}
+
+	return s.forgetMergedSegments(segs.segs)
 }
 
 // shipWAL ships, for each local wal file the backup needs, the durable bytes

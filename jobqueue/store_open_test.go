@@ -544,7 +544,7 @@ func TestStoreRuntimeErrorsNameConfigured(t *testing.T) {
 				So(err.Error(), ShouldEqual, ErrDBUnreadable.Error()+" "+cfg.dbFile+" ("+denied+"); it has been "+
 					"left untouched, so resolve the reported problem and start wr again")
 
-				_, err = CompactDBFileStats(cfg.dbFile)
+				_, err = CompactDBFileStats(cfg.dbFile, "")
 				So(err, ShouldWrap, fs.ErrPermission)
 				So(err.Error(), ShouldEqual, denied)
 			})
@@ -557,7 +557,7 @@ func TestStoreRuntimeErrorsNameConfigured(t *testing.T) {
 				So(os.Chmod(target, 0), ShouldBeNil)
 				Reset(func() { So(os.Chmod(target, logStoreDirPerm), ShouldBeNil) })
 
-				_, err = CompactDBFileStats(cfg.dbFile)
+				_, err = CompactDBFileStats(cfg.dbFile, "")
 				So(err, ShouldWrap, fs.ErrPermission)
 				So(err.Error(), ShouldEqual, "open "+cfg.dbFile+": permission denied")
 			})
@@ -604,9 +604,63 @@ func TestStoreRuntimeErrorsNameConfigured(t *testing.T) {
 				So(err, ShouldNotBeNil)
 				So(err.Error(), ShouldEqual, want)
 
-				_, err = CompactDBFileStats(cfg.dbFile)
+				_, err = CompactDBFileStats(cfg.dbFile, "")
 				So(err, ShouldNotBeNil)
 				So(err.Error(), ShouldEqual, want)
+			})
+
+			Convey("closed with a backup and "+mergedSegmentsFile+" holding garbage, a backup tick and a "+
+				"compaction fail naming it under the db file, leaving the backup's segments", func() {
+				pauseLogFolder()
+				withManualBackupTicks()
+
+				cfg.deployment = internal.Production
+				closedBackedStoreOfTwoSegments(ctx, cfg)
+				before := segmentContents(cfg.dbBkFile)
+
+				plantFileHolding(filepath.Join(target, mergedSegmentsFile), "garbage\n")
+
+				merged := filepath.Join(cfg.dbFile, mergedSegmentsFile)
+				want := merged + ` holds "garbage\n", not a history segment number: expected integer; delete it ` +
+					"to let backups and compaction go on, after which the backup keeps the segments a compaction " +
+					"merged"
+
+				s, err := openLogStoreLocked(ctx, cfg)
+				So(err, ShouldBeNil)
+
+				err = s.backupTick()
+				So(err, ShouldNotBeNil)
+				So(err.Error(), ShouldEqual, want)
+				So(segmentContents(cfg.dbBkFile), ShouldResemble, before)
+
+				So(s.close(ctx), ShouldBeNil)
+
+				_, err = CompactDBFileStats(cfg.dbFile, cfg.dbBkFile)
+				So(err, ShouldNotBeNil)
+				So(err.Error(), ShouldEqual, want)
+				So(segmentContents(cfg.dbBkFile), ShouldResemble, before)
+			})
+
+			conveyUnlessRoot("compacted with a backup, then reopened with "+mergedSegmentsFile+" unreadable, a "+
+				"backup tick fails naming it under the db file and deletes no backup segment", func() {
+				pauseLogFolder()
+				withManualBackupTicks()
+
+				cfg.deployment = internal.Production
+				closedBackedStoreOfTwoSegments(ctx, cfg)
+				before := segmentContents(cfg.dbBkFile)
+
+				_, err := CompactDBFileStats(cfg.dbFile, cfg.dbBkFile)
+				So(err, ShouldBeNil)
+
+				unreadable(mergedSegmentsFile)
+
+				s := openIncBackupStore(ctx, cfg)
+				err = s.backupTick()
+				So(err, ShouldWrap, fs.ErrPermission)
+				So(err.Error(), ShouldEqual, "open "+filepath.Join(cfg.dbFile, mergedSegmentsFile)+
+					": permission denied")
+				So(segmentContents(cfg.dbBkFile), ShouldResemble, before)
 			})
 
 			conveyUnlessRoot("closed with its "+storeVersionFile+" unreadable, a read of the stopped store and a "+
@@ -684,7 +738,7 @@ func TestStoreRuntimeErrorsNameConfigured(t *testing.T) {
 				So(err, ShouldWrap, errCorruptBesideDBFile)
 				So(err.Error(), ShouldEqual, refusal+", and start wr again")
 
-				_, err = CompactDBFileStats(cfg.dbFile)
+				_, err = CompactDBFileStats(cfg.dbFile, "")
 				So(err, ShouldWrap, errCorruptBesideDBFile)
 				So(err.Error(), ShouldEqual, refusal)
 			})
@@ -764,7 +818,7 @@ func TestStoreLockErrorAdvice(t *testing.T) {
 	const startAdvice = ", so resolve the reported problem and start wr again"
 
 	compact := func(dbFile string) error {
-		_, err := CompactDBFileStats(dbFile)
+		_, err := CompactDBFileStats(dbFile, "")
 
 		return err
 	}
@@ -3435,7 +3489,7 @@ func TestStoreOpenRefusesStoreNamesNotRegular(t *testing.T) {
 					})
 
 				Convey("compacting fails naming it, leaving everything as it was", func() {
-					_, err := CompactDBFileStats(cfg.dbFile)
+					_, err := CompactDBFileStats(cfg.dbFile, "")
 					soRefused(err, "")
 				})
 
@@ -4230,7 +4284,7 @@ func TestStoreOpenSymlinkedDBFileErrors(t *testing.T) {
 			So(err.Error(), ShouldEqual, ErrDBUnreadable.Error()+" "+cfg.dbFile+" (lstat "+cfg.dbFile+": permission denied); "+
 				"it has been left untouched, so resolve the reported problem and start wr again")
 
-			_, err = CompactDBFileStats(cfg.dbFile)
+			_, err = CompactDBFileStats(cfg.dbFile, "")
 			So(err, ShouldWrap, fs.ErrPermission)
 			So(err.Error(), ShouldEqual, "stat "+cfg.dbFile+": permission denied")
 
@@ -4292,7 +4346,7 @@ func TestStoreOpenSymlinkedDBFileErrors(t *testing.T) {
 
 			Convey("CompactDBFileStats and ReadStore fail with it naming the db file as given, not the target",
 				func() {
-					_, err := CompactDBFileStats(cfg.dbFile)
+					_, err := CompactDBFileStats(cfg.dbFile, "")
 					So(err, ShouldWrap, errStoreVersionTooNew)
 					So(err.Error(), ShouldEqual, tooNew)
 
@@ -4321,7 +4375,7 @@ func TestStoreOpenSymlinkedDBFileErrors(t *testing.T) {
 
 			Convey("CompactDBFileStats, ExportStore and ReadStore fail with it naming the db file as given, and "+
 				"the bbolt file kept beside the target", func() {
-				_, err := CompactDBFileStats(cfg.dbFile)
+				_, err := CompactDBFileStats(cfg.dbFile, "")
 				So(err, ShouldWrap, errStoreHistoryBolt)
 				So(err.Error(), ShouldEqual, refusal)
 
@@ -4759,7 +4813,7 @@ func TestStoreNotStoreDirectoryAdvice(t *testing.T) {
 			fn   func() error
 		}{
 			{"a compaction", func() error {
-				_, err := CompactDBFileStats(dir)
+				_, err := CompactDBFileStats(dir, "")
 
 				return err
 			}},
@@ -4864,7 +4918,7 @@ func TestStoreOpenRefusesLeftoversNotWrs(t *testing.T) {
 				})
 
 				Convey("compacting fails naming it, removing nothing", func() {
-					_, err := CompactDBFileStats(cfg.dbFile)
+					_, err := CompactDBFileStats(cfg.dbFile, "")
 					soRefused(err, "")
 				})
 			})

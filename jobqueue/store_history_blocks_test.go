@@ -364,7 +364,7 @@ func TestHistoryMixedCodecs(t *testing.T) {
 			Convey("and once compacted, into s2 blocks alone", func() {
 				So(s.close(ctx), ShouldBeNil)
 
-				_, err := CompactDBFileStats(dbFile)
+				_, err := CompactDBFileStats(dbFile, "")
 				So(err, ShouldBeNil)
 
 				s = openLogStoreIn(ctx, dbFile)
@@ -788,7 +788,7 @@ func TestHistoryBlockReads(t *testing.T) {
 
 		Convey("compacting them into one numbered as the last, at the same offsets, the reopened store reads "+
 			"the merged segment's blocks, not those it read of the one replaced", func() {
-			_, err = CompactDBFileStats(dbFile)
+			_, err = CompactDBFileStats(dbFile, "")
 			So(err, ShouldBeNil)
 			So(histNumbers(dbFile), ShouldResemble, []uint32{3})
 

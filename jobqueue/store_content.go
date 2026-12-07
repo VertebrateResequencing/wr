@@ -493,11 +493,11 @@ func ownedIn(dir, name string, regular bool) (bool, error) {
 }
 
 // isStoreOnlyName reports whether name is that of a file only a store, or its
-// backup, writes: backup-cuts, a wal file or a part of one, a checkpoint, or a
-// sealed history segment. A file of any other name a store writes has a name
-// other software may use too.
+// backup, writes: backup-cuts, backup-merged, a wal file or a part of one, a
+// checkpoint, or a sealed history segment. A file of any other name a store
+// writes has a name other software may use too.
 func isStoreOnlyName(name string) bool {
-	if name == recoveryCutsFile {
+	if name == recoveryCutsFile || name == mergedSegmentsFile {
 		return true
 	}
 

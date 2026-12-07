@@ -7560,3 +7560,165 @@
     side, 0 differing; vet, lint 3x, farmgate test and race PASS).
   - Files: jobqueue/store_history_read.go (1314 to 1209 lines with the
     item above), jobqueue/store_log_inspect_test.go.
+- [x] After `wr manager compact`, the next start rebuilds the whole
+  incremental backup (PR review pass 9 area A5 finding 1): compaction's
+  recovery (store_compact.go ~631) passes no backup, so its checkpoint
+  deletes every wal file before its cut, including the one the backup
+  would continue from; the next start's first tick finds the store no
+  longer continues the backup, startBackupAgain removes VERSION and
+  re-ships every sealed segment (GBs, against E4's never shipping a byte
+  twice), leaving the backup unrestorable until that tick ends. The tick
+  also never removes a .hist from the backup, so the segments a merge
+  replaced stay there beside the merged one.
+  - Source: pass 9 A5 reviewer, red TestA5CompactThenTickStartsBackupAgain
+    (production store, dir backup, 20 jobs, tick, 20 more, close,
+    CompactDBFileStats, reopen, tick: ops [remove VERSION sync put
+    00000001.hist put 00000003.wal... put 00000003.ckpt remove
+    00000001.wal... put VERSION] and backupStartedAgainLogMsg logged).
+  - Red: new jobqueue/store_compact_backup_test.go,
+    `TestCompactThenBackupTickContinues`: a production store with a
+    directory backup, 20 completions sealed into segment 1, a tick, 20 more
+    sealed into segment 2, a close (its final tick ships both), then
+    `CompactDBFileStats` (merging 1 and 2 into 2), a reopen and one tick.
+    At HEAD it FAILED: backupStartedAgainLogMsg logged (first_wal_file=3),
+    ops `[remove VERSION, sync, put 00000002.hist, put 00000003.wal..., put
+    00000004.wal..., put 00000003.ckpt, remove 00000001.wal... x2, put
+    VERSION]` (every local segment shipped again, 00000001.hist never
+    removed), and its crash variant found no VERSION in the backup after a
+    crash at the tick's first op. The fake S3 variant failed the same way.
+  - Cause: compaction recovered with no backup and deleteRedundantFiles,
+    so its checkpoint deleted every wal file below its cut, among them the
+    one whose header would continue the backup; and shipSegments skipped
+    any number the backup held, so it could never replace the merge's old
+    last segment nor delete the segments a merge replaced.
+  - Fix:
+    - jobqueue/store_compact.go: `CompactDBFileStats(dbFile, dbBkFile
+      string)`; with a backup location, compactStoreDir recovers with
+      keepRedundantFiles, as an export does, so it deletes no wal file or
+      checkpoint; the next start's first tick continues the backup and its
+      deleteShipped deletes them. Each merge also notes the segments it
+      will delete in the store directory's new `backup-merged` file
+      (mergedSegmentsFile), durably, after its rename and before its
+      deletes. With no backup location nothing changes and no such file
+      is written (E6 test 1's one wal file still holds).
+    - cmd/manager.go: passes `config.ManagerDBBkFile`; help text says the
+      log files are kept for the next start's backup.
+    - jobqueue/store_backup_tick.go: readBackupAfresh reads `backup-merged`.
+      shipSegments splits the segments the backup holds that the store
+      lacks below its newest (replacedSegments) into replaced, those
+      `backup-merged` names, and unproven, the rest. It ships again each
+      local segment numbered next after a replaced one (mergedAny), then
+      deletes the replaced ones from the backup and syncs it
+      (removeReplaced), then drops from `backup-merged`, durably, the
+      numbers neither side holds, deleting it once empty
+      (forgetMergedSegments). An unproven segment is kept in the backup
+      and logged at warn (backupSegmentsKeptLogMsg) by the first tick to
+      find that set. A put is durable on return, so a crash between
+      leaves every record in the backup, maybe twice, as a local merge cut
+      short does.
+    - jobqueue/store_content.go: `backup-merged` is a store-only name, like
+      `backup-cuts`; DEVELOPERS.md's file table lists it.
+    - After the fix the tick's ops are `[put 00000002.hist, remove
+      00000001.hist, sync, put 00000002.wal..., put 00000003.wal..., put
+      00000004.wal..., put 00000003.ckpt, remove 00000001.wal... x2,
+      remove 00000002.wal...]`: no VERSION delete, no part starting
+      before what the backup held, and afterwards the local store holds
+      only wal files from its checkpoint's walFrom and that one
+      checkpoint.
+    - TestStoreCompactThenBackup now compacts with the backup location, as
+      `wr manager compact` does; every other caller passes "".
+    - CHANGELOG.md: the Go API bullet names CompactDBFileStats's new
+      argument; the compact Fixed entry says that with `managerdbbkfile`
+      set the log files stay until the next start's backup copies them.
+    - Spec E4 and E6: dated 2026-12-07 amendments; `backup-merged` added
+      to the store-name lists of the 2026-12-05/06 amendments.
+  - Review round 1 (FAIL, fixed): the first fix took a segment's mere
+    absence as proof a merge replaced it, so a segment lost any other way
+    (reviewer's repro: no compaction, segment 1 deleted locally) made the
+    tick delete the backup's only copy, losing 20 completions on restore.
+    Now only `backup-merged` is proof. Also missing: the CHANGELOG entries,
+    and a case killing mergedAny without its lower bound.
+  - Tests: `TestCompactThenBackupTickContinues` asserts no
+    startBackupAgain or VERSION delete, the segments put are exactly those
+    whose bytes changed, the replaced one is removed after the merged one
+    is put, no wal part repeats a byte, the backup restores all 40
+    completions, `backup-merged` is gone, a second tick puts no segment,
+    and the local wal files and checkpoints are trimmed; its crash variant
+    (crashAtEachFirstTickOp) restores all 40 with VERSION present after a
+    crash at each op; a segment deleted from an uncompacted store stays in
+    the backup over two ticks, warned of once, and the backup restores all
+    40; the S3 variants check the ops and the bucket's segments for both
+    cases. `TestCompactThenBackupTickReshipsOnlyMerged`: small segments 1
+    and 2 then full ones, all shipped; compaction merges only 1 and 2, and
+    the tick puts only 00000002.hist and removes only 00000001.hist, and
+    the backup restores every completion.
+  - Mutants (scratch copy; each FAILED the targeted tests): (a) compaction
+    always deletes redundant files; (b) removeReplaced removes nothing;
+    (c) removeReplaced before the puts (order assertion, and the crash
+    variant restores 20 of 40); (d) mergedAny always false (restores lose
+    completions, TestStoreCompactThenBackup too); (B) mergedAny without
+    its segs[i-1] lower bound (full segments shipped again); (E) every
+    absent segment counted as replaced, deleting without proof (the lost
+    segment is removed from dir and S3 backups); (F) compaction never
+    notes `backup-merged` (no replaced segment removed).
+  - Files: jobqueue/store_compact.go, jobqueue/store_backup_tick.go,
+    jobqueue/store_content.go, cmd/manager.go, cmd/manager_test.go, new
+    jobqueue/store_compact_backup_test.go, jobqueue/store_compact_test.go,
+    jobqueue/store_open_test.go, jobqueue/store_history_blocks_test.go,
+    CHANGELOG.md, DEVELOPERS.md, .docs/customdb/spec.md.
+  - Gates (round 2): `go build ./...` ok; `go vet ./...` clean with tags
+    netgo, netgo,race, netgo,reliability, netgo,reliability_repro and
+    netgo,reliability_repro,reliability. `make lint` 3 times, each with a
+    fresh GOLANGCI_LINT_CACHE: 0 issues each (an earlier funlen on
+    prepareBackup was fixed by reading `backup-merged` in
+    readBackupAfresh); go.sum unchanged. farmgate
+    (runs/p9compact2/summary.txt): test PASS (1411 passed, 26 skipped, 37
+    packages), race PASS (1411 passed, 25 skipped), speed PASS (no
+    benchmark or scenario worse by more than 10% at p<0.05, every scenario
+    within its thresholds).
+  - Review round 2 (FAIL on tests only, fixed with no change to behaviour):
+    - E6 test 1 (TestStoreCompactDirectory) now asserts a compaction with
+      no backup location leaves no `backup-merged`, killing mutant N
+      (compaction always notes merges).
+    - TestStoreRuntimeErrorsNameConfigured (db file linked and unlinked)
+      gained two cases. A `backup-merged` holding garbage beside a
+      backed-up store: a backup tick and then a compaction both fail with
+      exactly `<dbFile as configured>/backup-merged holds "garbage\n", not
+      a history segment number: expected integer; delete it to let backups
+      and compaction go on, after which the backup keeps the segments a
+      compaction merged`, and the backup's segments are byte-identical
+      after each (the message's advice now names compaction too). And,
+      unless root, an unreadable `backup-merged` after a compaction fails
+      the tick with `open <dbFile as configured>/backup-merged: permission
+      denied` and deletes no backup segment.
+    - Mutants (scratch copy, each FAILED): N (above); M, a read error of
+      `backup-merged` taken as no file; G, a malformed line accepted.
+    - Not done (reviewer incidental 3, not small): a backup location
+      counts `backup-cuts` and `backup-merged` as store files, though wr
+      never writes them there, so the foreign-file check, a restore's copy
+      and the wipes treat a stray one as the store's. Fixing it means a
+      backup-side name predicate threaded through backupContentOf,
+      splitOtherStoresFiles, the S3 removeStoreObjects, dirTarget's
+      removeOwned, the restore copy (store_restore.go) and the dev wipe
+      (store_wipe.go), with directory and S3 tests for each; `backup-cuts`
+      has behaved so since it was added. Reported to the coordinator for
+      routing.
+    - Gates (round 3): `go vet ./...` clean with tags netgo, netgo,race,
+      netgo,reliability, netgo,reliability_repro and
+      netgo,reliability_repro,reliability. `make lint` 3 times, each with a
+      fresh GOLANGCI_LINT_CACHE: 0 issues each; go.sum unchanged. farmgate
+      (runs/p9compact3/summary.txt): test PASS (1411 passed, 26 skipped,
+      37 packages), race PASS (1411 passed, 25 skipped).
+  - Review round 3 (orchestrator check, 2026-12-07): round 2's reviewer
+    confirmed data safety at every crash point and failed only two missing
+    tests; round 3 adds them (no backup-merged without a backup location;
+    malformed and unreadable backup-merged fail compaction and the tick,
+    named as configured, deleting no backup segment) and rewords that one
+    message; mutants N, M and G killed; vet, lint 3x and farmgate
+    runs/p9compact3 (test and race, 1411 each) pass. Incidental: next item.
+- [ ] A backup location treats the store-only names backup-cuts and
+  backup-merged as store files (pass 9 compaction review incidental): wr
+  never writes either to a backup, yet the foreign-file check does not
+  refuse them, a restore copies them into the store (a stray
+  backup-merged becomes a merge note), and the dev wipe and another
+  store's cleanup may delete them.

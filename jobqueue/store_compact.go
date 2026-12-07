@@ -28,8 +28,8 @@ package jobqueue
 // This file is `wr manager compact` (spec E6): offline, holding the store lock,
 // it converts a bbolt file to a store (E1), then recovers the store, folds its
 // log and seals the open history segment, makes a checkpoint, which deletes the
-// wal files and checkpoints before its cut, and merges each contiguous run of
-// small sealed segments into one.
+// wal files and checkpoints before its cut, unless the store has a backup
+// location, and merges each contiguous run of small sealed segments into one.
 
 import (
 	"context"
@@ -102,8 +102,9 @@ func readSegmentRaw(dir string, n uint32) (histSegmentRaw, error) {
 // mergeSmallSegments merges each run compactRuns gives of the sealed segments
 // in dir into one segment (see mergeSegments), so that the segments a folder
 // sealed by age, or a store of little history, become as few as segments it
-// fills.
-func mergeSmallSegments(dir string) error {
+// fills. Each merge calls noteReplaced, if not nil, as for a store with a
+// backup location, with the segments it replaces (see mergeSegments).
+func mergeSmallSegments(dir string, noteReplaced func(replaced []uint32) error) error {
 	numbers, err := histSegmentNumbers(dir)
 	if err != nil {
 		return err
@@ -118,7 +119,7 @@ func mergeSmallSegments(dir string) error {
 	}
 
 	for _, run := range compactRuns(segs, histSegmentLimit()) {
-		if err = mergeSegments(dir, run); err != nil {
+		if err = mergeSegments(dir, run, noteReplaced); err != nil {
 			return err
 		}
 	}
@@ -134,9 +135,19 @@ func mergeSmallSegments(dir string) error {
 // segments the merged one repeats, which a key lookup (the newest segment
 // wins) and the queries, which give each key once, read as they read the run.
 // On an error before the rename the .tmp is removed and the run is unchanged.
-func mergeSegments(dir string, run []uint32) error {
+// If noteReplaced is not nil, it is called with the others before they are
+// deleted, to note them durably (see mergedSegmentsFile), so that a backup
+// tick deletes the backup's copies of them only once it has shipped the
+// merged segment, and never those of a segment the store lost any other way.
+func mergeSegments(dir string, run []uint32, noteReplaced func(replaced []uint32) error) error {
 	if err := placeMerged(dir, run); err != nil {
 		return err
+	}
+
+	if noteReplaced != nil {
+		if err := noteReplaced(run[:len(run)-1]); err != nil {
+			return err
+		}
 	}
 
 	if err := callCompactHook(compactAtMerged); err != nil {
@@ -519,8 +530,11 @@ type CompactStats struct {
 // managerDBOpenTimeout for it. Unlike a manager start, it puts nothing back
 // at a missing dbFile: if nothing is at dbFile, it returns os.Stat's error
 // and creates nothing, though a .corrupt or .sync a manager start would put
-// back is beside it.
-func CompactDBFileStats(dbFile string) (stats CompactStats, err error) {
+// back is beside it. dbBkFile is the manager's backup location, "" for none:
+// with one, compaction deletes no wal file or checkpoint, so that the next
+// start's backup ticks continue the incremental backup (spec E4) rather than
+// make it again, and delete them once they have shipped what it lacks.
+func CompactDBFileStats(dbFile, dbBkFile string) (stats CompactStats, err error) {
 	// a missing dbFile is reported as stat's error before taking the lock, so
 	// it names dbFile and leaves no dbFile + ".lock" behind.
 	if _, err = os.Stat(dbFile); err != nil {
@@ -534,15 +548,15 @@ func CompactDBFileStats(dbFile string) (stats CompactStats, err error) {
 		return stats, err
 	}
 
-	stats, err = compactLocked(ctx, dbFile)
+	stats, err = compactLocked(ctx, dbFile, dbBkFile)
 
 	return stats, errors.Join(err, lock.release())
 }
 
 // compactLocked is CompactDBFileStats once it holds the lock. Its errors name
 // paths in the store under dbFile as given (see namedUnder).
-func compactLocked(ctx context.Context, dbFile string) (stats CompactStats, err error) {
-	cfg := storeConfig{dbFile: dbFile, configuredDBFile: dbFile}
+func compactLocked(ctx context.Context, dbFile, dbBkFile string) (stats CompactStats, err error) {
+	cfg := storeConfig{dbFile: dbFile, configuredDBFile: dbFile, dbBkFile: dbBkFile}
 
 	if cfg.dbFile, err = resolveDBFile(dbFile); err != nil {
 		return stats, err
@@ -623,12 +637,26 @@ func storeFilesBytes(dir string) (int64, error) {
 // each contiguous run of small sealed segments (see mergeSmallSegments). One
 // that is not a store directory is errNotStoreDir, naming cfg.configuredDBFile.
 // Its caller, compactLocked, names its other errors' paths as configured.
+//
+// A store with a backup location (cfg.dbBkFile) keeps every wal file and
+// checkpoint (keepRedundantFiles), as an export does: its incremental backup
+// may still need bytes of them, and a store whose first local wal file no
+// longer continues the backup's would make it again as a first backup (see
+// startBackupAgain), shipping every sealed segment again. The next start's
+// ticks ship what is new and delete them (see deleteShipped), and replace the
+// backup's copies of the segments a merge replaced, which it notes in
+// mergedSegmentsFile (see shipSegments).
 func compactStoreDir(ctx context.Context, cfg storeConfig) error {
 	if err := checkStoreDir(cfg.dbFile, cfg.configuredDBFile); err != nil {
 		return err
 	}
 
-	s, err := recoverLogStore(ctx, cfg.dbFile, cfg.configuredDBFile, nil, deleteRedundantFiles)
+	redundant := deleteRedundantFiles
+	if cfg.dbBkFile != "" {
+		redundant = keepRedundantFiles
+	}
+
+	s, err := recoverLogStore(ctx, cfg.dbFile, cfg.configuredDBFile, nil, redundant)
 	if err != nil {
 		return err
 	}
@@ -642,7 +670,14 @@ func compactStoreDir(ctx context.Context, cfg storeConfig) error {
 		return err
 	}
 
-	return mergeSmallSegments(cfg.dbFile)
+	var noteReplaced func(replaced []uint32) error
+	if cfg.dbBkFile != "" {
+		noteReplaced = func(replaced []uint32) error {
+			return noteMergedSegments(cfg.dbFile, cfg.configuredDBFile, replaced)
+		}
+	}
+
+	return mergeSmallSegments(cfg.dbFile, noteReplaced)
 }
 
 // sealedRaw returns the raw bytes the last fold frame of sealed segment f

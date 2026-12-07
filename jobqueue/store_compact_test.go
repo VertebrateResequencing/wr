@@ -186,7 +186,7 @@ func TestStoreCompactMerge(t *testing.T) {
 		So(histNumbers(dbFile), ShouldResemble, []uint32{1, 2, 3})
 
 		Convey("compacting merges them into one in which the job is found only under the third", func() {
-			_, err := CompactDBFileStats(dbFile)
+			_, err := CompactDBFileStats(dbFile, "")
 			So(err, ShouldBeNil)
 			So(histNumbers(dbFile), ShouldResemble, []uint32{3})
 
@@ -204,7 +204,7 @@ func TestStoreCompactMerge(t *testing.T) {
 			plantFileHolding(outside, "precious")
 			So(os.Symlink(outside, merged), ShouldBeNil)
 
-			_, err := CompactDBFileStats(dbFile)
+			_, err := CompactDBFileStats(dbFile, "")
 			soStoreNameTaken(err, merged)
 			soLinkToPrecious(merged, outside)
 			So(histNumbers(dbFile), ShouldResemble, []uint32{1, 2, 3})
@@ -218,7 +218,7 @@ func TestStoreCompactMerge(t *testing.T) {
 			"the segments", func() {
 			So(os.Mkdir(merged, logStoreDirPerm), ShouldBeNil)
 
-			err := mergeSegments(dbFile, []uint32{1, 2, 3})
+			err := mergeSegments(dbFile, []uint32{1, 2, 3}, nil)
 			soStoreNameTaken(err, merged)
 			So(merged, shouldExist)
 			So(histNumbers(dbFile), ShouldResemble, []uint32{1, 2, 3})
@@ -242,7 +242,7 @@ func TestStoreCompactMerge(t *testing.T) {
 
 			Convey("compacting keeps each one's start and end time, their zones, its class and its usage, as the "+
 				"recent and rep group queries and the detailed status summary give them", func() {
-				_, err := CompactDBFileStats(dbFile)
+				_, err := CompactDBFileStats(dbFile, "")
 				So(err, ShouldBeNil)
 				So(histNumbers(dbFile), ShouldResemble, []uint32{compactTimedSegments})
 
@@ -295,7 +295,7 @@ func TestStoreCompactMerge(t *testing.T) {
 		}
 
 		Convey("compacting merges them into one holding the facets of every record, and every key", func() {
-			_, err := CompactDBFileStats(dbFile)
+			_, err := CompactDBFileStats(dbFile, "")
 			So(err, ShouldBeNil)
 			So(histFileCount(dbFile), ShouldEqual, 1)
 			So(keysInSegments(dbFile, keys), ShouldBeTrue)
@@ -453,7 +453,7 @@ func TestStoreCompact(t *testing.T) {
 		Convey("CompactDBFileStats returns an error wrapping ErrDBLocked", func() {
 			before := besideDBFile(dbFile)
 
-			_, err := CompactDBFileStats(dbFile)
+			_, err := CompactDBFileStats(dbFile, "")
 			So(err, ShouldWrap, ErrDBLocked)
 			So(besideDBFile(dbFile), ShouldResemble, before)
 		})
@@ -469,7 +469,7 @@ func TestStoreCompact(t *testing.T) {
 
 		for name, dbFile := range paths {
 			Convey(name+", CompactDBFileStats returns stat's not-exist error for dbFile and creates nothing", func() {
-				_, err := CompactDBFileStats(dbFile)
+				_, err := CompactDBFileStats(dbFile, "")
 				So(err, ShouldWrap, fs.ErrNotExist)
 				So(err.Error(), ShouldEqual, "stat "+dbFile+": no such file or directory")
 
@@ -492,7 +492,7 @@ func TestStoreCompact(t *testing.T) {
 
 		Convey("CompactDBFileStats fails creating the lock, with ErrDBUnreadable and no advice to start wr, "+
 			"and leaves dbFile unchanged", func() {
-			_, err := CompactDBFileStats(dbFile)
+			_, err := CompactDBFileStats(dbFile, "")
 			So(err, ShouldWrap, fs.ErrPermission)
 			So(err, ShouldWrap, ErrDBUnreadable)
 			So(err.Error(), ShouldEqual, ErrDBUnreadable.Error()+" "+dbFile+" (open "+dbFile+storeLockSuffix+
@@ -513,7 +513,7 @@ func TestStoreCompact(t *testing.T) {
 
 		Convey("CompactDBFileStats converts it to a compacted store directory, keeping the bbolt file at its "+
 			"pre name, whose answers are the bbolt file's", func() {
-			stats, err := CompactDBFileStats(dbFile)
+			stats, err := CompactDBFileStats(dbFile, "")
 			So(err, ShouldBeNil)
 
 			So(isStoreDir(dbFile), ShouldBeTrue)
@@ -535,7 +535,7 @@ func TestStoreCompact(t *testing.T) {
 			}
 
 			Convey("CompactDBFileStats removes them, as a manager open does, and compacts the store", func() {
-				_, err := CompactDBFileStats(dbFile)
+				_, err := CompactDBFileStats(dbFile, "")
 				So(err, ShouldBeNil)
 				soNoRestoreLeftovers(dbFile)
 				So(isStoreDir(dbFile), ShouldBeTrue)
@@ -556,7 +556,7 @@ func TestStoreCompact(t *testing.T) {
 
 		Convey("CompactDBFileStats removes them at the target, as a manager open does, and compacts the store "+
 			"there, keeping the link", func() {
-			_, err := CompactDBFileStats(link)
+			_, err := CompactDBFileStats(link, "")
 			So(err, ShouldBeNil)
 			soNoRestoreLeftovers(target)
 			soLinkTo(link, target)
@@ -582,10 +582,10 @@ func TestStoreCompact(t *testing.T) {
 
 		Convey("once CompactDBFileStats returns, its lock is free at once: another compaction, then a "+
 			"manager open, take it without waiting", func() {
-			_, err := CompactDBFileStats(dbFile)
+			_, err := CompactDBFileStats(dbFile, "")
 			So(err, ShouldBeNil)
 
-			_, err = CompactDBFileStats(dbFile)
+			_, err = CompactDBFileStats(dbFile, "")
 			So(err, ShouldBeNil)
 
 			s, _, err := openStore(ctx, convertStoreConfig(dbFile))
@@ -602,7 +602,7 @@ func TestStoreCompact(t *testing.T) {
 		So(os.Mkdir(corrupt, logStoreDirPerm), ShouldBeNil)
 
 		Convey("CompactDBFileStats refuses it, as a manager open does, converting and removing nothing", func() {
-			_, err := CompactDBFileStats(dbFile)
+			_, err := CompactDBFileStats(dbFile, "")
 			So(err, ShouldWrap, errCorruptBesideDBFile)
 			So(sha256Of(dbFile), ShouldEqual, original)
 			So(corrupt, shouldExist)
@@ -637,7 +637,7 @@ func TestStoreCompact(t *testing.T) {
 				return nil
 			})
 
-			stats, err := CompactDBFileStats(link)
+			stats, err := CompactDBFileStats(link, "")
 			So(err, ShouldBeNil)
 
 			soLinkTo(link, target)
@@ -662,7 +662,7 @@ func TestStoreCompact(t *testing.T) {
 		So(os.Symlink(target, link), ShouldBeNil)
 
 		Convey("CompactDBFileStats refuses it, naming the db file as configured", func() {
-			_, err := CompactDBFileStats(link)
+			_, err := CompactDBFileStats(link, "")
 			So(err, ShouldWrap, errNotStoreDir)
 			So(err.Error(), ShouldEqual, errNotStoreDir.Error()+": "+link)
 		})
@@ -699,13 +699,14 @@ func TestStoreCompactDirectory(t *testing.T) {
 
 		Convey("when compacted, 1 segment and 1 wal file remain, that file is empty and numbered the "+
 			"checkpoint's walFrom, and every query answer is unchanged", func() {
-			stats, err := CompactDBFileStats(dbFile)
+			stats, err := CompactDBFileStats(dbFile, "")
 			So(err, ShouldBeNil)
 			So(stats.BeforeSize, ShouldEqual, before)
 			So(stats.AfterSize, ShouldEqual, testDirBytes(dbFile))
 
 			So(histFileCount(dbFile), ShouldEqual, 1)
 			So(slices.ContainsFunc(dirEntryNames(dbFile), isHistTmp), ShouldBeFalse)
+			So(filepath.Join(dbFile, mergedSegmentsFile), shouldNotExist)
 			So(keysInSegments(dbFile, f.keys[1:]), ShouldBeTrue)
 
 			walFiles, err := walFileNumbers(dbFile)
@@ -730,7 +731,7 @@ func TestStoreCompactDirectory(t *testing.T) {
 				return nil
 			})
 
-			_, err := CompactDBFileStats(dbFile)
+			_, err := CompactDBFileStats(dbFile, "")
 			So(err, ShouldWrap, errCompactTestFault)
 			So(histFileCount(dbFile), ShouldBeGreaterThan, 1)
 
@@ -753,7 +754,7 @@ func TestStoreCompactDirectory(t *testing.T) {
 				return nil
 			})
 
-			_, err := CompactDBFileStats(dbFile)
+			_, err := CompactDBFileStats(dbFile, "")
 			So(err, ShouldWrap, errCompactTestFault)
 			So(histFileCount(dbFile), ShouldEqual, compactSmallSegments+1)
 			So(slices.ContainsFunc(dirEntryNames(dbFile), isHistTmp), ShouldBeFalse)
@@ -765,7 +766,7 @@ func TestStoreCompactDirectory(t *testing.T) {
 			first := histNumbers(dbFile)[0]
 			unfoldLastBlock(dbFile, first)
 
-			_, err := CompactDBFileStats(dbFile)
+			_, err := CompactDBFileStats(dbFile, "")
 			So(err, ShouldWrap, errStoreCorrupt)
 			So(err.Error(), ShouldContainSubstring, fmt.Sprintf("history segment %08x", first))
 			So(err.Error(), ShouldContainSubstring, "no fold frame after its last block")
@@ -785,7 +786,7 @@ func TestStoreCompactDirectory(t *testing.T) {
 
 		Convey("compacting merges the small ones into one taking the last's number, applying their drops "+
 			"and keeping them, so every answer is unchanged", func() {
-			_, err := CompactDBFileStats(dbFile)
+			_, err := CompactDBFileStats(dbFile, "")
 			So(err, ShouldBeNil)
 			So(histNumbers(dbFile), ShouldResemble, []uint32{1, 4})
 			So(segmentFacetsIndexed(dbFile, 4), ShouldBeTrue)
@@ -823,7 +824,7 @@ func TestStoreCompactDirectory(t *testing.T) {
 
 		Convey("compacting merges each run either side of the full one, as a merge takes a contiguous run, "+
 			"and every answer is unchanged", func() {
-			_, err := CompactDBFileStats(dbFile)
+			_, err := CompactDBFileStats(dbFile, "")
 			So(err, ShouldBeNil)
 			So(histNumbers(dbFile), ShouldResemble, []uint32{2, 3, 5})
 			So(compactedAnswers(ctx, dbFile, f), ShouldResemble, want)
@@ -849,7 +850,7 @@ func TestStoreCompactDirectory(t *testing.T) {
 		}
 
 		Convey("CompactDBFileStats sizes only the store's files, before and after, and keeps the others", func() {
-			stats, err := CompactDBFileStats(dbFile)
+			stats, err := CompactDBFileStats(dbFile, "")
 			So(err, ShouldBeNil)
 			So(stats.BeforeSize, ShouldEqual, before)
 			So(stats.AfterSize, ShouldEqual, testDirBytes(dbFile)-foreignBytes)
@@ -872,7 +873,7 @@ func TestStoreCompactDirectory(t *testing.T) {
 
 			So(os.Chmod(lostFound, 0), ShouldBeNil)
 
-			stats, err := CompactDBFileStats(dbFile)
+			stats, err := CompactDBFileStats(dbFile, "")
 			So(err, ShouldBeNil)
 			So(stats.BeforeSize, ShouldEqual, before)
 
@@ -1198,7 +1199,7 @@ func TestStoreCompactThenBackup(t *testing.T) {
 
 			Convey("when compacted, reopened and given more completions, a backup tick ships a backup that "+
 				"restores every job", func() {
-				_, err := CompactDBFileStats(cfg.dbFile)
+				_, err := CompactDBFileStats(cfg.dbFile, cfg.dbBkFile)
 				So(err, ShouldBeNil)
 				So(histNumbers(cfg.dbFile), ShouldResemble, []uint32{compactBackupSegments})
 
@@ -1289,7 +1290,7 @@ func TestStoreCompactRefusalUnderName(t *testing.T) {
 		Reset(func() { logDirReadHook.Store(nil) })
 
 		Convey("compacting refuses it, naming it under the db file, and leaves it and the segments", func() {
-			_, err := CompactDBFileStats(dbFile)
+			_, err := CompactDBFileStats(dbFile, "")
 
 			So(planted.Load(), ShouldBeTrue)
 			So(err, ShouldWrap, errStoreNameTaken)

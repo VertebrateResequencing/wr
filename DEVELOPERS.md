@@ -620,6 +620,7 @@ API for tools such as `developers/soak/dbstart`.
 | any other `*.tmp` | not the store's; an open keeps it and names it in a warning |
 | any other subdirectory | not the store's, whatever its name; an open keeps it, warning of one named `.tmp` or `SOURCE` |
 | `backup-cuts` | wal files recovery cut, which the next backup tick must match |
+| `backup-merged` | sealed segments `wr manager compact` merged away while a backup location was set, whose copies the next backup tick deletes from the backup once it has shipped the merged segment; the tick then deletes it |
 
 Beside the directory are `db.lock` (the `flock` every manager and
 `wr manager compact` take first), `db.upgrade` (the startup progress

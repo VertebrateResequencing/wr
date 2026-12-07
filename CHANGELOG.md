@@ -84,7 +84,9 @@ project adheres to [Semantic Versioning](http://semver.org/).
   `ReserveWriteWait`, `jobqueue.ServerDBBatchDelay`,
   `jobqueue.ServerDBBatchSize` and `jobqueue.CompactDBFile`, and
   `jobqueue.CompactStats`'s `OutputStripped`, `JobsStripped`,
-  `JobsUnreadable` and `UnreadableKeys` fields.
+  `JobsUnreadable` and `UnreadableKeys` fields; `jobqueue.CompactDBFileStats`
+  now takes the backup location (`managerdbbkfile`, "" for none) as a second
+  argument.
 
 ### Fixed
 Grouped by when each bug could affect you, most likely first.
@@ -136,7 +138,9 @@ Performance only.
 - `wr manager compact` now merges the files holding completed commands and
   deletes log files whose changes it has folded in, instead of copying the
   whole database, so it no longer needs twice the database's size in free
-  disk.
+  disk. With `managerdbbkfile` set, those log files stay until the next
+  start's backup has copied them, so the backup carries on rather than being
+  made again from scratch.
 - Runners no longer wait for the manager's scheduling pass before they can
   take newly added, kicked or resumed commands.
 - Runners asking for a command no longer wait while the manager lists every
