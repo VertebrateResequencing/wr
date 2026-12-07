@@ -329,8 +329,10 @@ func restoresFrom(cfg storeConfig) bool {
 
 // refuseRestoringOverForeign returns errDamagedStoreHoldsForeign, naming the
 // first such file and wrapping cause, the damage, if cfg.dbFile is a
-// directory holding a file no store writes (see isStoreWrittenEntry), which a
-// restore, setting the directory aside and removing it, would delete.
+// directory holding a file no store writes (see isStoreWrittenIn), such as an
+// IDENTITY holding no store's identity, which a restore, setting the
+// directory aside and removing it, would delete. An IDENTITY it cannot read
+// fails it with that error, as it is not known to be wr's to delete.
 func refuseRestoringOverForeign(cfg storeConfig, cause error) error {
 	entries, err := os.ReadDir(cfg.dbFile)
 
@@ -342,7 +344,12 @@ func refuseRestoringOverForeign(cfg storeConfig, cause error) error {
 	}
 
 	for _, entry := range entries {
-		if !isStoreWrittenEntry(entry) && !isBackupStage(entry) {
+		written, errw := isStoreWrittenIn(cfg.dbFile, entry)
+		if errw != nil {
+			return unreadableOr(errw, cfg.configuredDBFile)
+		}
+
+		if !written && !isBackupStage(entry) {
 			return fmt.Errorf("%w: %s is a damaged store, but it holds %s, which no store writes; it has been "+
 				"left untouched, so move that file out of it and start wr again to restore it from backup "+
 				"(the damage: %w)", errDamagedStoreHoldsForeign, cfg.configuredDBFile, entry.Name(), cause)

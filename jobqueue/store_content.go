@@ -329,6 +329,26 @@ func isEmptyDir(path string) bool {
 	return errc == nil && errors.Is(err, io.EOF)
 }
 
+// isStoreWrittenIn is isStoreWrittenEntry of entry, of the directory dir, but
+// for an IDENTITY that is a regular file holding no store's identity, which is
+// another program's: wr writes IDENTITY only whole (see storeIdentity), and
+// other software uses the name too, so its content decides, as at an open. No
+// more of it is read than storeVersionQuoted+1 bytes, as no store's is longer,
+// and the error of reading it is returned: a file that cannot be read is not
+// known to be wr's, nor another program's.
+func isStoreWrittenIn(dir string, entry fs.DirEntry) (bool, error) {
+	if entry.Name() != storeIdentityFile || !entry.Type().IsRegular() {
+		return isStoreWrittenEntry(entry), nil
+	}
+
+	data, err := readFileStart(filepath.Join(dir, storeIdentityFile), storeVersionQuoted)
+	if err != nil {
+		return false, err
+	}
+
+	return isStoreFileContent(storeIdentityFile, data), nil
+}
+
 // isStoreWrittenEntry is isStoreWritten of entry, an entry of a store's
 // directory or backup, by its name (see storeDirEntryName): a store writes
 // regular files there, and no directory but the backup stage in its own

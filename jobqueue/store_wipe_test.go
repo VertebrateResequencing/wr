@@ -714,6 +714,100 @@ func TestStoreDevWipe(t *testing.T) {
 			So(kept[1], ShouldContainSubstring, "path="+cfg.dbBkFile)
 		})
 
+		for _, foreign := range foreignIdentities(readIdentity(cfg.dbFile)) {
+			Convey("with an IDENTITY "+foreign.how+" in the db directory and in the backup directory, an open "+
+				"removes the store's other files from both, keeps each IDENTITY, warning that it did, reading "+
+				"no more than 1MiB, and refuses the db directory as not a store's", func() {
+				content := foreign.content
+
+				identities := []string{
+					filepath.Join(cfg.dbFile, storeIdentityFile), filepath.Join(cfg.dbBkFile, storeIdentityFile),
+				}
+
+				for _, path := range identities {
+					So(os.WriteFile(path, content, dbFilePermission), ShouldBeNil)
+				}
+
+				capture := captureLogsAtLevel("warn")
+
+				Reset(clog.ToDefault)
+
+				var (
+					opened store
+					errs   error
+				)
+
+				allocated := bytesAllocatedBy(func() { opened, _, errs = openStore(ctx, cfg) })
+
+				Reset(func() {
+					if opened != nil {
+						So(opened.close(ctx), ShouldBeNil)
+					}
+				})
+
+				So(errs, ShouldWrap, errNotStoreOrFile)
+				So(errs.Error(), ShouldContainSubstring, "it holds "+storeIdentityFile+
+					" and none of a store's files")
+				So(allocated, ShouldBeLessThan, 1<<20)
+
+				for _, path := range identities {
+					So(dirNames(t, filepath.Dir(path)), ShouldResemble, []string{storeIdentityFile})
+
+					data, err := os.ReadFile(path)
+					So(err, ShouldBeNil)
+					So(data, ShouldResemble, content)
+				}
+
+				kept := logLinesContaining(capture.String(), devWipeKeptLogMsg)
+				So(kept, ShouldHaveLength, 2)
+				So(kept[0], ShouldContainSubstring, "path="+cfg.dbFile)
+				So(kept[1], ShouldContainSubstring, "path="+cfg.dbBkFile)
+
+				for _, line := range kept {
+					So(line, ShouldContainSubstring, storeIdentityFile)
+				}
+			})
+		}
+
+		Convey("with an IDENTITY holding notes in the backup directory only, an open removes the store's "+
+			"IDENTITY and the backup's other files, keeps the backup's IDENTITY, warning that it did, and "+
+			"creates an empty store with a new identity", func() {
+			original := readIdentity(cfg.dbFile)
+			So(original, ShouldNotBeBlank)
+
+			backupIdentity := filepath.Join(cfg.dbBkFile, storeIdentityFile)
+			plantFileHolding(backupIdentity, "precious notes\n")
+
+			warnings := wipingOpenWarnings(ctx, cfg)
+
+			So(dirNames(t, cfg.dbBkFile), ShouldResemble, []string{storeIdentityFile})
+
+			data, err := os.ReadFile(backupIdentity)
+			So(err, ShouldBeNil)
+			So(string(data), ShouldEqual, "precious notes\n")
+			So(warnings, ShouldContainSubstring, `msg="`+devWipeKeptLogMsg+`" path=`+cfg.dbBkFile+
+				` files=[`+storeIdentityFile+`]`)
+			So(warnings, ShouldNotContainSubstring, "path="+cfg.dbFile+" ")
+			So(readIdentity(cfg.dbFile), ShouldNotEqual, original)
+		})
+
+		conveyUnlessRoot("with an unreadable IDENTITY in the db directory, an open fails on the read, removing "+
+			"nothing from the db directory", func() {
+			path := filepath.Join(cfg.dbFile, storeIdentityFile)
+			before := storeDirIdentity(t, cfg.dbFile)
+
+			So(os.Chmod(path, 0), ShouldBeNil)
+			Reset(func() { So(os.Chmod(path, dbFilePermission), ShouldBeNil) })
+
+			result := openStoreBounded(ctx, cfg)
+			closeOpenResult(ctx, result)
+
+			So(result.err, ShouldWrap, fs.ErrPermission)
+			So(result.err.Error(), ShouldContainSubstring, path)
+			So(os.Chmod(path, dbFilePermission), ShouldBeNil)
+			So(storeDirIdentity(t, cfg.dbFile), ShouldResemble, before)
+		})
+
 		Convey("with directories named as a store's files, holding a file no store writes, in the db directory "+
 			"and the backup directory, and a backup stage holding a part file in the db directory, an open "+
 			"removes the store's files and the stage, keeps the directories, warning that it did, and refuses "+
@@ -933,6 +1027,63 @@ func TestStoreDevWipe(t *testing.T) {
 			So(kept[0], ShouldContainSubstring, "path="+storeWipeS3Backup)
 			So(kept[0], ShouldContainSubstring, "sub/precious.txt")
 			So(kept[0], ShouldNotContainSubstring, "VERSION")
+		})
+
+		Convey("with an IDENTITY holding notes under the backup's prefix, an open deletes the store's other "+
+			"objects, keeps the IDENTITY, warning that it did, and creates an empty store", func() {
+			identity := storeWipeS3Key + "/" + storeIdentityFile
+
+			fake.mu.Lock()
+			fake.objects[identity] = []byte("precious notes\n")
+			fake.mu.Unlock()
+
+			capture := captureLogsAtLevel("warn")
+
+			Reset(clog.ToDefault)
+
+			soStoreHoldsNoJobs(openStoreWiping(ctx, cfg))
+
+			So(fake.keys(), ShouldResemble, []string{identity})
+
+			fake.mu.Lock()
+			kept := string(fake.objects[identity])
+			fake.mu.Unlock()
+
+			So(kept, ShouldEqual, "precious notes\n")
+
+			warnings := capture.String()
+			So(warnings, ShouldContainSubstring, `msg="`+devWipeKeptLogMsg+`" path=`+storeWipeS3Backup+
+				` files=[`+storeIdentityFile+`]`)
+			So(warnings, ShouldNotContainSubstring, "Failed to remove database backup file")
+		})
+
+		Convey("with an IDENTITY of 100 bytes under the backup's prefix that fails part way through reading, an "+
+			"open warns with that error, keeping the IDENTITY, and creates an empty store", func() {
+			identity := storeWipeS3Key + "/" + storeIdentityFile
+
+			fake.mu.Lock()
+			fake.objects[identity] = bytes.Repeat([]byte("x"), 100)
+			fake.mu.Unlock()
+			fake.failDownloading(errIdentityTestDownload, identity)
+
+			capture := captureLogsAtLevel("warn")
+
+			Reset(clog.ToDefault)
+
+			soStoreHoldsNoJobs(openStoreWiping(ctx, cfg))
+
+			So(fake.keys(), ShouldContain, identity)
+			So(capture.String(), ShouldContainSubstring, `msg="Failed to remove database backup file" path=`+
+				storeWipeS3Backup+` err="`+errIdentityTestDownload.Error())
+		})
+
+		Convey("with a store's IDENTITY under the backup's prefix, an open deletes them all", func() {
+			fake.mu.Lock()
+			fake.objects[storeWipeS3Key+"/"+storeIdentityFile] = []byte(strings.Repeat("ab", storeIdentityBytes) + "\n")
+			fake.mu.Unlock()
+
+			soStoreHoldsNoJobs(openStoreWiping(ctx, cfg))
+			So(fake.keys(), ShouldBeEmpty)
 		})
 
 		Convey("an open deletes them all, reaching the bucket with the url's profile", func() {

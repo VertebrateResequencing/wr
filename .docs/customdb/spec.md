@@ -1514,12 +1514,26 @@ with `failures`; it never stops the manager.
   open replaced such a file with a new identity, which broke the rule that
   wr never overwrites what it did not write, and, as the store's identity
   changed, made its first tick delete its own backup and ship it all
-  again. A backup
-  holds the identity of the store that ships to it. A store's first tick,
-  once the checks above pass, reads the backup's `IDENTITY`. If there is
-  none, as in a new backup or one made before identities, the tick ships
-  the store's before anything else, so no crash leaves this store's files
-  in a backup naming none. Amended 2026-12-04: first of all, an `IDENTITY`
+  again. Also amended 2026-12-07 (PR review pass 8, A6 follow-up): the
+  content of an `IDENTITY`, not its name, makes it wr's wherever wr would
+  delete it, and at most 65 bytes of it are read. A damaged store (E2)
+  whose `IDENTITY` holds no identity is not restored over: the open fails
+  with `errDamagedStoreHoldsForeign`, naming `IDENTITY` under `dbFile` as
+  configured, as for any file no store writes, and one it cannot read
+  fails the open with `ErrDBUnreadable`, restoring nothing. The
+  development wipe (E3) keeps such an `IDENTITY` in `dbFile` and in a
+  directory or S3 backup, naming it in its warning, so a `dbFile` left
+  holding only it fails the open with `errNotStoreOrFile`. One it cannot
+  read in `dbFile` fails the wipe before it removes any of the
+  directory's files; in a backup, the wipe logs the failure at warn and
+  leaves the file. Before this, a restore over a store with a damaged or
+  missing `VERSION`, and the wipe, judged `IDENTITY` by its name and
+  deleted it. A backup holds the identity of the store that ships to it.
+  A store's first tick, once the checks above pass, reads the backup's
+  `IDENTITY`. If there is none, as in a new backup or one made before
+  identities, the tick ships the store's before anything else, so no
+  crash leaves this store's files in a backup naming none.
+  Amended 2026-12-04: first of all, an `IDENTITY`
   that holds no store's identity, or a `VERSION` that names no store format,
   is another program's file under a name the backup needs (once counted, for
   `IDENTITY`, as damage leaving another store's backup with no identity), so

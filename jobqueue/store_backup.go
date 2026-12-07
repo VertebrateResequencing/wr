@@ -564,7 +564,8 @@ func (t s3Target) removeAll() ([]string, error) {
 }
 
 // removeStoreObjects deletes the objects under prefix whose names under it
-// are a store's (see isStoreWritten), then, if it kept no other, the folder
+// are a store's (see isStoreWritten), but for an IDENTITY holding no store's
+// identity (see isStoreWrittenIn), then, if it kept no other, the folder
 // markers there, returning the names under prefix of the objects it kept.
 func (t s3Target) removeStoreObjects(prefix string) ([]string, error) {
 	var kept, markers []string
@@ -572,10 +573,14 @@ func (t s3Target) removeStoreObjects(prefix string) ([]string, error) {
 	err := t.walkUnder(prefix, func(entry muxfys.RemoteAttr) error {
 		name := strings.TrimPrefix(entry.Name, prefix)
 
+		written, err := t.isStoreWrittenObject(name)
+
 		switch {
+		case err != nil:
+			return err
 		case strings.HasSuffix(entry.Name, "/"):
 			markers = append(markers, entry.Name)
-		case isStoreWritten(name):
+		case written:
 			return t.objects.DeleteFile(entry.Name)
 		default:
 			kept = append(kept, name)
@@ -588,6 +593,24 @@ func (t s3Target) removeStoreObjects(prefix string) ([]string, error) {
 	}
 
 	return nil, t.deleteObjects(markers)
+}
+
+// isStoreWrittenObject is isStoreWritten of name, an object's name under
+// t.key + "/", but for an IDENTITY holding no store's identity, which is
+// another program's, as isStoreWrittenIn judges one in a directory. No more of
+// it is read than storeVersionQuoted+1 bytes, and the error of reading it is
+// returned.
+func (t s3Target) isStoreWrittenObject(name string) (bool, error) {
+	if name != storeIdentityFile {
+		return isStoreWritten(name), nil
+	}
+
+	data, err := t.readStart(name, storeVersionQuoted)
+	if err != nil {
+		return false, err
+	}
+
+	return isStoreFileContent(storeIdentityFile, data), nil
 }
 
 // deleteObjects deletes the objects at keys, stopping at the first failure.

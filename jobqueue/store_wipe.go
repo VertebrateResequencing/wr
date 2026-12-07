@@ -241,32 +241,51 @@ func removeStoreFiles(path string, storeDir bool) ([]string, error) {
 }
 
 // removeStoreDirFiles removes each entry in the directory dir that a store
-// writes (see isStoreWrittenEntry), and, if storeDir, as dir is a store's
+// writes (see isStoreWrittenIn), and, if storeDir, as dir is a store's
 // directory, its backup stage (see isBackupStage), returning the names of the
 // others, which it keeps: a subdirectory named as a store's file is not a
-// store's.
+// store's, nor is an IDENTITY holding no store's identity. It judges every
+// entry before removing any (see storeDirFilesToRemove), so an IDENTITY it
+// cannot read fails it with dir as it was.
 func removeStoreDirFiles(dir string, storeDir bool) ([]string, error) {
-	entries, err := os.ReadDir(dir)
+	removed, kept, err := storeDirFilesToRemove(dir, storeDir)
 	if err != nil {
 		return nil, err
 	}
 
-	var kept []string
-
-	for _, entry := range entries {
-		name := entry.Name()
-		if !isStoreWrittenEntry(entry) && (!storeDir || !isBackupStage(entry)) {
-			kept = append(kept, name)
-
-			continue
-		}
-
+	for _, name := range removed {
 		if err = os.RemoveAll(filepath.Join(dir, name)); err != nil {
 			return nil, err
 		}
 	}
 
 	return kept, nil
+}
+
+// storeDirFilesToRemove returns the names of the entries in the directory dir
+// that removeStoreDirFiles, given storeDir, removes, and of those it keeps.
+func storeDirFilesToRemove(dir string, storeDir bool) ([]string, []string, error) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	var removed, kept []string
+
+	for _, entry := range entries {
+		written, errw := isStoreWrittenIn(dir, entry)
+		if errw != nil {
+			return nil, nil, errw
+		}
+
+		if written || (storeDir && isBackupStage(entry)) {
+			removed = append(removed, entry.Name())
+		} else {
+			kept = append(kept, entry.Name())
+		}
+	}
+
+	return removed, kept, nil
 }
 
 // warnWipeKept logs at warn, if there are any, the names of the files no store

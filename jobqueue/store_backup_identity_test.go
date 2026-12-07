@@ -998,6 +998,23 @@ func soTicksRefused(s *logStore, cfg storeConfig) {
 	So(logLinesContaining(capture.String(), backupClaimedLogMsg), ShouldHaveLength, 1)
 }
 
+// foreignIdentity is the content of an IDENTITY no store wrote, and how a test
+// describes it.
+type foreignIdentity struct {
+	how     string
+	content []byte
+}
+
+// foreignIdentities returns IDENTITY contents no store writes that look most
+// like a store's file: notes, and identityTestHuge of id, which only a read of
+// more than any store's IDENTITY tells from id's.
+func foreignIdentities(id string) []foreignIdentity {
+	return []foreignIdentity{
+		{"holding notes", []byte("precious notes, not an identity\n")},
+		{"of 16MiB starting with its own identity", identityTestHuge(id)},
+	}
+}
+
 // failOnceReadTarget is a backupTarget whose first readStart fails with
 // errIdentityTestDownload.
 type failOnceReadTarget struct {
@@ -1391,16 +1408,11 @@ func TestStoreOpenKeepsIdentityNotWrs(t *testing.T) {
 		path := filepath.Join(target, storeIdentityFile)
 		named := filepath.Join(cfg.dbFile, storeIdentityFile)
 
-		for _, foreign := range []struct {
-			how     string
-			content []byte
-		}{
-			{"holding notes", []byte("precious notes, not an identity\n")},
+		for _, foreign := range append(foreignIdentities(original), []foreignIdentity{
 			{"that is empty", nil},
 			{"holding its identity without the newline", []byte(original)},
 			{"longer than any store's", []byte(strings.Repeat("ab", 64) + "\n")},
-			{"of 16MiB starting with its own identity", identityTestHuge(original)},
-		} {
+		}...) {
 			Convey("with an IDENTITY "+foreign.how+", a manager start refuses, naming it under the db file and "+
 				"saying to move it aside and start wr again, reading no more than 1MiB, and changes nothing "+
 				"in the store", func() {
@@ -1465,5 +1477,97 @@ func TestStoreOpenKeepsIdentityNotWrs(t *testing.T) {
 			So(allocated, ShouldBeLessThan, 1<<20)
 			So(backupSums(target), ShouldResemble, before)
 		})
+	})
+
+	Convey("Given a closed store at the target of a link at the db file, with a directory backup", t, func() {
+		cfg, _ := logStoreOpenConfig(t)
+		target := filepath.Join(t.TempDir(), "target.db")
+		So(os.Symlink(target, cfg.dbFile), ShouldBeNil)
+		closedLogStoreWithBackup(ctx, cfg)
+
+		identity := filepath.Join(target, storeIdentityFile)
+		version := filepath.Join(target, storeVersionFile)
+		named := filepath.Join(cfg.dbFile, storeIdentityFile)
+
+		for _, damage := range []struct {
+			how    string
+			damage func()
+		}{
+			{"a VERSION that names no store format", func() { plantFileHolding(version, "garbage\n") }},
+			{"no VERSION", func() { So(os.Remove(version), ShouldBeNil) }},
+		} {
+			for _, foreign := range foreignIdentities(readIdentity(target)) {
+				Convey("damaged by "+damage.how+" and with an IDENTITY "+foreign.how+", a manager start refuses "+
+					"to restore over it, naming the IDENTITY, reading no more than 1MiB, and changes nothing in "+
+					"the store or the backup", func() {
+					damage.damage()
+					So(os.WriteFile(identity, foreign.content, dbFilePermission), ShouldBeNil)
+
+					before := storeDirIdentity(t, target)
+					backup := backupSums(cfg.dbBkFile)
+
+					var (
+						opened store
+						errs   error
+					)
+
+					allocated := bytesAllocatedBy(func() { opened, _, errs = openStore(ctx, cfg) })
+
+					Reset(func() {
+						if opened != nil {
+							So(opened.close(ctx), ShouldBeNil)
+						}
+					})
+
+					So(errs, ShouldWrap, errDamagedStoreHoldsForeign)
+					So(errs, ShouldWrap, errStoreCorrupt)
+					So(errs.Error(), ShouldContainSubstring, cfg.dbFile+" is a damaged store, but it holds "+
+						storeIdentityFile+", which no store writes")
+					So(errs.Error(), ShouldNotContainSubstring, target)
+					So(allocated, ShouldBeLessThan, 1<<20)
+					So(storeDirIdentity(t, target), ShouldResemble, before)
+					So(backupSums(cfg.dbBkFile), ShouldResemble, backup)
+					soNoRestoreLeftovers(target)
+				})
+			}
+
+			conveyUnlessRoot("damaged by "+damage.how+" and with an unreadable IDENTITY, a manager start fails on the "+
+				"read, restoring nothing, and changes nothing in the store", func() {
+				damage.damage()
+
+				before := storeDirIdentity(t, target)
+
+				So(os.Chmod(identity, 0), ShouldBeNil)
+				Reset(func() { So(os.Chmod(identity, dbFilePermission), ShouldBeNil) })
+
+				opened, msg, errs := openStore(ctx, cfg)
+
+				Reset(func() {
+					if opened != nil {
+						So(opened.close(ctx), ShouldBeNil)
+					}
+				})
+
+				So(errs, ShouldWrap, fs.ErrPermission)
+				So(errs, ShouldWrap, ErrDBUnreadable)
+				So(errs.Error(), ShouldContainSubstring, named)
+				So(errs.Error(), ShouldNotContainSubstring, target)
+				So(msg, ShouldBeBlank)
+				So(os.Chmod(identity, dbFilePermission), ShouldBeNil)
+				So(storeDirIdentity(t, target), ShouldResemble, before)
+				soNoRestoreLeftovers(target)
+			})
+
+			Convey("damaged by "+damage.how+" and with its own IDENTITY, a manager start restores it from the "+
+				"backup", func() {
+				damage.damage()
+
+				opened, msg, errs := openStore(ctx, cfg)
+				So(errs, ShouldBeNil)
+				So(opened.close(ctx), ShouldBeNil)
+				So(msg, ShouldStartWith, "recreated corrupt (?) db file "+cfg.dbFile)
+				So(readIdentity(target), ShouldEqual, readIdentity(cfg.dbBkFile))
+			})
+		}
 	})
 }

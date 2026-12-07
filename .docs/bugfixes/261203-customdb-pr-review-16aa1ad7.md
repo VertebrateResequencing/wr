@@ -7215,7 +7215,7 @@
     vet 5 tag sets, lint 0 issues, changed tests -race -count 5, farmgate
     runs/p8a6fix test and race PASS). Two incidentals it reproduced are the
     next items.
-- [ ] A restore over a store whose VERSION is damaged or missing deletes an
+- [x] A restore over a store whose VERSION is damaged or missing deletes an
   IDENTITY wr did not write (pass 8 A6 review incidental 1):
   checkStoreVersion returns errStoreCorrupt before storeIdentity runs, and
   restoreCorruptLogStore's refuseRestoringOverForeign judges entries by
@@ -7225,10 +7225,107 @@
     directory backup), write "precious notes\n" to queue.db/IDENTITY and
     "garbage\n" to queue.db/VERSION, openStore: err=nil, "recreated corrupt
     (?) db file ... from backup", IDENTITY now the backup's.
-- [ ] The dev wipe deletes an IDENTITY wr did not write (pass 8 A6 review
+  - Red: `go test -tags netgo --count 1 ./jobqueue -run
+    'TestStoreOpenKeepsIdentityNotWrs'` (new Convey: a closed store at the
+    target of a link at the db file, with a directory backup) failed 6
+    times, `you provided: '<nil>'` to ShouldWrap: with VERSION "garbage\n"
+    and with VERSION removed, each with an IDENTITY of notes and one of
+    16MiB starting with its identity, the manager start restored over the
+    store (errDamagedStoreHoldsForeign expected), and each with an
+    unreadable IDENTITY it restored too (fs.ErrPermission expected). The
+    same damage with the store's own IDENTITY restored, as it should.
+  - Cause: refuseRestoringOverForeign judged entries by name
+    (isStoreWrittenEntry), so IDENTITY always counted as a store's file.
+    The other removals of a damaged store directory do not judge IDENTITY:
+    undoRestoreLeftovers removes `.restoring` (wr's own directory) and a
+    `.corrupt` only a restore makes, after this guard passed;
+    refuseCorruptBeside removes nothing; compaction uses
+    undoRestoreLeftovers; conversion clears only its `.converting`.
+  - Fix: isStoreWrittenIn(dir, entry) (store_content.go) is
+    isStoreWrittenEntry but for a regular-file IDENTITY, which counts as a
+    store's only if readFileStart(.., storeVersionQuoted) holds an
+    identity (isStoreFileContent, as the open's check); a read error is
+    returned. refuseRestoringOverForeign uses it: a foreign IDENTITY is
+    errDamagedStoreHoldsForeign (`<dbFile as configured> is a damaged
+    store, but it holds IDENTITY, which no store writes; ...`), and a read
+    error is unreadableOr (ErrDBUnreadable naming `<dbFile>/IDENTITY` as
+    configured), restoring nothing. Spec E4 identity paragraph amended
+    (2026-12-07, A6 follow-up, covering both items).
+  - Mutants (scratch copy, TestStoreDevWipe and
+    TestStoreOpenKeepsIdentityNotWrs): restore judges IDENTITY by name
+    KILLED (`<nil>` x6); read error taken as foreign KILLED (wraps the
+    refusal, not ErrPermission); read error taken as wr's KILLED
+    (`<nil>`); IDENTITY read by os.ReadFile KILLED (`16799824` not under
+    1MiB); every IDENTITY foreign KILLED (own-identity control refused);
+    read error without unreadableOr KILLED (does not wrap
+    ErrDBUnreadable).
+  - Gates (both items together): as the next item's.
+- [x] The dev wipe deletes an IDENTITY wr did not write (pass 8 A6 review
   incidental 2): removeStoreDirFiles and isStoreWrittenEntry judge by name
   only (wipeDevBackup shares the helper, so a backup's foreign IDENTITY is
   likely deleted too).
   - Source: A6 fix reviewer; repro: IDENTITY "precious notes\n",
     cfg.wipeDevDB = true, openStore: err=nil, IDENTITY replaced by a fresh
     identity.
+  - Red: `go test -tags netgo --count 1 ./jobqueue -run
+    'TestStoreDevWipe$'` (new Conveys) failed 5 times: an IDENTITY of
+    notes, and one of 16MiB, in both the db and backup directories (open
+    err `<nil>`, errNotStoreOrFile expected: both deleted and a store
+    made); one of notes in the backup only (`open .../queue.db.bak: no such
+    file or directory`: the whole backup removed); an unreadable IDENTITY
+    in the db directory (`<nil>`: deleted); and, on a forced S3 backup, an
+    IDENTITY object of notes (`Actual: []string(nil)`: deleted).
+  - Cause: removeStoreDirFiles (store and directory backup) used
+    isStoreWrittenEntry and s3Target.removeStoreObjects used
+    isStoreWritten, both by name.
+  - Fix: removeStoreDirFiles judges with isStoreWrittenIn, every entry
+    first (storeDirFilesToRemove), then removes, so an unreadable IDENTITY
+    fails the wipe of dbFile (`wipe development db <dbFile>: open
+    <dbFile>/IDENTITY: permission denied`) with none of the directory's
+    files removed; a backup's read failure is the existing "Failed to
+    remove database backup file" warning, the file left. The S3 wipe
+    judges with s3Target.isStoreWrittenObject, reading at most 66 bytes of
+    an IDENTITY object (readStart). A foreign IDENTITY is kept and named in
+    `development wipe left files no store writes`, as other files no store
+    writes are; a dbFile left holding only it then fails the open with
+    errNotStoreOrFile ("it holds IDENTITY and none of a store's files"),
+    per E3's existing rule for a dbFile left holding only foreign files
+    (not errStoreForeignFile: the open's content check runs before
+    storeIdentity). A backup keeping it makes the store's later ticks fail
+    with errBackupForeignFile, as before. Tests: TestStoreDevWipe gains the
+    dir cases (notes and 16MiB in both, < 1MiB allocated, warnings for both
+    paths; backup only, store gets a new identity; unreadable, store
+    directory unchanged) and the S3 cases (notes kept and warned; a
+    100-byte object failing part way through its read, warned and kept, as
+    refuseNotStoreBackup does not read one over 65 bytes; a store's
+    identity object deleted). The repeated test contents are
+    foreignIdentities (store_backup_identity_test.go).
+  - Mutants: wipe judges IDENTITY by name KILLED; removes while judging
+    KILLED (unreadable case: VERSION and wal files gone); S3 judges by
+    name KILLED (`[]string(nil)`); S3 read error taken as foreign KILLED
+    (no failure warning); S3 read error taken as wr's KILLED (deleted);
+    every S3 IDENTITY foreign KILLED (store identity object kept);
+    IDENTITY read by os.ReadFile KILLED in the wipe too (`33620552`).
+  - Gates (both items together): go vet 5 tag sets clean; make lint x3
+    fresh caches 0 issues (after fixing a gocognit on removeStoreDirFiles,
+    by moving the judging into storeDirFilesToRemove, 4 goconst in the new
+    tests, by foreignIdentities, and a wsl_v5; the wipe mutants were rerun
+    after, all KILLED); changed tests -race -count 3 pass; farmgate
+    runs/p8idfix test PASS (1409 passed, farm22-hgi01) and race PASS (1409
+    passed, farm22-ibackup01).
+  - Review (fresh reviewer, 2026-12-07): PASS for both IDENTITY deletion
+    items (content decides on every deleting path; reads bounded; read
+    errors never foreign or wr's; the wipe judges before removing; the
+    errNotStoreOrFile after a kept foreign IDENTITY is E3's rule; 9
+    mutants killed; vet, lint, changed tests -race -count 3, farmgate
+    runs/p8idfix PASS). Non-blocking: conversion, restore and compaction
+    leftovers beside dbFile (wr's own) are removed before an unreadable
+    IDENTITY fails the wipe. Incidental: the next item.
+- [ ] The dev wipe deletes a backup's VERSION that names no store format
+  (pass 8 IDENTITY review incidental): E4's 2026-12-04 amendment calls such
+  a backup VERSION another program's file (a tick refuses it with
+  errBackupForeignFile), but the wipe of a directory backup, and likely an
+  S3 one, judges VERSION by name and deletes it.
+  - Source: IDENTITY fix reviewer; repro: storeWipeSeeded,
+    cfg.wipeDevDB = true, "precious notes\n" written to <dbBkFile>/VERSION,
+    openStoreWiping: the backup VERSION is gone.
