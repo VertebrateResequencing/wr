@@ -1498,7 +1498,23 @@ with `failures`; it never stops the manager.
   the open of a new store, a converted one, one restored from a
   self-contained backup or a bbolt file (neither holds `IDENTITY`), and one
   made before identities. A restore from an incremental backup copies the
-  backup's `IDENTITY`, so the store goes on backing up to it. A backup
+  backup's `IDENTITY`, so the store goes on backing up to it. Amended
+  2026-12-07 (PR review pass 8, A6): only an absent `IDENTITY` is
+  written. wr writes it whole, renaming it into place, so one holding
+  anything but an identity, even nothing, is another program's. The open
+  then fails with `errStoreForeignFile`, naming the file under `dbFile` as
+  configured and saying to move it aside (a manager start adds "and start
+  wr again"), and writes, deletes and recovers nothing, as a tick treats
+  such a file in the backup (`errBackupForeignFile`). The open reads at
+  most 65 bytes of `VERSION` and of `IDENTITY`, as no store's is longer.
+  A restore leaves out a backup's `IDENTITY` holding no identity and logs
+  at warn that it did, as it leaves out a file no store writes, so the
+  restored store gets an identity of its own and its first tick fails
+  with `errBackupForeignFile`, leaving the backup's file. Before this, the
+  open replaced such a file with a new identity, which broke the rule that
+  wr never overwrites what it did not write, and, as the store's identity
+  changed, made its first tick delete its own backup and ship it all
+  again. A backup
   holds the identity of the store that ships to it. A store's first tick,
   once the checks above pass, reads the backup's `IDENTITY`. If there is
   none, as in a new backup or one made before identities, the tick ships
@@ -3285,6 +3301,12 @@ making no `.old`. Either way the link itself is moved aside or
 replaced, and its target is left untouched. This is kept: it predates
 this work, being what develop's teardown did with `os.Rename` and
 `BackupDB`, so user-facing behaviour is unchanged.
+Amended 2026-12-07 (PR review pass 8, A6): an open creates the store
+directory alone, never a directory above it, so a `dbFile`, or a link's
+target, whose directory does not exist fails the open with `ENOENT`, as
+bbolt's open failed, and creates nothing. So a typo in a link's target no
+longer starts a new empty store there. A `dbFile` whose own directory
+does not exist already failed creating the lock beside it.
 
 Wiping before the S3 missing-file download loses no dev-mode restore:
 today `initDB` downloads first and then wipes both copies, so the wipe

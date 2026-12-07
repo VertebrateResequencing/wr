@@ -415,8 +415,18 @@ func prepareRestore(ctx context.Context, cfg storeConfig, restoring string, back
 
 // fillRestoring copies backup's files into restoring: a store backup's files,
 // a self-contained backup's tar members, or a store built from an old bbolt
-// backup, read-only.
+// backup, read-only; but not an IDENTITY holding no store's identity (see
+// leaveOutForeignIdentity).
 func fillRestoring(ctx context.Context, cfg storeConfig, restoring string, backup backupTarget) error {
+	if err := copyBackupInto(ctx, cfg, restoring, backup); err != nil {
+		return err
+	}
+
+	return leaveOutForeignIdentity(ctx, restoring, backup)
+}
+
+// copyBackupInto is fillRestoring before it leaves out a foreign IDENTITY.
+func copyBackupInto(ctx context.Context, cfg storeConfig, restoring string, backup backupTarget) error {
 	form, err := backup.form()
 	if err != nil {
 		return err
@@ -500,6 +510,37 @@ func partitionBackupFiles(entries []backupEntry) ([]backupEntry, []string) {
 	}
 
 	return copied, skipped
+}
+
+// leaveOutForeignIdentity removes from restoring the copy of backup's IDENTITY
+// if it holds no store's identity, logging at warn that the restore left it
+// out (see warnRestoreSkipped): the restored store then gets an identity of
+// its own when it opens, as one restored from a backup holding no IDENTITY
+// does, rather than its open refusing the copy (see storeIdentity). The
+// backup's file, another program's, is left as it was, for the store's first
+// tick to refuse (errBackupForeignFile). No more of the copy is read than
+// storeVersionQuoted+1 bytes, as no store's IDENTITY is longer.
+func leaveOutForeignIdentity(ctx context.Context, restoring string, backup backupTarget) error {
+	path := filepath.Join(restoring, storeIdentityFile)
+
+	data, err := readFileStart(path, storeVersionQuoted)
+
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return nil
+	case err != nil:
+		return err
+	case isStoreFileContent(storeIdentityFile, data):
+		return nil
+	}
+
+	if err = os.Remove(path); err != nil {
+		return err
+	}
+
+	warnRestoreSkipped(ctx, backup, []string{storeIdentityFile}, nil)
+
+	return nil
 }
 
 // warnRestoreSkipped logs at warn, if there are any, skipped, the names of the

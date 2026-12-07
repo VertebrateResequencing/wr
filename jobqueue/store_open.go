@@ -165,6 +165,14 @@ var (
 	errStoreNameTaken = errors.New("the store directory holds entries other than regular files under names " +
 		"a store writes, which have been left untouched")
 
+	// errStoreForeignFile is the error of a store directory holding, under the
+	// name of a file a store writes, a regular file whose content no store
+	// writes, such as an IDENTITY holding no store's identity: another
+	// program's, which the open neither overwrites nor deletes, so it is left
+	// (see storeIdentity).
+	errStoreForeignFile = errors.New("the store directory holds a file no store writes under a name a store " +
+		"needs, which has been left untouched")
+
 	// errCorruptBesideDBFile is the error of a dbFile that is not a store
 	// directory with a dbFile + ".corrupt" beside it, which only something
 	// other than a restore can leave, so either may be the only copy of the
@@ -541,7 +549,7 @@ func prepareStoreDir(dir, name string) (string, error) {
 		return "", err
 	}
 
-	version, err := os.ReadFile(filepath.Join(dir, storeVersionFile))
+	version, err := readFileStart(filepath.Join(dir, storeVersionFile), storeVersionQuoted)
 
 	switch {
 	case err == nil:
@@ -561,7 +569,7 @@ func prepareStoreDir(dir, name string) (string, error) {
 		return "", err
 	}
 
-	return storeIdentity(dir)
+	return storeIdentity(dir, name)
 }
 
 // refuseStoreNamesTaken returns errStoreNameTaken, naming each, if the store
@@ -679,9 +687,11 @@ func besideWhat(dir, name string) string {
 // lost its VERSION, which is errStoreCorrupt; one holding only files no store
 // writes, besides any a store was writing, is not a store, which is
 // errNotStoreOrFile, and it is left untouched (see storeDirContentOf). Its
-// errors name dir as name.
+// errors name dir as name. Only dir itself is created: a dir whose parent does
+// not exist, as a typo in a symbolic link's target leaves it, fails with
+// ENOENT, as bbolt's open of a db file there did, creating nothing.
 func createStoreDir(dir, name string) error {
-	if err := os.MkdirAll(dir, logStoreDirPerm); err != nil {
+	if err := os.Mkdir(dir, logStoreDirPerm); err != nil && !errors.Is(err, fs.ErrExist) {
 		return err
 	}
 
@@ -711,25 +721,35 @@ func writeStoreVersion(dir string) error {
 
 // storeIdentity returns the identity of the store in dir, from its
 // storeIdentityFile, first writing a new random one there, durably, if the
-// file is absent or holds none, as a store made before stores had identities,
-// or restored from a self-contained backup, has.
-func storeIdentity(dir string) (string, error) {
+// file is absent, as it is from a new store, a converted one, one restored
+// from a self-contained backup or a bbolt file, and one made before stores had
+// identities. wr writes the file only whole, renaming it into place (see
+// writeFileDurably), so one holding anything but an identity, even nothing, is
+// another program's: it is errStoreForeignFile, naming it under name, dir as
+// configured, and is neither overwritten nor deleted. No more of it is read
+// than storeVersionQuoted+1 bytes, as no store's is longer.
+func storeIdentity(dir, name string) (string, error) {
 	path := filepath.Join(dir, storeIdentityFile)
 
-	data, err := os.ReadFile(path)
-	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+	data, err := readFileStart(path, storeVersionQuoted)
+
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		raw := make([]byte, storeIdentityBytes)
+		_, _ = rand.Read(raw) // crypto/rand.Read never returns an error
+		id := hex.EncodeToString(raw)
+
+		return id, writeFileDurably(path, []byte(id+"\n"))
+	case err != nil:
 		return "", err
 	}
 
-	if id, ok := parseStoreIdentity(data); ok {
-		return id, nil
+	id, ok := parseStoreIdentity(data)
+	if !ok {
+		return "", fmt.Errorf("%w: %s; move it aside", errStoreForeignFile, filepath.Join(name, storeIdentityFile))
 	}
 
-	raw := make([]byte, storeIdentityBytes)
-	_, _ = rand.Read(raw) // crypto/rand.Read never returns an error
-	id := hex.EncodeToString(raw)
-
-	return id, writeFileDurably(path, []byte(id+"\n"))
+	return id, nil
 }
 
 // parseStoreIdentity returns the identity data, a storeIdentityFile's content,

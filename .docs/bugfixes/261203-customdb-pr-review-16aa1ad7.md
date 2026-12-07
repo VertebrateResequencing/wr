@@ -7088,3 +7088,147 @@
     later-tick cases), the no-Close mutant is killed in all three, and
     vet, lint 3x and farmgate runs/p8a5fix2 (test and race, 1408 each)
     pass.
+- [x] Opening a store overwrites an IDENTITY file wr did not write (PR
+  review pass 8 area A6 finding 1): storeIdentity (jobqueue/store_open.go
+  ~716) replaces an IDENTITY holding anything but an identity with a new
+  one, though wr writes IDENTITY durably by tmp and rename (never torn) and
+  builds before identities wrote none; this breaks "never delete or
+  overwrite what wr didn't write", is inconsistent with the backup side
+  (errBackupForeignFile, 2026-12-04 amendment), gives the store a new
+  identity so its first tick discards its own backup and re-ships all, and
+  reads IDENTITY and VERSION unbounded (os.ReadFile). Spec E4 currently
+  says the first open writes it when "absent or holding no identity".
+  - Source: pass 8 A6 reviewer, red TestP8A6StoreIdentityForeignOverwritten
+    (open, close, write "precious notes, not an identity\n" to IDENTITY,
+    reopen: open err=nil and IDENTITY replaced by a new identity).
+  - Red: `go test -tags netgo --count 1 ./jobqueue -run
+    'TestStoreOpenKeepsIdentityNotWrs'` (new test; a closed store at the
+    target of a link at the db file) failed 6 times: for each of 5
+    IDENTITY contents (notes, empty, its own identity without the
+    newline, 129 bytes, 16MiB starting with its own identity) the manager
+    start's open returned nil (`you provided: '<nil>'` to ShouldWrap
+    errStoreForeignFile), and a 16MiB VERSION starting `wr-store 1\n`
+    allocated `50371216` bytes, not under `1048576`.
+  - Cause: storeIdentity wrote a new identity over any IDENTITY that
+    parseStoreIdentity rejected, and prepareStoreDir and storeIdentity
+    read VERSION and IDENTITY with os.ReadFile.
+  - Fix: storeIdentity(dir, name) writes an identity only when IDENTITY is
+    absent; one holding anything else is errStoreForeignFile (new
+    sentinel, "the store directory holds a file no store writes under a
+    name a store needs, which has been left untouched"), formatted
+    `%w: <name>/IDENTITY; move it aside`, naming dbFile as configured, and
+    nothing is written, deleted or recovered. errStoreNameTaken did not
+    fit (its message says "entries other than regular files"), and
+    errStoreCorrupt would restore over the file. startAdvice adds " and
+    start wr again" to it at a manager start only. Empty is foreign too:
+    writeFileDurably fsyncs IDENTITY.tmp before renaming it, so wr never
+    leaves an empty IDENTITY, and the backup side already counts an empty
+    one as foreign (isStoreFileContent). VERSION and IDENTITY are read
+    with readFileStart(.., storeVersionQuoted), at most 65 bytes. Restore:
+    a backup's foreign IDENTITY copied into .restoring would now fail the
+    restored store's open (red against the core fix alone: `... queue.db
+    .restoring/IDENTITY; move it aside`), so fillRestoring now ends with
+    leaveOutForeignIdentity, which removes that copy (wr's, in wr's
+    directory; the backup's file is untouched) and logs
+    restoreForeignSkippedLogMsg with files=[IDENTITY]; the store gets a
+    new identity and its first tick fails with errBackupForeignFile, as
+    before this fix. Conversion, a self-contained or bbolt restore, export,
+    compaction and the dev wipe write no IDENTITY, so they still get one
+    at the open. Spec E4 amended (2026-12-07). Tests: TestStoreIdentity's
+    replace cases now assert the refusal and an unchanged file;
+    TestStoreOpenKeepsIdentityNotWrs (5 contents, start advice only via
+    openStore, no advice via openLogStoreLocked, < 1MiB allocated, store
+    unchanged; absent IDENTITY still gets one; 16MiB VERSION < 1MiB);
+    TestLogStoreIncrementalBackupIdentity gains the restore case.
+  - Mutants (scratch copy, the 4 tests above): foreign IDENTITY overwritten
+    KILLED (`<nil>` x5); IDENTITY read by os.ReadFile KILLED (16MiB case
+    over 1MiB); VERSION read by os.ReadFile KILLED (`50371216`); no start
+    advice for errStoreForeignFile KILLED (message lacks "and start wr
+    again"); empty IDENTITY taken as absent KILLED (TestStoreIdentity and
+    the open test); restore keeps the foreign copy KILLED (`Expected:
+    nil`); restore leaves it out without warning KILLED (0 log lines);
+    restore removes a valid IDENTITY copy too KILLED (identity not kept).
+  - Gates (both items together): go vet 5 tag sets clean; make lint x3
+    fresh caches 0 issues (after fixing 4 wsl_v5 in the new tests and a
+    gocyclo on prepareRestore, by moving leaveOutForeignIdentity into
+    fillRestoring; the restore mutants were rerun there, all KILLED);
+    farmgate runs/p8a6fix test PASS (1409 passed, farm22-hgi01) and race
+    PASS (1409 passed, farm22-ibackup01).
+- [x] Opening a store creates missing parent directories, where develop
+  failed (PR review pass 8 area A6 finding 2): createStoreDir
+  (jobqueue/store_open.go ~683) uses os.MkdirAll, so a managerdbfile
+  symbolic link to a path whose parents do not exist (a typo in the
+  target) silently starts a new empty store there; develop's bolt.Open
+  (O_CREATE) failed with ENOENT.
+  - Source: pass 8 A6 reviewer, red TestP8A6DanglingLinkMissingParent
+    (queue.db linked to <tmp>/missing/sub/queue.db: open err=nil, created
+    <tmp>/missing/sub).
+  - Develop: initDB's openManagerBolt (bolt.Open, O_CREATE) and, with a
+    directory backup, copyFile (os.Create) fail with ENOENT for a missing
+    parent, plain or through a link; cmd/root.go MkdirAll's only
+    ManagerDir. One quirk not matched: with S3 backups enabled, develop's
+    accessor.DownloadFile (minio FGetObject) MkdirAll's a plain dbFile's
+    parent even for a missing object, then opens a new empty db there;
+    this branch takes the lock beside dbFile first (spec E2), so a plain
+    dbFile with a missing parent already fails creating the lock
+    (`open <dbFile>.lock: no such file or directory`), before any backup
+    is read; and through a link develop failed anyway (a dangling link
+    has an existing directory to stage in).
+  - Red: `go test -tags netgo --count 1 ./jobqueue -run
+    'TestStoreOpenSymlinkedDBFile'` failed 2 times (`you provided:
+    '<nil>'` to ShouldWrap fs.ErrNotExist): a link to
+    <tmp>/missing/sub/queue.db, and the existing relative link to
+    absent/../absent/target.db, whose case asserted the old behaviour
+    ("creates the store there, with its directory") and now asserts the
+    failure. A plain dbFile in a missing directory, and the link with a
+    directory backup (restore's os.Mkdir of .restoring), passed already.
+  - Cause: createStoreDir used os.MkdirAll.
+  - Fix: os.Mkdir of the store directory alone, tolerating fs.ErrExist (a
+    directory already there, judged by storeDirContentAt as before). The
+    open fails with `mkdir <dbFile as configured>: no such file or
+    directory` (namedUnder renames the target) and creates nothing. With a
+    backup, the restore's error names `<target>.restoring`, as namedUnder
+    keeps the real path of a leftover beside the target, by design. The
+    one caller relying on MkdirAll, the test
+    TestLogStoreRecoverTmpFilesUnderGlobMetaDir (stores at
+    t.TempDir()/a[b/store and a[x]/store), now makes the parent itself.
+    Restore and conversion already use os.Mkdir of their own
+    directories; cloud deploy and client/testing put dbFile in an
+    existing directory. Spec E2 link paragraph amended (2026-12-07).
+    Tests: soOpenFailsCreatingNothing asserts ENOENT, the expected path
+    in the message, nothing at the absent path and no new entry beside
+    dbFile but its lock, for the two links, the link with a directory
+    backup and the plain dbFile.
+  - Mutants: MkdirAll back KILLED (`<nil>` x2); Mkdir error ignored
+    KILLED (fails at VERSION.tmp, not naming `mkdir <dbFile>`); an
+    existing directory not tolerated KILLED (TestStoreOpenSymlinkedDBFile
+    and TestStoreOpenSymlinkedDBFileErrors: `mkdir ...: file exists`).
+  - Gates (both items together): go vet 5 tag sets clean; make lint x3
+    fresh caches 0 issues (after fixing 4 wsl_v5 in the new tests and a
+    gocyclo on prepareRestore, by moving leaveOutForeignIdentity into
+    fillRestoring; the restore mutants were rerun there, all KILLED);
+    farmgate runs/p8a6fix test PASS (1409 passed, farm22-hgi01) and race
+    PASS (1409 passed, farm22-ibackup01).
+  - Review (fresh reviewer, 2026-12-07): PASS for both A6 items (open
+    refuses before recovery or restore when VERSION is sound; Mkdir creates
+    no parent on any path; develop comparison confirmed; mutants killed;
+    vet 5 tag sets, lint 0 issues, changed tests -race -count 5, farmgate
+    runs/p8a6fix test and race PASS). Two incidentals it reproduced are the
+    next items.
+- [ ] A restore over a store whose VERSION is damaged or missing deletes an
+  IDENTITY wr did not write (pass 8 A6 review incidental 1):
+  checkStoreVersion returns errStoreCorrupt before storeIdentity runs, and
+  restoreCorruptLogStore's refuseRestoringOverForeign judges entries by
+  name only, so the old directory, a foreign-content IDENTITY included, is
+  removed.
+  - Source: A6 fix reviewer; repro: closedLogStoreWithBackup (development,
+    directory backup), write "precious notes\n" to queue.db/IDENTITY and
+    "garbage\n" to queue.db/VERSION, openStore: err=nil, "recreated corrupt
+    (?) db file ... from backup", IDENTITY now the backup's.
+- [ ] The dev wipe deletes an IDENTITY wr did not write (pass 8 A6 review
+  incidental 2): removeStoreDirFiles and isStoreWrittenEntry judge by name
+  only (wipeDevBackup shares the helper, so a backup's foreign IDENTITY is
+  likely deleted too).
+  - Source: A6 fix reviewer; repro: IDENTITY "precious notes\n",
+    cfg.wipeDevDB = true, openStore: err=nil, IDENTITY replaced by a fresh
+    identity.

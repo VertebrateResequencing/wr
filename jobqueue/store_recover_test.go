@@ -602,6 +602,7 @@ func TestLogStoreRecoverTmpFilesUnderGlobMetaDir(t *testing.T) {
 
 	Convey("A log store opens in a directory whose path holds an unmatched [", t, func() {
 		dir := filepath.Join(t.TempDir(), "a[b", "store")
+		So(os.Mkdir(filepath.Dir(dir), logStoreDirPerm), ShouldBeNil)
 
 		s, err := openLogStore(ctx, dir)
 		So(err, ShouldBeNil)
@@ -611,6 +612,7 @@ func TestLogStoreRecoverTmpFilesUnderGlobMetaDir(t *testing.T) {
 	Convey("Given a closed log store in a directory whose path holds [x], with a checkpoint's .tmp and an "+
 		"x.tmp in it, a reopen removes the first, keeps the other and warns that it did", t, func() {
 		dir := filepath.Join(t.TempDir(), "a[x]", "store")
+		So(os.Mkdir(filepath.Dir(dir), logStoreDirPerm), ShouldBeNil)
 		So(openLogStoreIn(ctx, dir).close(ctx), ShouldBeNil)
 
 		tmp := filepath.Join(dir, "00000009"+checkpointFileExt+storeTmpExt)

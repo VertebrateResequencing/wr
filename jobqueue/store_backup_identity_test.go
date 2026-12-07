@@ -141,6 +141,31 @@ func TestLogStoreIncrementalBackupIdentity(t *testing.T) {
 			So(opsNamed(rec.recorded(), "remove", func(string) bool { return true }), ShouldBeEmpty)
 		})
 
+		Convey("restored from its incremental backup whose IDENTITY holds no store's identity, it gets a new "+
+			"identity, the restore warning that it left that file out, and its first tick fails with "+
+			"errBackupForeignFile, leaving the backup as it was", func() {
+			So(os.RemoveAll(cfg.dbFile), ShouldBeNil)
+			So(os.WriteFile(filepath.Join(cfg.dbBkFile, storeIdentityFile), []byte(storeTestForeignIdentity),
+				dbFilePermission), ShouldBeNil)
+
+			before := backupSums(cfg.dbBkFile)
+			capture := captureLogsAtLevel("warn")
+
+			Reset(clog.ToDefault)
+
+			r := openIncBackupStore(ctx, cfg)
+			So(r.identity, ShouldHaveLength, 2*storeIdentityBytes)
+			So(r.identity, ShouldNotEqual, original)
+			So(readIdentity(cfg.dbFile), ShouldEqual, r.identity)
+
+			skipped := logLinesContaining(capture.String(), restoreForeignSkippedLogMsg)
+			So(skipped, ShouldHaveLength, 1)
+			So(skipped[0], ShouldContainSubstring, "files=["+storeIdentityFile+"]")
+
+			So(r.backupTick(), ShouldWrap, errBackupForeignFile)
+			So(backupSums(cfg.dbBkFile), ShouldResemble, before)
+		})
+
 		for _, foreign := range []struct {
 			name, content, how string
 			noVersion          bool
@@ -671,7 +696,7 @@ func TestLogStoreIncrementalBackupIdentityEachTick(t *testing.T) {
 			otherDir := filepath.Join(t.TempDir(), "other")
 			So(createStoreDir(otherDir, otherDir), ShouldBeNil)
 
-			other, err := storeIdentity(otherDir)
+			other, err := storeIdentity(otherDir, otherDir)
 			So(err, ShouldBeNil)
 
 			capture := captureLogsAtLevel("warn")
@@ -694,7 +719,7 @@ func TestLogStoreIncrementalBackupIdentityEachTick(t *testing.T) {
 			otherDir := filepath.Join(t.TempDir(), "other")
 			So(createStoreDir(otherDir, otherDir), ShouldBeNil)
 
-			other, err := storeIdentity(otherDir)
+			other, err := storeIdentity(otherDir, otherDir)
 			So(err, ShouldBeNil)
 			So(os.WriteFile(path, []byte(other+"\n"), dbFilePermission), ShouldBeNil)
 
@@ -724,7 +749,7 @@ func TestLogStoreIncrementalBackupIdentityEachTick(t *testing.T) {
 			otherDir := filepath.Join(t.TempDir(), "other")
 			So(createStoreDir(otherDir, otherDir), ShouldBeNil)
 
-			other, err := storeIdentity(otherDir)
+			other, err := storeIdentity(otherDir, otherDir)
 			So(err, ShouldBeNil)
 
 			capture := captureLogsAtLevel("warn")
@@ -1135,12 +1160,12 @@ func TestStoreIdentity(t *testing.T) {
 		dir := filepath.Join(t.TempDir(), "store")
 		So(createStoreDir(dir, dir), ShouldBeNil)
 
-		id, err := storeIdentity(dir)
+		id, err := storeIdentity(dir, dir)
 		So(err, ShouldBeNil)
 		So(id, ShouldHaveLength, 2*storeIdentityBytes)
 
 		Convey("its identity is kept by a later read", func() {
-			again, errs := storeIdentity(dir)
+			again, errs := storeIdentity(dir, dir)
 			So(errs, ShouldBeNil)
 			So(again, ShouldEqual, id)
 		})
@@ -1149,32 +1174,32 @@ func TestStoreIdentity(t *testing.T) {
 			otherDir := filepath.Join(t.TempDir(), "other")
 			So(createStoreDir(otherDir, otherDir), ShouldBeNil)
 
-			other, errs := storeIdentity(otherDir)
+			other, errs := storeIdentity(otherDir, otherDir)
 			So(errs, ShouldBeNil)
 			So(other, ShouldNotEqual, id)
 		})
 
-		Convey("an identity file holding no identity is replaced by a new identity", func() {
+		Convey("an identity file holding no identity fails the read with errStoreForeignFile, naming it, and "+
+			"is left as it was", func() {
+			path := filepath.Join(dir, storeIdentityFile)
+
 			for _, content := range []string{
 				"abcd\n",
 				"0123456789abcdefghijklmnopqrstuv\n",
 				"0123456789abcdef0123456789abcdef",
 				"0123456789abcdef0123456789abcdef0\n",
+				"not an identity\n",
 				"",
 			} {
-				So(os.WriteFile(filepath.Join(dir, storeIdentityFile), []byte(content), dbFilePermission),
-					ShouldBeNil)
+				So(os.WriteFile(path, []byte(content), dbFilePermission), ShouldBeNil)
 
-				replaced, errs := storeIdentity(dir)
-				So(errs, ShouldBeNil)
-				So(replaced, ShouldHaveLength, 2*storeIdentityBytes)
-				So(replaced+"\n", ShouldNotEqual, content)
-				So(replaced, ShouldNotEqual, content)
-				So(replaced, ShouldNotEqual, id)
+				_, errs := storeIdentity(dir, dir)
+				So(errs, ShouldWrap, errStoreForeignFile)
+				So(errs.Error(), ShouldEndWith, path+"; move it aside")
 
-				data, errr := os.ReadFile(filepath.Join(dir, storeIdentityFile))
+				data, errr := os.ReadFile(path)
 				So(errr, ShouldBeNil)
-				So(string(data), ShouldEqual, replaced+"\n")
+				So(string(data), ShouldEqual, content)
 			}
 		})
 
@@ -1184,22 +1209,11 @@ func TestStoreIdentity(t *testing.T) {
 			So(os.Chmod(path, 0), ShouldBeNil)
 			Reset(func() { So(os.Chmod(path, dbFilePermission), ShouldBeNil) })
 
-			_, errs := storeIdentity(dir)
+			_, errs := storeIdentity(dir, dir)
 			So(errs, ShouldWrap, fs.ErrPermission)
 
 			So(os.Chmod(path, dbFilePermission), ShouldBeNil)
 			So(readIdentity(dir), ShouldEqual, id)
-		})
-
-		Convey("a damaged identity file is replaced by a new identity", func() {
-			So(os.WriteFile(filepath.Join(dir, storeIdentityFile), []byte("not an identity\n"), dbFilePermission),
-				ShouldBeNil)
-
-			replaced, errs := storeIdentity(dir)
-			So(errs, ShouldBeNil)
-			So(replaced, ShouldHaveLength, 2*storeIdentityBytes)
-			So(replaced, ShouldNotEqual, id)
-			So(readIdentity(dir), ShouldEqual, replaced)
 		})
 	})
 }
@@ -1352,6 +1366,104 @@ func TestLogStoreIncrementalBackupForeignLocation(t *testing.T) {
 			Reset(func() { So(restored.close(ctx), ShouldBeNil) })
 
 			So(heldIn(restored, jobs), ShouldResemble, sortedKeys(jobs...))
+		})
+	})
+}
+
+func TestStoreOpenKeepsIdentityNotWrs(t *testing.T) {
+	if runnermode || servermode {
+		return
+	}
+
+	ctx := context.Background()
+
+	Convey("Given a closed store holding 2 jobs at the target of a link at the db file", t, func() {
+		cfg, _ := logStoreOpenConfig(t)
+		target := filepath.Join(t.TempDir(), "target.db")
+		So(os.Symlink(target, cfg.dbFile), ShouldBeNil)
+
+		s, err := openLogStoreLocked(ctx, cfg)
+		So(err, ShouldBeNil)
+		addIncTestJobs(ctx, s, "identity not wr's", 2)
+		original := s.identity
+		So(s.close(ctx), ShouldBeNil)
+
+		path := filepath.Join(target, storeIdentityFile)
+		named := filepath.Join(cfg.dbFile, storeIdentityFile)
+
+		for _, foreign := range []struct {
+			how     string
+			content []byte
+		}{
+			{"holding notes", []byte("precious notes, not an identity\n")},
+			{"that is empty", nil},
+			{"holding its identity without the newline", []byte(original)},
+			{"longer than any store's", []byte(strings.Repeat("ab", 64) + "\n")},
+			{"of 16MiB starting with its own identity", identityTestHuge(original)},
+		} {
+			Convey("with an IDENTITY "+foreign.how+", a manager start refuses, naming it under the db file and "+
+				"saying to move it aside and start wr again, reading no more than 1MiB, and changes nothing "+
+				"in the store", func() {
+				So(os.WriteFile(path, foreign.content, dbFilePermission), ShouldBeNil)
+
+				before := backupSums(target)
+
+				var (
+					opened store
+					errs   error
+				)
+
+				allocated := bytesAllocatedBy(func() { opened, _, errs = openStore(ctx, cfg) })
+
+				Reset(func() {
+					if opened != nil {
+						So(opened.close(ctx), ShouldBeNil)
+					}
+				})
+
+				So(errs, ShouldWrap, errStoreForeignFile)
+				So(errs.Error(), ShouldEndWith, named+"; move it aside and start wr again")
+				So(errs.Error(), ShouldNotContainSubstring, target)
+				So(allocated, ShouldBeLessThan, 1<<20)
+				So(backupSums(target), ShouldResemble, before)
+
+				Convey("as does an open that starts no manager, without advice to start wr again", func() {
+					_, errs = openLogStoreLocked(ctx, cfg)
+					So(errs, ShouldWrap, errStoreForeignFile)
+					So(errs.Error(), ShouldEndWith, named+"; move it aside")
+					So(backupSums(target), ShouldResemble, before)
+				})
+			})
+		}
+
+		Convey("with no IDENTITY, as a store made before identities, an open gives it a new one", func() {
+			So(os.Remove(path), ShouldBeNil)
+
+			r, errs := openLogStoreLocked(ctx, cfg)
+			So(errs, ShouldBeNil)
+			Reset(func() { So(r.close(ctx), ShouldBeNil) })
+
+			So(r.identity, ShouldHaveLength, 2*storeIdentityBytes)
+			So(r.identity, ShouldNotEqual, original)
+			So(readIdentity(target), ShouldEqual, r.identity)
+		})
+
+		Convey("with a VERSION of 16MiB starting with this wr's format, an open fails as corrupt, reading no "+
+			"more than 1MiB, and changes nothing in the store", func() {
+			version := filepath.Join(target, storeVersionFile)
+			huge := make([]byte, identityTestHugeBytes)
+			copy(huge, fmt.Sprintf("%s%d\n", storeVersionPrefix, storeVersion))
+			So(os.WriteFile(version, huge, dbFilePermission), ShouldBeNil)
+
+			before := backupSums(target)
+
+			var errs error
+
+			allocated := bytesAllocatedBy(func() { _, errs = openLogStoreLocked(ctx, cfg) })
+
+			So(errs, ShouldWrap, errStoreCorrupt)
+			So(allocated, ShouldBeLessThan, 1<<20)
+			So(backupSums(target), ShouldResemble, before)
 		})
 	})
 }

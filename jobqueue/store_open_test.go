@@ -417,6 +417,29 @@ func dirNames(t *testing.T, dir string) []string {
 	return names
 }
 
+// soOpenFailsCreatingNothing asserts that a manager start's open of the store
+// cfg names, whose dbFile, or its link's target, absent, is in a directory that
+// does not exist, fails with ENOENT naming named, as bbolt's open failed,
+// leaving nothing at absent and no new entry in dir, cfg.dbFile's directory,
+// but the lock beside cfg.dbFile.
+func soOpenFailsCreatingNothing(ctx context.Context, t *testing.T, cfg storeConfig, dir, absent, named string) {
+	t.Helper()
+
+	before := dirNames(t, dir)
+
+	s, _, err := openStore(ctx, cfg)
+	if s != nil {
+		So(s.close(ctx), ShouldBeNil)
+	}
+
+	So(err, ShouldWrap, fs.ErrNotExist)
+	So(err.Error(), ShouldContainSubstring, named)
+	So(absent, shouldNotExist)
+	So(slices.DeleteFunc(dirNames(t, dir), func(name string) bool {
+		return name == filepath.Base(cfg.dbFile)+storeLockSuffix
+	}), ShouldResemble, before)
+}
+
 // TestStoreRuntimeErrorsNameConfigured proves that a read error of a running
 // store names the file under the db file as configured, not the target of a
 // symbolic link at it, and that an unlinked db file's errors are unchanged.
@@ -2875,12 +2898,44 @@ func TestStoreOpenSymlinkedDBFile(t *testing.T) {
 			cfg, dir := logStoreOpenConfig(t)
 			So(os.Symlink("absent/../absent/target.db", cfg.dbFile), ShouldBeNil)
 
-			Convey("an open creates the store there, with its directory", func() {
-				s, _ := seededLogStore(ctx, cfg)
-				So(s.close(ctx), ShouldBeNil)
-				So(filepath.Join(dir, "absent", "target.db", storeVersionFile), shouldExist)
+			Convey("an open fails with ENOENT, naming the link, and creates nothing, as bbolt's did", func() {
+				soOpenFailsCreatingNothing(ctx, t, cfg, dir, filepath.Join(dir, "absent"), "mkdir "+cfg.dbFile+": ")
 			})
 		})
+
+	Convey("Given a db file that is a symbolic link to a path two directories below one that does not exist, "+
+		"as a typo in the link's target makes", t, func() {
+		cfg, dir := logStoreOpenConfig(t)
+		outside := t.TempDir()
+		target := filepath.Join(outside, "missing", "sub", "queue.db")
+		So(os.Symlink(target, cfg.dbFile), ShouldBeNil)
+
+		Convey("an open fails with ENOENT, naming the link, and creates nothing, as bbolt's did", func() {
+			soOpenFailsCreatingNothing(ctx, t, cfg, dir, target, "mkdir "+cfg.dbFile+": ")
+			So(filepath.Join(outside, "missing"), shouldNotExist)
+		})
+
+		Convey("with a backup directory holding a store, an open fails, naming the restore's directory beside "+
+			"the target, as an error names a leftover beside it, and creates nothing", func() {
+			closedLogStoreWithBackup(ctx, storeConfig{dbFile: filepath.Join(outside, "seed.db"),
+				dbBkFile: cfg.dbBkFile, deployment: internal.Development})
+			So(os.RemoveAll(filepath.Join(outside, "seed.db")), ShouldBeNil)
+			So(os.Remove(filepath.Join(outside, "seed.db"+storeLockSuffix)), ShouldBeNil)
+
+			soOpenFailsCreatingNothing(ctx, t, cfg, dir, target, "mkdir "+target+storeRestoringSuffix+": ")
+			So(filepath.Join(outside, "missing"), shouldNotExist)
+		})
+	})
+
+	Convey("Given a db file in a directory that does not exist", t, func() {
+		cfg, dir := logStoreOpenConfig(t)
+		cfg.dbFile = filepath.Join(dir, "missing", "queue.db")
+
+		Convey("an open fails with ENOENT, naming the db file, and creates nothing, as bbolt's did", func() {
+			soOpenFailsCreatingNothing(ctx, t, cfg, dir, filepath.Join(dir, "missing"),
+				"open "+cfg.dbFile+storeLockSuffix+": ")
+		})
+	})
 
 	Convey("Given a db file that is the first of a chain of 40 symbolic links, as many as Linux follows, to a "+
 		"path with nothing at it", t, func() {
