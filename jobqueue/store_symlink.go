@@ -42,6 +42,16 @@ import (
 // gives up, as Linux's path lookup does.
 const storeMaxLinks = 40
 
+// ResolveDBFile returns dbFile, or, if it is a symbolic link, the path the
+// last of the links it leads through names, whether or not anything is there,
+// which is where a manager start opens the store (spec E2), so where a cloud
+// teardown or deploy works on it (spec E7). Unlike an open, it does not refuse
+// a ".corrupt" beside a dbFile that is a link, which a teardown never touches
+// and the next open refuses. Its errors name dbFile as configured.
+func ResolveDBFile(dbFile string) (string, error) {
+	return followDBFileLinks(dbFile, false)
+}
+
 // resolveDBFile returns dbFile, or, if it is a symbolic link, the path the
 // last of the links it leads through names, whether or not anything is there
 // (spec E2): the store is opened, converted, restored and wiped there, as the
@@ -53,6 +63,12 @@ const storeMaxLinks = 40
 // (see refuseCorruptBeside). An error looking at a link's target names it as
 // dbFile, as configured, as an error opening dbFile through the links would.
 func resolveDBFile(dbFile string) (string, error) {
+	return followDBFileLinks(dbFile, true)
+}
+
+// followDBFileLinks is resolveDBFile, refusing a ".corrupt" beside a dbFile
+// that is a link only if refuseCorrupt.
+func followDBFileLinks(dbFile string, refuseCorrupt bool) (string, error) {
 	path := dbFile
 
 	for followed := 0; ; followed++ {
@@ -61,7 +77,7 @@ func resolveDBFile(dbFile string) (string, error) {
 			return path, namedUnder(err, path, dbFile)
 		}
 
-		if err = mayFollowLink(dbFile, followed); err != nil {
+		if err = mayFollowLink(dbFile, followed, refuseCorrupt); err != nil {
 			return "", err
 		}
 
@@ -88,14 +104,15 @@ func linkTarget(path string) (string, error) {
 	return os.Readlink(path)
 }
 
-// mayFollowLink returns ELOOP if resolveDBFile has followed storeMaxLinks
-// links from dbFile already, so as many as Linux follows, and before it follows
-// the first refuses a ".corrupt" beside dbFile (see resolveDBFile).
-func mayFollowLink(dbFile string, followed int) error {
-	switch followed {
-	case storeMaxLinks:
+// mayFollowLink returns ELOOP if followDBFileLinks has followed storeMaxLinks
+// links from dbFile already, so as many as Linux follows, and, if
+// refuseCorrupt, before it follows the first refuses a ".corrupt" beside
+// dbFile (see resolveDBFile).
+func mayFollowLink(dbFile string, followed int, refuseCorrupt bool) error {
+	switch {
+	case followed == storeMaxLinks:
 		return fmt.Errorf("%s: %w", dbFile, syscall.ELOOP)
-	case 0:
+	case followed == 0 && refuseCorrupt:
 		return refuseCorruptBeside(dbFile, dbFile+storeCorruptSuffix)
 	default:
 		return nil

@@ -64,6 +64,9 @@ const (
 	// cloudTestBackupPayload is what a test's teardown sync backup writes.
 	cloudTestBackupPayload = "remote backup"
 
+	// cloudTestS3BackupLocation is a test's S3 db backup location.
+	cloudTestS3BackupLocation = "s3://bucket/path/db_bk"
+
 	// cloudTestE7Jobs jobs in cloudTestE7RepGroup are added to the store E7
 	// test 6 deploys, and cloudTestE7Complete of them are archived.
 	cloudTestE7Jobs     = 6
@@ -402,6 +405,91 @@ func TestCloudDeployCarriesStoreToRemote(t *testing.T) {
 			So(cloudTestStoredJobs(rjq), ShouldResemble, want)
 		})
 	})
+}
+
+// TestCloudTeardownKilledWithSymlinkedLocalDB covers a teardown killed
+// between its renames with a ManagerDBFile that is a symbolic link: the next
+// local manager start puts the remote's backup back at the link's target and
+// restores it there, keeping the link (spec E2 order, step 2, and E7).
+func TestCloudTeardownKilledWithSymlinkedLocalDB(t *testing.T) {
+	ctx := context.Background()
+
+	Convey("Given a remote manager with jobs and a local db file that is a symbolic link to a store "+
+		"directory", t, func() {
+		_, sourceConfig, addr, reqs, source, token := startTestServer(ctx, t, func(*jobqueue.ServerConfig) {})
+
+		Reset(func() { source.Stop(ctx, true) })
+
+		jq, err := jobqueue.Connect(addr, sourceConfig.CAFile, sourceConfig.CertDomain, token, testConnectTimeout)
+		So(err, ShouldBeNil)
+
+		Reset(func() { _ = jq.Disconnect() }) //nolint:errcheck
+
+		added, _, err := jq.Add([]*jobqueue.Job{{
+			Cmd: "echo symlinked", Cwd: t.TempDir(), ReqGroup: "e7", Requirements: reqs,
+			RepGroup: cloudTestE7RepGroup,
+		}}, os.Environ(), true)
+		So(err, ShouldBeNil)
+		So(added, ShouldEqual, 1)
+
+		want := cloudTestStoredJobs(jq)
+
+		dir, targetDir := t.TempDir(), t.TempDir()
+		link, target := filepath.Join(dir, "db"), filepath.Join(targetDir, "target.db")
+
+		So(os.Mkdir(target, ownerReadWriteExecute), ShouldBeNil)
+		So(os.WriteFile(filepath.Join(target, cloudTestStoreMarker), []byte("store"), ownerReadWrite), ShouldBeNil)
+		So(os.Symlink(target, link), ShouldBeNil)
+
+		Convey("a teardown killed before renaming the remote's backup into place leaves it beside the "+
+			"target, and the next local manager start restores it at the target, keeping the link", func() {
+			So(syncLocalDB(link, jq.BackupDB), ShouldBeNil)
+
+			// undo the sync's last rename, as a kill before it leaves things
+			So(os.Rename(target, target+jobqueue.SyncedDBSuffix), ShouldBeNil)
+
+			_, localConfig, localAddr, _ := statusTestServerConfig(t)
+			localConfig.DBFile = link
+			localConfig.DBFileBackup = filepath.Join(dir, "db_bk")
+			localConfig.Deployment = internal.Production
+
+			local, msg, localToken, err := jobqueue.Serve(ctx, localConfig)
+			So(err, ShouldBeNil)
+
+			Reset(func() { local.Stop(ctx, true) })
+
+			So(msg, ShouldEqual, "restored db directory "+link+" from self-contained backup file")
+
+			select {
+			case <-local.Serving():
+			case <-time.After(testServerPublishTimeout):
+				So("the local manager did not start serving", ShouldBeEmpty)
+			}
+
+			soLinkTo(link, target)
+
+			info, err := os.Stat(target)
+			So(err, ShouldBeNil)
+			So(info.IsDir(), ShouldBeTrue)
+			So(fileIsMissing(target+jobqueue.SyncedDBSuffix), ShouldBeTrue)
+			soStoreDirAt(target + ".old")
+
+			ljq, err := jobqueue.Connect(localAddr, localConfig.CAFile, localConfig.CertDomain, localToken,
+				testConnectTimeout)
+			So(err, ShouldBeNil)
+
+			Reset(func() { _ = ljq.Disconnect() }) //nolint:errcheck
+
+			So(cloudTestStoredJobs(ljq), ShouldResemble, want)
+		})
+	})
+}
+
+// soLinkTo asserts that link is a symbolic link holding target.
+func soLinkTo(link, target string) {
+	got, err := os.Readlink(link)
+	So(err, ShouldBeNil)
+	So(got, ShouldEqual, target)
 }
 
 func TestCleanupDeployForwardingProcesses(t *testing.T) {
@@ -1049,7 +1137,7 @@ func TestCloudTeardownSetsLocalDBAside(t *testing.T) {
 		dir := t.TempDir()
 		dbFile := filepath.Join(dir, "db")
 		old := dbFile + ".old"
-		config = &internal.Config{ManagerDBFile: dbFile, ManagerDBBkFile: "s3://bucket/path/db_bk"}
+		config = &internal.Config{ManagerDBFile: dbFile, ManagerDBBkFile: cloudTestS3BackupLocation}
 
 		So(os.Mkdir(dbFile, ownerReadWriteExecute), ShouldBeNil)
 		So(os.WriteFile(filepath.Join(dbFile, cloudTestStoreMarker), []byte("store"), ownerReadWrite), ShouldBeNil)
@@ -1134,7 +1222,7 @@ func TestCloudTeardownSetsLocalDBAside(t *testing.T) {
 		"location adds nothing to teardown's message, logs no warning and leaves db.old alone", t, func() {
 		dir := t.TempDir()
 		dbFile := filepath.Join(dir, "db")
-		config = &internal.Config{ManagerDBFile: dbFile, ManagerDBBkFile: "s3://bucket/path/db_bk"}
+		config = &internal.Config{ManagerDBFile: dbFile, ManagerDBBkFile: cloudTestS3BackupLocation}
 
 		So(os.Mkdir(dbFile+".old", ownerReadWriteExecute), ShouldBeNil)
 		So(os.WriteFile(filepath.Join(dbFile+".old", "stale"), []byte("stale"), ownerReadWrite), ShouldBeNil)
@@ -1308,6 +1396,194 @@ func soDirHoldsOnly(dir string, names ...string) {
 	}
 
 	So(got, ShouldResemble, names)
+}
+
+// TestCloudSymlinkedLocalDB covers spec E7's 2026-12-07 amendment: with a
+// ManagerDBFile that is a symbolic link, teardown and deploy work at the path
+// it leads to, as a manager start does (spec E2), keeping the link.
+func TestCloudSymlinkedLocalDB(t *testing.T) {
+	oldConfig := config
+
+	t.Cleanup(func() { config = oldConfig })
+
+	Convey("Given a db file that is a symbolic link to a store directory in another directory", t, func() {
+		dir, targetDir := t.TempDir(), t.TempDir()
+		link, target := filepath.Join(dir, "db"), filepath.Join(targetDir, "target.db")
+
+		So(os.Mkdir(target, ownerReadWriteExecute), ShouldBeNil)
+		So(os.WriteFile(filepath.Join(target, cloudTestStoreMarker), []byte("store"), ownerReadWrite), ShouldBeNil)
+		So(os.Symlink(target, link), ShouldBeNil)
+
+		config = &internal.Config{
+			Deployment:      internal.Production,
+			ManagerDBFile:   link,
+			ManagerDBBkFile: filepath.Join(dir, "db_bk"),
+		}
+
+		Convey("a teardown sync writes the remote's backup file beside the target, sets the store directory "+
+			"aside there and makes the target that file, keeping the link", func() {
+			var backedUp []string
+
+			So(syncLocalDB(link, func(path string) error {
+				backedUp = append(backedUp, path)
+
+				return writingCloudTestBackup(path)
+			}), ShouldBeNil)
+			So(backedUp, ShouldResemble, []string{target + jobqueue.SyncedDBSuffix})
+			soLinkTo(link, target)
+			soFileHolds(target, cloudTestBackupPayload)
+			soStoreDirAt(target + ".old")
+			soDirHoldsOnly(dir, "db")
+			soDirHoldsOnly(targetDir, "target.db", "target.db.old")
+		})
+
+		Convey("with a .corrupt beside the link, which teardown never touches, a teardown sync still makes the "+
+			"target the remote's backup file, keeping the link and the .corrupt", func() {
+			So(os.WriteFile(link+".corrupt", []byte("corrupt"), ownerReadWrite), ShouldBeNil)
+
+			So(syncLocalDB(link, writingCloudTestBackup), ShouldBeNil)
+			soLinkTo(link, target)
+			soFileHolds(target, cloudTestBackupPayload)
+			soStoreDirAt(target + ".old")
+			soFileHolds(link+".corrupt", "corrupt")
+			soDirHoldsOnly(dir, "db", "db.corrupt")
+			soDirHoldsOnly(targetDir, "target.db", "target.db.old")
+		})
+
+		Convey("a teardown sync whose backup file cannot be moved to the target returns that error, putting "+
+			"the store directory back at the target, keeping the link", func() {
+			err := syncLocalDB(link, func(string) error { return nil })
+			So(err, ShouldWrap, fs.ErrNotExist)
+			So(err.Error(), ShouldContainSubstring, "the remote database is at "+target+jobqueue.SyncedDBSuffix)
+			soLinkTo(link, target)
+			soStoreDirAt(target)
+			soDirHoldsOnly(dir, "db")
+			soDirHoldsOnly(targetDir, "target.db")
+		})
+
+		Convey("teardown's rename step for an S3 backup location sets the store directory aside beside the "+
+			"target, keeping the link", func() {
+			config.ManagerDBBkFile = cloudTestS3BackupLocation
+
+			So(moveLocalDBAsideForS3(), ShouldNotBeEmpty)
+			soLinkTo(link, target)
+			soStoreDirAt(target + ".old")
+			soDirHoldsOnly(dir, "db")
+			soDirHoldsOnly(targetDir, "target.db.old")
+		})
+
+		Convey("the deploy's upload step exports the store as configured, so under the lock beside the link, "+
+			"making the export file beside the target, and removing one a killed deploy left there, keeping "+
+			"the link", func() {
+			uploads := recordCloudUploads(t)
+			exports := recordExportStoreCalls(t, cloudTestExportPayload, nil)
+
+			So(os.WriteFile(target+exportFileInfix+"killed", []byte("stale"), ownerReadWrite), ShouldBeNil)
+
+			So(bootstrapDBBackupLocation(&cloud.Provider{}, cloud.NewServer("ubuntu", "192.0.2.10", ""), false),
+				ShouldEqual, defaultDBBackupName)
+			So(*exports, ShouldResemble, []string{link})
+			So(*uploads, ShouldHaveLength, 1)
+			So(string((*uploads)[0].content), ShouldEqual, cloudTestExportPayload)
+			So(filepath.Dir((*uploads)[0].local), ShouldEqual, targetDir)
+			soLinkTo(link, target)
+			soDirHoldsOnly(dir, "db")
+			soDirHoldsOnly(targetDir, "target.db")
+		})
+
+		Convey("with no store at the target, but the store directory beside it at .old and the remote's "+
+			"backup file at .sync, as a teardown killed between its renames leaves, the deploy's upload step "+
+			"puts the .sync file back at the target and sends it, keeping the link", func() {
+			So(os.Rename(target, target+".old"), ShouldBeNil)
+			So(writingCloudTestBackup(target+jobqueue.SyncedDBSuffix), ShouldBeNil)
+
+			uploads := recordCloudUploads(t)
+			exports := recordExportStoreCalls(t, "", errCloudTestExport)
+
+			So(bootstrapDBBackupLocation(&cloud.Provider{}, cloud.NewServer("ubuntu", "192.0.2.10", ""), false),
+				ShouldEqual, defaultDBBackupName)
+			So(*uploads, ShouldHaveLength, 1)
+			So(string((*uploads)[0].content), ShouldEqual, cloudTestBackupPayload)
+			So(*exports, ShouldBeEmpty)
+			soLinkTo(link, target)
+			soFileHolds(target, cloudTestBackupPayload)
+			soStoreDirAt(target + ".old")
+			soDirHoldsOnly(dir, "db")
+			soDirHoldsOnly(targetDir, "target.db", "target.db.old")
+		})
+	})
+
+	Convey("Given a db file that is a symbolic link to itself, which cannot be followed", t, func() {
+		dir := t.TempDir()
+		link := filepath.Join(dir, "db")
+		So(os.Symlink("db", link), ShouldBeNil)
+
+		logged := clog.ToBufferAtLevel("warn")
+
+		defer clog.ToDefault()
+
+		Convey("a teardown sync warns, naming the error, and still writes the remote's backup file beside the "+
+			"db file as configured, so a forced teardown keeps a local copy", func() {
+			var backedUp []string
+
+			err := syncLocalDB(link, func(path string) error {
+				backedUp = append(backedUp, path)
+
+				return writingCloudTestBackup(path)
+			})
+			So(err, ShouldWrap, syscall.ELOOP)
+			So(err.Error(), ShouldContainSubstring, "the remote database is at "+link+jobqueue.SyncedDBSuffix)
+			So(backedUp, ShouldResemble, []string{link + jobqueue.SyncedDBSuffix})
+			So(logged.String(), ShouldContainSubstring, "could not follow the local database's symbolic link")
+			So(logged.String(), ShouldContainSubstring, syscall.ELOOP.Error())
+			soFileHolds(link+jobqueue.SyncedDBSuffix, cloudTestBackupPayload)
+			soLinkTo(link, "db")
+		})
+	})
+
+	Convey("Given a db file that is a symbolic link to a bbolt file in another directory", t, func() {
+		dir, targetDir := t.TempDir(), t.TempDir()
+		link, target := filepath.Join(dir, "db"), filepath.Join(targetDir, "target.db")
+
+		copyBoltFixture(boltFixtureSchema3, target)
+		So(os.Symlink(target, link), ShouldBeNil)
+
+		Convey("a teardown sync replaces the target with the remote's backup file, keeping the link", func() {
+			So(syncLocalDB(link, writingCloudTestBackup), ShouldBeNil)
+			soLinkTo(link, target)
+			soFileHolds(target, cloudTestBackupPayload)
+			soDirHoldsOnly(dir, "db")
+			soDirHoldsOnly(targetDir, "target.db")
+		})
+	})
+
+	Convey("Given a db file that is a symbolic link to nothing", t, func() {
+		dir, targetDir := t.TempDir(), t.TempDir()
+		link, target := filepath.Join(dir, "db"), filepath.Join(targetDir, "target.db")
+
+		So(os.Symlink(target, link), ShouldBeNil)
+
+		Convey("a teardown sync makes the target the remote's backup file, keeping the link", func() {
+			So(syncLocalDB(link, writingCloudTestBackup), ShouldBeNil)
+			soLinkTo(link, target)
+			soFileHolds(target, cloudTestBackupPayload)
+			soDirHoldsOnly(dir, "db")
+			soDirHoldsOnly(targetDir, "target.db")
+		})
+
+		Convey("teardown's rename step for an S3 backup location adds nothing to teardown's message, "+
+			"keeping the link", func() {
+			config = &internal.Config{ManagerDBFile: link, ManagerDBBkFile: cloudTestS3BackupLocation}
+
+			So(moveLocalDBAsideForS3(), ShouldBeEmpty)
+			soLinkTo(link, target)
+			soDirHoldsOnly(dir, "db")
+
+			entries, err := os.ReadDir(targetDir)
+			So(err, ShouldBeNil)
+			So(entries, ShouldBeEmpty)
+		})
+	})
 }
 
 // writingCloudTestBackup is a teardown sync's backup that writes

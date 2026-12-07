@@ -152,9 +152,17 @@ func refuseLeftoversNotWrs(dbFile string) error {
 // returns errLeftoverNotWrs, leaving it (see putBack). A cloud deploy calls it
 // before deciding whether there is a local database to upload, so it sees the
 // database the next local manager start would open, and never uploads, or
-// blocks reading, a named pipe or what a symbolic link leads to.
+// blocks reading, a named pipe or what a symbolic link at a ".corrupt" or
+// ".sync" leads to. A dbFile that is a symbolic link is worked on at the path
+// ResolveDBFile gives it, as a manager start's is, keeping the link, and its
+// errors and log name dbFile as configured.
 func PutBackSetAsideDB(ctx context.Context, dbFile string) error {
-	return putBackSetAside(ctx, dbFile, dbFile, true)
+	target, err := resolveDBFile(dbFile)
+	if err != nil {
+		return err
+	}
+
+	return putBackSetAside(ctx, target, dbFile, true)
 }
 
 // putBackSetAside is PutBackSetAsideDB, logging dbFile as name, as

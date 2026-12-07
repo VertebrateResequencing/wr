@@ -5495,7 +5495,8 @@ func TestStorePutBackSetAsideDBOverEmpty(t *testing.T) {
 	ctx := context.Background()
 
 	Convey("Given a db file that is a symbolic link to an empty file, and a regular file at the link plus "+
-		SyncedDBSuffix+", PutBackSetAsideDB leaves both, as it puts nothing back over a link", t, func() {
+		SyncedDBSuffix+", PutBackSetAsideDB leaves both, as a teardown leaves its "+SyncedDBSuffix+" file beside "+
+		"the link's target, not the link", t, func() {
 		dir := t.TempDir()
 		target := filepath.Join(dir, "target.db")
 		plantFile(target)
@@ -5512,6 +5513,43 @@ func TestStorePutBackSetAsideDBOverEmpty(t *testing.T) {
 		content, err := os.ReadFile(dbFile + SyncedDBSuffix)
 		So(err, ShouldBeNil)
 		So(string(content), ShouldEqual, "remote database")
+	})
+
+	Convey("Given a db file that is a symbolic link to a path in another directory, and a regular file at "+
+		"that path plus "+SyncedDBSuffix+", as a teardown killed between its renames leaves them", t, func() {
+		dir := t.TempDir()
+		target := filepath.Join(t.TempDir(), "target.db")
+		dbFile := filepath.Join(dir, "queue.db")
+		So(os.Symlink(target, dbFile), ShouldBeNil)
+		plantFileHolding(target+SyncedDBSuffix, "remote database")
+
+		soPutBackAtTarget := func() {
+			logged := clog.ToBufferAtLevel("warn")
+
+			defer clog.ToDefault()
+
+			So(PutBackSetAsideDB(ctx, dbFile), ShouldBeNil)
+			So(logged.String(), ShouldContainSubstring, "db="+dbFile+" ")
+
+			soLinkTo(dbFile, target)
+
+			content, err := os.ReadFile(target)
+			So(err, ShouldBeNil)
+			So(string(content), ShouldEqual, "remote database")
+			So(target+SyncedDBSuffix, shouldNotExist)
+			So(besideDBFile(dbFile), ShouldResemble, []string{filepath.Base(dbFile)})
+		}
+
+		Convey("and nothing at that path, PutBackSetAsideDB puts the "+SyncedDBSuffix+" file back there, "+
+			"keeping the link", func() {
+			soPutBackAtTarget()
+		})
+
+		Convey("and an empty file at that path, PutBackSetAsideDB puts the "+SyncedDBSuffix+" file back in "+
+			"its place, keeping the link", func() {
+			plantFile(target)
+			soPutBackAtTarget()
+		})
 	})
 
 	Convey("Given an empty db file and a regular file at the db file plus "+SyncedDBSuffix+", as a teardown "+

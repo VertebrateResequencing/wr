@@ -8458,7 +8458,7 @@
     issues (go.sum unchanged); farmgate runs/p10open: test PASS (1421
     passed, 26 skipped, farm22-hgi01) and race PASS (1421 passed, 25
     skipped, farm22-ibackup01).
-- [ ] With a symlinked managerdbfile, cloud teardown writes `<link>.sync`
+- [x] With a symlinked managerdbfile, cloud teardown writes `<link>.sync`
   and renames over the link, while an open resolves the link and looks for
   `<target>.sync` (pass 10 A6 review incidental 2): syncLocalDB
   (cmd/cloud.go) works on the configured path, so a teardown killed
@@ -8477,3 +8477,79 @@
     wording, compaction not putting .sync back over an empty dbFile, an
     Lstat test); round 2 made exactly those, 15 mutants killed, vet, lint
     3x and farmgate runs/p10open2 (test and race, 1422 each) pass.
+  - Red: cmd TestCloudSymlinkedLocalDB (link to a store directory, to a
+    bbolt file and to nothing; teardown sync, S3 set-aside, deploy export
+    and deploy after a killed teardown) and
+    TestCloudTeardownKilledWithSymlinkedLocalDB (real BackupDB from a
+    running manager, last rename undone, then jobqueue.Serve on the link),
+    plus jobqueue TestStorePutBackSetAsideDBOverEmpty's link leaves. Before
+    the fix: backup went to `<link>.sync`, the link was renamed to
+    `db.old` or replaced (readlink EINVAL), the export file was made beside
+    the link, and a deploy after a killed teardown uploaded nothing.
+  - Cause: syncLocalDB, moveLocalDBAsideForS3, uploadLocalDB and
+    PutBackSetAsideDB all worked at ManagerDBFile as configured, while an
+    open resolves it (resolveDBFile) and works at the target.
+  - Fix: jobqueue.ResolveDBFile exports resolveDBFile (errors name dbFile
+    as configured; it refuses a `.corrupt` beside a link, as an open does).
+    PutBackSetAsideDB resolves, putting back `<target>.corrupt`/`.sync`
+    and logging the configured name. In cmd/cloud.go syncLocalDB and
+    moveLocalDBAsideForS3 resolve and do every write and rename at the
+    target, keeping the link; uploadLocalDB resolves to stat, upload a
+    bbolt file and place its export file (uploadExportedStore, split out
+    for funlen) beside the target, but still calls exportStore with the
+    configured path, so the lock is the one a manager on it takes. A
+    dangling link is an absent dbFile at the target. Lock: teardown and
+    deploy took no store lock beyond ExportStore's before, and still
+    don't. CHANGELOG: `jobqueue.ResolveDBFile` under Added, and a Fixed
+    line, as develop's teardown also replaced the link with a regular file
+    (and the S3 branch renamed the link to `.old`), leaving the target
+    stale: user-visible.
+  - Spec: E7 amendment 2026-12-07 (pass 10 A6), signature of
+    ResolveDBFile, acceptance test 8; E2's 2026-12-01 amendment marked
+    superseded.
+  - Mutants (scratch copy): M1 PutBackSetAsideDB unresolved, M2 syncLocalDB
+    unresolved, M3 moveLocalDBAsideForS3 unresolved, M4 uploadLocalDB
+    unresolved, M5 exportStore given the target (wrong lock): all KILLED.
+  - Gates: go vet with the five tag sets clean; `make lint` 3 times, each
+    with a fresh GOLANGCI_LINT_CACHE, 0 issues (go.sum unchanged);
+    farmgate runs/p10cloudlink: test PASS (1424 passed, 26 skipped,
+    farm22-hgi01) and race PASS (1424 passed, 25 skipped,
+    farm22-ibackup01).
+  - Review round 1 (FAIL, 2026-12-07): ResolveDBFile ran before the
+    backup and failed on a `<link>.corrupt` or an unfollowable link, so a
+    `--force` teardown destroyed the remote with no local copy, where
+    develop's BackupDB always wrote one; surviving mutants A (rollback
+    path), D (stale exports looked for beside the link) and E (put-back
+    named by its target).
+    - Fix: ResolveDBFile no longer refuses a `.corrupt` beside a link
+      (followDBFileLinks(dbFile, false)); resolveDBFile, used by open and
+      PutBackSetAsideDB, still does (mayFollowLink takes refuseCorrupt),
+      so open is unchanged. syncLocalDB warns, naming the error, and
+      syncs at the configured path when the link cannot be followed.
+      errCorruptBesideDBFile now reads "a db file that is not a store
+      directory, or is a symbolic link, has a set-aside .corrupt beside
+      it". E7's amendment says both.
+    - Tests: TestCloudSymlinkedLocalDB gains a sync with `db.corrupt`
+      beside the link (writes `<target>.sync`, renames into place,
+      leaves `db.corrupt`), a sync whose final rename fails (store
+      directory back at the target, link kept), a stale export beside
+      the target that the deploy removes, and a link to itself (warns
+      with ELOOP, backs up to `<link>.sync`, returns ELOOP naming it).
+      The jobqueue link put-back leaves check the log names the link.
+    - Mutants: M1-M5, A, D, E, F (ResolveDBFile refusing `.corrupt`), G
+      (no fallback, return the error), H (open not refusing `.corrupt`
+      beside a link): all 11 KILLED.
+    - Gates: changed tests with -race --count 3 pass (cmd and jobqueue);
+      go vet with the five tag sets clean; `make lint` 3 times, each with
+      a fresh GOLANGCI_LINT_CACHE, 0 issues (go.sum unchanged); farmgate
+      runs/p10cloudlink2: test PASS (1424 passed, 26 skipped,
+      farm22-hgi01) and race PASS (1424 passed, 25 skipped,
+      farm22-ibackup01).
+  - Round 2 (orchestrator check, 2026-12-07): round 1's reviewer found
+    the paths and locking right and failed the --force case (resolution
+    refusing a .corrupt beside the link, or failing, skipped the local
+    backup); round 2 made the prescribed design (teardown's resolve skips
+    the .corrupt check, a resolution failure falls back to syncing at the
+    configured path with a warning) and closed mutants A, D and E; all 11
+    mutants killed (H shows a start's refusal unchanged); vet, lint 3x and
+    farmgate runs/p10cloudlink2 (test and race, 1424 each) pass.

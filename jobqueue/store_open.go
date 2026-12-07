@@ -174,10 +174,11 @@ var (
 		"needs, which has been left untouched")
 
 	// errCorruptBesideDBFile is the error of a dbFile that is not a store
-	// directory with a dbFile + ".corrupt" beside it, which only something
-	// other than a restore can leave, so either may be the only copy of the
-	// data.
-	errCorruptBesideDBFile = errors.New("a db file that is not a store directory has a set-aside .corrupt beside it")
+	// directory, or is a symbolic link, with a dbFile + ".corrupt" beside it,
+	// which only something other than a restore can leave, so either may be
+	// the only copy of the data.
+	errCorruptBesideDBFile = errors.New("a db file that is not a store directory, or is a symbolic link, " +
+		"has a set-aside .corrupt beside it")
 
 	// errLeftoverNotWrs is the error of something at a dbFile + ".converting",
 	// ".restoring" or ".corrupt" that no conversion or restore leaves there,

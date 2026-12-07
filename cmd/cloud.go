@@ -1110,6 +1110,37 @@ func bootstrapLocalDBFailure(provider *cloud.Provider, wrMayHaveStarted bool, ms
 	die(msg, a...)
 }
 
+// uploadExportedStore uploads to remote on server the self-contained file
+// exportStore makes of the store directory at dbFile, which is at path, making
+// that file beside path (see uploadLocalDB).
+func uploadExportedStore(ctx context.Context, server *cloud.Server, dbFile, path, remote string) error {
+	removeStaleExports(ctx, path)
+
+	f, err := createExportFile(path)
+	if err != nil {
+		return err
+	}
+
+	// f stays open, so locked, until it has been uploaded and removed. Its
+	// Close error is ignored: the Sync below has already reported any write
+	// error, and f is only read after that.
+	defer f.Close()
+	defer os.Remove(f.Name())
+
+	// A file system such as NFS may report a write error only on Sync or
+	// Close, so f is synced here, before it is uploaded, as it is not closed
+	// until afterwards.
+	if err = exportStore(dbFile, f); err == nil {
+		err = f.Sync()
+	}
+
+	if err != nil {
+		return fmt.Errorf("failed to export the local database %s: %w", dbFile, err)
+	}
+
+	return uploadDBFile(ctx, server, f.Name(), remote)
+}
+
 // bootstrapWriteRemoteConfig creates the remote wr config file, optionally
 // uploading the local database first so the remote manager works on the same
 // ports/domain and uses the right db backup location.
@@ -1302,43 +1333,26 @@ func chmod600OrWarn(server *cloud.Server, remotePath string) {
 // bbolt file unchanged, which the remote manager converts on its first start,
 // and a store directory as the self-contained file exportStore makes of it,
 // which the remote manager restores on its first start. That file is made
-// beside dbFile and removed once uploaded; those a killed deploy left there are
-// removed first (see removeStaleExports).
+// beside dbFile, or beside the path a dbFile that is a symbolic link leads to
+// (see jobqueue.ResolveDBFile), and removed once uploaded; those a killed
+// deploy left there are removed first (see removeStaleExports). The store is
+// exported as dbFile, as configured, so under the lock a manager on it takes.
 func uploadLocalDB(ctx context.Context, server *cloud.Server, dbFile, remote string) error {
-	info, err := os.Stat(dbFile)
+	path, err := jobqueue.ResolveDBFile(dbFile)
+	if err != nil {
+		return err
+	}
+
+	info, err := os.Stat(path)
 	if err != nil {
 		return err
 	}
 
 	if !info.IsDir() {
-		return uploadDBFile(ctx, server, dbFile, remote)
+		return uploadDBFile(ctx, server, path, remote)
 	}
 
-	removeStaleExports(ctx, dbFile)
-
-	f, err := createExportFile(dbFile)
-	if err != nil {
-		return err
-	}
-
-	// f stays open, so locked, until it has been uploaded and removed. Its
-	// Close error is ignored: the Sync below has already reported any write
-	// error, and f is only read after that.
-	defer f.Close()
-	defer os.Remove(f.Name())
-
-	// A file system such as NFS may report a write error only on Sync or
-	// Close, so f is synced here, before it is uploaded, as it is not closed
-	// until afterwards.
-	if err = exportStore(dbFile, f); err == nil {
-		err = f.Sync()
-	}
-
-	if err != nil {
-		return fmt.Errorf("failed to export the local database %s: %w", dbFile, err)
-	}
-
-	return uploadDBFile(ctx, server, f.Name(), remote)
+	return uploadExportedStore(ctx, server, dbFile, path, remote)
 }
 
 // removeStaleExports removes each export file beside dbFile (see
@@ -1662,14 +1676,21 @@ func handleManagerFailureDebug(reason string, server *cloud.Server, keyPath, mCm
 // moveLocalDBAsideForS3 moves the local database aside, at
 // ManagerDBFile + ".old", so that if the manager is started locally, the
 // database will be restored from S3 and have the history of what was run in the
-// cloud. It returns the message to add to the teardown's, or warns and returns
-// nothing if the database could not be moved.
+// cloud. A ManagerDBFile that is a symbolic link is kept, and the path it leads
+// to (see jobqueue.ResolveDBFile) is moved aside instead, where a manager start
+// would restore. It returns the message to add to the teardown's, or warns and
+// returns nothing if the database could not be moved.
 func moveLocalDBAsideForS3() string {
-	if _, err := os.Stat(config.ManagerDBFile); os.IsNotExist(err) {
-		return ""
+	dbFile, err := jobqueue.ResolveDBFile(config.ManagerDBFile)
+	if err == nil {
+		if _, errs := os.Stat(dbFile); os.IsNotExist(errs) {
+			return ""
+		}
+
+		err = setLocalDBAside(dbFile)
 	}
 
-	if err := setLocalDBAside(config.ManagerDBFile); err != nil {
+	if err != nil {
 		warn("could not rename the local database; if the manager is started locally, it "+
 			"will not be updated with the latest changes in S3! %s", err)
 
@@ -1687,26 +1708,38 @@ func moveLocalDBAsideForS3() string {
 // kill between those two renames leaves no dbFile, but loses nothing: the
 // store directory is at dbFile + ".old" and the remote's at dbFile + ".sync",
 // which the next local manager start opens as dbFile (spec E2 order, step 2).
+// A dbFile that is a symbolic link is kept, and all of this is done at the
+// path it leads to (see jobqueue.ResolveDBFile), where a manager start opens
+// the store and looks for the ".sync" file. If that path cannot be found, it
+// warns and syncs at dbFile as configured, as wr always did, so that a
+// teardown never destroys the remote without a local copy of its database.
 func syncLocalDB(dbFile string, backup func(path string) error) error {
-	synced := dbFile + jobqueue.SyncedDBSuffix
+	target, err := jobqueue.ResolveDBFile(dbFile)
+	if err != nil {
+		warn("could not follow the local database's symbolic link, so syncing at %s itself: %s", dbFile, err)
 
-	if err := backup(synced); err != nil {
+		target = dbFile
+	}
+
+	synced := target + jobqueue.SyncedDBSuffix
+
+	if err = backup(synced); err != nil {
 		return err
 	}
 
-	setAside, err := freeLocalDBForBackup(dbFile)
+	setAside, err := freeLocalDBForBackup(target)
 	if err != nil {
 		return fmt.Errorf("%w; the remote database is at %s", err, synced)
 	}
 
-	err = os.Rename(synced, dbFile)
+	err = os.Rename(synced, target)
 	if err == nil {
 		return nil
 	}
 
 	err = fmt.Errorf("%w; the remote database is at %s", err, synced)
 	if setAside {
-		err = errors.Join(err, os.Rename(dbFile+".old", dbFile))
+		err = errors.Join(err, os.Rename(target+".old", target))
 	}
 
 	return err

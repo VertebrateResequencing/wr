@@ -3375,7 +3375,9 @@ store directory; a link to a bbolt file is overwritten by the rename,
 making no `.old`. Either way the link itself is moved aside or
 replaced, and its target is left untouched. This is kept: it predates
 this work, being what develop's teardown did with `os.Rename` and
-`BackupDB`, so user-facing behaviour is unchanged.
+`BackupDB`, so user-facing behaviour is unchanged. Superseded 2026-12-07
+(PR review pass 10, A6): teardown and deploy now work at the link's
+target, keeping the link (E7).
 Amended 2026-12-07 (PR review pass 8, A6): an open creates the store
 directory alone, never a directory above it, so a `dbFile`, or a link's
 target, whose directory does not exist fails the open with `ENOENT`, as
@@ -4283,9 +4285,33 @@ As a cloud user, I want deploy and teardown to keep carrying my database.
   `os.Rename` fails on a stale non-empty `.old` directory or a `.old` file
   when the source is a directory, and only warns, so a local start would
   open the stale store instead of restoring from S3.
+- Amended 2026-12-07 (PR review pass 10, A6): with a `ManagerDBFile` that
+  is a symbolic link, teardown and deploy work at the path
+  `jobqueue.ResolveDBFile` gives it, the one a manager start opens (E2's
+  2026-11-29 amendment), and keep the link. Teardown writes
+  `<target>.sync`, sets a store directory aside at `<target>.old` and
+  renames the `.sync` file to the target; the S3 branch renames the target
+  to `<target>.old`. `PutBackSetAsideDB` puts back `<target>.corrupt` or
+  `<target>.sync`, logging and naming `ManagerDBFile` as configured. A
+  deploy makes its export file beside the target, but exports the store
+  as `ManagerDBFile`, so under the lock beside it that a manager takes. A
+  link to nothing is an absent `ManagerDBFile` at its target, as in E2.
+  Unlike an open, `ResolveDBFile` does not refuse a `.corrupt` beside a
+  link: teardown never touches it, and the next start refuses it, while
+  `PutBackSetAsideDB` still does. If the link cannot be followed (such as
+  `ELOOP`), teardown warns, naming the error, and syncs at `ManagerDBFile`
+  as configured, as develop did, so `--force` never destroys the remote
+  without a local copy of its database. Neither teardown nor deploy takes
+  the store lock otherwise, as before.
+  Before this, teardown wrote `<link>.sync` and renamed it over the link,
+  as develop's `BackupDB` did, so a completed teardown replaced the link
+  with a regular file and left the target stale, and one killed between
+  its renames left `<link>.sync`, which no start or deploy puts back. This
+  replaces E2's 2026-12-01 amendment.
 
 ```go
 func ExportStore(dbDir string, w io.Writer) error
+func ResolveDBFile(dbFile string) (string, error)
 ```
 
 **Package:** `jobqueue/`, `cmd/`
@@ -4318,6 +4344,13 @@ func ExportStore(dbDir string, w io.Writer) error
    `db.sync`, as a teardown killed between its renames leaves, when the
    upload step runs (test seam), then `db` is that file, it is what was
    uploaded, unchanged, and `db.old` is untouched.
+8. Given a `ManagerDBFile` that is a symbolic link to a store directory in
+   another directory, when teardown syncs (test seam), then the backup is
+   written to `<target>.sync`, the store directory is at `<target>.old`,
+   the target is the backup file and the link is unchanged; when a
+   teardown killed between its renames left `<target>.sync` and no target,
+   then the next local manager start restores it at the target, keeping
+   the link, and a deploy's upload step puts it back there and sends it.
 
 ## F: Server cleanup, config, tools and docs
 

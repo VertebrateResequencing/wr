@@ -15,8 +15,8 @@ project adheres to [Semantic Versioning](http://semver.org/).
   `jobqueue.Job.ModifiedReqs`, `jobqueue.Job.FailedRunReqs`,
   `jobqueue.Job.ReleasedBy` and
   `jobqueue.ServerTimings.ReqStatRefreshInterval`, and
-  `jobqueue.ExportStore`, `jobqueue.ReadStore`, `jobqueue.PutBackSetAsideDB`
-  and `jobqueue.SyncedDBSuffix`.
+  `jobqueue.ExportStore`, `jobqueue.ReadStore`, `jobqueue.PutBackSetAsideDB`,
+  `jobqueue.ResolveDBFile` and `jobqueue.SyncedDBSuffix`.
 - Go API: the package `jobqueue/wal`, which reads and writes the log format
   of the manager's database.
 - Job details in JSON output (`wr status -o json` and the REST API; Go
@@ -173,6 +173,11 @@ Performance only.
   be written. For the database it now warns, as it now also does when the
   local database cannot be uploaded, and leaves the server's own database in
   place; for the key it stops, leaving the server as it was.
+
+#### If `managerdbfile` is a symbolic link
+- `wr cloud teardown` now updates the database the link points to and keeps
+  the link, instead of replacing the link with a new database file and
+  leaving the one it pointed to out of date.
 
 
 ## [0.39.0] - 2026-10-12
