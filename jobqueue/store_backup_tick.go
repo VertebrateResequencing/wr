@@ -1017,21 +1017,22 @@ func (b *incBackup) noteEntry(entry backupEntry) {
 
 // parseBackupPart returns the wal file number and start offset of the part
 // named name, NNNNNNNN.wal.OOOOOOOOOOOOOOOO, or of the whole wal file
-// NNNNNNNN.wal, at offset 0, and whether name is either.
+// NNNNNNNN.wal, at offset 0, and whether name is either (see
+// wal.IsNameDigits).
 func parseBackupPart(name string) (uint32, int64, bool) {
 	hex, rest, found := strings.Cut(name, wal.SegmentExt)
-	if !found || len(hex) != wal.SegmentDigits {
+	if !found {
 		return 0, 0, false
 	}
 
-	n, err := strconv.ParseUint(hex, 16, 32)
-	if err != nil {
+	n, ok := wal.ParseNameNumber(hex)
+	if !ok {
 		return 0, 0, false
 	}
 
 	off, ok := parsePartOffset(rest)
 
-	return uint32(n), off, ok
+	return n, off, ok
 }
 
 // shippedFolded returns F_b, the folded position of the history the backup
@@ -1149,7 +1150,7 @@ func parsePartOffset(rest string) (int64, bool) {
 	}
 
 	offHex, ok := strings.CutPrefix(rest, ".")
-	if !ok || len(offHex) != backupPartOffDigits {
+	if !ok || !wal.IsNameDigits(offHex, backupPartOffDigits) {
 		return 0, false
 	}
 

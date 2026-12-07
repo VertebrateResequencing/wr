@@ -57,7 +57,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 	"unsafe"
@@ -1019,16 +1018,14 @@ func parseHistJobRecord(rec []byte) (histJobRecord, error) {
 }
 
 // histSegmentNumber returns the number of the sealed segment named name,
-// NNNNNNNN.hist, and whether name is one.
+// NNNNNNNN.hist, and whether name is one (see wal.IsNameDigits).
 func histSegmentNumber(name string) (uint32, bool) {
 	hex, ok := strings.CutSuffix(name, histFileExt)
-	if !ok || len(hex) != wal.SegmentDigits {
+	if !ok {
 		return 0, false
 	}
 
-	n, err := strconv.ParseUint(hex, 16, 32)
-
-	return uint32(n), err == nil
+	return wal.ParseNameNumber(hex)
 }
 
 // histFooterVersionOf reads a footer's version, returning errStoreVersionTooNew

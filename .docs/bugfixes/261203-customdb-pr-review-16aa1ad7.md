@@ -7998,3 +7998,104 @@
     reworded the entry: the upload failure now warns. Doc-only; gated with
     this commit. Pre-existing teardowns on other redeploy failures are
     deferred as .docs/delivery-queue.md row 28.
+- [x] A file wr never writes, named in upper-case hex, makes a start restore
+  the backup over a healthy store (PR review pass 10 area A2 finding 1):
+  wal.SegmentNumber (jobqueue/wal/files.go ~89), checkpointNumber
+  (store_checkpoint.go ~298) and histSegmentNumber (store_segment.go
+  ~1023) parse with strconv.ParseUint base 16, which accepts upper case,
+  though wr writes only lower case; a foreign 0000000A.wal is taken as wal
+  file 10, checkWALSequence reports a missing file as errStoreCorrupt, and
+  the open restores from the backup (losing writes since the last tick and
+  deleting the foreign file) or, with no backup, fails as corrupt.
+  isStoreOnlyName uses the same parsers.
+  - Source: pass 10 A2 reviewer, red TestA2ProbeUpperHexName (no backup:
+    "store is corrupt: wal file 00000002 is missing") and
+    TestA2ProbeUpperHexNameRestore (backup, 3 later jobs lost: "recreated
+    corrupt (?) db file ... from backup", foreign file gone).
+  - Red command: `CGO_ENABLED=1 go test -tags netgo --count 1 ./jobqueue
+    -run '^TestStoreNamesMatchedExactly$'` on HEAD plus the test. Both
+    probes fail for the stated reason: a healthy store holding a planted
+    0000000A.wal with no backup fails its open `Expected: nil Actual:
+    'store is corrupt: wal file 00000003 is missing'`; with its directory
+    backup and 3 jobs stored since, the open restores over it (the 3 later
+    jobs `Actual: []string(nil)`, the msg "recreated corrupt (?) db file
+    ... (error with original db file was: store is corrupt: wal file
+    00000003 is missing)") and the planted file is gone (`open
+    .../queue.db/0000000A.wal: no such file or directory`). The other
+    names fail too: 0000000A.ckpt and 0000000A.hist fail the open
+    (`open .../0000000a.ckpt: no such file or directory`), recovery
+    deletes 0000000A.{wal,ckpt,hist}.tmp as a store's leftovers, and in a
+    directory or S3 backup a tick takes such a name for a checkpoint,
+    segment or wal file this store has not reached (errBackupAhead)
+    instead of leaving it, or of refusing a location holding only it as
+    another program's.
+  - Cause: every parser of a numbered name checked the width and
+    strconv's parse, which accepts upper-case hex, and for a wal part's
+    offset (strconv.ParseInt) a leading sign, so names wr never writes
+    were taken for its files.
+  - Fix: one helper in jobqueue/wal/files.go, IsNameDigits(digits,
+    width), true only for width lower-case hex digits, exactly what fmt's
+    %0*x writes, and ParseNameNumber(digits) on top of it for the 8-digit
+    numbers. Every parser of a numbered name uses it: wal.SegmentNumber,
+    checkpointNumber (store_checkpoint.go), histSegmentNumber
+    (store_segment.go), parseBackupPart's wal file number and
+    parsePartOffset's offset (store_backup_tick.go). Every other check
+    reaches these (isStoreOnlyName, isStoreTmpName, isHistSegmentTmp,
+    walPartsIn, noteEntry, recovery's wal listing, S3 key judging via
+    isStoreWritten), so a name spelled otherwise is a file no store
+    writes everywhere: an open leaves it, recovery keeps a .tmp of it and
+    names it in its warning, a damaged store holding one is refused
+    restore (errDamagedStoreHoldsForeign), a tick leaves it in a backup
+    (naming a .tmp one in its warning) and refuses a location holding only
+    such files (errNotABackup), and a restore leaves it out, naming it.
+    Left as they were, by decision: the `%x` lines of backup-cuts and
+    backup-merged (Sscanf) are wr's own content in files only a store
+    writes, not names, so nothing is judged foreign from them and a
+    non-canonical spelling still means the same number; `.bolt-pre-<v>`
+    carries a version, not a hex number, matched by prefix as spec E1/E3
+    say; VERSION's number is content read by checkStoreVersion. Spec E2
+    amended 2026-12-07 (pass 10, A2): names are matched exactly.
+  - Test: jobqueue/store_name_exact_test.go TestStoreNamesMatchedExactly,
+    over 0000000A.wal, 0000000a.wal.000000000000000A,
+    00000001.wal.+00000000000000a, 0000000A.ckpt, 0000000A.hist,
+    000000001.wal, 00000001.wal.ffffffffffffffff and the three .tmp names:
+    in the store directory with no backup and with a backup (open keeps
+    every job and the file, no restore), damaged with a backup
+    (errDamagedStoreHoldsForeign naming it), the .tmp ones warned of; in
+    a directory and an S3 backup, a tick keeps them all, a restore leaves
+    them out naming them and restores every job, and a location holding
+    only one is refused with errNotABackup, changing nothing. The
+    backup-location form table moved to localNamesBackupForms in
+    store_backup_localnames_test.go, shared with TestStoreBackupLocalNames
+    (goconst).
+  - Mutants (scratch copies of HEAD plus the fix), all 8 KILLED:
+    SegmentNumber, checkpointNumber, histSegmentNumber and
+    parseBackupPart's number each parsed laxly (width plus ParseUint, as
+    before): 2, 11, 11 and 9 failures; parsePartOffset checking only the
+    width: 8; IsNameDigits without the case check: 33; without the width
+    check: 7; parsePartOffset through ParseUint and int64 (taking
+    ffffffffffffffff as -1): 5.
+  - Gates: go vet with the five tag sets clean; `make lint` 3 times,
+    fresh caches, 0 issues each (a first run's gosec G115 and mnd findings
+    on a bitSize-taking helper led to the IsNameDigits/ParseNameNumber
+    split); go.sum unchanged.
+    Farmgate (runs/p10hexnames): test PASS (1415 passed, 26 skipped, 37
+    packages); speed PASS (no benchmark or scenario worse by more than
+    10% at p<0.05, every scenario within its thresholds); race first FAIL
+    on one assertion, TestStoreFoldNotOnReplyPath's slowest archive
+    `Expected '563.423621ms' to be less than '500ms'`, when ssh to
+    farm22-ibackup01 failed and race fell back to the local host beside
+    the speed gate; rerun alone on farm22-hgi01, race PASS (1415 passed,
+    25 skipped). That test's archive path parses no file names; the one
+    failure has no load-matched A/B, so it is reported, not attributed.
+  - Review (fresh reviewer, 2026-12-07): PASS. The five name parsers are
+    the only ones and are exact; writers round-trip at edge numbers (0,
+    MaxUint32, offsets to MaxInt64); outcomes match the foreign-file rules
+    in the store and dir and S3 backups; red on HEAD, 3 more mutants
+    killed; vet, lint, changed tests -race -count 3 and farmgate
+    runs/p10hexnames pass. Orchestrator reworded ParseNameNumber's doc as
+    suggested (comment-only, gated with this commit). Incidental:
+    TestStoreFoldNotOnReplyPath's one 563ms (> 500ms) race failure, with
+    race on the local host beside the speed gate, did not reproduce under
+    -race -count 10 at load about 8 on 8 cores; not attributed (no
+    load-matched A/B), and this diff does not touch that path.

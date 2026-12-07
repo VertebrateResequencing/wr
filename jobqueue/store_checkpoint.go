@@ -47,7 +47,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -294,16 +293,14 @@ func checkpointNumbers(dir string) ([]uint32, error) {
 }
 
 // checkpointNumber returns the number of the checkpoint file named name, and
-// whether name is a checkpoint's.
+// whether name is a checkpoint's (see wal.IsNameDigits).
 func checkpointNumber(name string) (uint32, bool) {
 	hex, ok := strings.CutSuffix(name, checkpointFileExt)
-	if !ok || len(hex) != wal.SegmentDigits {
+	if !ok {
 		return 0, false
 	}
 
-	n, err := strconv.ParseUint(hex, 16, 32)
-
-	return uint32(n), err == nil
+	return wal.ParseNameNumber(hex)
 }
 
 // previousMaxSeq returns the max seq of checkpoint prev's header, or 0 if prev

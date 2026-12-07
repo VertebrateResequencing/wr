@@ -47,6 +47,11 @@ func SegmentPath(dir string, n uint32) string {
 	return filepath.Join(dir, fmt.Sprintf("%0*x%s", SegmentDigits, n, SegmentExt))
 }
 
+// isNotLowerHex reports whether r is not a lower-case hex digit.
+func isNotLowerHex(r rune) bool {
+	return (r < '0' || r > '9') && (r < 'a' || r > 'f')
+}
+
 // previousSegment returns the number and size of the highest-numbered segment
 // in dir below file, or zeros if there is none.
 func previousSegment(dir string, file uint32) (uint32, int64, error) {
@@ -87,14 +92,33 @@ func latestSegmentBelow(entries []os.DirEntry, file uint32) (uint32, os.DirEntry
 }
 
 // SegmentNumber returns the number of the segment named name, and whether name
-// is a segment's.
+// is a segment's (see IsNameDigits).
 func SegmentNumber(name string) (uint32, bool) {
 	hex, ok := strings.CutSuffix(name, SegmentExt)
-	if !ok || len(hex) != SegmentDigits {
+	if !ok {
 		return 0, false
 	}
 
-	n, err := strconv.ParseUint(hex, 16, 32)
+	return ParseNameNumber(hex)
+}
+
+// ParseNameNumber returns the number digits spell, as in a wal file's,
+// checkpoint's or history segment's name, and whether they are spelled
+// exactly as wr writes it (see IsNameDigits).
+func ParseNameNumber(digits string) (uint32, bool) {
+	if !IsNameDigits(digits, SegmentDigits) {
+		return 0, false
+	}
+
+	n, err := strconv.ParseUint(digits, 16, 32)
 
 	return uint32(n), err == nil
+}
+
+// IsNameDigits reports whether digits, from a file name, are spelled exactly
+// as wr writes a number there: width lower-case hex digits, as fmt's %0*x
+// writes. Any other spelling, such as in upper case or with a sign, is no
+// file name of wr's, so a file under it is one no store writes.
+func IsNameDigits(digits string, width int) bool {
+	return len(digits) == width && !strings.ContainsFunc(digits, isNotLowerHex)
 }

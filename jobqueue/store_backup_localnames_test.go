@@ -80,6 +80,16 @@ type localNamesBackup struct {
 	target   func() backupTarget
 }
 
+// localNamesBackupForms are the backup locations, by what they are, each with
+// the function that makes one.
+var localNamesBackupForms = []struct { //nolint:gochecknoglobals // A fixed table.
+	name string
+	make func(t *testing.T) localNamesBackup
+}{
+	{"directory", localNamesDirBackup},
+	{"S3 prefix", localNamesS3Backup},
+}
+
 // localNamesDirBackup returns a localNamesBackup of a production store's
 // backup directory.
 func localNamesDirBackup(t *testing.T) localNamesBackup {
@@ -140,13 +150,7 @@ func TestStoreBackupLocalNames(t *testing.T) {
 
 	ctx := context.Background()
 
-	for _, form := range []struct {
-		name string
-		make func(t *testing.T) localNamesBackup
-	}{
-		{"directory", localNamesDirBackup},
-		{"S3 prefix", localNamesS3Backup},
-	} {
+	for _, form := range localNamesBackupForms {
 		Convey("Given a log store holding jobs and a checkpoint, backing up to a "+form.name, t, func() {
 			withManualBackupTicks()
 

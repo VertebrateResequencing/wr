@@ -3684,6 +3684,27 @@ replaced that might be the only copy of data:
   from the backup keeps that data. `wr manager export` and the readers of
   a stopped store still refuse any regular file as `errNotStoreDir`,
   changing nothing.
+- Amended 2026-12-07 (PR review pass 10, A2): names are matched exactly.
+  A name holding a number is a store's only if it spells that number
+  exactly as wr writes it: lower-case hex of the fixed width (8 digits
+  for a wal file, checkpoint or history segment, 16 for a wal part's
+  offset), with the exact suffix. Any other spelling, such as
+  `0000000A.wal`, `0000000A.ckpt`, `0000000A.hist`, a part
+  `00000001.wal.000000000000000A`, or an offset with a sign, is a file no
+  store writes, wherever it is: it is never taken for a wal file,
+  checkpoint, history segment or part, nor its `.tmp` for a store's
+  leftover. In the store directory an open leaves it and recovery deletes
+  no `.tmp` of such a name, naming that in its warning; a damaged store
+  holding one is not restored over (`errDamagedStoreHoldsForeign`). In a
+  backup location a tick leaves it, a location holding only such files
+  is refused with `errNotABackup`, and a restore leaves it out, naming it
+  in its warning. Before this, the names were parsed as numbers in any
+  case: a foreign `0000000A.wal` in a healthy store was taken for wal
+  file 10, so the open found wal files missing (`errStoreCorrupt`) and,
+  with a backup, restored over the store, losing the writes since the
+  backup and deleting the file; with none, the start failed. The lines
+  of `backup-cuts` and `backup-merged` are wr's own content, not names,
+  and are read as before.
 
 **Package:** `jobqueue/`
 **File:** `jobqueue/store_open.go`, `jobqueue/store_restore.go`,
