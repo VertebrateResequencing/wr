@@ -318,6 +318,16 @@ func (r *historyRead) segRefsElseJobs(keys []logKey, fn func(k logKey, job *Job)
 	return refs, nil
 }
 
+// halt stops l: dispatch starts no more loads, and none it started that has
+// not yet begun calls load. It returns once no load is running.
+func (l *loadAhead[T]) halt() {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	l.stopped = true
+	close(l.stop)
+}
+
 // jobs returns the history entry's job of each of keys that has one, by key,
 // reading each segment block once (see histIndex.eachRecord) and each overlay
 // frame once (see overlayRecord), counting each it decodes in
@@ -1102,7 +1112,8 @@ func (x *histIndex) eachRecordOf(refs []histRef, fn func(rec histJobRecord) erro
 // eachInOrder calls use with what load returns of each i from 0 to n-1, in
 // order, calling load for up to ahead of them at once, ahead of use, and
 // returns the first error of either, after which it calls neither again. It
-// returns only once no load it called is running.
+// returns only once no load it called is running. A load running ahead while
+// use is called may begin before a use that fails returns.
 func eachInOrder[T any](n, ahead int, load func(i int) (T, error), use func(i int, v T) error) error {
 	if ahead <= 1 || n <= 1 {
 		return eachSerially(n, load, use)
@@ -1119,7 +1130,7 @@ func eachInOrder[T any](n, ahead int, load func(i int) (T, error), use func(i in
 
 	err := l.useInOrder(use)
 
-	close(l.stop)
+	l.halt()
 	l.wg.Wait()
 
 	return err
@@ -1204,12 +1215,16 @@ type loaded[T any] struct {
 
 // loadAhead is what eachInOrder loads ahead with: the result of each load, a
 // slot for each load running or loaded and not yet used, and stop, closed
-// once eachInOrder calls use no more.
+// once eachInOrder calls use no more. Each load runs under mu's read lock, and
+// not at all once halt has set stopped under the write lock, so none begins
+// once eachInOrder has its first error.
 type loadAhead[T any] struct {
 	results []chan loaded[T]
 	slots   chan struct{}
 	stop    chan struct{}
 	wg      sync.WaitGroup
+	mu      sync.RWMutex
+	stopped bool
 }
 
 // dispatch calls load for each i in order in a goroutine of its own, once a
@@ -1223,6 +1238,13 @@ func (l *loadAhead[T]) dispatch(load func(i int) (T, error)) {
 		}
 
 		l.wg.Go(func() {
+			l.mu.RLock()
+			defer l.mu.RUnlock()
+
+			if l.stopped {
+				return
+			}
+
 			v, err := load(i)
 			l.results[i] <- loaded[T]{v: v, err: err}
 		})
@@ -1230,16 +1252,16 @@ func (l *loadAhead[T]) dispatch(load func(i int) (T, error)) {
 }
 
 // useInOrder calls use with each load's result in order, freeing its slot,
-// until a load or use fails, returning its error.
+// until a load or use fails, returning its error. A failed load's slot is not
+// freed, so no load is started with it.
 func (l *loadAhead[T]) useInOrder(use func(i int, v T) error) error {
 	for i, result := range l.results {
 		r := <-result
-
-		<-l.slots
-
 		if r.err != nil {
 			return r.err
 		}
+
+		<-l.slots
 
 		if err := use(i, r.v); err != nil {
 			return err

@@ -277,12 +277,19 @@ func appendRecordHeader(dst []byte, typ logRecordType, seq uint64) []byte {
 // logKey is a job key as records hold it.
 type logKey [logKeyLen]byte
 
-// parseLogKey returns key, a job's 32-hex-digit key, as a logKey.
+// parseLogKey returns key, a job's 32-hex-digit key, as a logKey. A job's key
+// is always lower-case, and keys are matched byte for byte, so a key with an
+// upper-case digit is no job's key, and is rejected rather than taken as the
+// lower-case key it decodes to.
 func parseLogKey(key string) (logKey, error) {
 	var k logKey
 
 	if len(key) != logKeyHexLen {
 		return k, fmt.Errorf("%w: key %q is not %d hex digits", errLogRecordMalformed, key, logKeyHexLen)
+	}
+
+	if strings.ContainsAny(key, "ABCDEF") {
+		return k, fmt.Errorf("%w: key %q is not lower-case hex", errLogRecordMalformed, key)
 	}
 
 	if _, err := hex.Decode(k[:], []byte(key)); err != nil {

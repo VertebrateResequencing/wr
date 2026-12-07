@@ -38,6 +38,7 @@ import (
 	"math/rand/v2"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -109,6 +110,93 @@ const (
 	mixedCodecBatchGroups = 2
 	mixedCodecZstdBatches = 3
 )
+
+func TestEachInOrderNoLoadAfterError(t *testing.T) {
+	const (
+		runs  = 200
+		n     = 64
+		ahead = 2
+	)
+
+	Convey("Given loads and a use, each of which can fail at the first value", t, func() {
+		var failed atomic.Bool
+
+		var loadsAfterFailure, loadsBeyondSlots atomic.Int64
+
+		load := func(fail bool) func(i int) (int, error) {
+			return func(i int) (int, error) {
+				if failed.Load() {
+					loadsAfterFailure.Add(1)
+				}
+
+				if i >= ahead {
+					loadsBeyondSlots.Add(1)
+				}
+
+				if fail && i == 0 {
+					failed.Store(true)
+
+					return 0, errEachInOrderTest
+				}
+
+				return i, nil
+			}
+		}
+
+		use := func(fail bool) func(i, v int) error {
+			return func(int, int) error {
+				if fail {
+					failed.Store(true)
+
+					return errEachInOrderTest
+				}
+
+				return nil
+			}
+		}
+
+		Convey("a failed load's error is returned, and no load is started with a slot taking it would "+
+			"have freed", func() {
+			var wrongErrs int
+
+			for range runs {
+				failed.Store(false)
+
+				if err := eachInOrder(n, ahead, load(true), use(false)); !errors.Is(err, errEachInOrderTest) {
+					wrongErrs++
+				}
+			}
+
+			So(wrongErrs, ShouldEqual, 0)
+			So(loadsBeyondSlots.Load(), ShouldEqual, 0)
+		})
+
+		Convey("a failed use's error is returned, and no load begins after use returned it", func() {
+			// With one P, a use that fails at once returns before any load
+			// whose goroutine is not already running begins, so any load that
+			// begins after it returned began once eachInOrder had the error.
+			// (With more, a load may begin while the failing use runs.)
+			procs := runtime.GOMAXPROCS(0)
+
+			Reset(func() { runtime.GOMAXPROCS(procs) })
+
+			runtime.GOMAXPROCS(1)
+
+			var wrongErrs int
+
+			for range runs {
+				failed.Store(false)
+
+				if err := eachInOrder(n, ahead, load(false), use(true)); !errors.Is(err, errEachInOrderTest) {
+					wrongErrs++
+				}
+			}
+
+			So(wrongErrs, ShouldEqual, 0)
+			So(loadsAfterFailure.Load(), ShouldEqual, 0)
+		})
+	})
+}
 
 // mixedCodecHistory is TestHistoryMixedCodecs' history: of each RepGroup, the
 // jobs read before they were folded, and the key and Cmd of every job.

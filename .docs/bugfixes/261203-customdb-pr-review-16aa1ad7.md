@@ -6894,3 +6894,123 @@
     not that its result was taken; the old count could not catch that
     either, as the test's use is instant. The pre-existing stdFilter leak
     in Client.Execute is deferred to .docs/delivery-queue.md row 27.
+- [x] An upper-case job key finds a completed job that develop did not
+  (PR review pass 8 area A4 finding 1): parseLogKey
+  (jobqueue/store_records.go) uses hex.Decode, which accepts upper-case
+  hex, so retrieveCompleteJobsByKeys (store_history_read.go ~898) finds a
+  completed job by its key in upper case, where develop's byte-exact
+  jobscomplete Get found nothing; GET /rest/v1/jobs/<KEY IN UPPER CASE>
+  now returns the job instead of falling through to a RepGroup lookup.
+  Live lookups (s.q.Get) stay case-sensitive.
+  - Source: pass 8 A4 reviewer, red TestP8A4UpperCaseKey (archive a job,
+    retrieveCompleteJobsByKeys with strings.ToUpper(job.Key()) expected
+    empty, got 1).
+  - Red command: `CGO_ENABLED=1 go test -tags netgo --count 1 ./jobqueue
+    -run '^TestUpperCaseJobKeyFindsNoCompleteJob$'` on HEAD plus the test:
+    the store's retrieveCompleteJobsByKeys of the key in upper case
+    `Expected [0x10a7af838d88] to be empty (but it wasn't)!`, and a client's
+    GetByEssence of it `Expected: nil` got the complete job.
+  - Cause: parseLogKey decoded the key with hex.Decode, which takes
+    upper-case digits, so a key in any case parsed to the same logKey.
+    Develop's bbolt Get matched bytes, and job keys are always lower-case
+    hex (byteKey, newHexKey on develop and here).
+  - Fix: parseLogKey rejects a key with an upper-case hex digit
+    (errLogRecordMalformed), so every caller treats it as no job's key.
+    Callers checked: those given a caller's key (checkIfLive,
+    checkIfComplete, retrieveJobStd, retrieveCompleteJobsByKeys) already
+    answer a malformed key with not found, no error, as develop did; the
+    rest parse keys from Job.Key() or the live queue (s.q.Get is already
+    byte-exact), always lower-case. Conversion reads develop's bbolt keys,
+    which are lower-case: a lookup or reverse-dep entry of an upper-case
+    key is now skipped (develop found no job of it), and an upper-case
+    jobscomplete or jobslive key is refused as unconvertible instead of
+    being converted under the lower-case key, which develop never stored.
+    The convert tests pass.
+  - Test: jobqueue/job_key_case_test.go, at the store (by its key, found;
+    in upper case, and with any one letter upper-cased,
+    retrieveCompleteJobsByKeys empty, checkIfComplete and checkIfLive false,
+    no error) and through a real manager and client (GetByEssence of the
+    upper-case key of a job a runner archived returns nil, no error, as on
+    develop; of its key, the complete job).
+  - Mutants (scratch copies of HEAD plus the fix), all 4 KILLED:
+    - The key lower-cased before decoding instead of rejected: store and
+      client assertions fail.
+    - checkIfLive returning the parse error: `Expected: nil Actual:
+      'malformed log store record: key "20A1..." is not lower-case hex'`.
+    - retrieveCompleteJobsByKeys returning a key's parse error rather than
+      skipping it: the store and client (`failed to use database`) fail.
+    - Only the key's first 16 digits checked: the one-letter variants find
+      7 jobs.
+- [x] eachInOrder starts a load after the first error, though its doc says
+  it calls neither again (PR review pass 8 area A4 finding 2):
+  useInOrder (store_history.go ~1236) frees the slot before checking the
+  load's error, and dispatch then usually starts one more load before it
+  sees stop, wasting a block decompression.
+  - Source: pass 8 A4 reviewer, red TestP8A4EachInOrderNoLoadAfterError
+    (eachInOrder(64, 2, ...) 200 times with use failing at i=0: 200 of 200
+    runs start a load after the failure).
+  - Red command: `CGO_ENABLED=1 go test -tags netgo --count 1 ./jobqueue
+    -run '^TestEachInOrderNoLoadAfterError$'` on HEAD plus the test, both
+    cases failing: with load 0 failing (n 64, ahead 2, 200 calls), a load
+    of value 2 or later, which only the failed value's slot could start,
+    began `Expected: 0 Actual: 200`; with use failing at value 0 under
+    GOMAXPROCS 1, loads began after use returned its error `Expected: 0
+    Actual: 201`.
+  - Cause: useInOrder freed the slot before checking the load's error, so
+    dispatch could start the next load; and nothing stopped a load whose
+    goroutine dispatch had started, or a slot dispatch had already taken,
+    from calling load once useInOrder had its error, as dispatch checked
+    stop only while waiting for a slot.
+  - Fix (jobqueue/store_history.go): useInOrder checks a load's error
+    before freeing its slot, so a failed load's slot never starts another;
+    each load runs under loadAhead.mu's read lock and returns without
+    calling load once stopped is set; eachInOrder's halt sets stopped and
+    closes stop under the write lock (replacing the bare close(stop)), so no
+    load begins once eachInOrder has its first error, and halt returns once
+    none is running (eachInOrder waited for them anyway). The read-ahead
+    bound is unchanged: the slot is still freed as a value is taken, before
+    use, so load i+ahead may run while use(i) does. The doc keeps "calls
+    neither again" and adds that a load running ahead may begin before a
+    use that fails returns: that load overlaps the failing use, so no
+    guard short of not reading ahead during use (spec D3) can stop it.
+  - Red after the fix: passes. Stress, HEAD's tree plus the fix, test
+    binaries `-test.count 300 -test.run
+    '^(TestEachInOrder|TestEachInOrderNoLoadAfterError)$'` at GOMAXPROCS 1,
+    2, 4 and 16, plain and race: 0 failures in each of the 8 (TestEachInOrder
+    unchanged).
+  - Mutants (scratch copies, `-count 20` plain and race):
+    - No gate (load called without checking stopped): KILLED 20 of 20 both
+      ways (200 to 259 late loads).
+    - Slot freed before the error check, gate kept: KILLED but weakly, 2 of
+      20 plain and 1 of 20 race (`Actual: 1`): with the gate, a load can
+      then begin only if its goroutine takes the read lock between the slot
+      being freed and halt, a window of a few instructions.
+    - halt setting stopped without the write lock: survives plain, KILLED
+      under race (DATA RACE in halt against the load goroutine's read).
+    - The gate's read lock released before load is called (check only):
+      SURVIVED. The difference is only a load that passed the check before
+      halt and is preempted before calling load; a test cannot place a
+      preemption there. Holding the lock is what makes "none begins once
+      it has its first error" hold without that window, at no measured cost.
+  - Speed, history query (BenchmarkRepGroupFullDetails, HEAD's and the
+    fix's test binaries interleaved 8 times, benchstat): no change, cold
+    and warm, both Cmd sizes, all `~` (p >= 0.5; geomean -3.9% sec/op,
+    B/op and allocs/op equal).
+  - Files: jobqueue/store_records.go, jobqueue/store_history.go,
+    jobqueue/job_key_case_test.go (new),
+    jobqueue/store_history_blocks_test.go.
+  - Gates (once for both items): go vet clean with all 5 tag sets; make
+    lint 3 times, fresh caches, 0 issues; go.sum unchanged; farmgate
+    (runs/p8a4fix/summary.txt): test PASS (1408 passed, 26 skipped, 37
+    packages), race PASS (1408 passed, 25 skipped), speed PASS (no
+    benchmark or scenario worse by more than 10% at p<0.05 beyond its
+    limit, every scenario met its thresholds).
+  - Review (fresh reviewer, 2026-12-07): PASS for both A4 items. Every
+    user-key caller of parseLogKey answers a non-canonical key with not
+    found, as develop; conversion refusing an upper-case jobslive or
+    jobscomplete key is kept (spec names a non-job key as unconvertible;
+    the bbolt file is left for rollback). The eachInOrder guard is
+    race-free, cannot stall beyond what wg.Wait already waited for, and
+    keeps the D3 bound. Mutants (upper-case check disabled; stopped gate
+    removed) killed. Gates: vet 5 tag sets, lint 0 issues, changed tests
+    -race -count 20, farmgate runs/p8a4fix test, race and speed PASS.
