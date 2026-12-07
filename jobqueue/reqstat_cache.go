@@ -368,8 +368,18 @@ func (s *logStore) loadReqGroupRecs(reqGroup string) (*scheduler.Requirements, e
 	return loadLearnedReqsWith(reqGroup, secRound, mbRound, func(kind histSampleKind, round int) (int, error) {
 		// taken as each kind is read, once the load has begun (see
 		// loadLearnedReqsWith), so that it reads every sample published before
-		// then, as the invalidation that made it due expects
-		segs, open := s.segs(), s.openSampled()
+		// then, as the invalidation that made it due expects. The open
+		// segment's samples are read before the segment index, the reverse of
+		// the order a seal publishes them in (the index, then cleared open
+		// samples; see sealOpen), so that a load racing a seal reads the
+		// sealed segment's samples in one or the other, perhaps both, which
+		// the merge reads once. A fold changes only the open samples, so the
+		// order does not matter to it.
+		open := s.openSampled()
+
+		callHook(&logReqStatReadHook)
+
+		segs := s.segs()
 
 		w := newReqStatWindow()
 		for _, v := range mergeReqStatValues(segs.sampleValues(reqGroup, kind), open.values(reqGroup, kind)) {

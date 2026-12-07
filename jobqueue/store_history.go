@@ -71,6 +71,11 @@ var (
 	// segment's samples, before either makes stale the learned requirements
 	// the samples change.
 	logSamplesPublishedHook atomic.Pointer[func()] //nolint:gochecknoglobals // a test seam
+
+	// logReqStatReadHook is called by each load of learned requirements, for
+	// each kind it reads, between its reads of the open segment's samples and
+	// of the segment index.
+	logReqStatReadHook atomic.Pointer[func()] //nolint:gochecknoglobals // a test seam
 )
 
 // errHistSegmentNotIndexed is the error of a read of a sealed history segment

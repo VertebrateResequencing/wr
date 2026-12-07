@@ -320,6 +320,63 @@ func TestHistoryOpenSamplesPublishedBeforeInvalidate(t *testing.T) {
 	})
 }
 
+// TestHistoryReqStatLoadAcrossSeal checks that a load of learned requirements
+// racing a seal reads the sealed segment's samples: a seal between the load's
+// two reads (logReqStatReadHook) publishes the segment index, then clears the
+// open segment's samples, so the load must read the open samples first to see
+// them in one or the other.
+func TestHistoryReqStatLoadAcrossSeal(t *testing.T) {
+	if runnermode || servermode {
+		return
+	}
+
+	ctx := context.Background()
+
+	Convey("Given a log store whose open segment holds the only sample of req group q, a completion of "+
+		"peak RAM 5000MB", t, func() {
+		pauseLogFolder()
+
+		s, _ := openTestLogStore(t, ctx)
+		s.setRecRounding(1, 100)
+		s.setReqStatRefreshInterval(0)
+
+		jobs := testLogJobs("load across seal", segTestRepGroup, 1)
+		jobs[0].ReqGroup = "q"
+
+		_, err := s.storeNewJobsGuarded(ctx, jobs, false, nil)
+		So(err, ShouldBeNil)
+
+		archiveTestJobWith(s, jobs[0], segTestEnd, segTestEnd.Add(time.Second),
+			func(job *Job) { job.PeakRAM = 5000 })
+		So(s.foldNow(), ShouldBeNil)
+		So(s.segs().open, ShouldNotBeNil)
+		So(s.refreshReqGroupRecs("q").RAM, ShouldEqual, 5000)
+
+		Convey("a load of q's learned requirements with a seal between its two reads still reads it", func() {
+			s.reqStats.invalidate("q")
+
+			var sealed bool
+
+			var sealErr error
+
+			seal := func() {
+				if !sealed {
+					sealed = true
+					sealErr = s.sealNow()
+				}
+			}
+
+			logReqStatReadHook.Store(&seal)
+			Reset(func() { logReqStatReadHook.Store(nil) })
+
+			So(s.refreshReqGroupRecs("q").RAM, ShouldEqual, 5000)
+			So(sealed, ShouldBeTrue)
+			So(sealErr, ShouldBeNil)
+			So(s.segs().open, ShouldBeNil)
+		})
+	})
+}
+
 // TestHistoryQueriesAfterClose checks that a closed log store's history
 // queries fail with errDBClosed, as they did while reading history.bolt, which
 // close closed, rather than answering as if it were open; and that a history

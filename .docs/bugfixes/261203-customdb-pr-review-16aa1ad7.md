@@ -8099,3 +8099,54 @@
     race on the local host beside the speed gate, did not reproduce under
     -race -count 10 at load about 8 on 8 cores; not attributed (no
     load-matched A/B), and this diff does not touch that path.
+- [x] A learned-requirements load racing a seal can miss the sealed
+  segment's samples (PR review pass 10 area A4 finding 1):
+  loadReqGroupRecs (jobqueue/reqstat_cache.go ~372) reads the sealed index
+  (s.segs()) before the open segment's samples (s.openSampled()), but a
+  seal publishes the index (addSegment) and then clears the open samples,
+  so a load between the two reads sees neither and caches a recommendation
+  without up to an hour of completions, until the next refresh (1s
+  default); develop read one bbolt snapshot.
+  - Source: pass 10 A4 reviewer, red TestP10A4LoadAcrossSeal (seam between
+    the two reads calls sealNow once: RAM 0, expected 5000); swapping the
+    reads passes it.
+  - Red command: `CGO_ENABLED=1 go test -tags netgo --count 1 ./jobqueue
+    -run TestHistoryReqStatLoadAcrossSeal -v` (new, in
+    jobqueue/store_history_test.go): q's only sample, PeakRAM 5000, is
+    folded into the open segment and loads as 5000; q is invalidated and a
+    new test seam, logReqStatReadHook (store_history.go, nil in production,
+    called through callHook between loadReqGroupRecs' two reads), calls
+    s.sealNow() once; the refresh then got RAM 0, expected 5000, failing
+    for the stated reason.
+  - Cause: loadReqGroupRecs took s.segs() before s.openSampled(), but
+    sealOpen publishes the new index (addSegment) and only then clears the
+    open samples, so a seal between the two reads leaves the load with the
+    old index and the cleared open samples: neither holds the sealed
+    segment's samples.
+  - Fix: jobqueue/reqstat_cache.go reads s.openSampled() first and s.segs()
+    second, the reverse of the seal's publish order, so a load before the
+    clear sees the samples in the open set and one after it sees them in
+    the new index (both are atomic loads). A sample in both is harmless:
+    mergeReqStatValues sorts the two lists together and drops repeats
+    (slices.Compact), so each distinct value is read once, as develop's per-value bbolt keys held
+    it, and the window sees nothing else from either source. The comment
+    there now states the ordering rule. Other pairings checked: the fold
+    (publishOpenSamples) changes only the open samples, then invalidates,
+    so read order does not matter to it; openSamplesWith reads both only
+    on the folder, under foldMu with seals, so cannot race one;
+    publishLoadedOpenSamples and the recovery/open segments.Store run
+    before any load. No other reader pairs the two.
+    TestHistorySegmentPublishedBeforeInvalidate and
+    TestHistoryOpenSamplesPublishedBeforeInvalidate still pass.
+  - Mutants (scratch copy of HEAD plus the fix): M1 the reads swapped back
+    (segs, hook, open) KILLED by TestHistoryReqStatLoadAcrossSeal (RAM 0,
+    expected 5000).
+  - Gates: go vet with the five tag sets clean; `make lint` 3 times, each
+    with a fresh GOLANGCI_LINT_CACHE, 0 issues (go.sum unchanged); the
+    changed tests plus TestReqStatCache under -race -count 3 pass; farmgate
+    runs/p10reqstat: test PASS (1416 passed, 26 skipped, farm22-hgi01) and
+    race PASS (1416 passed, 25 skipped, farm22-ibackup01).
+  - Orchestrator check (2026-12-07): a one-line prescribed reorder plus a
+    nil-in-production seam; red then green, the swap-back mutant killed,
+    vet, lint 3x and farmgate runs/p10reqstat (test and race, 1416 each)
+    pass; committed on that check.
