@@ -808,6 +808,11 @@ func TestDepGranularitySigtermDuringWindow(t *testing.T) {
 			So("SIGTERM shutdown did not complete", ShouldBeBlank)
 		}
 
+		// handleSignals returns once its own shutdown does; this one was not
+		// made by it, so it is still waiting, and the Stop of the cleanup finds
+		// the server already down and does not tell it to stop.
+		close(server.stopSigHandling)
+
 		<-released
 
 		result := openStoreBounded(ctx, storeConfig{

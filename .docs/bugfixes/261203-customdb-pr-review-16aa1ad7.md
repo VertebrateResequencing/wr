@@ -6655,7 +6655,8 @@
     allocations over 128 frames below allocMeasured (the profile's stack
     depth). Measured quietly, a query's attributed bytes are a little above
     TotalAlloc's (8536 vs 7168 at 2,000 completions, 10720 vs 9352 at
-    20,000; tiny allocations are profiled one by one) and the same on
+    20,000; tiny allocations are profiled one by one in a race build, which
+    packs none) and the same on
     repeat.
   - Red after the fix: the noise red passes 5 of 5 at ALLOC_NOISE=1024
     and 5 of 5 at 16384, both tests. Load-matched A/B, race binaries of HEAD and of this change,
@@ -6678,7 +6679,7 @@
   - Files: jobqueue/alloc_attributed_test.go,
     jobqueue/store_history_limit_test.go.
   - Gates: noise red and load A/B above; go vet clean with all 5 tag sets; make lint 3 times, fresh caches, 0 issues; go.sum unchanged; farmgate (runs/alloctests/summary.txt): test PASS (1406 passed, 26 skipped, 37 packages), race PASS (1406 passed, 25 skipped).
-- [ ] Tests leak mangos clients that redial a stopped server, allocating in
+- [x] Tests leak mangos clients that redial a stopped server, allocating in
   the background of every later test in the process (65,488 bytes per 3s
   each): TestArchiveBeforeRetriedStart never disconnects its first client;
   TestCommandDependencyMatchesContainerAndMountJobs's `defer disconnect(jq)`
@@ -6690,12 +6691,206 @@
   goroutine.
   - Source: incidental, found by the alloc-test item (heap profile of the
     measured window put the extra bytes on `core.(*dialer).redial`).
-- [ ] Other allocation tests share the process-wide method and may flake the
+  - Red command (leak probe): a scratch copy of HEAD with
+    `jobqueue/zz_leakprobe_test.go` added (not committed), whose
+    TestZZLeakProbe, run last when LEAK_PROBE=1 is set, waits 3s, counts the
+    goroutines left in queue.New's TTR and delay loops, stdFilter and
+    handleSignals, then reports the bytes the process allocates in a further
+    quiet 3s. One test at a time: `LEAK_PROBE=1 ./jobqueue.test -test.run
+    '^(<Test>|TestZZLeakProbe)$'`. On HEAD:
+    - TestZZLeakProbe alone: 2 goroutines, 16 bytes in 3s.
+    - TestArchiveBeforeRetriedStart: 65,968 bytes in 3s.
+    - TestCommandDependencyMatchesContainerAndMountJobs: 65,488 bytes in 3s.
+    - TestClientAddErrorNamesTheProblem: 52 goroutines (25 TTR, 25 delay).
+    - TestClientRequestErrorLogLevel: 16 (7 TTR, 7 delay).
+    - TestReliable4SlowRequest.* (the same queue helper): 12 (5 TTR,
+      5 delay).
+    - TestClientExecuteUnstartedRunWorkSpace: 7 (4 stdFilter).
+    - TestDepGranularitySigtermDuringWindow: 4 (1 handleSignals).
+    - The whole `^Test[A-H]` lane, then the probe: 72 goroutines (32 TTR,
+      32 delay, 4 stdFilter, 1 handleSignals), 195,088 bytes in 3s.
+    The third goroutine after a server test is os/signal's own loop,
+    started once per process by signal.Notify, and is not a leak.
+  - Causes: TestArchiveBeforeRetriedStart never disconnected `jq`;
+    TestCommandDependencyMatchesContainerAndMountJobs's `defer
+    disconnect(jq)` took jq's value at the defer, before its restart Convey
+    reassigned it, so the reconnected client stayed connected and redialled
+    the stopped server. TestClientAddErrorNamesTheProblem and
+    slowRequestTestServer (TestClientRequestErrorLogLevel and the
+    TestReliable4SlowRequest tests) hand-build a Server around `queue.New`
+    and never Destroy the queue, the only thing that stops its loops.
+    TestDepGranularitySigtermDuringWindow calls `shutdown` the way
+    handleSignals does, with stopSigHandling false; in production the caller
+    is handleSignals itself, which then returns, but here it was still
+    waiting, and the cleanup's Stop found the server already down and never
+    closed stopSigHandling. That is a test artefact: only handleSignals calls
+    shutdown with stopSigHandling false.
+  - Fix (test code only): `defer disconnect(jq)` after the first Connect in
+    TestArchiveBeforeRetriedStart; `defer func() { disconnect(jq) }()` in
+    TestCommandDependencyMatchesContainerAndMountJobs; Destroy the queue in
+    TestClientAddErrorNamesTheProblem (deferred) and in
+    slowRequestTestServer (a Reset, so for every caller, once the calling
+    Convey ends); TestDepGranularitySigtermDuringWindow closes
+    `server.stopSigHandling` once its shutdown is done, as handleSignals'
+    own return would end it. No reusable goroutine-count helper: the
+    process keeps goroutines of its own (os/signal's loop, the test binary's
+    parallel tests), so a count is not robust, and the five sites are fixed
+    directly.
+  - Not fixed, a product defect reported to the caller: the 4 stdFilter
+    goroutines TestClientExecuteUnstartedRunWorkSpace leaves are Client
+    Execute's. prepareCommand starts two stdFilter goroutines per run, and
+    only Execute's final waits (client.go ~4202) receive from their
+    unbuffered done channels, so every return between prepareCommand and a
+    successful cmd.Start (mount failure, environment failure, a kill before
+    the start, a failed start) leaves both blocked forever on the send
+    (utils.go:780). Without a Start, the pipes close only when a GC
+    finalises them.
+  - Red after the fix (same probe): TestArchiveBeforeRetriedStart and
+    TestCommandDependencyMatchesContainerAndMountJobs 0 bytes in 3s;
+    TestClientAddErrorNamesTheProblem, TestClientRequestErrorLogLevel and
+    the TestReliable4SlowRequest tests 2 goroutines (the probe's own);
+    TestDepGranularitySigtermDuringWindow 3 (os/signal's loop); the whole
+    `^Test[A-H]` lane 7 goroutines (the 4 stdFilter, os/signal's loop and
+    the probe's 2), 0 bytes in 3s. All tests passed both ways (261 of 263
+    run, 2 skipped).
+  - Mutants: none; a cleanup has no behaviour to mutate. The probe is the
+    proof, and it fails on HEAD as above.
+  - Files: jobqueue/archive_before_start_test.go,
+    jobqueue/dependency_variants_test.go, jobqueue/client_payload_test.go,
+    jobqueue/reliable4_slow_request_test.go,
+    jobqueue/depgranularity_startup_test.go.
+  - Gates (once for all three items): go vet clean with all 5 tag sets;
+    make lint 3 times, fresh caches, 0 issues; go.sum unchanged; farmgate
+    (runs/testhygiene/summary.txt): test PASS (1406 passed, 26 skipped, 37
+    packages), race PASS (1406 passed, 25 skipped). No product code
+    changed, so no speed gate.
+- [x] Other allocation tests share the process-wide method and may flake the
   same way: `bytesAllocated` (jobqueue/store_flat_test.go ~931), `minMallocs`
   (jobqueue/behaviours_bench_test.go ~206), `memoMallocsDuring`
   (jobqueue/reliable4_snapshot_memo_test.go ~378).
   - Source: incidental, found by the alloc-test item.
-- [ ] TestEachInOrder (jobqueue/store_history_blocks_test.go ~429,
+  - Red command (noise): a scratch copy of HEAD with the alloc-test item's
+    `jobqueue/aa_alloc_noise_test.go` (not committed), extended so that
+    ALLOC_NOISE_OBJS splits each burst into that many objects and
+    ALLOC_NOISE_G runs that many noise goroutines, started once. On HEAD:
+    - `ALLOC_NOISE=4194304 ALLOC_NOISE_G=8 ./jobqueue.test -test.count 200
+      -test.run '^(TestAAAllocNoise|TestFlatCodec)$'`: TestFlatCodec failed
+      69 of 200 (`Expected '4194376' to be less than '1048576'`, and
+      8388704: a noise burst landing in the microseconds of the decode).
+    - `ALLOC_NOISE=16384 ALLOC_NOISE_OBJS=1000 ... -test.count 10 -test.run
+      '^(TestAAAllocNoise|TestCleanupSweepAllocatesLittlePerEntry)$'`:
+      failed 10 of 10 (`Expected '4603' to be less than or equal to '800'`,
+      2607, 4955).
+    - `ALLOC_NOISE=16384 ALLOC_NOISE_OBJS=1024 ALLOC_NOISE_G=8 ...
+      -test.count 5 -test.run
+      '^(TestAAAllocNoise|TestReliable4SchedulerGroupSnapshotMemoised)$'`:
+      failed 5 of 5 (`Expected '42' to be less than '8'`, 38, 34).
+  - Cause: each bounds a process-wide MemStats delta (TotalAlloc or
+    Mallocs), which counts whatever every other goroutine allocates in the
+    window: a lingering goroutine of an earlier test, or, for the memo test,
+    its own live server's.
+  - Fix: count only what the measured call allocates on its goroutine.
+    jobqueue/alloc_attributed_test.go gains `mallocsBy`, the object count
+    of the same heap-profile attribution `bytesAllocatedBy` makes (both now
+    through `allocatedBy`). TestFlatCodec uses bytesAllocatedBy, and
+    TestCleanupSweepAllocatesLittlePerEntry and
+    TestReliable4SchedulerGroupSnapshotMemoised use mallocsBy; the three
+    process-wide helpers are gone. Every bound is unchanged (1MiB; 4*200
+    more objects for 200 more files; under 8 objects a job). The helper's
+    doc now says it must not be used in a parallel test, as the sampling
+    rate it sets is the process's and a measurement made at the same time
+    would be counted as fn's.
+  - A limit found on the way, now in mallocsBy's doc: on this Go (1.27.1,
+    runtime/malloc.go mallocgcTiny) a tiny allocation (under 16 bytes, no
+    pointers) packed into a tiny block already started returns before the
+    profiling call, so the profile counts tiny blocks, not tiny
+    allocations. (The alloc-test item's note that tiny allocations are
+    profiled one by one is wrong for counts; bytes are unaffected, as
+    TotalAlloc also counts the 16-byte block.) So mallocsBy counts fewer
+    objects than MemStats.Mallocs: quiet, the sweep's 200 extra files cost
+    190 objects, not 601, and the memo test's steady cycle 16 in all. The
+    sweep test's doc gives both measures.
+  - Red after the fix: the three noise commands pass, 200 of 200, 10 of 10
+    and 5 of 5.
+  - Mutants (scratch copies of HEAD plus this change; each test run alone),
+    all 4 KILLED:
+    - The flat decoder's count guard removed (`n > r.left()/minBytes` in
+      flatReader.count, what the test was written for in 981df3c2):
+      `Expected '1611923552' to be less than '1048576'`.
+    - The cleanup sweep's fix (8207049c) reverted in removeWithExceptions
+      (readDirIn and every entry through removeEntryWithExceptions):
+      `Expected '1521' to be less than or equal to '800'` (2001 process-wide
+      on HEAD's measure: about 10 an entry, against 3).
+    - Only sweepNonDirsIn's fast path disabled (removedNonDirAt never
+      settles an entry): `'990'` vs `'800'`.
+    - A memoised snapshot that recomputes its scheduler-group string each
+      cycle without counting a derivation (snapshotWithDerived calling
+      schedulerGroupString, the per-job allocation 4e5739fc's memo
+      removed): `Expected '10' to be less than '8'`.
+  - Files: jobqueue/alloc_attributed_test.go, jobqueue/store_flat_test.go,
+    jobqueue/behaviours_bench_test.go,
+    jobqueue/reliable4_snapshot_memo_test.go.
+  - Gates (once for all three items): go vet clean with all 5 tag sets;
+    make lint 3 times, fresh caches, 0 issues; go.sum unchanged; farmgate
+    (runs/testhygiene/summary.txt): test PASS (1406 passed, 26 skipped, 37
+    packages), race PASS (1406 passed, 25 skipped). No product code
+    changed, so no speed gate.
+- [x] TestEachInOrder (jobqueue/store_history_blocks_test.go ~429,
   `maxOutstanding <= eachInOrderAhead`) failed once in about 24 race-lane
   runs under load: `Expected '9' to be less than or equal to '8'`.
   - Source: incidental, found by the alloc-test item's load A/B.
+  - Red command: HEAD's race binary, `GOMAXPROCS=<p> ./jobqueue.test
+    -test.count 300 -test.run '^TestEachInOrder$'` for p = 1, 2, 4 and 16,
+    with other test runs on the host: failed 0, 3, 3 and 2 times
+    (`Expected '9' to be less than or equal to '8'`), 8 of 1200.
+  - Cause: a test measurement race, not a product bug. useInOrder takes
+    value i's result, frees its slot, then calls use; the test decremented
+    its "loaded and not yet used" count only inside use. Between the free
+    and use's first line, dispatch can take the slot and start load
+    i+ahead, which counts ahead+1 while value i, already taken, still
+    counts. eachInOrder's bound is on slots: spec D3 (spec.md ~2761) says
+    a query holds up to histReadAhead blocks loading or waiting, "plus the
+    one whose records it is giving, which has already freed its slot".
+    The product keeps it.
+  - Fix (test only): the count is replaced by a check read without a race.
+    Load i can only start with the slot taking value i-ahead frees, which
+    is after load i-ahead returned, so each load checks that the load ahead
+    before it has returned (marked by a defer in load, before its result is
+    sent) and the test asserts no load ever starts before that. With the
+    test's `ahead`, that is the old bound, no more than ahead loading or
+    loaded and not yet taken, stated at points the product orders.
+  - Red after the fix: the same four tight loops pass 1200 of 1200.
+    Load-matched A/B on farm22-ibackup01 (16 CPUs): 6 copies each of
+    HEAD's and the fix's race binary at once, `-test.count 300 -test.run
+    '^TestEachInOrder$'`: HEAD failed 67 of 1800 (all `'9'` vs `'8'` at the
+    old maxOutstanding assertion), the fix 0 of 1800.
+  - Mutants (scratch copies; race binaries, GOMAXPROCS=4, 40 runs each),
+    all 3 KILLED 40 of 40 by the new assertion alone (with the maxRunning
+    bound removed so it cannot fire first):
+    - One slot too many (`make(chan struct{}, ahead+1)`).
+    - The slot freed before the result is taken.
+    - Each load freeing its own slot once it returns, not useInOrder.
+    With every assertion in place, all three fail 40 of 40.
+  - An earlier attempt kept a count, of how far each load is past the uses
+    that have returned, which is exact too, but it caught one slot too many
+    only when a load won a race with a use (2 of 20) and never caught the
+    slot freed early, so it was dropped.
+  - Files: jobqueue/store_history_blocks_test.go.
+  - Gates (once for all three items): go vet clean with all 5 tag sets;
+    make lint 3 times, fresh caches, 0 issues; go.sum unchanged; farmgate
+    (runs/testhygiene/summary.txt): test PASS (1406 passed, 26 skipped, 37
+    packages), race PASS (1406 passed, 25 skipped). No product code
+    changed, so no speed gate.
+  - Review (fresh reviewer, 2026-12-07): PASS for all three items (vet 5
+    tag sets, lint 0 issues, changed tests -race -count 20, TestEachInOrder
+    300/300 at GOMAXPROCS=4 under -race; product mutant removedNonDirAt
+    always false killed 5/5 plain and race; read-ahead ahead+1 mutant
+    killed 40/40). Non-blocking notes recorded: the plain-build sweep test
+    now tolerates about 3 extra tiny allocations per entry before failing
+    (190 vs 800 measured quietly), while the race build keeps the old
+    sensitivity (601, since a race build packs no tiny allocations); the
+    mallocsBy and sweep docs and the earlier item's note are qualified for
+    race builds. TestEachInOrder's check proves load i-ahead has returned,
+    not that its result was taken; the old count could not catch that
+    either, as the test's use is instant. The pre-existing stdFilter leak
+    in Client.Execute is deferred to .docs/delivery-queue.md row 27.

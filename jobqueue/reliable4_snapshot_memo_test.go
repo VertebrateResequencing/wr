@@ -48,7 +48,6 @@ package jobqueue
 import (
 	"context"
 	"fmt"
-	"runtime"
 	"testing"
 	"time"
 
@@ -145,7 +144,7 @@ func TestReliable4SchedulerGroupSnapshotMemoised(t *testing.T) {
 		So(memoDerivations(allitemdata), ShouldEqual, memoBacklog)
 
 		// a steady-state cycle also allocates little per ready job
-		mallocs := memoMallocsDuring(func() {
+		mallocs := mallocsBy(func() {
 			server.buildSchedulerGroups(ctx, server.q, allitemdata, "true")
 		})
 		So(mallocs/uint64(memoBacklog), ShouldBeLessThan, uint64(memoMaxMallocsPerJob))
@@ -372,20 +371,6 @@ func memoDerivations(jobs []any) int64 {
 	}
 
 	return total
-}
-
-// memoMallocsDuring returns how many heap objects were allocated while fn ran.
-func memoMallocsDuring(fn func()) uint64 {
-	var before, after runtime.MemStats
-
-	runtime.GC()
-	runtime.ReadMemStats(&before)
-
-	fn()
-
-	runtime.ReadMemStats(&after)
-
-	return after.Mallocs - before.Mallocs
 }
 
 // BenchmarkReadyBacklogSnapshot records the per-rac-cycle cost of the O(backlog)

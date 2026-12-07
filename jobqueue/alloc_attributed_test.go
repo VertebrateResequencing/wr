@@ -40,36 +40,64 @@ import (
 // or a goroutine an earlier test left running. It misses what fn allocates on
 // goroutines it starts, and allocations more than the profile's stack depth
 // (128 frames) below allocMeasured.
+//
+// It must not be used in a parallel test: the sampling rate it sets is the
+// process's, and a measurement running at the same time, under its own
+// allocMeasured, would be counted as fn's.
 func bytesAllocatedBy(fn func()) uint64 {
+	bytes, _ := allocatedBy(fn)
+
+	return bytes
+}
+
+// mallocsBy returns how many heap objects fn allocates on its own goroutine,
+// counted as bytesAllocatedBy counts bytes, with the same limits. Unlike
+// MemStats.Mallocs, it leaves out what other goroutines allocate meanwhile.
+// It also counts fewer tiny allocations (under 16 bytes, holding no pointers):
+// the profile records one only when it starts a new 16-byte block, not those
+// packed into a block already started. A race build packs no tiny
+// allocations, so there it counts about as many as MemStats.Mallocs.
+func mallocsBy(fn func()) uint64 {
+	_, objects := allocatedBy(fn)
+
+	return objects
+}
+
+// allocatedBy returns the bytes and objects fn allocates on its own goroutine
+// (see bytesAllocatedBy).
+func allocatedBy(fn func()) (uint64, uint64) {
 	rate := runtime.MemProfileRate
 	runtime.MemProfileRate = 1
 
 	defer func() { runtime.MemProfileRate = rate }()
 
-	before := bytesAllocatedUnderMeasured()
+	beforeBytes, beforeObjects := allocatedUnderMeasured()
 
 	allocMeasured(fn)
 
-	return bytesAllocatedUnderMeasured() - before
+	afterBytes, afterObjects := allocatedUnderMeasured()
+
+	return afterBytes - beforeBytes, afterObjects - beforeObjects
 }
 
-// bytesAllocatedUnderMeasured returns the bytes the heap profile has recorded
-// allocated under allocMeasured, after a GC, which publishes all those made
-// before it.
-func bytesAllocatedUnderMeasured() uint64 {
+// allocatedUnderMeasured returns the bytes and objects the heap profile has
+// recorded allocated under allocMeasured, after a GC, which publishes all
+// those made before it.
+func allocatedUnderMeasured() (uint64, uint64) {
 	runtime.GC()
 
 	measured := runtime.FuncForPC(reflect.ValueOf(allocMeasured).Pointer()).Name()
 
-	var total uint64
+	var bytes, objects uint64
 
 	for _, r := range memProfileRecords() {
 		if stackHolds(r.Stack(), measured) {
-			total += uint64(r.AllocBytes) //nolint:gosec // a count of bytes, never negative
+			bytes += uint64(r.AllocBytes)     //nolint:gosec // a count of bytes, never negative
+			objects += uint64(r.AllocObjects) //nolint:gosec // a count of objects, never negative
 		}
 	}
 
-	return total
+	return bytes, objects
 }
 
 // memProfileRecords returns every record of the heap profile, freed or not.

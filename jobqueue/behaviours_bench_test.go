@@ -34,7 +34,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strconv"
 	"strings"
 	"testing"
@@ -193,7 +192,9 @@ func benchJobCleanupDepth(b *testing.B, depth, nFiles int) {
 // and tell a directory from anything else, and must name it to readdir and to
 // the unlink; what it must not do is pay for each entry a second stat behind
 // readdir, a path join or os.Root's per-call path handling. Those cost about 10
-// allocations an entry; what the sweep needs costs about 3.
+// allocations an entry; what the sweep needs costs about 3. mallocsBy, which
+// counts fewer tiny allocations, counts about 8 and 1 (about 10 and 3 in a race
+// build, which packs no tiny allocations).
 func TestCleanupSweepAllocatesLittlePerEntry(t *testing.T) {
 	if runnermode || servermode {
 		return
@@ -209,16 +210,12 @@ func TestCleanupSweepAllocatesLittlePerEntry(t *testing.T) {
 			for i := range 3 {
 				job := benchDepthJob(t, cwd, nFiles*10+i, 1, nFiles)
 
-				var before, after runtime.MemStats
+				var err error
 
-				runtime.ReadMemStats(&before)
-
-				err := behaviour.Trigger(OnExit, job)
-
-				runtime.ReadMemStats(&after)
+				n := mallocsBy(func() { err = behaviour.Trigger(OnExit, job) })
 				So(err, ShouldBeNil)
 
-				if n := after.Mallocs - before.Mallocs; i == 0 || n < least {
+				if i == 0 || n < least {
 					least = n
 				}
 			}

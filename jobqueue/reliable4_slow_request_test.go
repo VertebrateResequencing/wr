@@ -446,7 +446,8 @@ func TestReliable4SlowRequestHandleRequestWiring(t *testing.T) {
 // slowRequestTestServer builds the smallest server that can serve a reserve
 // request: no db, no scheduler, no limits, just a queue and a capture socket, so
 // a reserve on an empty queue blocks for exactly its timeout and nothing else in
-// the manager can interfere with the measurement.
+// the manager can interfere with the measurement. The queue is destroyed when
+// the calling Convey ends.
 func slowRequestTestServer(ctx context.Context, name string) (*Server, []byte, uuid.UUID) {
 	ch := new(codec.BincHandle)
 	token := bytes.Repeat([]byte("s"), tokenLength)
@@ -457,6 +458,9 @@ func slowRequestTestServer(ctx context.Context, name string) (*Server, []byte, u
 		q:     queue.New(ctx, name),
 		up:    true,
 	}
+
+	// the queue's TTR and delay goroutines stop only on Destroy.
+	Reset(func() { So(server.q.Destroy(), ShouldBeNil) })
 
 	clientID, err := uuid.NewV4()
 	So(err, ShouldBeNil)

@@ -371,7 +371,9 @@ func damageBlockPayload(data []byte, off uint64, damage func(codec byte, compres
 
 func TestEachInOrder(t *testing.T) {
 	Convey("Given loads of varied durations", t, func() {
-		var running, outstanding, maxRunning, maxOutstanding, loadsCalled atomic.Int64
+		var running, maxRunning, loadsCalled, earlyLoads atomic.Int64
+
+		loaded := make([]atomic.Bool, eachInOrderCount)
 
 		raise := func(m *atomic.Int64, v int64) {
 			for {
@@ -386,9 +388,19 @@ func TestEachInOrder(t *testing.T) {
 			return func(i int) (int, error) {
 				loadsCalled.Add(1)
 				raise(&maxRunning, running.Add(1))
-				raise(&maxOutstanding, outstanding.Add(1))
+
+				// load i may only start with the slot taking value i-ahead
+				// frees, so once load i-ahead has returned: then no more than
+				// ahead are loading or loaded and not yet taken. That is read
+				// without a race, where a count of values loaded and not yet
+				// used, decremented in use, raced the slot freed as each value
+				// is taken, before use is called with it.
+				if i >= eachInOrderAhead && !loaded[i-eachInOrderAhead].Load() {
+					earlyLoads.Add(1)
+				}
 
 				defer running.Add(-1)
+				defer loaded[i].Store(true)
 
 				time.Sleep(time.Duration((i*7919)%5) * 100 * time.Microsecond)
 
@@ -404,8 +416,6 @@ func TestEachInOrder(t *testing.T) {
 
 		use := func(failAt int) func(i, v int) error {
 			return func(i, v int) error {
-				outstanding.Add(-1)
-
 				if v != i*3 {
 					return errEachInOrderUse
 				}
@@ -420,13 +430,13 @@ func TestEachInOrder(t *testing.T) {
 			}
 		}
 
-		Convey("each is given to use in order, loading up to ahead at once and holding no more than that "+
-			"loaded and not yet used", func() {
+		Convey("each is given to use in order, loading up to ahead at once and none before the load ahead "+
+			"before it has returned", func() {
 			So(eachInOrder(eachInOrderCount, eachInOrderAhead, load(-1), use(-1)), ShouldBeNil)
 			So(used, ShouldResemble, upTo(eachInOrderCount))
 			So(maxRunning.Load(), ShouldBeGreaterThan, 1)
 			So(maxRunning.Load(), ShouldBeLessThanOrEqualTo, eachInOrderAhead)
-			So(maxOutstanding.Load(), ShouldBeLessThanOrEqualTo, eachInOrderAhead)
+			So(earlyLoads.Load(), ShouldEqual, 0)
 		})
 
 		Convey("with ahead 1 each is loaded alone, in order", func() {

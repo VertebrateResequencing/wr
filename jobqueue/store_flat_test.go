@@ -30,7 +30,6 @@ import (
 	"encoding/binary"
 	"math"
 	"reflect"
-	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -378,7 +377,7 @@ func TestFlatCodec(t *testing.T) {
 
 			var specErr, stateErr error
 
-			allocated := bytesAllocated(func() {
+			allocated := bytesAllocatedBy(func() {
 				specErr = decodeFlatSpec(spec, &Job{}, ch)
 				stateErr = decodeFlatRunState(state, &logRunState{})
 			})
@@ -918,17 +917,6 @@ func patchAtFirstDiff(a, b, repl []byte) []byte {
 	So(i, ShouldBeLessThan, len(a))
 
 	return slices.Concat(a[:i], repl, a[i+1:])
-}
-
-// bytesAllocated returns how many bytes the heap allocated while fn ran.
-func bytesAllocated(fn func()) uint64 {
-	var before, after runtime.MemStats
-
-	runtime.ReadMemStats(&before)
-	fn()
-	runtime.ReadMemStats(&after)
-
-	return after.TotalAlloc - before.TotalAlloc
 }
 
 // truncationsDecoded counts the proper prefixes of encoded that decode

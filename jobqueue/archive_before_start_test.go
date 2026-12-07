@@ -180,6 +180,10 @@ func TestArchiveBeforeRetriedStart(t *testing.T) {
 		jq, err := Connect(addr, serverConfig.CAFile, serverConfig.CertDomain, token, clientConnectTime)
 		So(err, ShouldBeNil)
 
+		// a client left connected redials the stopped server for the rest of the
+		// test binary's life.
+		defer disconnect(jq)
+
 		job := &Job{
 			Cmd: cmd, Cwd: testCwd, RepGroup: archiveBeforeStartRepGroup,
 			ReqGroup: archiveBeforeStartRepGroup, Requirements: standardReqs, Retries: 3,

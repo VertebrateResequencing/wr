@@ -971,6 +971,9 @@ func TestClientAddErrorNamesTheProblem(t *testing.T) {
 		}
 		sock.server = server
 
+		// its TTR and delay goroutines stop only on Destroy.
+		defer func() { So(server.q.Destroy(), ShouldBeNil) }()
+
 		id, err := uuid.NewV4()
 		So(err, ShouldBeNil)
 

@@ -73,7 +73,9 @@ func TestCommandDependencyMatchesContainerAndMountJobs(t *testing.T) {
 
 		jq := d.connect()
 
-		defer disconnect(jq)
+		// a closure, so the client the restart Convey reconnects as jq is the one
+		// disconnected, not the one it already disconnected.
+		defer func() { disconnect(jq) }()
 
 		Convey("A job added with a docker image is waited for", func() {
 			dep := dvDependency(d)
