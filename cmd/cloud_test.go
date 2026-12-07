@@ -829,6 +829,33 @@ func TestCloudDeployUploadsLocalDB(t *testing.T) {
 			})
 		})
 
+		Convey("with a store directory as its db file and a user's file beside it whose name starts like an "+
+			"export file's but is not one wr makes, removing stale exports and the upload step leave it", func() {
+			So(os.Mkdir(config.ManagerDBFile, ownerReadWriteExecute), ShouldBeNil)
+
+			names := []string{"db" + exportFileInfix, "db" + exportFileInfix + "1234.bak",
+				"db" + exportFileInfix + "mine-2026-12-07.tar"}
+			for _, name := range names {
+				So(os.WriteFile(filepath.Join(dir, name), []byte("mine"), ownerReadWrite), ShouldBeNil)
+			}
+
+			soAllMine := func() {
+				for _, name := range names {
+					soFileHolds(filepath.Join(dir, name), "mine")
+				}
+			}
+
+			removeStaleExports(context.Background(), config.ManagerDBFile)
+			soAllMine()
+
+			recordExportStoreCalls(t, cloudTestExportPayload, nil)
+
+			So(uploadLocalDB(context.Background(), server, config.ManagerDBFile, remote), ShouldBeNil)
+			So(*uploads, ShouldHaveLength, 1)
+			soAllMine()
+			soDirHoldsOnly(dir, append([]string{"db"}, names...)...)
+		})
+
 		Convey("with a store directory as its db file, another deploy's upload step while this one uploads "+
 			"leaves this one's export file", func() {
 			So(os.Mkdir(config.ManagerDBFile, ownerReadWriteExecute), ShouldBeNil)
@@ -1478,7 +1505,7 @@ func TestCloudSymlinkedLocalDB(t *testing.T) {
 			uploads := recordCloudUploads(t)
 			exports := recordExportStoreCalls(t, cloudTestExportPayload, nil)
 
-			So(os.WriteFile(target+exportFileInfix+"killed", []byte("stale"), ownerReadWrite), ShouldBeNil)
+			So(os.WriteFile(target+exportFileInfix+"3141592653", []byte("stale"), ownerReadWrite), ShouldBeNil)
 
 			So(bootstrapDBBackupLocation(&cloud.Provider{}, cloud.NewServer("ubuntu", "192.0.2.10", ""), false),
 				ShouldEqual, defaultDBBackupName)

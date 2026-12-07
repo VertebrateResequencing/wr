@@ -1095,6 +1095,18 @@ func handleManagerConnectFailure(provider *cloud.Provider, server *cloud.Server,
 	dieAfterManagerFailure(failureMsg, server.IP)
 }
 
+// isExportFileName says if name is prefix followed by the run of decimal digits
+// os.CreateTemp puts in place of the "*" createExportFile gives it, and nothing
+// else.
+func isExportFileName(name, prefix string) bool {
+	random, found := strings.CutPrefix(name, prefix)
+	if !found || random == "" {
+		return false
+	}
+
+	return strings.Trim(random, "0123456789") == ""
+}
+
 // bootstrapLocalDBFailure handles a problem, described by msg and a, that
 // stops the local database being uploaded. A server wr may already have
 // started on holds its own database and backup, so it is left running, with a
@@ -1357,8 +1369,9 @@ func uploadLocalDB(ctx context.Context, server *cloud.Server, dbFile, remote str
 
 // removeStaleExports removes each export file beside dbFile (see
 // createExportFile) that no deploy holds, as a deploy killed while uploading
-// leaves it. One a running deploy is making is locked, so is left. It warns of
-// any it cannot remove, as they waste space but stop nothing.
+// leaves it. One a running deploy is making is locked, so is left, as is any
+// other file whose name only starts like an export file's. It warns of any it
+// cannot remove, as they waste space but stop nothing.
 func removeStaleExports(ctx context.Context, dbFile string) {
 	dir, prefix := filepath.Dir(dbFile), filepath.Base(dbFile)+exportFileInfix
 
@@ -1370,7 +1383,7 @@ func removeStaleExports(ctx context.Context, dbFile string) {
 	}
 
 	for _, entry := range entries {
-		if !strings.HasPrefix(entry.Name(), prefix) || !entry.Type().IsRegular() {
+		if !isExportFileName(entry.Name(), prefix) || !entry.Type().IsRegular() {
 			continue
 		}
 

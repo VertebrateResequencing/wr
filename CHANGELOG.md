@@ -58,7 +58,10 @@ project adheres to [Semantic Versioning](http://semver.org/).
   returns it to the failed run's size, even if the manager had already
   raised it.
 - The manager creates the lock file `db.lock` beside its database directory,
-  so the directory holding `managerdbfile` must be writable.
+  so the directory holding `managerdbfile` must be writable. Give every config
+  that uses one database the same `managerdbfile` path: managers reaching it by
+  different paths, such as a symbolic link and its target, no longer lock each
+  other out, as the lock was on the database file itself.
 - The manager deletes or overwrites only files it wrote. `wr manager start`
   refuses a `managerdbfile` directory that holds files wr did not write and none
   of its own, naming one of them, or whose `IDENTITY` file wr did not write. It

@@ -8605,3 +8605,55 @@
     list beside EISDIR and ELOOP; 5 mutants killed; vet, lint 3x and
     farmgate runs/p10linkerr (test and race, 1424 each) pass; committed on
     that check.
+- [x] A deploy deletes any file named `<db>.export-*`, not just those wr
+  writes (PR review pass 10 area A9 finding 1): removeStaleExports
+  (cmd/cloud.go ~1362) removes every unlocked regular file with the prefix,
+  but createExportFile (os.CreateTemp(..., base+".export-*")) only makes a
+  run of digits after it, so a user's db.export-mine.tar is deleted.
+  - Source: pass 10 A9 reviewer, red TestA9RemoveStaleExportsKeepsUserFile
+    (db.export-mine-2026-12-07.tar beside a store directory is removed).
+  - Red: new Convey in TestCloudDeployUploadsLocalDB (cmd/cloud_test.go):
+    a user's db.export-mine-2026-12-07.tar beside a store directory must
+    survive removeStaleExports and the upload step; it failed with "open
+    .../db.export-mine-2026-12-07.tar: no such file or directory".
+  - Cause: removeStaleExports matched names by prefix alone. go1.27.1
+    os/tempfile.go nextRandom is strconv.FormatUint(uint64(uint32(rand)),
+    10), so a name createExportFile makes is the prefix plus one or more
+    decimal digits and nothing else.
+  - Fix: new isExportFileName(name, prefix) accepts only the prefix
+    followed by one or more digits; removeStaleExports uses it, leaving any
+    other name silently (only removal failures warn, as before). The red
+    test also covers `db.export-` and `db.export-1234.bak`, and checks the
+    dir holds exactly db plus those three. TestCloudSymlinkedLocalDB's
+    stale file is now `exportFileInfix+"3141592653"`, as wr writes, so it
+    still proves a real stale export beside the link's target is removed.
+  - Mutants (scratch copy, the two tests): M1 prefix-only match restored
+    (return true), M2 drop the empty-suffix check, M3 accept a leading
+    digit only, M4 never match: all 4 KILLED.
+  - Gates: go vet with the five tag sets clean; `make lint` 3 times, each
+    with a fresh GOLANGCI_LINT_CACHE, 0 issues (go.sum unchanged);
+    farmgate runs/p10export: test PASS (1424 passed, 26 skipped,
+    farm22-hgi01) and race PASS (1424 passed, 25 skipped,
+    farm22-ibackup01).
+- [x] CHANGELOG's lock-file entry omits that managers reaching one database
+  by different paths no longer lock each other out (PR review pass 10 area
+  A9 finding 2): develop's flock was on the bbolt file; the new lock is
+  beside managerdbfile as configured (spec ~1274 and its 2026-11-29
+  amendment; cmd/conf.go says to name the database by the same path).
+  - Red: none (docs only); the Unreleased entry said only that the
+    directory holding managerdbfile must be writable.
+  - Cause: the entry described the new lock's location but not the lost
+    protection develop's flock on the bbolt file itself gave managers
+    reaching it by different paths.
+  - Fix: CHANGELOG.md Unreleased lock entry now adds: "Give every config
+    that uses one database the same `managerdbfile` path: managers
+    reaching it by different paths, such as a symbolic link and its
+    target, no longer lock each other out, as the lock was on the database
+    file itself." (lines <= 80 columns).
+  - Mutants: none (no code).
+  - Gates: shared with the item above (vet, lint 3x, farmgate
+    runs/p10export test and race PASS).
+  - Orchestrator check for the two items above (2026-12-07): prescribed
+    fixes (digits-only export names; one CHANGELOG sentence); 4 mutants
+    killed; vet, lint 3x and farmgate runs/p10export (test and race, 1424
+    each) pass; committed on that check.
