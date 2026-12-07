@@ -93,32 +93,35 @@ func dirContentAt(dir string, storeDir bool) (storeDirContent, string, error) {
 		regular[name] = entry.Type().IsRegular()
 	}
 
-	return storeDirContentOf(names, func(name string) (bool, error) { return ownedIn(dir, name, regular[name]) })
+	return storeDirContentOf(names, storeDir, func(name string) (bool, error) {
+		return ownedIn(dir, name, regular[name])
+	})
 }
 
-// storeDirContentOf says what a store directory, or a store backup, holding
-// files named names, relative to it and separated by "/", holds:
-// storeDirStore if owns any of them, else storeDirForeign, with the first
-// name that is not a file a store was writing (see isStoreTmpName), if there
-// is one, else storeDirFresh. Names are matched whole, as a store writes no
-// file in a subdirectory. A store that lost its VERSION still holds files
-// that only a store writes, and a store being made holds nothing but
+// storeDirContentOf says what a store directory, if storeDir, else a store
+// backup, holding files named names, relative to it and separated by "/",
+// holds: storeDirStore if owns any of them, else storeDirForeign, with the
+// first name that is not a file a store was writing (see judgeStoreName), if
+// there is one, else storeDirFresh. Names are matched whole, as a store
+// writes no file in a subdirectory. A store that lost its VERSION still holds
+// files that only a store writes, and a store being made holds nothing but
 // VERSION.tmp, so a directory holding only other files, including a VERSION
 // or IDENTITY that is not a store's, is not a store and must be left as it
 // is. An error owns returns, as of failing to read a VERSION or IDENTITY, is
 // returned: what a file it cannot read holds is not known.
-func storeDirContentOf(names []string, owns func(name string) (bool, error)) (storeDirContent, string, error) {
+func storeDirContentOf(names []string, storeDir bool, owns func(name string) (bool, error)) (storeDirContent, string,
+	error) {
 	content, foreign := storeDirFresh, ""
 
 	for _, name := range names {
-		owned, err := owns(name)
+		owned, writing, err := judgeStoreName(name, storeDir, owns)
 
 		switch {
 		case err != nil:
 			return storeDirFresh, "", err
 		case owned:
 			return storeDirStore, "", nil
-		case isStoreTmpName(name), foreign != "":
+		case writing, foreign != "":
 		default:
 			content, foreign = storeDirForeign, name
 		}
@@ -173,7 +176,7 @@ func backupContentOf(entries []backupEntry, dirs []string, files map[string][]by
 		names = append(names, dir+"/")
 	}
 
-	return storeDirContentOf(names, func(name string) (bool, error) {
+	return storeDirContentOf(names, false, func(name string) (bool, error) {
 		data, ok := files[name]
 		if ok {
 			return isStoreFileContent(name, data), nil
@@ -245,6 +248,48 @@ func refuseNotStoreBackup(backup backupTarget) error {
 func notStoreBackupError(backup backupTarget, foreign string) error {
 	return fmt.Errorf("%w: backup %s holds %s and none of a store's files; it has been left untouched",
 		errNotABackup, backup.location(), foreign)
+}
+
+// judgeStoreName says whether the file name, in a store directory if
+// storeDir, else in a store backup, shows it is a store's, by owns, and
+// whether it is a file a store was writing there (see isStoreTmpName). In a
+// backup, a name a store writes only in its own directory (see
+// isStoreLocalName) is neither, and owns is not asked.
+func judgeStoreName(name string, storeDir bool, owns func(name string) (bool, error)) (owned, writing bool,
+	err error) {
+	if !storeDir && isStoreLocalName(name) {
+		return false, false, nil
+	}
+
+	owned, err = owns(name)
+
+	return owned, isStoreTmpName(name), err
+}
+
+// isStoreLocalName reports whether name is that of a file a store writes only
+// in its own directory, or a restore's or conversion's beside it, never in its
+// backup: backup-cuts, backup-merged and a conversion's SOURCE, each also
+// followed by ".tmp", and a name it stages a backup's file under (see
+// isBackupStagedName). In a backup location, a file of such a name is not a
+// store's, so each check, restore and wipe of a backup treats it as it does
+// any other file no store writes there.
+func isStoreLocalName(name string) bool {
+	base, _ := strings.CutSuffix(name, storeTmpExt)
+
+	switch base {
+	case recoveryCutsFile, mergedSegmentsFile, storeConvertSourceFile:
+		return true
+	}
+
+	return isBackupStagedName(name)
+}
+
+// isBackupStagedName reports whether name is one a store stages a backup's
+// file under, in its own directory or a restore's.
+func isBackupStagedName(name string) bool {
+	return slices.Contains([]string{
+		backupUploadName, backupPreDownloadName, backupDownloadName, backupCheckDownloadName,
+	}, name)
 }
 
 // countsForNothing reports whether entry, of the directory dir, counts for
@@ -334,13 +379,19 @@ func isEmptyDir(path string) bool {
 // store's only if it holds a store's (see isStoreFileContent): wr writes
 // VERSION and IDENTITY only whole, and other software uses the names too, so
 // one holding anything else is another program's. storeDir says whether dir
-// is a store's directory rather than a backup's. No more of the file is read
+// is a store's directory rather than a backup's; in a backup, a file under a
+// name a store writes only in its own directory (see isStoreLocalName) is not
+// a store's, whatever it holds. No more of the file is read
 // than storeVersionQuoted+1 bytes, as no store's is longer, and the error of
 // reading it is returned: a file that cannot be read is not known to be wr's,
 // nor another program's.
 func isStoreWrittenIn(dir string, entry fs.DirEntry, storeDir bool) (bool, error) {
 	name := entry.Name()
-	if !contentDecides(name, storeDir) || !entry.Type().IsRegular() {
+
+	switch {
+	case !storeDir && isStoreLocalName(name):
+		return false, nil
+	case !contentDecides(name, storeDir) || !entry.Type().IsRegular():
 		return isStoreWrittenEntry(entry), nil
 	}
 
@@ -444,9 +495,7 @@ func isStoreTmpName(name string) bool {
 		return false
 	}
 
-	return isStoreFileName(base) || slices.Contains([]string{
-		backupUploadName, backupPreDownloadName, backupDownloadName, backupCheckDownloadName,
-	}, name)
+	return isStoreFileName(base) || isBackupStagedName(name)
 }
 
 // isStoreFileName reports whether name is that of a file a store directory or

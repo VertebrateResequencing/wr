@@ -160,11 +160,12 @@ var errBackupAhead = errors.New("the backup holds a checkpoint, history segment 
 	"reached, so it was not made from this store; it has been left untouched: move it aside to let backups resume")
 
 // errBackupForeignFile is a tick's error for a backup holding a VERSION that
-// names no store format or an IDENTITY that holds no store's identity: files
-// of another program's under names the backup needs, which the tick neither
-// deletes nor overwrites (see checkBackupFiles).
-var errBackupForeignFile = errors.New("the backup holds a file no store writes under a name a store backup " +
-	"needs; it has been left untouched, so move it aside")
+// names no store format, an IDENTITY that holds no store's identity, or a file
+// under the name of one a store writes only in its own directory: files of
+// another program's under names a store uses, which the tick neither deletes
+// nor overwrites (see checkBackupFiles).
+var errBackupForeignFile = errors.New("the backup holds a file no store writes there under a name a store " +
+	"uses; it has been left untouched, so move it aside")
 
 // errBackupStageTaken is a tick's error for a store directory holding, under
 // the name of the backup stage a tick makes there (see inBackupStage),
@@ -214,6 +215,13 @@ func readRecoveryCuts(dir, name string) (map[uint32]int64, error) {
 	}
 
 	return cuts, nil
+}
+
+// isLocalStoreFile reports whether entry, a backup's file, is under the name of
+// a file, not a .tmp, a store writes only in its own directory (see
+// isStoreLocalName): backup-cuts, backup-merged or SOURCE.
+func isLocalStoreFile(entry backupEntry) bool {
+	return isStoreLocalName(entry.name) && !strings.HasSuffix(entry.name, storeTmpExt)
 }
 
 // backupPart is a part of a wal file in a backup: its name, the offset in the
@@ -315,6 +323,25 @@ func (b *incBackup) removeReplaced(replaced []uint32) error {
 	return b.target.sync()
 }
 
+// foreignStoreFile returns the name of the first file of entries, a backup's,
+// that no store writes there under a name a store uses: a VERSION, then an
+// IDENTITY, whose content in files (see backupStoreFiles) is not a store's
+// (see isStoreFileContent), then one a store writes only in its own directory
+// (see isLocalStoreFile); "" if there is none.
+func foreignStoreFile(entries []backupEntry, files map[string][]byte) string {
+	for _, name := range []string{storeVersionFile, storeIdentityFile} {
+		if data, ok := files[name]; ok && !isStoreFileContent(name, data) {
+			return name
+		}
+	}
+
+	if i := slices.IndexFunc(entries, isLocalStoreFile); i >= 0 {
+		return entries[i].name
+	}
+
+	return ""
+}
+
 // noteMergedSegments adds numbers, of sealed segments a merge replaced, to
 // those mergedSegmentsFile in dir notes, durably; name is dir as configured.
 func noteMergedSegments(dir, name string, numbers []uint32) error {
@@ -383,16 +410,17 @@ func writeMergedSegments(dir string, merged map[uint32]bool) error {
 }
 
 // splitOtherStoresFiles returns the names of entries, the files of another
-// store's backup, but VERSION and IDENTITY: rest, those a store writes (see
-// isStoreFileName and isStoreTmpName), by their whole names, and kept, the
-// others, which the backup's location held besides the backup.
+// store's backup, but VERSION and IDENTITY: rest, those a store writes in a
+// backup (see isStoreFileName and isStoreTmpName, but not isStoreLocalName),
+// by their whole names, and kept, the others, which the backup's location
+// held besides the backup.
 func splitOtherStoresFiles(entries []backupEntry) (rest, kept []string) {
 	rest = make([]string, 0, len(entries))
 
 	for _, entry := range entries {
 		switch {
 		case entry.name == storeVersionFile || entry.name == storeIdentityFile:
-		case isStoreWritten(entry.name):
+		case isStoreWritten(entry.name) && !isStoreLocalName(entry.name):
 			rest = append(rest, entry.name)
 		default:
 			kept = append(kept, entry.name)
@@ -916,14 +944,16 @@ func (b *incBackup) forgetBelow(n uint32) {
 // noteEntries notes the backup's checkpoints, the parts of each wal file and
 // whether it lacks VERSION or an identity, changing nothing. It returns the
 // names of the leftover .tmp files of a store's it holds (see isStoreTmpName,
-// by their whole names), and, apart, those of the .tmp files no store writes,
-// which the backup's location held besides the backup.
+// by their whole names), and, apart, those of the .tmp files no store writes
+// in a backup, those a store writes only in its own directory (see
+// isStoreLocalName) among them, which the backup's location held besides the
+// backup.
 func (b *incBackup) noteEntries(entries []backupEntry) (tmps, foreign []string) {
 	b.versionPending, b.hasIdentity = true, false
 
 	for _, entry := range entries {
 		switch {
-		case isStoreTmpName(entry.name):
+		case isStoreTmpName(entry.name) && !isStoreLocalName(entry.name):
 			tmps = append(tmps, entry.name)
 		case strings.HasSuffix(entry.name, storeTmpExt):
 			foreign = append(foreign, entry.name)
@@ -1154,10 +1184,11 @@ func (s *logStore) warnForeignKept(foreign, dirs []string) {
 // backup, saying to move it aside, until a tick has made it again as a first
 // backup, then the rest but its identity, which claimBackup replaces last, so
 // that a crash leaves the backup naming the other store until nothing of it is
-// left. Only files a store writes are deleted (see isStoreFileName and
-// isStoreTmpName); any others, which the backup's location held besides the
-// backup, are left and logged at warn, with dirs, the names of its
-// subdirectories, which it leaves too. It notes that the backup holds nothing.
+// left. Only files a store writes in a backup are deleted (see
+// splitOtherStoresFiles); any others, which the backup's location held
+// besides the backup, are left and logged at warn, with dirs, the names of
+// its subdirectories, which it leaves too. It notes that the backup holds
+// nothing.
 func (s *logStore) wipeOtherStoresBackup(entries []backupEntry, dirs []string) error {
 	b := s.inc
 
@@ -1671,11 +1702,15 @@ func (s *logStore) inBackupStage(fn func(stage string) error) error {
 // not a store's: a VERSION that names no store format (see isStoreVersion), or
 // an IDENTITY that holds no store's identity, is another program's file under
 // a name the backup needs, which the tick must neither delete nor overwrite,
-// nor ship a backup beside that a restore would refuse. Then it returns
-// errNotABackup, naming the backup and a file, if the backup holds files no
-// store writes, its subdirectories among them, and none of a store's (see
-// backupContentOf), as the
-// development wipe refuses it (see refuseNotStoreBackup): a location of
+// nor ship a backup beside that a restore would refuse. So, then, is a file
+// under the name of one a store writes only in its own directory (see
+// foreignStoreFile), which no store writes in a backup, and which an older
+// wr's restore would copy into the store, where a backup-cuts or
+// backup-merged would be taken for the store's own note of what to change in
+// the backup. Then it returns errNotABackup, naming the backup and a file, if
+// the backup holds files no store writes, its subdirectories among them, and
+// none of a store's (see backupContentOf), as the development wipe refuses it
+// (see refuseNotStoreBackup): a location of
 // another program's files, which the tick must not make a backup in, nor
 // delete a .tmp file of. Either way the tick fails, changing nothing, until
 // those files are moved; a periodic tick's failure is logged at error (see
@@ -1687,10 +1722,8 @@ func (s *logStore) checkBackupFiles(entries []backupEntry, dirs []string) (strin
 		return "", err
 	}
 
-	for _, name := range []string{storeVersionFile, storeIdentityFile} {
-		if data, ok := files[name]; ok && !isStoreFileContent(name, data) {
-			return "", fmt.Errorf("%w: %s in %s", errBackupForeignFile, name, s.inc.target.describe())
-		}
+	if name := foreignStoreFile(entries, files); name != "" {
+		return "", fmt.Errorf("%w: %s in %s", errBackupForeignFile, name, s.inc.target.describe())
 	}
 
 	content, foreign, err := backupContentOf(entries, dirs, files)

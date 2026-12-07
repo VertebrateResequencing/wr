@@ -1632,6 +1632,32 @@ with `failures`; it never stops the manager.
   anything else, changing nothing; a later tick, which does not list the
   backup, fails the same way at such an entry where it reads, writes or
   deletes one (E2).
+  Amended 2026-12-07 (PR review pass 9, store-local names): a store
+  writes `backup-cuts`, `backup-merged` and a conversion's `SOURCE`, each
+  also followed by `.tmp`, and the names it stages a backup's file under
+  (`backup-upload.tmp`, `backup-pre.tmp`, `backup.tmp`, `backup-check.tmp`)
+  only in its own directory or a restore's, never in a backup. In a
+  directory or S3 backup, a file of such a name is, like any other file
+  no store writes there, not a store's: it never makes the location a
+  store's (E2's 2026-12-04 rule), nor counts as a file a store was
+  writing, so a location holding only such files is `errNotABackup` to a
+  tick and to the development wipe (E3). A tick that reads what the backup
+  holds (a first tick, or one after the backup lost its `IDENTITY`) fails
+  with `errBackupForeignFile`, naming the file and the backup and changing
+  nothing, if the backup holds `backup-cuts`, `backup-merged` or `SOURCE`,
+  as for a `VERSION` naming no store format: a restore by an earlier build
+  copied these into the store, where a `backup-cuts` or `backup-merged`
+  would be taken for the store's own note of what to change in the
+  backup. The tick keeps the `.tmp` and staged names, naming them in its
+  warning, as it keeps any `.tmp` no store writes, and a first tick that
+  deletes another store's backup keeps them too. A restore leaves every
+  such file out, naming it in its warning, and the development wipe keeps
+  each in the backup, naming it in its warning. Before this, the backup
+  side judged these names by the store directory's lists: a `backup-cuts`
+  or `backup-merged` made the location a store's, a restore copied the
+  three into the store, a tick deleted the `.tmp` and staged names as
+  its own leftovers, and the wipe and the cleanup of another store's
+  backup deleted them all. The store's own directory is judged as before.
 - An S3 `dbBkFile` in development deployment (forced backups) keeps
   today's `"." + deployment` suffix (`initDB`), so the prefix is
   `<dbBkFile>.development/`.

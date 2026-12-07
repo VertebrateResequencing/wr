@@ -545,7 +545,7 @@ func (t s3Target) location() string {
 
 // removeAll deletes the objects of the backup at t.key, as dirTarget's does
 // the files: those of a store backup under key + "/" whose names under it are
-// a store's (see isStoreFileName and isStoreTmpName), an old bbolt backup at
+// a store's (see isStoreWrittenObject), an old bbolt backup at
 // key, and the bbolt files E1 keeps beside it at key + ".bolt-pre-" + v. It
 // keeps, and returns the names under key + "/" of, the other objects there,
 // and keeps the folder markers there too unless it kept none. Other objects
@@ -604,11 +604,16 @@ func (t s3Target) removeStoreObjects(prefix string) ([]string, error) {
 
 // isStoreWrittenObject is isStoreWritten of name, an object's name under
 // t.key + "/", but for a VERSION or IDENTITY, which is a store's only if it
-// holds a store's, as isStoreWrittenIn judges one in a backup directory. No
+// holds a store's, and a name a store writes only in its own directory (see
+// isStoreLocalName), which is never a store's, as isStoreWrittenIn judges one
+// in a backup directory. No
 // more of it is read than storeVersionQuoted+1 bytes, and the error of reading
 // it is returned.
 func (t s3Target) isStoreWrittenObject(name string) (bool, error) {
-	if !contentDecides(name, false) {
+	switch {
+	case isStoreLocalName(name):
+		return false, nil
+	case !contentDecides(name, false):
 		return isStoreWritten(name), nil
 	}
 

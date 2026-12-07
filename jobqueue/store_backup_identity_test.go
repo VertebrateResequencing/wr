@@ -337,7 +337,7 @@ func TestLogStoreIncrementalBackupIdentity(t *testing.T) {
 		Convey("with files no store writes in the backup too, its first tick deletes the other store's files "+
 			"but leaves those, warning that it left them", func() {
 			foreign := []string{"precious.txt", filepath.Join("sub", "notes"), filepath.Join("sub", "00000001.ckpt")}
-			stores := []string{"00000009.ckpt" + storeTmpExt, storeConvertSourceFile}
+			stores := []string{"00000009.ckpt" + storeTmpExt}
 
 			for _, name := range append(foreign, stores...) {
 				plantFile(filepath.Join(cfgB.dbBkFile, name))

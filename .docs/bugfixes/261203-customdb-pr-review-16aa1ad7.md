@@ -7716,9 +7716,77 @@
     named as configured, deleting no backup segment) and rewords that one
     message; mutants N, M and G killed; vet, lint 3x and farmgate
     runs/p9compact3 (test and race, 1411 each) pass. Incidental: next item.
-- [ ] A backup location treats the store-only names backup-cuts and
+- [x] A backup location treats the store-only names backup-cuts and
   backup-merged as store files (pass 9 compaction review incidental): wr
   never writes either to a backup, yet the foreign-file check does not
   refuse them, a restore copies them into the store (a stray
   backup-merged becomes a merge note), and the dev wipe and another
   store's cleanup may delete them.
+  - Names: a store writes `backup-cuts`, `backup-merged` and a
+    conversion's `SOURCE`, each also as `.tmp`, and the staged names
+    `backup-upload.tmp`, `backup-pre.tmp`, `backup.tmp` and
+    `backup-check.tmp`, only in its own directory or a restore's, so all
+    ten are in the new predicate `isStoreLocalName` (store_content.go).
+    `history.bolt` stays a backup name, as earlier builds shipped it.
+  - Red (new jobqueue/store_backup_localnames_test.go,
+    TestStoreBackupLocalNames, each case for a directory backup and a fake
+    S3 prefix; 52 failures at HEAD, each for the stated reason): a tick
+    that reads the backup afresh succeeded with `backup-cuts`,
+    `backup-merged` or `SOURCE` there (want `errBackupForeignFile`, 6); a
+    first tick at a location holding only a `.tmp` or staged name took it
+    for a new backup (want `errNotABackup`, 14); a tick deleted those
+    names as its own leftovers (2); a first tick cleaning another store's
+    backup deleted them (2); a restore copied `backup-cuts` and the rest
+    into the store (2); the dev wipe deleted all ten and kept none (2); a
+    dev wipe of a location holding only one of nine of them (all but
+    `SOURCE`, already foreign) deleted it rather than refusing (18).
+  - Cause: the backup side judged names by the store directory's lists
+    (`isStoreOnlyName`, `isStoreFileName`, `isStoreTmpName`,
+    `isStoreWritten`), which include names a store writes only locally.
+  - Fix: one predicate, `isStoreLocalName`, checked at each backup-side
+    site: `judgeStoreName` (new, called by `storeDirContentOf`, which now
+    takes `storeDir`) for the location judgement of `dirContentAt` and
+    `backupContentOf`, so the tick, `refuseNotStoreBackup` and the wipe
+    see such a file as foreign; `isStoreWrittenIn` (dir wipe) and
+    `s3Target.isStoreWrittenObject` (S3 wipe) keep it; `noteEntries` and
+    `splitOtherStoresFiles` keep it and name it in their warnings;
+    `partitionBackupFiles` leaves it out of a restore with the existing
+    warn; `checkBackupFiles` refuses `backup-cuts`, `backup-merged` and
+    `SOURCE` with `errBackupForeignFile` via new `foreignStoreFile` and
+    `isLocalStoreFile` (the `.tmp` and staged names are kept and warned
+    of, as any foreign `.tmp`). `errBackupForeignFile`'s text now says "a
+    file no store writes there under a name a store uses". Store
+    directories are judged as before. A non-regular entry under one of
+    these names in a directory backup still fails with
+    `errBackupNameTaken` (unchanged, stricter). Two existing tests
+    changed: TestLogStoreIncrementalBackupIdentity no longer plants
+    `SOURCE` among the other store's files it expects deleted, and
+    TestStoreDevWipeNotRegular's backup case plants a checkpoint, not
+    `backup-cuts`, as the store's file. Spec E4 amendment dated
+    2026-12-07 (store-local names).
+  - Mutants (scratch copy, each FAILED TestStoreBackupLocalNames): M1
+    `judgeStoreName` guard off (tick and wipe refusals, 32); M2 dir-wipe
+    guard off (dir wipe); M3 S3-wipe guard off (S3 wipe); M4 `noteEntries`
+    guard off; M5 `splitOtherStoresFiles` guard off; M6 tick refusal off;
+    M7 restore guard off; M8 `SOURCE` dropped from the predicate; M9
+    staged names dropped; M10 `.tmp` forms dropped; M11 `.tmp` names
+    refused at the tick too.
+  - Gates: `go vet ./...` clean with tags netgo, netgo,race,
+    netgo,reliability, netgo,reliability_repro and
+    netgo,reliability_repro,reliability. `make lint` 3 times, each with a
+    fresh GOLANGCI_LINT_CACHE: 0 issues each (a first run's 2 gocyclo
+    findings were fixed by `judgeStoreName` and `foreignStoreFile`, and
+    the mutants rerun on that code); go.sum unchanged. farmgate
+    (runs/p9bknames/summary.txt): test PASS (1412 passed, 26 skipped, 37
+    packages), race PASS (1412 passed, 25 skipped).
+  - Review (fresh reviewer, 2026-12-07): PASS. wr writes none of the ten
+    names into a backup on any path (staging is in the store or restore
+    directory); every backup-side site uses isStoreLocalName and the store
+    directory is judged as before; refusing backup-cuts, backup-merged and
+    SOURCE at a fresh-reading tick is the VERSION rule and only operator
+    action can cause it; the two changed tests were rightly changed;
+    mutants X1-X4 killed; vet, lint, changed tests -race -count 3 and
+    farmgate runs/p9bknames pass. Non-blocking: a non-regular entry under
+    a local name in a directory backup still fails the tick through
+    isStoreNameTaken (stricter, so safe), whose message says a store
+    backup writes the name.

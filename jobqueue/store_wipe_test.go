@@ -1929,9 +1929,14 @@ func TestStoreDevWipeNotRegular(t *testing.T) {
 						So(storeDirIdentity(t, target), ShouldResemble, before)
 					})
 
-					Convey("beside a store's backup-cuts, a wipe returns, removing both and the directory, but not "+
+					owned := recoveryCutsFile
+					if inBackup {
+						owned = "00000001" + checkpointFileExt
+					}
+
+					Convey("beside a store's "+owned+", a wipe returns, removing both and the directory, but not "+
 						"what a link leads to", func() {
-						plantFile(filepath.Join(target, recoveryCutsFile))
+						plantFile(filepath.Join(target, owned))
 
 						So(wipeDevStoreWithin(ctx, cfg, unblock), ShouldBeNil)
 						So(entry, shouldNotExist)

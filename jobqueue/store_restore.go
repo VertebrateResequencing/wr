@@ -498,8 +498,9 @@ func copyStoreBackup(ctx context.Context, restoring string, backup backupTarget)
 
 // partitionBackupFiles returns the files of entries, a store backup's, that a
 // restore copies: a store's (see isStoreFileName), but not those it was
-// writing (see isStoreTmpName); and the names of the files no store writes,
-// which it leaves out.
+// writing (see isStoreTmpName); and the names of the files no store writes
+// there, those a store writes only in its own directory (see
+// isStoreLocalName) among them, which it leaves out.
 func partitionBackupFiles(entries []backupEntry) ([]backupEntry, []string) {
 	var (
 		copied  []backupEntry
@@ -508,6 +509,8 @@ func partitionBackupFiles(entries []backupEntry) ([]backupEntry, []string) {
 
 	for _, entry := range entries {
 		switch {
+		case isStoreLocalName(entry.name):
+			skipped = append(skipped, entry.name)
 		case isStoreTmpName(entry.name):
 		case isStoreFileName(entry.name):
 			copied = append(copied, entry)
