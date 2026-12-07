@@ -168,7 +168,7 @@ func TestStorePutBack(t *testing.T) {
 		setAside := filepath.Join(dir, "queue.db"+storeCorruptSuffix)
 
 		Convey("putBack returns the error from looking for the db file", func() {
-			_, err := putBack(setAside, dbFile, true)
+			_, err := putBack(setAside, dbFile, dbFile, true)
 			So(err, ShouldWrap, syscall.ENAMETOOLONG)
 		})
 	})
@@ -177,7 +177,8 @@ func TestStorePutBack(t *testing.T) {
 		dir := t.TempDir()
 
 		Convey("putBack puts nothing back and returns no error", func() {
-			moved, err := putBack(filepath.Join(dir, "queue.db.corrupt"), filepath.Join(dir, "queue.db"), true)
+			dbFile := filepath.Join(dir, "queue.db")
+			moved, err := putBack(dbFile+storeCorruptSuffix, dbFile, dbFile, true)
 			So(err, ShouldBeNil)
 			So(moved, ShouldBeFalse)
 		})
@@ -415,6 +416,14 @@ func dirNames(t *testing.T, dir string) []string {
 	}
 
 	return names
+}
+
+// soEmptyRegularFile asserts that path is an empty regular file.
+func soEmptyRegularFile(path string) {
+	info, err := os.Lstat(path)
+	So(err, ShouldBeNil)
+	So(info.Mode().IsRegular(), ShouldBeTrue)
+	So(info.Size(), ShouldEqual, 0)
 }
 
 // soOpenFailsCreatingNothing asserts that a manager start's open of the store
@@ -1582,6 +1591,30 @@ func TestStoreOpenRestore(t *testing.T) {
 			soNoRestoreLeftovers(f.cfg.dbFile)
 		})
 
+		conveyUnlessRoot("with no db file, the self-contained backup at .sync and the db file's directory "+
+			"unreadable, so putting the .sync file back cannot be made durable, an open fails with "+
+			"ErrDBUnreadable saying the .sync file was renamed to the db file, not that it was left untouched",
+			func() {
+				So(os.RemoveAll(f.cfg.dbFile), ShouldBeNil)
+
+				synced := f.cfg.dbFile + SyncedDBSuffix
+				So(os.Rename(f.backupTar, synced), ShouldBeNil)
+				syncSum := sha256Of(synced)
+				f.cfg.dbBkFile = filepath.Join(f.dir, "absent")
+
+				Reset(func() { So(os.Chmod(f.dir, dbUnreadableDirMode), ShouldBeNil) })
+				So(os.Chmod(f.dir, 0o300), ShouldBeNil)
+
+				result := openRestoring(ctx, f.cfg)
+				So(result.err, ShouldWrap, ErrDBUnreadable)
+				So(result.err.Error(), ShouldEqual, ErrDBUnreadable.Error()+" "+f.cfg.dbFile+" (open "+f.dir+
+					": permission denied); it was absent, and "+synced+" has been renamed to it, but that "+
+					"could not be made durable, so resolve the reported problem and start wr again")
+				So(os.Chmod(f.dir, dbUnreadableDirMode), ShouldBeNil)
+				So(sha256Of(f.cfg.dbFile), ShouldEqual, syncSum)
+				So(synced, shouldNotExist)
+			})
+
 		Convey("with no db file, the self-contained backup at .corrupt, as an interrupted restore leaves it, "+
 			"and another file at .sync, an open restores the .corrupt one, leaving the .sync file", func() {
 			So(os.RemoveAll(f.cfg.dbFile), ShouldBeNil)
@@ -1612,6 +1645,152 @@ func TestStoreOpenRestore(t *testing.T) {
 			result := openRestoring(ctx, f.cfg)
 			So(result.err, ShouldBeNil)
 			So(result.msg, ShouldBeBlank)
+			So(sha256Of(synced), ShouldEqual, syncSum)
+		})
+
+		Convey("with an empty regular file as its db file and the self-contained backup at .sync, as a "+
+			"teardown killed between its backup and its rename leaves them", func() {
+			So(os.RemoveAll(f.cfg.dbFile), ShouldBeNil)
+			plantFile(f.cfg.dbFile)
+
+			synced := f.cfg.dbFile + SyncedDBSuffix
+			So(os.Rename(f.backupTar, synced), ShouldBeNil)
+			syncSum := sha256Of(synced)
+
+			soSyncedRestored := func(result storeOpenResult) {
+				soRestored(result, f.backup)
+				So(result.msg, ShouldEqual, "restored db directory "+f.cfg.dbFile+" from self-contained "+
+					"backup file")
+				So(synced, shouldNotExist)
+				soNoRestoreLeftovers(f.cfg.dbFile)
+			}
+
+			Convey("and no backup, an open puts the .sync file back in place of the empty file, logging it, "+
+				"and restores it", func() {
+				f.cfg.dbBkFile = filepath.Join(f.dir, "absent")
+
+				logs := clog.ToBufferAtLevel("warn")
+
+				defer clog.ToDefault()
+
+				soSyncedRestored(openRestoring(ctx, f.cfg))
+				So(logs.String(), ShouldContainSubstring, `msg="recovering: recovered the database from an `+
+					`interrupted teardown's .sync file" db=`+f.cfg.dbFile+" sync="+synced)
+			})
+
+			Convey("and the backup directory as its backup, an open restores the .sync file, not the backup, "+
+				"as with no db file", func() {
+				f.cfg.dbBkFile = f.backupDir
+
+				soSyncedRestored(openRestoring(ctx, f.cfg))
+			})
+
+			Convey("and a .corrupt beside it, an open fails naming the db file and the .corrupt, leaving all "+
+				"three", func() {
+				corrupt := f.cfg.dbFile + storeCorruptSuffix
+				plantFileHolding(corrupt, "set aside")
+
+				result := openRestoring(ctx, f.cfg)
+				So(result.err, ShouldWrap, errCorruptBesideDBFile)
+				soEmptyRegularFile(f.cfg.dbFile)
+				So(sha256Of(synced), ShouldEqual, syncSum)
+				So(corrupt, shouldExist)
+			})
+
+			Convey("that a test hook writes to after the open finds it empty, the open fails with "+
+				"errDBFileChanged naming the db file, leaving what was written and the .sync file", func() {
+				setRestoreHook(func(at restorePoint) error {
+					if at != restoreAtEmptyDBFile {
+						return nil
+					}
+
+					return os.WriteFile(f.cfg.dbFile, []byte("written"), dbFilePermission)
+				})
+
+				result := openRestoring(ctx, f.cfg)
+				So(result.err, ShouldWrap, errDBFileChanged)
+				So(result.err.Error(), ShouldStartWith, errDBFileChanged.Error()+": "+f.cfg.dbFile+" was an "+
+					"empty file")
+
+				content, err := os.ReadFile(f.cfg.dbFile)
+				So(err, ShouldBeNil)
+				So(string(content), ShouldEqual, "written")
+				So(sha256Of(synced), ShouldEqual, syncSum)
+			})
+
+			Convey("whose .sync file a test hook removes after the open finds the db file empty, so the "+
+				"rename fails, the open fails, leaving the empty file", func() {
+				setRestoreHook(func(at restorePoint) error {
+					if at != restoreAtEmptyDBFile {
+						return nil
+					}
+
+					return os.Remove(synced)
+				})
+
+				result := openRestoring(ctx, f.cfg)
+				So(result.err, ShouldWrap, fs.ErrNotExist)
+				soEmptyRegularFile(f.cfg.dbFile)
+			})
+
+			conveyUnlessRoot("whose directory becomes unreadable after the open finds it empty, so putting "+
+				"the .sync file back cannot be made durable, the open fails with ErrDBUnreadable saying the "+
+				"file was replaced by the .sync file, not that it was left untouched", func() {
+				Reset(func() { So(os.Chmod(f.dir, dbUnreadableDirMode), ShouldBeNil) })
+				setRestoreHook(func(at restorePoint) error {
+					if at != restoreAtEmptyDBFile {
+						return nil
+					}
+
+					return os.Chmod(f.dir, 0o300)
+				})
+
+				result := openRestoring(ctx, f.cfg)
+				So(result.err, ShouldWrap, ErrDBUnreadable)
+				So(result.err.Error(), ShouldEqual, ErrDBUnreadable.Error()+" "+f.cfg.dbFile+" (open "+f.dir+
+					": permission denied); it was an empty file, so held no store, and has been replaced by "+
+					synced+", but that could not be made durable, so resolve the reported problem and start "+
+					"wr again")
+				So(os.Chmod(f.dir, dbUnreadableDirMode), ShouldBeNil)
+				So(sha256Of(f.cfg.dbFile), ShouldEqual, syncSum)
+				So(synced, shouldNotExist)
+			})
+		})
+
+		Convey("with an empty regular file as its db file and a named pipe at .sync, an open fails with "+
+			"errLeftoverNotWrs naming the pipe, leaving both, as with no db file", func() {
+			So(os.RemoveAll(f.cfg.dbFile), ShouldBeNil)
+			plantFile(f.cfg.dbFile)
+
+			synced := f.cfg.dbFile + SyncedDBSuffix
+			So(syscall.Mkfifo(synced, dbFilePermission), ShouldBeNil)
+
+			result := openRestoring(ctx, f.cfg)
+			So(result.err, ShouldWrap, errLeftoverNotWrs)
+			So(result.err.Error(), ShouldContainSubstring, synced)
+			soEmptyRegularFile(f.cfg.dbFile)
+
+			info, err := os.Lstat(synced)
+			So(err, ShouldBeNil)
+			So(info.Mode().Type(), ShouldEqual, fs.ModeNamedPipe)
+		})
+
+		Convey("with a 1-byte file as its db file, a .sync file beside it and no backup, an open fails as "+
+			"corrupt, leaving both as they were", func() {
+			So(os.RemoveAll(f.cfg.dbFile), ShouldBeNil)
+			plantFileHolding(f.cfg.dbFile, "x")
+
+			synced := f.cfg.dbFile + SyncedDBSuffix
+			So(os.Rename(f.backupTar, synced), ShouldBeNil)
+			syncSum := sha256Of(synced)
+			f.cfg.dbBkFile = filepath.Join(f.dir, "absent")
+
+			result := openRestoring(ctx, f.cfg)
+			So(result.err, ShouldWrap, errStoreCorrupt)
+
+			content, err := os.ReadFile(f.cfg.dbFile)
+			So(err, ShouldBeNil)
+			So(string(content), ShouldEqual, "x")
 			So(sha256Of(synced), ShouldEqual, syncSum)
 		})
 
@@ -2027,6 +2206,27 @@ func TestStoreOpenRestore(t *testing.T) {
 				reopened := openRestoring(ctx, f.cfg)
 				soRestored(reopened, storeSnapshot{})
 				So(reopened.msg, ShouldBeBlank)
+			})
+
+			conveyUnlessRoot("whose directory becomes unreadable after the open finds it empty, so its "+
+				"removal cannot be made durable, the open fails with ErrDBUnreadable saying the file was "+
+				"removed, not that it was left untouched", func() {
+				Reset(func() { So(os.Chmod(f.dir, dbUnreadableDirMode), ShouldBeNil) })
+				setRestoreHook(func(at restorePoint) error {
+					if at != restoreAtEmptyDBFile {
+						return nil
+					}
+
+					return os.Chmod(f.dir, 0o300)
+				})
+
+				result := openRestoring(ctx, f.cfg)
+				So(result.err, ShouldWrap, ErrDBUnreadable)
+				So(result.err.Error(), ShouldEqual, ErrDBUnreadable.Error()+" "+f.cfg.dbFile+" (open "+f.dir+
+					": permission denied); it was an empty file, so held no store, and has been removed, but "+
+					"that could not be made durable, so resolve the reported problem and start wr again")
+				So(os.Chmod(f.dir, dbUnreadableDirMode), ShouldBeNil)
+				So(f.cfg.dbFile, shouldNotExist)
 			})
 		})
 
@@ -2844,6 +3044,31 @@ func TestStoreOpenSymlinkedDBFile(t *testing.T) {
 			soLinkTo(cfg.dbFile, target)
 			So(filepath.Join(target, storeVersionFile), shouldExist)
 		})
+
+		Convey("with an empty regular file at the target and a self-contained backup at .sync beside it, an open "+
+			"puts the .sync file back in place of the empty one and restores it at the target, keeping the link",
+			func() {
+				plantFile(target)
+
+				other, _ := logStoreOpenConfig(t)
+				remote, job := seededLogStore(ctx, other)
+				synced := target + SyncedDBSuffix
+				syncedFile, err := os.Create(synced)
+				So(err, ShouldBeNil)
+				So(remote.backup(syncedFile), ShouldBeNil)
+				So(syncedFile.Close(), ShouldBeNil)
+				So(remote.close(ctx), ShouldBeNil)
+
+				result := openRestoring(ctx, cfg)
+				So(result.err, ShouldBeNil)
+				So(result.msg, ShouldEqual, "restored db directory "+cfg.dbFile+" from self-contained backup file")
+				restored, ok := result.s.(*logStore)
+				So(ok, ShouldBeTrue)
+				soLogStoreHolds(restored, job)
+				soLinkTo(cfg.dbFile, target)
+				So(filepath.Join(target, storeVersionFile), shouldExist)
+				So(synced, shouldNotExist)
+			})
 
 		Convey("with an empty regular file at the target that is written to after the open finds it empty, the "+
 			"open fails naming the db file as configured, leaving what was written", func() {
@@ -4934,6 +5159,40 @@ func TestStoreOpenRefusesHistoryBolt(t *testing.T) {
 			So(storeDirIdentity(t, cfg.dbBkFile), ShouldResemble, backup)
 			soNoRestoreLeftovers(cfg.dbFile)
 		})
+
+		Convey("whose VERSION is missing, an open fails with errStoreHistoryBolt naming it, not as a corrupt "+
+			"store, and restores nothing over history.bolt", func() {
+			So(os.Remove(filepath.Join(cfg.dbFile, storeVersionFile)), ShouldBeNil)
+
+			soRefusedHistoryBoltUnchanged := func() {
+				damaged := storeDirIdentity(t, cfg.dbFile)
+
+				result := openStoreBounded(ctx, cfg)
+				closeOpenResult(ctx, result)
+
+				So(result.s, ShouldBeNil)
+				So(result.err, ShouldWrap, errStoreHistoryBolt)
+				So(errors.Is(result.err, errStoreCorrupt), ShouldBeFalse)
+				So(result.err.Error(), ShouldStartWith, errStoreHistoryBolt.Error()+": "+cfg.dbFile+" holds "+
+					historyBoltFile+";")
+				So(result.msg, ShouldBeBlank)
+				So(storeDirIdentity(t, cfg.dbFile), ShouldResemble, damaged)
+				soNoRestoreLeftovers(cfg.dbFile)
+			}
+
+			Convey("with its backup, leaving the backup as it was", func() {
+				backup := storeDirIdentity(t, cfg.dbBkFile)
+
+				soRefusedHistoryBoltUnchanged()
+				So(storeDirIdentity(t, cfg.dbBkFile), ShouldResemble, backup)
+			})
+
+			Convey("with no backup", func() {
+				cfg.dbBkFile = filepath.Join(t.TempDir(), "absent")
+
+				soRefusedHistoryBoltUnchanged()
+			})
+		})
 	})
 }
 
@@ -5226,4 +5485,48 @@ func TestStorePutBackSetAsideDBNotWrs(t *testing.T) {
 				So(storeDirIdentity(t, dir), ShouldResemble, before)
 			})
 		})
+}
+
+func TestStorePutBackSetAsideDBOverEmpty(t *testing.T) {
+	if runnermode || servermode {
+		return
+	}
+
+	ctx := context.Background()
+
+	Convey("Given a db file that is a symbolic link to an empty file, and a regular file at the link plus "+
+		SyncedDBSuffix+", PutBackSetAsideDB leaves both, as it puts nothing back over a link", t, func() {
+		dir := t.TempDir()
+		target := filepath.Join(dir, "target.db")
+		plantFile(target)
+
+		dbFile := filepath.Join(dir, "queue.db")
+		So(os.Symlink(target, dbFile), ShouldBeNil)
+		plantFileHolding(dbFile+SyncedDBSuffix, "remote database")
+
+		So(PutBackSetAsideDB(ctx, dbFile), ShouldBeNil)
+
+		soLinkTo(dbFile, target)
+		soEmptyRegularFile(target)
+
+		content, err := os.ReadFile(dbFile + SyncedDBSuffix)
+		So(err, ShouldBeNil)
+		So(string(content), ShouldEqual, "remote database")
+	})
+
+	Convey("Given an empty db file and a regular file at the db file plus "+SyncedDBSuffix+", as a teardown "+
+		"killed between its backup and its rename leaves them, PutBackSetAsideDB puts the "+SyncedDBSuffix+
+		" file back in place of the empty one", t, func() {
+		dir := t.TempDir()
+		dbFile := filepath.Join(dir, "queue.db")
+		plantFile(dbFile)
+		plantFileHolding(dbFile+SyncedDBSuffix, "remote database")
+
+		So(PutBackSetAsideDB(ctx, dbFile), ShouldBeNil)
+
+		content, err := os.ReadFile(dbFile)
+		So(err, ShouldBeNil)
+		So(string(content), ShouldEqual, "remote database")
+		So(dbFile+SyncedDBSuffix, shouldNotExist)
+	})
 }

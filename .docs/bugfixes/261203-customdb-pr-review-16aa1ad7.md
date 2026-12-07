@@ -8282,3 +8282,198 @@
     lost-merged-segment case, and the leftover-input-remerged case for the
     extra guard), M1-M6 all killed, vet, lint 3x and farmgate
     runs/p10mergecrash2 (test and race, 1420 each) pass.
+- [x] A store holding history.bolt with a missing VERSION is restored over,
+  deleting history.bolt (PR review pass 10 area A6 finding 1):
+  prepareStoreDir (jobqueue/store_open.go ~620) applies historyBoltOr only
+  when VERSION exists; with it absent createStoreDir returns
+  errStoreCorrupt ("has no VERSION"), the open restores over the store and
+  deletes history.bolt, though spec E1 says such a store is refused with
+  errStoreHistoryBolt, restoring and changing nothing.
+  - Source: pass 10 A6 reviewer, red TestA6RedHistoryBoltMissingVersion
+    (closedLogStoreWithBackup, history.bolt written, VERSION removed:
+    "recreated corrupt (?) db file", history.bolt gone).
+  - Red: `CGO_ENABLED=1 go test -tags netgo --count 1 ./jobqueue -run
+    TestStoreOpenRefusesHistoryBolt`, new leaf "whose VERSION is missing"
+    with its backup and with none. Before the fix, with the backup the open
+    succeeded, restoring over the store (`result.s` non-nil); with none it
+    failed `store is corrupt: <dbFile> has no VERSION`, not
+    errStoreHistoryBolt.
+  - Cause: prepareStoreDir applied historyBoltOr only to checkStoreVersion's
+    error; createStoreDir's errStoreCorrupt for a store directory with no
+    VERSION went straight to restoreCorruptLogStore. history.bolt counts as
+    a store's file, so a directory holding only it took the same path.
+  - Fix: createStoreDir returns its errStoreCorrupt through historyBoltOr
+    (jobqueue/store_open.go), so such a store is refused with
+    errStoreHistoryBolt naming it, restoring and changing nothing. Done
+    there, not in prepareStoreDir, to keep that under the gocyclo limit and
+    to leave createStoreDir's other errors (mkdir, read, write) as they
+    were. Spec E1 already says this; no spec change.
+  - Mutants: M1a, the historyBoltOr wrapper dropped: KILLED (2 assertions,
+    both leaves).
+  - Gates (all three items together): go vet with the five tag sets
+    clean; `make lint` 3 times, each with a fresh GOLANGCI_LINT_CACHE, 0
+    issues (go.sum unchanged); farmgate runs/p10open: test PASS (1421
+    passed, 26 skipped, farm22-hgi01) and race PASS (1421 passed, 25
+    skipped, farm22-ibackup01).
+- [x] An empty dbFile with a teardown's .sync beside it ignores the .sync
+  (PR review pass 10 area A6 finding 2): step 2's put-back of
+  <dbFile>.sync (undoRestoreLeftovers/putBack, store_restore.go ~105, ~227)
+  runs only when dbFile is absent, but an empty dbFile is treated as absent
+  only at step 4 (8e56370d); a teardown killed between syncLocalDB's
+  backup and rename leaves exactly an empty dbFile plus .sync, so the start
+  comes up on the stale backup or a new empty store while .sync holds the
+  only current copy, which the next teardown overwrites.
+  - Source: pass 10 A6 reviewer, red TestA6RedEmptyDBFileWithSync (empty
+    dbFile, backup tar as .sync, no backup: "created new empty db file",
+    no jobs).
+  - Red: the new leaves of TestStoreOpenRestore and
+    TestStoreOpenSymlinkedDBFile, and TestStorePutBackSetAsideDBOverEmpty
+    (`-run` with those names). Before the fix: empty dbFile +
+    self-contained `.sync`, no backup, gave an empty store (snapshot nil);
+    with the backup directory as backup, "recreated missing db file ...
+    from backup file <backup.dir>" (the stale backup, not the `.sync`); via
+    a symlink, "created new empty db file"; PutBackSetAsideDB left the
+    empty file and the `.sync`, so a deploy would upload the empty file.
+  - Cause: putBack renames a set-aside file only when Lstat(dbFile) is
+    ENOENT; 8e56370d made an empty dbFile count as absent only at step 4.
+  - Fix (jobqueue/store_restore.go): putBackSynced, after putBack, calls
+    putBackOverEmpty, which, when dbFile is an empty regular file and a
+    `.sync` is beside it (syncedBesideEmpty; a `.sync` that is not a
+    regular file is errLeftoverNotWrs, as beside an absent dbFile), re-checks
+    under the lock that dbFile is still an empty regular file
+    (recheckEmptyDBFile, split out of replaceEmptyDBFile, same hook point
+    restoreAtEmptyDBFile and errDBFileChanged), renames the `.sync` over it
+    and fsyncs the directory, logging the existing warning. Renaming over
+    the empty file, not removing it first, leaves it untouched if the
+    rename fails. undoRestoreLeftovers calls putBackSynced for a dbFile
+    that is not a directory once refuseCorruptBeside has passed. Being in
+    step 2, a `.sync` that is a bbolt file is still converted at step 3.
+    PutBackSetAsideDB shares putBackSynced, so a deploy does the same,
+    as spec E7 says it puts back what step 2 would.
+  - Other step-2 leftovers, unchanged: a `.corrupt` beside an empty dbFile
+    is still refused with errCorruptBesideDBFile, leaving all three. Spec
+    E2's rule refuses a `.corrupt` beside any dbFile that is not a
+    directory, as a restore never leaves that, and the refusal loses
+    nothing. Putting it back would also be safe (an empty file holds no
+    data), but the spec does not imply it, so I left it to the owner.
+    `.restoring` is removed whatever dbFile is. `.converting` with an empty
+    dbFile is step 3's errConvertDBFileTaken, which spec E1's acceptance
+    test requires ("a file ... at dbFile"). `.bolt-pre-*` is only the
+    conversion's pre name and is not a step-2 leftover.
+  - Tests: TestStoreOpenRestore: empty dbFile + `.sync` with no backup
+    (restored from `.sync`, warning logged), with the backup directory
+    (`.sync` wins), with a `.corrupt` too (errCorruptBesideDBFile, all
+    unchanged), with a hook writing to dbFile after it was found empty
+    (errDBFileChanged, `.sync` unchanged), a named pipe at `.sync`
+    (errLeftoverNotWrs, both unchanged), a 1-byte dbFile + `.sync`
+    (errStoreCorrupt, both unchanged).
+    TestStoreOpenSymlinkedDBFile: an empty target with a `.sync` beside it
+    holding a seeded store's self-contained backup (restored at the target,
+    job present, link kept). New TestStorePutBackSetAsideDBOverEmpty.
+  - Spec: E2's 2026-12-07 empty-dbFile amendment gains "Amended again
+    2026-12-07 (PR review pass 10, A6)" saying step 2 counts it as absent
+    for `.sync`, and what stays refused; new acceptance test 17.
+  - Mutants: M2a undoRestoreLeftovers' putBackSynced call dropped, M2b
+    putBackOverEmpty call dropped, M2c the re-check dropped, M2d the size
+    check dropped (a 1-byte dbFile is replaced), M2e the `.sync` type check
+    dropped, M2f the `.sync` put back before refuseCorruptBeside: all
+    KILLED.
+  - Gates (all three items together): go vet with the five tag sets
+    clean; `make lint` 3 times, each with a fresh GOLANGCI_LINT_CACHE, 0
+    issues (go.sum unchanged); farmgate runs/p10open: test PASS (1421
+    passed, 26 skipped, farm22-hgi01) and race PASS (1421 passed, 25
+    skipped, farm22-ibackup01).
+  - Review round 1 (FAIL; items 1 and 3 correct, item 2 correct for a
+    manager start). Fixed:
+    1. putBack's directory fsync after renaming a `.corrupt` or `.sync` to
+       an absent dbFile still said "left untouched" on failure. putBack now
+       takes name and returns notDurableError "it was absent, and <path>
+       has been renamed to it". Red (R1, the old return): with no dbFile, a
+       `.sync` and the parent mode 0300, the message ended "it has been
+       left untouched"; the new leaf asserts the exact message and that
+       dbFile holds the `.sync`.
+    2. `wr manager compact` (compactLocked -> undoRestoreLeftovers) renamed
+       a `.sync` over an empty dbFile, then failed "not a store directory",
+       though E6 says it puts back nothing a start would.
+       undoRestoreLeftovers, putBackSetAside and putBackSynced take
+       overEmpty: true for a manager start and PutBackSetAsideDB, false for
+       compaction, which leaves both and fails as before. Red (R2, compact
+       passing true): new TestStoreCompactLeavesSyncBesideEmptyDBFile found
+       dbFile 15 bytes, not empty.
+    3. Surviving mutant, Stat for Lstat on dbFile in syncedBesideEmpty: new
+       TestStorePutBackSetAsideDBOverEmpty leaf (dbFile a link to an empty
+       file, `<link>.sync`) asserts the link, the empty target and the
+       `.sync` unchanged. R3 now fails it (errDBFileChanged from the
+       re-check).
+    Also: errDBFileChanged's doc covers the `.sync` rename
+    (recheckEmptyDBFile); a leaf whose hook removes the `.sync` after the
+    empty check, so the rename fails, asserts the empty file is left
+    (kills R4, remove-then-rename); R5 (PutBackSetAsideDB passing false) is
+    killed by the existing deploy leaf. Spec E2: the pass 10 paragraph says
+    compaction leaves both, the fsync sentence now covers step 2's
+    put-back to an absent dbFile, and acceptance test 17 gains these
+    cases. The symlinked ManagerDBFile + teardown `.sync` mismatch is left
+    for its own item.
+    Mutants (scratch copies of HEAD plus the fix), all 15 KILLED: R1-R5
+    and M1a, M2a-M2f, M3a-M3c re-run on the new code.
+    Gates: go vet with the five tag sets clean; `make lint` 3 times, fresh
+    caches, 0 issues; go.sum unchanged; the changed tests
+    (`TestStoreOpenRestore$|TestStoreOpenSymlinkedDBFile$|TestStorePutBack|
+    TestStoreCompactLeavesSync|TestStoreOpenRefusesHistoryBolt`) under
+    -race -count 3 pass; farmgate runs/p10open2: test PASS (1422 passed,
+    26 skipped, farm22-hgi01) and race PASS (1422 passed, 25 skipped,
+    farm22-ibackup01).
+- [x] A failed directory fsync after removing an empty dbFile says the
+  database "has been left untouched" (PR review pass 10 area A6 finding 3,
+  wording): replaceEmptyDBFile (store_open.go ~361) returns syncDir's error
+  through unreadableOr, whose message always ends "it has been left
+  untouched", though the empty file has been removed.
+  - Source: pass 10 A6 reviewer, red TestA6RedEmptyDBFileSyncDirFails
+    (parent chmod 0300 at restoreAtEmptyDBFile: the message says left
+    untouched, the file is gone).
+  - Red: TestStoreOpenRestore leaf "whose directory becomes unreadable
+    after the open finds it empty" (hook chmods the parent 0300 at
+    restoreAtEmptyDBFile; skipped as root). Before the fix the message
+    ended "(open <dir>: permission denied); it has been left untouched, so
+    resolve the reported problem and start wr again", with the file gone.
+  - Cause: replaceEmptyDBFile returned syncDir's error through
+    unreadableOr, whose dbUnreadableError always says "it has been left
+    untouched".
+  - Fix (jobqueue/store_open.go): dbUnreadableError gains a `done` field,
+    used in place of "it has been left untouched" when set, and
+    notDurableError(err, name, done) builds one ending ", but that could
+    not be made durable". replaceEmptyDBFile returns it with "it was an
+    empty file, so held no store, and has been removed";
+    putBackOverEmpty with "... has been replaced by <dbFile>.sync". It
+    stays ErrDBUnreadable named as configured, so unreadableOr passes it
+    through and only a manager start adds ", so resolve the reported
+    problem and start wr again" (adviseStart). A second test covers the
+    `.sync` put-back's fsync failure.
+  - Spec: E2's amendment no longer lists a directory fsync among the
+    errors that stay as they are; the pass 10 addition says what it says.
+  - Mutants: M3a the old unreadableOr return, M3b putBackOverEmpty's raw
+    syncDir error, M3c `done` ignored: all KILLED.
+  - Gates (all three items together): go vet with the five tag sets
+    clean; `make lint` 3 times, each with a fresh GOLANGCI_LINT_CACHE, 0
+    issues (go.sum unchanged); farmgate runs/p10open: test PASS (1421
+    passed, 26 skipped, farm22-hgi01) and race PASS (1421 passed, 25
+    skipped, farm22-ibackup01).
+- [ ] With a symlinked managerdbfile, cloud teardown writes `<link>.sync`
+  and renames over the link, while an open resolves the link and looks for
+  `<target>.sync` (pass 10 A6 review incidental 2): syncLocalDB
+  (cmd/cloud.go) works on the configured path, so a teardown killed
+  between its renames leaves `<link>.sync`, which a start ignores (it opens
+  the stale target) and the next teardown overwrites; a completed teardown
+  replaces the link with a regular file, leaving the target stale; deploy's
+  PutBackSetAsideDB sees a link and uploads the stale target. Develop's
+  teardown also renamed over the path, but the .sync mechanism and E2's
+  store-at-the-link's-target rule (b9ab6e08) are new on this branch.
+  - Source: A6 fix reviewer, by reading cmd/cloud.go syncLocalDB and
+    jobqueue resolveDBFile; suggested fix: syncLocalDB resolves the link and
+    works at the target.
+  - Round 2 for the three items above (orchestrator check, 2026-12-07):
+    round 1's reviewer found items 1 and 3 correct and item 2 correct for
+    a manager start, requiring three prescribed changes (putBack's fsync
+    wording, compaction not putting .sync back over an empty dbFile, an
+    Lstat test); round 2 made exactly those, 15 mutants killed, vet, lint
+    3x and farmgate runs/p10open2 (test and race, 1422 each) pass.

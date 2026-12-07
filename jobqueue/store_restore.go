@@ -55,7 +55,7 @@ const (
 	restoreAtRecovered                       // after step 2
 	restoreAtSetAside                        // in step 3, after dbFile is renamed to ".corrupt"
 	restoreAtReplaced                        // in step 3, after ".restoring" is renamed to dbFile
-	restoreAtEmptyDBFile                     // before an empty dbFile is checked again and removed
+	restoreAtEmptyDBFile                     // before an empty dbFile is checked again and replaced
 )
 
 // callRestoreHook returns the error of logRestoreHook at at, if it is set,
@@ -76,21 +76,23 @@ func callRestoreHook(at restorePoint) error {
 // undoRestoreLeftovers puts back what a restore interrupted between its two
 // renames set aside (spec E2 order, step 2): with no dbFile, a dbFile +
 // ".corrupt" is renamed back to dbFile, durably, as it may be the only copy of
-// the data, such as a self-contained backup restored in place. With no dbFile
-// and no ".corrupt", a dbFile + ".sync" is renamed to dbFile the same way: it
-// is the remote database a cloud teardown killed between its renames left
-// (spec E7), and only a whole backup is ever renamed to that name. Then it
-// removes any dbFile + ".restoring", and any ".corrupt" beside a store
-// directory, the restored store a restore's rename to dbFile leaves, so the
-// restore, if still needed, runs again from the original dbFile. A ".corrupt"
-// beside a dbFile that is not a directory was not left by a restore, so it
+// the data, such as a self-contained backup restored in place. With no dbFile,
+// or, if overEmpty, as at a manager start but not a compaction, an empty
+// regular one, which holds no data (see putBackOverEmpty), and no ".corrupt",
+// a dbFile + ".sync" is renamed to dbFile the same way: it is the
+// remote database a cloud teardown killed between its renames left (spec E7),
+// and only a whole backup is ever renamed to that name. Then it removes any
+// dbFile + ".restoring", and any ".corrupt" beside a store directory, the
+// restored store a restore's rename to dbFile leaves, so the restore, if still
+// needed, runs again from the original dbFile. A ".corrupt" beside a dbFile
+// that is not a directory, even an empty one, was not left by a restore, so it
 // returns errCorruptBesideDBFile, removing nothing, naming dbFile as name, as
 // configured, and the ".corrupt" by its real path. A ".sync" put back is
 // logged, so a stale one used in place of dbBkFile can be seen. Before any of
 // this, it refuses any ".converting", ".restoring" or ".corrupt" of a type no
 // conversion or restore leaves (see refuseLeftoversNotWrs), so that it, and
 // the conversion that follows, remove and rename nothing wr did not leave.
-func undoRestoreLeftovers(ctx context.Context, dbFile, name string) error {
+func undoRestoreLeftovers(ctx context.Context, dbFile, name string, overEmpty bool) error {
 	if err := refuseLeftoversNotWrs(dbFile); err != nil {
 		return err
 	}
@@ -101,9 +103,12 @@ func undoRestoreLeftovers(ctx context.Context, dbFile, name string) error {
 
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
-		err = putBackSetAside(ctx, dbFile, name)
+		err = putBackSetAside(ctx, dbFile, name, overEmpty)
 	case err == nil && !info.IsDir():
 		err = refuseCorruptBeside(name, corrupt)
+		if err == nil {
+			err = putBackSynced(ctx, dbFile, name, overEmpty)
+		}
 	}
 
 	if err != nil {
@@ -139,26 +144,28 @@ func refuseLeftoversNotWrs(dbFile string) error {
 
 // PutBackSetAsideDB puts back, as dbFile, what an interrupted restore or
 // cloud teardown set aside when it left no dbFile (spec E2 order, step 2): a
-// dbFile + ".corrupt", or else a dbFile + ".sync", renamed durably. It does
-// nothing if dbFile exists. A ".corrupt" that is neither a directory nor a
-// regular file, or a ".sync" that is not a regular file, the only things a
-// restore or a teardown leaves there, is not put back, but returns
-// errLeftoverNotWrs, leaving it (see putBack). A cloud deploy calls it before
-// deciding whether there is a local database to upload, so it sees the
+// dbFile + ".corrupt", or else a dbFile + ".sync", renamed durably, the
+// ".sync" also over an empty regular dbFile (see putBackOverEmpty). It does
+// nothing if any other dbFile exists. A ".corrupt" that is neither a
+// directory nor a regular file, or a ".sync" that is not a regular file, the
+// only things a restore or a teardown leaves there, is not put back, but
+// returns errLeftoverNotWrs, leaving it (see putBack). A cloud deploy calls it
+// before deciding whether there is a local database to upload, so it sees the
 // database the next local manager start would open, and never uploads, or
 // blocks reading, a named pipe or what a symbolic link leads to.
 func PutBackSetAsideDB(ctx context.Context, dbFile string) error {
-	return putBackSetAside(ctx, dbFile, dbFile)
+	return putBackSetAside(ctx, dbFile, dbFile, true)
 }
 
 // putBackSetAside is PutBackSetAsideDB, logging dbFile as name, as
-// configured.
-func putBackSetAside(ctx context.Context, dbFile, name string) error {
-	if _, err := putBack(dbFile+storeCorruptSuffix, dbFile, true); err != nil {
+// configured, putting a ".sync" back over an empty dbFile only if overEmpty
+// (see putBackSynced).
+func putBackSetAside(ctx context.Context, dbFile, name string, overEmpty bool) error {
+	if _, err := putBack(dbFile+storeCorruptSuffix, dbFile, name, true); err != nil {
 		return err
 	}
 
-	return putBackSynced(ctx, dbFile, name)
+	return putBackSynced(ctx, dbFile, name, overEmpty)
 }
 
 // refuseCorruptBeside returns errCorruptBesideDBFile, naming dbFile and
@@ -175,6 +182,58 @@ func refuseCorruptBeside(dbFile, corrupt string) error {
 
 	return fmt.Errorf("%w: %s and %s; both have been left untouched, so keep the one holding the data, "+
 		"remove the other", errCorruptBesideDBFile, dbFile, corrupt)
+}
+
+// putBackOverEmpty renames synced, if it is there, over dbFile, if that is an
+// empty regular file, durably, saying if it did: an empty dbFile holds no
+// data, so it counts as absent (see openEmptyLogStore). A teardown killed
+// between writing synced and renaming it over a db file it found empty leaves
+// them, and synced holds the only current copy of the data. First it checks
+// again that dbFile is still an empty regular file (see recheckEmptyDBFile).
+// A synced that is not a regular file is errLeftoverNotWrs, and both are left,
+// as beside an absent dbFile. Its errors name dbFile as name.
+func putBackOverEmpty(synced, dbFile, name string) (bool, error) {
+	besideEmpty, err := syncedBesideEmpty(synced, dbFile)
+	if err != nil || !besideEmpty {
+		return false, err
+	}
+
+	if err = recheckEmptyDBFile(dbFile, name, "the .sync file beside it"); err != nil {
+		return false, err
+	}
+
+	if err = storeRename(synced, dbFile); err != nil {
+		return false, err
+	}
+
+	if err = syncDir(filepath.Dir(dbFile)); err != nil {
+		return true, notDurableError(err, name, "it was an empty file, so held no store, and has been "+
+			"replaced by "+synced)
+	}
+
+	return true, nil
+}
+
+// syncedBesideEmpty reports whether dbFile is an empty regular file with
+// something at synced beside it, returning errLeftoverNotWrs, naming synced,
+// if that is not a regular file (see refuseLeftoverNotWrs).
+func syncedBesideEmpty(synced, dbFile string) (bool, error) {
+	info, err := os.Lstat(dbFile)
+
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return false, nil
+	case err != nil:
+		return false, err
+	case !info.Mode().IsRegular() || info.Size() != 0:
+		return false, nil
+	}
+
+	if _, err = os.Lstat(synced); errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	}
+
+	return true, refuseLeftoverNotWrs(synced, false, true)
 }
 
 // refuseLeftoverNotWrs returns errLeftoverNotWrs, naming path, if it is there
@@ -209,12 +268,19 @@ func leftoverNotWrsWhat(dirOK, fileOK bool) string {
 }
 
 // putBackSynced puts back the dbFile + ".sync" a cloud teardown left, which
-// is the regular file a backup writes (see putBack), logging a warning, naming
-// dbFile as name, as configured, if it did.
-func putBackSynced(ctx context.Context, dbFile, name string) error {
+// is the regular file a backup writes (see putBack), in place of no dbFile,
+// or, if overEmpty, of an empty one (see putBackOverEmpty), logging a warning,
+// naming dbFile as name, as configured, if it did. A compaction, which puts
+// back nothing a manager start would (spec E6), leaves an empty dbFile and
+// its ".sync" as they are.
+func putBackSynced(ctx context.Context, dbFile, name string, overEmpty bool) error {
 	synced := dbFile + SyncedDBSuffix
 
-	moved, err := putBack(synced, dbFile, false)
+	moved, err := putBack(synced, dbFile, name, false)
+	if err == nil && !moved && overEmpty {
+		moved, err = putBackOverEmpty(synced, dbFile, name)
+	}
+
 	if moved {
 		clog.Warn(ctx, "recovering: recovered the database from an interrupted teardown's .sync file",
 			"db", name, "sync", synced)
@@ -226,8 +292,9 @@ func putBackSynced(ctx context.Context, dbFile, name string) error {
 // putBack renames setAside, if it is there and dbFile is not, to dbFile,
 // durably, saying if it did. A setAside that is neither a regular file nor,
 // if dirOK, a directory is errLeftoverNotWrs, and is left (see
-// refuseLeftoverNotWrs).
-func putBack(setAside, dbFile string, dirOK bool) (bool, error) {
+// refuseLeftoverNotWrs). A failed directory fsync after the rename says it
+// was done (see notDurableError), naming dbFile as name.
+func putBack(setAside, dbFile, name string, dirOK bool) (bool, error) {
 	_, err := os.Lstat(dbFile)
 	if err == nil {
 		return false, nil
@@ -250,7 +317,11 @@ func putBack(setAside, dbFile string, dirOK bool) (bool, error) {
 		return false, err
 	}
 
-	return true, syncDir(filepath.Dir(dbFile))
+	if err = syncDir(filepath.Dir(dbFile)); err != nil {
+		return true, notDurableError(err, name, "it was absent, and "+setAside+" has been renamed to it")
+	}
+
+	return true, nil
 }
 
 // openSelfContainedLogStore restores the self-contained backup at cfg.dbFile

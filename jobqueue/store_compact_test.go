@@ -127,6 +127,30 @@ func TestCompactRuns(t *testing.T) {
 	})
 }
 
+func TestStoreCompactLeavesSyncBesideEmptyDBFile(t *testing.T) {
+	if runnermode || servermode {
+		return
+	}
+
+	Convey("Given an empty db file and a regular file at the db file plus "+SyncedDBSuffix+", as a teardown "+
+		"killed between its backup and its rename leaves them", t, func() {
+		dir := t.TempDir()
+		dbFile := filepath.Join(dir, convertDBName)
+		plantFile(dbFile)
+		plantFileHolding(dbFile+SyncedDBSuffix, "remote database")
+
+		Convey("compacting fails, putting back nothing a manager start would, and leaves both", func() {
+			_, err := CompactDBFileStats(dbFile, "")
+			So(err, ShouldWrap, errNotStoreDir)
+			soEmptyRegularFile(dbFile)
+
+			content, errr := os.ReadFile(dbFile + SyncedDBSuffix)
+			So(errr, ShouldBeNil)
+			So(string(content), ShouldEqual, "remote database")
+		})
+	})
+}
+
 // isHistTmp reports whether name is a segment's temporary file.
 func isHistTmp(name string) bool {
 	return filepath.Ext(name) == storeTmpExt && filepath.Ext(name[:len(name)-len(storeTmpExt)]) == histFileExt

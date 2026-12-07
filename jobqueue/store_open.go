@@ -186,8 +186,9 @@ var (
 	errLeftoverNotWrs = errors.New("a name wr leaves beside the db file holds something wr never leaves there")
 
 	// errDBFileChanged is the error of an empty file at dbFile that changed
-	// between the open finding it empty and removing it, which only something
-	// that does not take the store lock can do (see replaceEmptyDBFile).
+	// between the open finding it empty and removing it, or renaming the
+	// ".sync" beside it over it, which only something that does not take the
+	// store lock can do (see recheckEmptyDBFile).
 	errDBFileChanged = errors.New("the db file changed while it was being opened")
 )
 
@@ -338,12 +339,30 @@ func openEmptyLogStore(ctx context.Context, cfg storeConfig) (*logStore, string,
 }
 
 // replaceEmptyDBFile removes the empty regular file at dbFile, durably, so that
-// a store can be made or restored in its place. After calling logRestoreHook
-// at restoreAtEmptyDBFile, it checks again that dbFile is still an empty
-// regular file, so that one written to or replaced since regularDBFileForm saw
-// it, by something that does not take the store lock, is left as it is,
-// failing with errDBFileChanged. Its errors name dbFile as name.
+// a store can be made or restored in its place, once recheckEmptyDBFile finds
+// it still is one. Its errors name dbFile as name.
 func replaceEmptyDBFile(dbFile, name string) error {
+	if err := recheckEmptyDBFile(dbFile, name, "a store"); err != nil {
+		return err
+	}
+
+	if err := os.Remove(dbFile); err != nil {
+		return unreadableOr(err, name)
+	}
+
+	if err := syncDir(filepath.Dir(dbFile)); err != nil {
+		return notDurableError(err, name, "it was an empty file, so held no store, and has been removed")
+	}
+
+	return nil
+}
+
+// recheckEmptyDBFile calls logRestoreHook at restoreAtEmptyDBFile, then checks
+// again that dbFile, which was found to be an empty regular file, still is
+// one, before it is replaced with replacement, so that one written to or
+// replaced since, by something that does not take the store lock, is left as
+// it is, failing with errDBFileChanged. Its errors name dbFile as name.
+func recheckEmptyDBFile(dbFile, name, replacement string) error {
 	if err := callRestoreHook(restoreAtEmptyDBFile); err != nil {
 		return err
 	}
@@ -355,28 +374,39 @@ func replaceEmptyDBFile(dbFile, name string) error {
 
 	if !info.Mode().IsRegular() || info.Size() != 0 {
 		return fmt.Errorf("%w: %s was an empty file, so held no store, but was changed by something other "+
-			"than wr before wr replaced it with a store; it has been left untouched", errDBFileChanged, name)
+			"than wr before wr replaced it with %s; it has been left untouched", errDBFileChanged, name,
+			replacement)
 	}
 
-	if err = os.Remove(dbFile); err != nil {
-		return unreadableOr(err, name)
-	}
+	return nil
+}
 
-	return unreadableOr(syncDir(filepath.Dir(dbFile)), name)
+// notDurableError is ErrDBUnreadable for err, the error of the directory fsync
+// that makes durable what done says was done to dbFile, named as name, so that
+// it says that, never that dbFile was left untouched.
+func notDurableError(err error, name, done string) error {
+	return &dbUnreadableError{name: name, err: err, done: done + ", but that could not be made durable"}
 }
 
 // dbUnreadableError is ErrDBUnreadable for err, which says nothing about what
-// the file name holds. It says the file has been left untouched, but gives no
-// advice to start wr again, which a manager start adds (see adviseStart), as a
-// compaction, an export, a read and a backup tick start no manager.
+// the file name holds. It says the file has been left untouched, or else what
+// done says was done to it (see notDurableError), but gives no advice to start
+// wr again, which a manager start adds (see adviseStart), as a compaction, an
+// export, a read and a backup tick start no manager.
 type dbUnreadableError struct {
 	name string
 	err  error
+	done string
 }
 
-// Error names the file and says what went wrong.
+// Error names the file, says what went wrong and what was done to the file.
 func (e *dbUnreadableError) Error() string {
-	return fmt.Sprintf("%s %s (%s); it has been left untouched", ErrDBUnreadable, e.name, e.err)
+	done := e.done
+	if done == "" {
+		done = "it has been left untouched"
+	}
+
+	return fmt.Sprintf("%s %s (%s); %s", ErrDBUnreadable, e.name, e.err, done)
 }
 
 // Unwrap returns ErrDBUnreadable and the error it was made from.
@@ -561,7 +591,7 @@ func openLogStoreInOrder(ctx context.Context, cfg storeConfig, lock *storeLock) 
 
 // openLogStoreAt is openLogStoreInOrder without the lock.
 func openLogStoreAt(ctx context.Context, cfg storeConfig) (*logStore, string, error) {
-	if err := undoRestoreLeftovers(ctx, cfg.dbFile, cfg.configuredDBFile); err != nil {
+	if err := undoRestoreLeftovers(ctx, cfg.dbFile, cfg.configuredDBFile, true); err != nil {
 		return nil, "", unreadableOr(err, cfg.configuredDBFile)
 	}
 
@@ -708,8 +738,8 @@ func checkStoreVersion(name string, version []byte) error {
 // historyBoltOr returns refuseHistoryBolt's error for the store directory dir,
 // named as name, in place of err, the error of checking dir's VERSION, if
 // there is one: a store holding history.bolt is refused even if its VERSION
-// is damaged, never restored over as errStoreCorrupt, which would delete
-// history.bolt. Else it returns err.
+// is damaged or missing, never restored over as errStoreCorrupt, which would
+// delete history.bolt. Else it returns err.
 func historyBoltOr(dir, name string, err error) error {
 	if refusal := refuseHistoryBolt(dir, name); refusal != nil {
 		return refusal
@@ -752,12 +782,13 @@ func besideWhat(dir, name string) string {
 // createStoreDir makes dir, creating it if it is absent, a new store by
 // durably writing its VERSION and dir's entry in its parent, if it holds
 // nothing but files a store was writing. A dir holding a store's files has
-// lost its VERSION, which is errStoreCorrupt; one holding only files no store
-// writes, besides any a store was writing, is not a store, which is
-// errNotStoreOrFile, and it is left untouched (see storeDirContentOf). Its
-// errors name dir as name. Only dir itself is created: a dir whose parent does
-// not exist, as a typo in a symbolic link's target leaves it, fails with
-// ENOENT, as bbolt's open of a db file there did, creating nothing.
+// lost its VERSION, which is errStoreCorrupt, or, if it holds history.bolt,
+// historyBoltOr's refusal; one holding only files no store writes, besides
+// any a store was writing, is not a store, which is errNotStoreOrFile, and it
+// is left untouched (see storeDirContentOf). Its errors name dir as name.
+// Only dir itself is created: a dir whose parent does not exist, as a typo in
+// a symbolic link's target leaves it, fails with ENOENT, as bbolt's open of a
+// db file there did, creating nothing.
 func createStoreDir(dir, name string) error {
 	if err := os.Mkdir(dir, logStoreDirPerm); err != nil && !errors.Is(err, fs.ErrExist) {
 		return err
@@ -769,7 +800,7 @@ func createStoreDir(dir, name string) error {
 	case err != nil:
 		return err
 	case content == storeDirStore:
-		return fmt.Errorf("%w: %s has no %s", errStoreCorrupt, name, storeVersionFile)
+		return historyBoltOr(dir, name, fmt.Errorf("%w: %s has no %s", errStoreCorrupt, name, storeVersionFile))
 	case content == storeDirForeign:
 		return notStoreDirError(name, foreign)
 	}

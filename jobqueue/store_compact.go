@@ -566,7 +566,7 @@ func compactLocked(ctx context.Context, dbFile, dbBkFile string) (stats CompactS
 
 	defer func() { err = namedUnder(err, cfg.dbFile, dbFile) }()
 
-	if err = undoRestoreLeftovers(ctx, cfg.dbFile, dbFile); err != nil {
+	if err = undoRestoreLeftovers(ctx, cfg.dbFile, dbFile, false); err != nil {
 		return stats, err
 	}
 

@@ -3673,10 +3673,10 @@ replaced that might be the only copy of data:
   kept. One written to or replaced in between, by something that does not
   take the lock, fails with `errDBFileChanged`, naming `dbFile` as
   configured, and is left; a manager start adds advice to stop what else
-  writes to it and start wr again. A failed `stat`, remove or directory
-  fsync stays its error (`ErrDBUnreadable` for the errnos that claims),
-  never an empty file. A file of one byte or more that is not a store's is
-  still step 8's. This corrects the Location section, which held an empty file
+  writes to it and start wr again. A failed `stat` or remove stays its
+  error (`ErrDBUnreadable` for the errnos that claims), never an empty
+  file. A file of one byte or more that is not a store's is still step
+  8's. This corrects the Location section, which held an empty file
   corrupt as today's: before this, it was restored over as a "corrupt
   (?)" db file, or with no backup the start failed. Develop's bbolt open
   instead made an empty database in the file and ignored any backup, so
@@ -3684,6 +3684,31 @@ replaced that might be the only copy of data:
   from the backup keeps that data. `wr manager export` and the readers of
   a stopped store still refuse any regular file as `errNotStoreDir`,
   changing nothing.
+  Amended again 2026-12-07 (PR review pass 10, A6): step 2 counts an
+  empty regular `dbFile` as absent too, for `dbFile + ".sync"`. A teardown
+  killed between `syncLocalDB`'s backup and its rename over a `dbFile`
+  that was empty leaves exactly an empty `dbFile` and the `.sync`, which
+  holds the only current copy of the data. With no `.corrupt` beside it,
+  step 2 checks again under the lock that `dbFile` is still an empty
+  regular file, as step 4 does, failing the same way if not, then renames
+  the `.sync` over it, fsyncs the directory and logs the same warning, so
+  the `.sync` is used in place of any backup, as it is with no `dbFile`.
+  A deploy's `PutBackSetAsideDB` does the same (E7); a compaction, which
+  puts back nothing a manager start would (E6), leaves the empty `dbFile`
+  and the `.sync` as they are and fails as before. A `.sync` that is not
+  a regular file is refused with `errLeftoverNotWrs`, as with no `dbFile`.
+  Step 2's other rules are unchanged: a `.corrupt` beside an empty
+  `dbFile`, which a restore never leaves, is still refused with
+  `errCorruptBesideDBFile`, leaving all three, and step 3 still refuses
+  an empty `dbFile` beside an interrupted conversion with
+  `errConvertDBFileTaken` (E1). Once step 2 has renamed a `.corrupt` or
+  `.sync` to an absent `dbFile` or the `.sync` over an empty one, or step
+  4 has removed the empty file, a failed directory fsync is
+  `ErrDBUnreadable` naming `dbFile` as configured and saying what was done
+  and that it could not be made durable, never that `dbFile` was left
+  untouched. Before this, step 2 put back a `.sync`
+  only with no `dbFile`: the start came up on the stale backup or a new
+  empty store, and the next teardown overwrote the `.sync`.
 - Amended 2026-12-07 (PR review pass 10, A2): names are matched exactly.
   A name holding a number is a store's only if it spells that number
   exactly as wr writes it: lower-case hex of the fixed width (8 digits
@@ -3775,6 +3800,25 @@ replaced that might be the only copy of data:
     `errDBFileChanged` naming `dbFile` and leaves what is there; with a
     1-byte `dbFile` and no backup, the error wraps `errStoreCorrupt` and
     `dbFile` is unchanged.
+17. Given `dbFile` an empty regular file and a self-contained backup at
+    `dbFile + ".sync"`, with no backup or with a store-directory backup,
+    when opened, then the store equals the `.sync`'s, the message is
+    `"restored db directory <dbFile> from self-contained backup file"`,
+    the `.sync` is gone and the warning is logged; with `dbFile` a link to
+    an empty file with the `.sync` beside it, the store is made at the
+    target and the link kept; with a `.corrupt` beside them, the error
+    wraps `errCorruptBesideDBFile` and all three are unchanged; with a
+    named pipe at `.sync`, the error wraps `errLeftoverNotWrs` and both are
+    unchanged; with a 1-byte `dbFile` and a `.sync`, both are unchanged.
+    With the parent made unreadable (mode 0300) after the empty file was
+    found, the error wraps `ErrDBUnreadable` and says the file was
+    removed, or replaced by the `.sync`, but that could not be made
+    durable, not that it was left untouched; likewise, with no `dbFile`
+    and the parent mode 0300, it says the `.sync` was renamed to `dbFile`,
+    which then holds it. A compaction of an empty `dbFile` with a `.sync`
+    beside it fails with `errNotStoreDir`, leaving both unchanged; and
+    `PutBackSetAsideDB` leaves a `dbFile` that is a link to an empty file,
+    and the `.sync` beside the link, unchanged.
 
 ### E3: Recursive deletes
 
