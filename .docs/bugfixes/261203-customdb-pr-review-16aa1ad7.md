@@ -7438,3 +7438,14 @@
   - Fix: the `wr manager compact` entry moved to Fixed > "With large queues
     or many runners", after the backup entry; doc-only, gated with the
     Makefile comment fix.
+- [x] TestWriterTakeMaxSync flakes under others' fsync load (PR review pass
+  9 area A2 finding 1, test smell): it bounded a real fdatasync above by
+  300ms (jobqueue/wal/writer_test.go ~1953), though the same file says a
+  real sync can take seconds under load.
+  - Red: 4 background `dd ... conv=fdatasync` loops, `go test -tags netgo
+    -count=40 -run 'TestWriterTakeMaxSync$' ./jobqueue/wal/`: 11 of 40
+    failed ("Expected '346.295483ms' to be less than '300ms'").
+  - Fix (test-only): the later sync is no longer bounded above; the test
+    asserts it is the later sync's own time (> 0, not the first's). That
+    TakeMaxSync starts afresh is already asserted by TakeMaxSync() == 0
+    straight after a take, which kills a Swap(0) -> Load() mutant.
