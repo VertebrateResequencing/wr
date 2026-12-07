@@ -1280,7 +1280,8 @@ with `failures`; it never stops the manager.
   offset 257) to restore. Anything else is corrupt and restored from backup as
   today's "corrupt (?)" db file (E2 order step 8), but a directory holding
   files no store writes and none of a store's is refused and left
-  (amended 2026-12-04, E2).
+  (amended 2026-12-04, E2), and an empty regular file is opened as an absent
+  `dbFile` (amended 2026-12-07, E2), not as today's.
 - The self-contained backup is a tar of `VERSION`, the newest checkpoint C
   (chosen and held first), all history files (Phase 1: `history.bolt` via
   `tx.WriteTo`; Phase 2: sealed `.hist`, then the open segment's bytes to
@@ -3660,6 +3661,29 @@ replaced that might be the only copy of data:
   advice to resolve the problem and start wr again. Nothing is renamed
   or created. Before this, the start failed with the bare errno, such as
   "input/output error", naming no file.
+- Amended 2026-12-07 (PR review pass 9, A6): a `dbFile` that is an empty
+  regular file, directly or at a symbolic link's target, holds no data.
+  It is what a manager killed in its first start leaves, between bbolt
+  creating the file and writing its meta pages. Step 4 opens it as an
+  absent `dbFile`: restored from the backup ("recreated missing db file
+  <dbFile> from ..."), or, with no backup, a new empty store ("created new
+  empty db file <dbFile>"). Before the store is made or restored in its
+  place, the open checks again, under the lock, that it is still an empty
+  regular file, then removes it and fsyncs its directory; a link to it is
+  kept. One written to or replaced in between, by something that does not
+  take the lock, fails with `errDBFileChanged`, naming `dbFile` as
+  configured, and is left; a manager start adds advice to stop what else
+  writes to it and start wr again. A failed `stat`, remove or directory
+  fsync stays its error (`ErrDBUnreadable` for the errnos that claims),
+  never an empty file. A file of one byte or more that is not a store's is
+  still step 8's. This corrects the Location section, which held an empty file
+  corrupt as today's: before this, it was restored over as a "corrupt
+  (?)" db file, or with no backup the start failed. Develop's bbolt open
+  instead made an empty database in the file and ignored any backup, so
+  its next backup replaced the good backup with an empty one; restoring
+  from the backup keeps that data. `wr manager export` and the readers of
+  a stopped store still refuse any regular file as `errNotStoreDir`,
+  changing nothing.
 
 **Package:** `jobqueue/`
 **File:** `jobqueue/store_open.go`, `jobqueue/store_restore.go`,
@@ -3718,6 +3742,18 @@ replaced that might be the only copy of data:
     free-space hook reporting 1 byte less than its size, when opened, then
     the error wraps `errNotEnoughSpace`, every file of the corrupt store is
     byte-identical to before, and no `.restoring` exists.
+16. Given `dbFile` an empty regular file and a store-directory backup, when
+    opened, then the store equals the backup and the message is
+    `"recreated missing db file <dbFile> from backup file <backup>"`; with
+    no backup, `dbFile` becomes an empty store, the message is `"created
+    new empty db file <dbFile>"` and it opens again; with `dbFile` a link
+    to an empty file and no backup, the store is made at the target and
+    the link kept; with a test hook writing to the file, or replacing it
+    with a named pipe or a symbolic link to another empty file, after it
+    was found empty, the open fails with
+    `errDBFileChanged` naming `dbFile` and leaves what is there; with a
+    1-byte `dbFile` and no backup, the error wraps `errStoreCorrupt` and
+    `dbFile` is unchanged.
 
 ### E3: Recursive deletes
 

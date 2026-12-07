@@ -1999,6 +1999,52 @@ func TestStoreOpenRestore(t *testing.T) {
 			})
 		})
 
+		Convey("with an empty regular file as its db file, as a manager killed in its first start leaves", func() {
+			So(os.RemoveAll(f.cfg.dbFile), ShouldBeNil)
+			plantFile(f.cfg.dbFile)
+
+			Convey("and the backup directory as its backup, an open restores it in place of the file, as for "+
+				"no db file", func() {
+				f.cfg.dbBkFile = f.backupDir
+
+				result := openRestoring(ctx, f.cfg)
+				soRestored(result, f.backup)
+				So(result.msg, ShouldEqual, "recreated missing db file "+f.cfg.dbFile+" from backup file "+
+					f.backupDir)
+				So(filepath.Join(f.cfg.dbFile, storeVersionFile), shouldExist)
+				soNoRestoreLeftovers(f.cfg.dbFile)
+			})
+
+			Convey("and no backup, an open creates an empty store in place of the file, saying so, which "+
+				"opens again", func() {
+				f.cfg.dbBkFile = filepath.Join(f.dir, "absent")
+
+				result := openRestoring(ctx, f.cfg)
+				soRestored(result, storeSnapshot{})
+				So(result.msg, ShouldEqual, "created new empty db file "+f.cfg.dbFile)
+				So(result.s.close(ctx), ShouldBeNil)
+
+				reopened := openRestoring(ctx, f.cfg)
+				soRestored(reopened, storeSnapshot{})
+				So(reopened.msg, ShouldBeBlank)
+			})
+		})
+
+		Convey("with a 1-byte file as its db file and no backup, an open fails as corrupt, leaving the file "+
+			"as it was", func() {
+			So(os.RemoveAll(f.cfg.dbFile), ShouldBeNil)
+			plantFileHolding(f.cfg.dbFile, "x")
+
+			result := openRestoring(ctx, f.cfg)
+			So(result.err, ShouldWrap, errStoreCorrupt)
+			So(result.err.Error(), ShouldContainSubstring, "is not a store directory, bbolt file or "+
+				"self-contained backup")
+
+			content, err := os.ReadFile(f.cfg.dbFile)
+			So(err, ShouldBeNil)
+			So(string(content), ShouldEqual, "x")
+		})
+
 		Convey("with no db file and an old bbolt backup, an open converts the backup into the store", func() {
 			So(os.RemoveAll(f.cfg.dbFile), ShouldBeNil)
 
@@ -2786,6 +2832,105 @@ func TestStoreOpenSymlinkedDBFile(t *testing.T) {
 			So(result.err, ShouldBeNil)
 			So(result.msg, ShouldEqual, "created new empty db file "+cfg.dbFile)
 			So(logs.String(), ShouldContainSubstring, `msg="recovering: opened database" db=`+cfg.dbFile+" ")
+		})
+
+		Convey("with an empty regular file at the target and no backup, an open creates the store at the target "+
+			"in place of the file, keeping the link", func() {
+			plantFile(target)
+
+			result := openRestoring(ctx, cfg)
+			soRestored(result, storeSnapshot{})
+			So(result.msg, ShouldEqual, "created new empty db file "+cfg.dbFile)
+			soLinkTo(cfg.dbFile, target)
+			So(filepath.Join(target, storeVersionFile), shouldExist)
+		})
+
+		Convey("with an empty regular file at the target that is written to after the open finds it empty, the "+
+			"open fails naming the db file as configured, leaving what was written", func() {
+			plantFile(target)
+			setRestoreHook(func(at restorePoint) error {
+				if at != restoreAtEmptyDBFile {
+					return nil
+				}
+
+				return os.WriteFile(target, []byte("written"), dbFilePermission)
+			})
+
+			result := openRestoring(ctx, cfg)
+			So(result.err, ShouldWrap, errDBFileChanged)
+			So(result.err.Error(), ShouldEqual, errDBFileChanged.Error()+": "+cfg.dbFile+" was an empty file, "+
+				"so held no store, but was changed by something other than wr before wr replaced it with a store; "+
+				"it has been left untouched; stop what else writes to it, and start wr again")
+
+			content, err := os.ReadFile(target)
+			So(err, ShouldBeNil)
+			So(string(content), ShouldEqual, "written")
+			soLinkTo(cfg.dbFile, target)
+		})
+
+		Convey("with an empty regular file at the target that is replaced by a named pipe after the open finds "+
+			"it empty, the open fails, leaving the pipe", func() {
+			plantFile(target)
+			setRestoreHook(func(at restorePoint) error {
+				if at != restoreAtEmptyDBFile {
+					return nil
+				}
+
+				return errors.Join(os.Remove(target), syscall.Mkfifo(target, dbFilePermission))
+			})
+
+			result := openRestoring(ctx, cfg)
+			So(result.err, ShouldWrap, errDBFileChanged)
+
+			info, err := os.Lstat(target)
+			So(err, ShouldBeNil)
+			So(info.Mode().Type(), ShouldEqual, fs.ModeNamedPipe)
+		})
+
+		Convey("with an empty regular file at the target that is replaced by a symbolic link to another empty "+
+			"file after the open finds it empty, the open fails, leaving the link", func() {
+			plantFile(target)
+
+			other := target + ".other"
+			plantFile(other)
+			setRestoreHook(func(at restorePoint) error {
+				if at != restoreAtEmptyDBFile {
+					return nil
+				}
+
+				return errors.Join(os.Remove(target), os.Symlink(other, target))
+			})
+
+			result := openRestoring(ctx, cfg)
+			So(result.err, ShouldWrap, errDBFileChanged)
+			soLinkTo(target, other)
+		})
+
+		conveyUnlessRoot("with an empty regular file at the target whose directory becomes unsearchable after "+
+			"the open finds it empty, the open fails with ErrDBUnreadable naming the db file as configured, "+
+			"leaving the file", func() {
+			plantFile(target)
+
+			targetDir := filepath.Dir(target)
+
+			Reset(func() { So(os.Chmod(targetDir, dbUnreadableDirMode), ShouldBeNil) })
+			setRestoreHook(func(at restorePoint) error {
+				if at != restoreAtEmptyDBFile {
+					return nil
+				}
+
+				return os.Chmod(targetDir, 0)
+			})
+
+			result := openRestoring(ctx, cfg)
+			So(result.err, ShouldWrap, ErrDBUnreadable)
+			So(result.err.Error(), ShouldStartWith, ErrDBUnreadable.Error()+" "+cfg.dbFile+" (")
+			So(os.Chmod(targetDir, dbUnreadableDirMode), ShouldBeNil)
+
+			info, err := os.Lstat(target)
+			So(err, ShouldBeNil)
+			So(info.Mode().IsRegular(), ShouldBeTrue)
+			So(info.Size(), ShouldEqual, 0)
 		})
 
 		Convey("with jobs stored at the target, a development open that wipes empties the store at the target, "+

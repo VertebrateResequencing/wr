@@ -45,15 +45,17 @@ import (
 	"github.com/VertebrateResequencing/wr/internal"
 )
 
-// restorePoint is a point in a restore (spec E2) that logRestoreHook is
+// restorePoint is a point in a restore (spec E2), or, for
+// restoreAtEmptyDBFile, in an open before any restore, that logRestoreHook is
 // called at.
 type restorePoint uint8
 
 const (
-	restoreAtCopied    restorePoint = iota // in step 1, after each file is copied
-	restoreAtRecovered                     // after step 2
-	restoreAtSetAside                      // in step 3, after dbFile is renamed to ".corrupt"
-	restoreAtReplaced                      // in step 3, after ".restoring" is renamed to dbFile
+	restoreAtCopied      restorePoint = iota // in step 1, after each file is copied
+	restoreAtRecovered                       // after step 2
+	restoreAtSetAside                        // in step 3, after dbFile is renamed to ".corrupt"
+	restoreAtReplaced                        // in step 3, after ".restoring" is renamed to dbFile
+	restoreAtEmptyDBFile                     // before an empty dbFile is checked again and removed
 )
 
 // callRestoreHook returns the error of logRestoreHook at at, if it is set,

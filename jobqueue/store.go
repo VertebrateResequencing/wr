@@ -304,12 +304,15 @@ func adviseStart(err error, dbFile string) error {
 // that says what to do but not to start wr again: " and start wr again" to
 // that of errStoreNameTaken, errStoreForeignFile, a restore's
 // errBackupNameTaken or errLeftoverNotWrs, to move their entries aside, and
-// ", and start wr again" to errCorruptBesideDBFile's list of what to do; or ""
+// ", and start wr again" to errCorruptBesideDBFile's list of what to do; or,
+// to errDBFileChanged, which says nothing of what to do, what that is; or ""
 // for any other error.
 func startAdvice(err error) string {
 	switch {
 	case errors.Is(err, errCorruptBesideDBFile):
 		return ", and start wr again"
+	case errors.Is(err, errDBFileChanged):
+		return "; stop what else writes to it, and start wr again"
 	case slices.ContainsFunc([]error{errStoreNameTaken, errStoreForeignFile, errBackupNameTaken,
 		errLeftoverNotWrs}, func(refusal error) bool { return errors.Is(err, refusal) }):
 		return " and start wr again"

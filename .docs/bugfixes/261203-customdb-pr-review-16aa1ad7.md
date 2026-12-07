@@ -7790,3 +7790,77 @@
     a local name in a directory backup still fails the tick through
     isStoreNameTaken (stricter, so safe), whose message says a store
     backup writes the name.
+- [x] An empty regular file at dbFile stops the start or is restored over,
+  where develop started on it (PR review pass 9 area A6 finding 1):
+  dbFileFormOf (jobqueue/store_open.go ~203) classes a 0-byte file as
+  dbFileUnrecognised, so openDBFileForm sends it to restoreCorruptLogStore
+  ("store is corrupt: <dbFile> is not a store directory, bbolt file or
+  self-contained backup" with no backup); develop's bolt.Open initialised a
+  0-byte file as a new database. A manager killed in its first start
+  between bbolt's O_CREATE and its meta-page write leaves such a file.
+  - Source: pass 9 A6 reviewer, red TestZZA6EmptyDBFile (empty db,
+    openStore production with a backup location: err "store is corrupt").
+  - Red (2026-12-07): new cases in TestStoreOpenRestore ("with an empty
+    regular file as its db file ...": dir backup, no backup) and
+    TestStoreOpenSymlinkedDBFile (empty file at a link's target, no
+    backup) failed for the stated reason: the restore case got "recreated
+    corrupt (?) db file ... (error with original db file was: store is
+    corrupt: <dbFile> is not a store directory, bbolt file or
+    self-contained backup)", and both no-backup cases got that error. The
+    new 1-byte-file case (still the corrupt path) passed before and after.
+  - Cause: dbFileFormOf took every regular file that is not a tar as
+    dbFileUnrecognised, so a 0-byte one went to restoreCorruptLogStore.
+  - Fix: `jobqueue/store_open.go` regularDBFileForm classes a 0-byte
+    regular file (directly or at a link's target) as dbFileEmpty;
+    openNotStoreDBFile sends it to openEmptyLogStore, which calls
+    replaceEmptyDBFile and then openMissingLogStore, so it restores from
+    a backup ("recreated missing db file ...") or makes a new empty store
+    ("created new empty db file ..."). replaceEmptyDBFile, under the
+    lock, calls logRestoreHook at the new restoreAtEmptyDBFile (test
+    seam), Lstats dbFile again and removes it, then fsyncs its directory,
+    only if it is still a 0-byte regular file; otherwise it fails with the
+    new errDBFileChanged naming dbFile as configured, leaving it, and a
+    manager start adds "; stop what else writes to it, and start wr
+    again" (startAdvice in `jobqueue/store.go`). A failed Lstat, remove
+    or directory fsync stays its error (unreadableOr). openDBFileForm was
+    split (openNotStoreDBFile) to keep gocyclo under its limit.
+    `wr manager export` and ReadStore need no change: checkStoreDir
+    already refuses any regular file as errNotStoreDir, changing nothing.
+    New tests besides the red ones: the re-check, via the hook, with the
+    file written to (errDBFileChanged, exact message with the configured
+    name and start advice, content kept, link kept), replaced by a named
+    pipe (pipe kept) and its directory made unsearchable (ErrDBUnreadable
+    naming the configured dbFile, file kept). Spec E2 amendment dated
+    2026-12-07 and acceptance test 16; the Location section's "anything
+    else is corrupt as today's" now excepts an empty file.
+  - Mutants (scratch copy, each FAILED TestStoreOpenRestore or
+    TestStoreOpenSymlinkedDBFile): M1 size check `== 0` -> `<= 1`; M2
+    size check off; M3 re-check's size test off; M4 re-check's
+    regular-file test off; M5 whole re-check off; M6 dbFileEmpty sent to
+    the corrupt path; M7 (review round 1) the re-check's `os.Lstat` made
+    `os.Stat`, killed by the symlink-replacement case. The parent fsync
+    is not mutation-tested (no test can observe durability).
+  - Gates: `go vet ./...` clean with tags netgo, netgo,race,
+    netgo,reliability, netgo,reliability_repro and
+    netgo,reliability_repro,reliability. `make lint` 3 times, each with a
+    fresh GOLANGCI_LINT_CACHE: 0 issues each (a first run's gofmt and 2
+    gocyclo findings were fixed by regularDBFileForm and
+    openNotStoreDBFile, and the mutants rerun on that code); go.sum
+    unchanged. farmgate (runs/p9emptydb): test PASS (1412 passed, 26
+    skipped, 37 packages), race PASS (1412 passed, 25 skipped).
+  - Review round 1 (2026-12-07): FAIL on one gap, code correct: mutant
+    M7 (`os.Lstat` -> `os.Stat` in replaceEmptyDBFile) survived, and with
+    it an empty target replaced by a symbolic link to another empty file
+    would have had the link removed. Added a TestStoreOpenSymlinkedDBFile
+    case: the hook replaces the target with a link to another empty file;
+    the open fails with errDBFileChanged and the link is kept. M1-M7
+    rerun in a scratch copy: all KILLED. Also: restorePoint's doc now
+    says restoreAtEmptyDBFile comes in an open before any restore; spec
+    E2's amendment says a failed directory fsync also stays its error,
+    and acceptance test 16 names the symlink replacement. Gates: changed
+    tests (TestStoreOpenRestore, TestStoreOpenSymlinkedDBFile,
+    TestStoreLockErrorAdvice) `-race -count 3` PASS; `go vet ./...` clean
+    with the five tag sets; `make lint` 3 times, fresh caches, 0 issues
+    each; go.sum unchanged; farmgate (runs/p9emptydb2): test PASS (1412
+    passed, 26 skipped, 37 packages), race PASS (1412 passed, 25
+    skipped).

@@ -184,6 +184,11 @@ var (
 	// such as a named pipe, so a start does not remove, rename or read it
 	// (see refuseLeftoversNotWrs).
 	errLeftoverNotWrs = errors.New("a name wr leaves beside the db file holds something wr never leaves there")
+
+	// errDBFileChanged is the error of an empty file at dbFile that changed
+	// between the open finding it empty and removing it, which only something
+	// that does not take the store lock can do (see replaceEmptyDBFile).
+	errDBFileChanged = errors.New("the db file changed while it was being opened")
 )
 
 // dbFileForm is what is at dbFile once any conversion is done.
@@ -193,6 +198,7 @@ const (
 	dbFileAbsent        dbFileForm = iota
 	dbFileStore                    // a directory
 	dbFileSelfContained            // a regular file that is a tar
+	dbFileEmpty                    // a regular file of 0 bytes
 	dbFileUnrecognised             // any other regular file
 )
 
@@ -215,6 +221,18 @@ func dbFileFormOf(dbFile, name string) (dbFileForm, error) {
 			"untouched", errNotStoreOrFile, name)
 	}
 
+	return regularDBFileForm(dbFile, name, info.Size())
+}
+
+// regularDBFileForm is dbFileFormOf for the regular file of size bytes at
+// dbFile. An empty one holds no data: it is what a manager killed in its first
+// start leaves, between bbolt creating the file and writing its meta pages, so
+// it is opened as no dbFile is (see openEmptyLogStore).
+func regularDBFileForm(dbFile, name string, size int64) (dbFileForm, error) {
+	if size == 0 {
+		return dbFileEmpty, nil
+	}
+
 	isTar, err := hasTarMagic(dbFile, name)
 	if err != nil || isTar {
 		return dbFileSelfContained, err
@@ -227,17 +245,12 @@ func dbFileFormOf(dbFile, name string) (dbFileForm, error) {
 // was, converted.
 func openDBFileForm(ctx context.Context, cfg storeConfig, converted bool) (*logStore, string, error) {
 	form, err := dbFileFormOf(cfg.dbFile, cfg.configuredDBFile)
-
-	switch {
-	case err != nil:
+	if err != nil {
 		return nil, "", err
-	case form == dbFileAbsent:
-		return openMissingLogStore(ctx, cfg)
-	case form == dbFileSelfContained:
-		return openSelfContainedLogStore(ctx, cfg)
-	case form == dbFileUnrecognised:
-		return restoreCorruptLogStore(ctx, cfg, fmt.Errorf("%w: %s is not a store directory, bbolt file or "+
-			"self-contained backup", errStoreCorrupt, cfg.configuredDBFile))
+	}
+
+	if form != dbFileStore {
+		return openNotStoreDBFile(ctx, cfg, form)
 	}
 
 	s, err := openLogStoreFor(ctx, cfg)
@@ -252,6 +265,22 @@ func openDBFileForm(ctx context.Context, cfg storeConfig, converted bool) (*logS
 	s.upgraded = converted
 
 	return s, "", nil
+}
+
+// openNotStoreDBFile opens the log store at cfg.dbFile, where form, which is
+// not dbFileStore, says what is.
+func openNotStoreDBFile(ctx context.Context, cfg storeConfig, form dbFileForm) (*logStore, string, error) {
+	switch form {
+	case dbFileAbsent:
+		return openMissingLogStore(ctx, cfg)
+	case dbFileEmpty:
+		return openEmptyLogStore(ctx, cfg)
+	case dbFileSelfContained:
+		return openSelfContainedLogStore(ctx, cfg)
+	default:
+		return restoreCorruptLogStore(ctx, cfg, fmt.Errorf("%w: %s is not a store directory, bbolt file or "+
+			"self-contained backup", errStoreCorrupt, cfg.configuredDBFile))
+	}
 }
 
 // openMissingLogStore opens the log store at an absent dbFile: restored from
@@ -295,6 +324,45 @@ func openLogStoreFor(ctx context.Context, cfg storeConfig) (*logStore, error) {
 // errors it claims (see dbUnreadableError).
 func unreadableError(err error, dbFile string) error {
 	return &dbUnreadableError{name: dbFile, err: err}
+}
+
+// openEmptyLogStore opens the log store at cfg.dbFile, an empty regular file,
+// as openMissingLogStore does at an absent one, once replaceEmptyDBFile has
+// removed the file.
+func openEmptyLogStore(ctx context.Context, cfg storeConfig) (*logStore, string, error) {
+	if err := replaceEmptyDBFile(cfg.dbFile, cfg.configuredDBFile); err != nil {
+		return nil, "", err
+	}
+
+	return openMissingLogStore(ctx, cfg)
+}
+
+// replaceEmptyDBFile removes the empty regular file at dbFile, durably, so that
+// a store can be made or restored in its place. After calling logRestoreHook
+// at restoreAtEmptyDBFile, it checks again that dbFile is still an empty
+// regular file, so that one written to or replaced since regularDBFileForm saw
+// it, by something that does not take the store lock, is left as it is,
+// failing with errDBFileChanged. Its errors name dbFile as name.
+func replaceEmptyDBFile(dbFile, name string) error {
+	if err := callRestoreHook(restoreAtEmptyDBFile); err != nil {
+		return err
+	}
+
+	info, err := os.Lstat(dbFile)
+	if err != nil {
+		return unreadableOr(err, name)
+	}
+
+	if !info.Mode().IsRegular() || info.Size() != 0 {
+		return fmt.Errorf("%w: %s was an empty file, so held no store, but was changed by something other "+
+			"than wr before wr replaced it with a store; it has been left untouched", errDBFileChanged, name)
+	}
+
+	if err = os.Remove(dbFile); err != nil {
+		return unreadableOr(err, name)
+	}
+
+	return unreadableOr(syncDir(filepath.Dir(dbFile)), name)
 }
 
 // dbUnreadableError is ErrDBUnreadable for err, which says nothing about what
