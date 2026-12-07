@@ -1528,7 +1528,18 @@ with `failures`; it never stops the manager.
   directory's files; in a backup, the wipe logs the failure at warn and
   leaves the file. Before this, a restore over a store with a damaged or
   missing `VERSION`, and the wipe, judged `IDENTITY` by its name and
-  deleted it. A backup holds the identity of the store that ships to it.
+  deleted it. The wipe judges a backup's `VERSION` the same way, as a
+  tick does (the 2026-12-04 amendment below): one naming no store
+  format is kept and named in its warning, and one it cannot read is
+  logged at warn with the backup left. A `VERSION` in `dbFile` naming no
+  store format is still damage (E2), and the wipe removes it. The wipe
+  also judges `dbFile`'s files before it removes the `.converting`,
+  `.restoring`, `.corrupt`, `.sync` and `.bolt-pre-*` leftovers, so a
+  file there it cannot read fails it with nothing removed, and judges
+  every object of an S3 backup before it deletes any, as it does a
+  directory backup's files, so a `VERSION` or `IDENTITY` object it
+  cannot read leaves the whole backup. A backup holds the identity of
+  the store that ships to it.
   A store's first tick, once the checks above pass, reads the backup's
   `IDENTITY`. If there is none, as in a new backup or one made before
   identities, the tick ships the store's before anything else, so no

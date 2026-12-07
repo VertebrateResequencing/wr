@@ -344,7 +344,7 @@ func refuseRestoringOverForeign(cfg storeConfig, cause error) error {
 	}
 
 	for _, entry := range entries {
-		written, errw := isStoreWrittenIn(cfg.dbFile, entry)
+		written, errw := isStoreWrittenIn(cfg.dbFile, entry, true)
 		if errw != nil {
 			return unreadableOr(errw, cfg.configuredDBFile)
 		}

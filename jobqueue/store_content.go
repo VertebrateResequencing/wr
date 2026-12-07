@@ -330,23 +330,36 @@ func isEmptyDir(path string) bool {
 }
 
 // isStoreWrittenIn is isStoreWrittenEntry of entry, of the directory dir, but
-// for an IDENTITY that is a regular file holding no store's identity, which is
-// another program's: wr writes IDENTITY only whole (see storeIdentity), and
-// other software uses the name too, so its content decides, as at an open. No
-// more of it is read than storeVersionQuoted+1 bytes, as no store's is longer,
-// and the error of reading it is returned: a file that cannot be read is not
-// known to be wr's, nor another program's.
-func isStoreWrittenIn(dir string, entry fs.DirEntry) (bool, error) {
-	if entry.Name() != storeIdentityFile || !entry.Type().IsRegular() {
+// for a regular file whose content decides (see contentDecides), which is a
+// store's only if it holds a store's (see isStoreFileContent): wr writes
+// VERSION and IDENTITY only whole, and other software uses the names too, so
+// one holding anything else is another program's. storeDir says whether dir
+// is a store's directory rather than a backup's. No more of the file is read
+// than storeVersionQuoted+1 bytes, as no store's is longer, and the error of
+// reading it is returned: a file that cannot be read is not known to be wr's,
+// nor another program's.
+func isStoreWrittenIn(dir string, entry fs.DirEntry, storeDir bool) (bool, error) {
+	name := entry.Name()
+	if !contentDecides(name, storeDir) || !entry.Type().IsRegular() {
 		return isStoreWrittenEntry(entry), nil
 	}
 
-	data, err := readFileStart(filepath.Join(dir, storeIdentityFile), storeVersionQuoted)
+	data, err := readFileStart(filepath.Join(dir, name), storeVersionQuoted)
 	if err != nil {
 		return false, err
 	}
 
-	return isStoreFileContent(storeIdentityFile, data), nil
+	return isStoreFileContent(name, data), nil
+}
+
+// contentDecides reports whether the content of a store's file name, in a
+// store's directory if storeDir, else in its backup, decides whether it is a
+// store's: an IDENTITY's anywhere, as at an open (see storeIdentity), and a
+// VERSION's in a backup, as at a tick (errBackupForeignFile). A store
+// directory's VERSION naming no store format is damage (see
+// checkStoreVersion), which a restore replaces.
+func contentDecides(name string, storeDir bool) bool {
+	return name == storeIdentityFile || (!storeDir && name == storeVersionFile)
 }
 
 // isStoreWrittenEntry is isStoreWritten of entry, an entry of a store's

@@ -7284,7 +7284,7 @@
     <dbFile>/IDENTITY: permission denied`) with none of the directory's
     files removed; a backup's read failure is the existing "Failed to
     remove database backup file" warning, the file left. The S3 wipe
-    judges with s3Target.isStoreWrittenObject, reading at most 66 bytes of
+    judges with s3Target.isStoreWrittenObject, reading at most 65 bytes of
     an IDENTITY object (readStart). A foreign IDENTITY is kept and named in
     `development wipe left files no store writes`, as other files no store
     writes are; a dbFile left holding only it then fails the open with
@@ -7321,7 +7321,7 @@
     runs/p8idfix PASS). Non-blocking: conversion, restore and compaction
     leftovers beside dbFile (wr's own) are removed before an unreadable
     IDENTITY fails the wipe. Incidental: the next item.
-- [ ] The dev wipe deletes a backup's VERSION that names no store format
+- [x] The dev wipe deletes a backup's VERSION that names no store format
   (pass 8 IDENTITY review incidental): E4's 2026-12-04 amendment calls such
   a backup VERSION another program's file (a tick refuses it with
   errBackupForeignFile), but the wipe of a directory backup, and likely an
@@ -7329,3 +7329,100 @@
   - Source: IDENTITY fix reviewer; repro: storeWipeSeeded,
     cfg.wipeDevDB = true, "precious notes\n" written to <dbBkFile>/VERSION,
     openStoreWiping: the backup VERSION is gone.
+  - Red: `go test -tags netgo --count 1 ./jobqueue -run
+    'TestStoreDevWipe$'` (the IDENTITY cases now run for VERSION too)
+    failed 5 times: a backup VERSION of notes was deleted with the whole
+    backup directory (`open .../queue.db.bak: no such file or directory`);
+    an unreadable backup VERSION was deleted with no failure warning; on
+    a forced S3 backup a VERSION object of notes was deleted
+    (`Actual: []string(nil)`) and a 100-byte one failing part way through
+    its read was deleted (not contained); and, the optional reviewer note,
+    an unreadable dbFile IDENTITY failed the wipe only after the
+    `.converting`, `.restoring`, `.corrupt` and `.bolt-pre-*` leftovers
+    were removed. The IDENTITY variants passed.
+  - Cause: isStoreWrittenIn and s3Target.isStoreWrittenObject judged only
+    IDENTITY by content; removeOwned removed the leftovers before judging
+    dbFile's files.
+  - Fix: contentDecides(name, storeDir) (store_content.go) names the files
+    whose content decides: IDENTITY anywhere, VERSION only in a backup
+    (storeDir false); in dbFile a VERSION naming no store format stays
+    damage (E2), which the wipe removes and a restore replaces.
+    isStoreWrittenIn(dir, entry, storeDir) and isStoreWrittenObject use it
+    with isStoreFileContent, the test a tick uses for a backup's VERSION
+    (isStoreVersion), reading at most 65 bytes; a read error is returned,
+    so the backup is left with the "Failed to remove database backup file"
+    warning. A foreign backup VERSION is kept and named in `development
+    wipe left files no store writes`. removeOwned now calls
+    storeFilesRemoval, which judges dbFile's entries and returns the
+    removal, before it removes the leftovers (it replaces removeStoreFiles
+    and removeStoreDirFiles; the removal itself is removeJudged). The S3
+    wipe fixture's VERSION object now holds this wr's format, as an empty
+    one is not a store's. Spec E4 identity paragraph's 2026-12-07
+    follow-up extended.
+  - Mutants (scratch copy, TestStoreDevWipe and
+    TestStoreOpenKeepsIdentityNotWrs): VERSION judged by name everywhere
+    KILLED; VERSION judged by content in a store directory too KILLED (the
+    damaged-VERSION restore control refused); leftovers removed before
+    judging KILLED; S3 VERSION judged by name KILLED (`[]string(nil)`);
+    read error taken as foreign KILLED; read error taken as wr's KILLED.
+  - Gates: go vet 5 tag sets clean; make lint x3 fresh caches 0 issues,
+    go.sum unchanged (after a gocyclo on storeFilesRemoval, fixed by
+    moving its removal into removeJudged; the leftovers mutant was rerun
+    there, KILLED); changed tests -race -count 3 pass; farmgate
+    runs/p8verfix test PASS (1409 passed, farm22-hgi01) and race PASS
+    (1409 passed, farm22-ibackup01).
+  - Review round 1 (fresh reviewer, 2026-12-07): FAIL, code correct but
+    the mutant passing storeDir false in storeDirFilesToRemove survived
+    every test; no test of an empty backup VERSION; the notes said 66
+    bytes where reads are at most 65 (storeVersionQuoted 64, plus 1; now
+    corrected above); incidental: the S3 wipe deleted objects as it
+    walked, so a VERSION or IDENTITY read failure left an S3 dev backup
+    half-removed.
+  - Round 2 fix: TestStoreDevWipe gains a dbFile VERSION "garbage\n" case
+    (the wipe removes it as damage and the open makes a store with this
+    wr's VERSION) and an empty case beside notes in the backup VERSION
+    and IDENTITY loops (directory and S3; wipeForeignContents). The S3
+    wipe (s3Target.removeStoreObjects) now judges every object, then
+    deletes, as a directory backup's wipe does; its 100-byte read-failure
+    case now asserts every object is kept. Spec E4 2026-12-07 follow-up
+    extended with the S3 judging.
+  - Round 2 mutants (scratch copy, -count 3, TestStoreDevWipe,
+    TestStoreOpenKeepsIdentityNotWrs, TestStoreRestoreRemoves): store
+    directory judged as a backup (storeDir false) KILLED (`... holds
+    VERSION and none of a store's files`); empty directory backup VERSION
+    taken as a store's KILLED (backup removed); empty S3 VERSION taken as
+    a store's KILLED (`[]string(nil)`); S3 deletes as it walks KILLED
+    (only IDENTITY and the bbolt keys left).
+  - Round 2 gates: go vet 5 tag sets clean; make lint x3 fresh caches 0
+    issues, go.sum unchanged; changed tests -race -count 3 pass; farmgate
+    runs/p8verfix2 test PASS (1409 passed, farm22-hgi01) and race PASS
+    (1409 passed, farm22-ibackup01).
+  - Review round 2 (fresh reviewer, 2026-12-07): FAIL on one point, code
+    correct: the S3 delete-during-walk mutant survived 2 of 8 single runs,
+    as fakeS3Objects.ListEntries ranged over a map, so VERSION or IDENTITY
+    was sometimes listed before the files it would have deleted.
+    Non-blocking: assert the whole directory backup is unchanged in the
+    unreadable VERSION/IDENTITY wipe case.
+  - Round 3 fix (test-only): ListEntries lists in key order, as S3's
+    ListObjectsV2 does, so `00000001.*` precede IDENTITY and VERSION; every
+    test using the fake passes (`-run
+    'S3|Backup|Wipe|Restore|Refuse|NotRegular|Identity'`, and the farmgate
+    below). The unreadable backup VERSION/IDENTITY case plants
+    `<dbBkFile>.bolt-pre-dev` and asserts the backup's file list and that
+    sibling unchanged.
+  - Round 3 mutants: S3 deletes during the walk KILLED in 8 of 8 `-count
+    1` runs (the `00000001.*` and `00000002.hist` objects deleted before
+    the IDENTITY read failed); leftovers
+    removed before judging now also KILLED by the backup case (its
+    bolt-pre sibling removed).
+  - Round 3 gates: go vet 5 tag sets clean; make lint x3 fresh caches 0
+    issues, go.sum unchanged; changed tests -race -count 3 pass; farmgate
+    runs/p8verfix3 test PASS (1409 passed, farm22-hgi01) and race PASS
+    (1409 passed, farm22-ibackup01).
+  - Review round 3 (orchestrator check, 2026-12-07): round 2's reviewer
+    found the code correct and failed only the nondeterministic S3
+    delete-during-walk guard; round 3 is test-only (fake S3 lists in
+    sorted key order, as ListObjectsV2 does; the directory-backup read
+    failure case asserts the whole backup and its bolt-pre sibling are
+    unchanged), the mutant is killed 8 of 8 single runs, and vet, lint 3x
+    and farmgate runs/p8verfix3 (test and race, 1409 each) pass.

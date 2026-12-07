@@ -240,7 +240,7 @@ type backupTarget interface {
 
 	// removeAll deletes the backup's files a store writes, and everything the
 	// DB keeps beside it, returning the names of the files in the backup it
-	// kept as no store writes them (see removeStoreFiles).
+	// kept as no store writes them (see storeFilesRemoval).
 	removeAll() ([]string, error)
 }
 
@@ -564,11 +564,14 @@ func (t s3Target) removeAll() ([]string, error) {
 }
 
 // removeStoreObjects deletes the objects under prefix whose names under it
-// are a store's (see isStoreWritten), but for an IDENTITY holding no store's
-// identity (see isStoreWrittenIn), then, if it kept no other, the folder
-// markers there, returning the names under prefix of the objects it kept.
+// are a store's (see isStoreWritten), but for a VERSION or IDENTITY holding
+// no store's (see isStoreWrittenObject), then, if it kept no other, the
+// folder markers there, returning the names under prefix of the objects it
+// kept. It judges every object before deleting any, as a directory backup's
+// wipe does, so a VERSION or IDENTITY it cannot read fails it with nothing
+// deleted.
 func (t s3Target) removeStoreObjects(prefix string) ([]string, error) {
-	var kept, markers []string
+	var kept, markers, removed []string
 
 	err := t.walkUnder(prefix, func(entry muxfys.RemoteAttr) error {
 		name := strings.TrimPrefix(entry.Name, prefix)
@@ -581,13 +584,17 @@ func (t s3Target) removeStoreObjects(prefix string) ([]string, error) {
 		case strings.HasSuffix(entry.Name, "/"):
 			markers = append(markers, entry.Name)
 		case written:
-			return t.objects.DeleteFile(entry.Name)
+			removed = append(removed, entry.Name)
 		default:
 			kept = append(kept, name)
 		}
 
 		return nil
 	})
+	if err == nil {
+		err = t.deleteObjects(removed)
+	}
+
 	if err != nil || len(kept) > 0 {
 		return kept, err
 	}
@@ -596,12 +603,12 @@ func (t s3Target) removeStoreObjects(prefix string) ([]string, error) {
 }
 
 // isStoreWrittenObject is isStoreWritten of name, an object's name under
-// t.key + "/", but for an IDENTITY holding no store's identity, which is
-// another program's, as isStoreWrittenIn judges one in a directory. No more of
-// it is read than storeVersionQuoted+1 bytes, and the error of reading it is
-// returned.
+// t.key + "/", but for a VERSION or IDENTITY, which is a store's only if it
+// holds a store's, as isStoreWrittenIn judges one in a backup directory. No
+// more of it is read than storeVersionQuoted+1 bytes, and the error of reading
+// it is returned.
 func (t s3Target) isStoreWrittenObject(name string) (bool, error) {
-	if name != storeIdentityFile {
+	if !contentDecides(name, false) {
 		return isStoreWritten(name), nil
 	}
 
@@ -610,7 +617,7 @@ func (t s3Target) isStoreWrittenObject(name string) (bool, error) {
 		return false, err
 	}
 
-	return isStoreFileContent(storeIdentityFile, data), nil
+	return isStoreFileContent(name, data), nil
 }
 
 // deleteObjects deletes the objects at keys, stopping at the first failure.
@@ -678,7 +685,7 @@ type dirTarget struct {
 }
 
 // removeAll removes the backup at t.path, a file, or a directory's files a
-// store writes (see removeStoreFiles), and the bbolt files E1 keeps beside it
+// store writes (see storeFilesRemoval), and the bbolt files E1 keeps beside it
 // at path + ".bolt-pre-" + v, returning the names of the files it kept.
 func (t dirTarget) removeAll() ([]string, error) {
 	return removeOwned(t.path, t.path, false)

@@ -44,7 +44,7 @@ import (
 // wipeDevStore, if cfg asks for a development wipe (see wipesDevStore),
 // removes everything the DB at cfg.dbFile owns, so that a development manager
 // starts from an empty DB (spec E3): dbFile, a file, or a directory's files a
-// store writes (see removeStoreFiles), the directories a conversion or
+// store writes (see storeFilesRemoval), the directories a conversion or
 // restore left beside it, the ".sync" file a cloud teardown left beside it
 // (which an open would otherwise put back as dbFile), the bbolt files a
 // conversion kept for rollback, and the backup at cfg.dbBkFile (see
@@ -95,7 +95,7 @@ func wipesDevStore(cfg storeConfig) bool {
 
 // removeOwned removes path + each of suffixes, every sibling of path whose
 // name is path's followed by storeBoltPreInfix, then path (see
-// removeStoreFiles, with storeDir saying whether path is a store's directory
+// storeFilesRemoval, with storeDir saying whether path is a store's directory
 // rather than a backup's), returning the names of the files it kept in a path
 // that is a directory. An empty path owns nothing, so nothing is removed. The
 // suffixed paths go first, so that a crash part way never leaves a
@@ -103,7 +103,9 @@ func wipesDevStore(cfg storeConfig) bool {
 // removing any of them, it refuses them all if any is not wr's to remove (see
 // refuseNotRemovable), naming path as name, and each other by its own path,
 // which is name plus its suffix unless path is the target of a link at name,
-// so a refusal never leaves a half-wiped store.
+// so a refusal never leaves a half-wiped store. It judges path's files (see
+// storeFilesRemoval) before removing anything too, so a file there it cannot
+// read fails it with nothing removed.
 func removeOwned(path, name string, storeDir bool, suffixes ...string) ([]string, error) {
 	if path == "" {
 		return nil, nil
@@ -118,13 +120,18 @@ func removeOwned(path, name string, storeDir bool, suffixes ...string) ([]string
 		return nil, err
 	}
 
+	removeFiles, err := storeFilesRemoval(path, storeDir)
+	if err != nil {
+		return nil, err
+	}
+
 	for _, p := range paths {
 		if err = os.RemoveAll(p); err != nil {
 			return nil, err
 		}
 	}
 
-	return removeStoreFiles(path, storeDir)
+	return removeFiles()
 }
 
 // leftoverPaths returns path + each of suffixes, then every sibling of path
@@ -215,55 +222,38 @@ func refuseNotRemovable(path, name string, storeDir bool) error {
 		"untouched", taken, what)
 }
 
-// removeStoreFiles removes path if it is not a directory: a regular file or a
-// symbolic link, as removeOwned refuses anything else. If it is, it removes
-// each of its files a store writes (see removeStoreDirFiles, which storeDir is
-// passed to), by their whole names, then path if that leaves it empty, and
-// returns the names of the files it kept, which no store writes.
-func removeStoreFiles(path string, storeDir bool) ([]string, error) {
+// storeFilesRemoval returns a function that removes path if it is not a
+// directory: a regular file or a symbolic link, as removeOwned refuses
+// anything else. If it is, the function removes each of its files a store
+// writes, judged now (see storeDirFilesToRemove, which storeDir is passed
+// to), by their whole names, then path if that leaves it empty, and returns
+// the names of the files it kept, which no store writes.
+func storeFilesRemoval(path string, storeDir bool) (func() ([]string, error), error) {
 	info, err := os.Lstat(path)
 
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
-		return nil, nil
+		return func() ([]string, error) { return nil, nil }, nil
 	case err != nil:
 		return nil, err
 	case !info.IsDir():
-		return nil, os.Remove(path)
+		return func() ([]string, error) { return nil, os.Remove(path) }, nil
 	}
 
-	kept, err := removeStoreDirFiles(path, storeDir)
-	if err != nil || len(kept) > 0 {
-		return kept, err
-	}
-
-	return nil, os.Remove(path)
-}
-
-// removeStoreDirFiles removes each entry in the directory dir that a store
-// writes (see isStoreWrittenIn), and, if storeDir, as dir is a store's
-// directory, its backup stage (see isBackupStage), returning the names of the
-// others, which it keeps: a subdirectory named as a store's file is not a
-// store's, nor is an IDENTITY holding no store's identity. It judges every
-// entry before removing any (see storeDirFilesToRemove), so an IDENTITY it
-// cannot read fails it with dir as it was.
-func removeStoreDirFiles(dir string, storeDir bool) ([]string, error) {
-	removed, kept, err := storeDirFilesToRemove(dir, storeDir)
+	removed, kept, err := storeDirFilesToRemove(path, storeDir)
 	if err != nil {
 		return nil, err
 	}
 
-	for _, name := range removed {
-		if err = os.RemoveAll(filepath.Join(dir, name)); err != nil {
-			return nil, err
-		}
-	}
-
-	return kept, nil
+	return func() ([]string, error) { return removeJudged(path, removed, kept) }, nil
 }
 
 // storeDirFilesToRemove returns the names of the entries in the directory dir
-// that removeStoreDirFiles, given storeDir, removes, and of those it keeps.
+// that a development wipe removes, and of those it keeps: each a store writes
+// (see isStoreWrittenIn, which storeDir is passed to), and, if storeDir, as
+// dir is a store's directory, its backup stage (see isBackupStage), is
+// removed; any other is kept, such as a subdirectory named as a store's file,
+// or an IDENTITY, or a backup's VERSION, holding no store's.
 func storeDirFilesToRemove(dir string, storeDir bool) ([]string, []string, error) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
@@ -273,7 +263,7 @@ func storeDirFilesToRemove(dir string, storeDir bool) ([]string, []string, error
 	var removed, kept []string
 
 	for _, entry := range entries {
-		written, errw := isStoreWrittenIn(dir, entry)
+		written, errw := isStoreWrittenIn(dir, entry, storeDir)
 		if errw != nil {
 			return nil, nil, errw
 		}
@@ -286,6 +276,22 @@ func storeDirFilesToRemove(dir string, storeDir bool) ([]string, []string, error
 	}
 
 	return removed, kept, nil
+}
+
+// removeJudged removes the entries removed of the directory dir, then dir if
+// it keeps none, kept naming the others, and returns kept.
+func removeJudged(dir string, removed, kept []string) ([]string, error) {
+	for _, name := range removed {
+		if err := os.RemoveAll(filepath.Join(dir, name)); err != nil {
+			return nil, err
+		}
+	}
+
+	if len(kept) > 0 {
+		return kept, nil
+	}
+
+	return nil, os.Remove(dir)
 }
 
 // warnWipeKept logs at warn, if there are any, the names of the files no store

@@ -149,6 +149,16 @@ func plantSocket(_, path string) (func(), string) {
 	return nil, ""
 }
 
+// wipeForeignContents returns contents of a backup's VERSION or IDENTITY that
+// no store writes, which a development wipe keeps, and how a test describes
+// each: a tick refuses each as another program's (errBackupForeignFile).
+func wipeForeignContents() []struct{ how, content string } {
+	return []struct{ how, content string }{
+		{"holding notes", "precious notes\n"},
+		{"that is empty", ""},
+	}
+}
+
 // fakeS3Reader reads an object of fake at key from r, counting the bytes it
 // gives in fake's served.
 type fakeS3Reader struct {
@@ -514,7 +524,8 @@ func (f *fakeS3Objects) DeleteFile(path string) error {
 	return nil
 }
 
-// ListEntries lists under prefix dir as S3 does with the "/" delimiter.
+// ListEntries lists under prefix dir as S3 does with the "/" delimiter, in
+// key order, as ListObjectsV2 does.
 func (f *fakeS3Objects) ListEntries(dir string) ([]muxfys.RemoteAttr, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -534,7 +545,9 @@ func (f *fakeS3Objects) ListEntries(dir string) ([]muxfys.RemoteAttr, error) {
 
 	var entries []muxfys.RemoteAttr
 
-	for key, data := range f.objects {
+	for _, key := range slices.Sorted(maps.Keys(f.objects)) {
+		data := f.objects[key]
+
 		rest, ok := strings.CutPrefix(key, dir)
 		if !ok {
 			continue
@@ -769,30 +782,76 @@ func TestStoreDevWipe(t *testing.T) {
 			})
 		}
 
-		Convey("with an IDENTITY holding notes in the backup directory only, an open removes the store's "+
-			"IDENTITY and the backup's other files, keeps the backup's IDENTITY, warning that it did, and "+
-			"creates an empty store with a new identity", func() {
-			original := readIdentity(cfg.dbFile)
-			So(original, ShouldNotBeBlank)
+		Convey("with a VERSION naming no store format in the db directory, which is damage, not another "+
+			"program's file, an open removes it with the store and creates an empty store", func() {
+			version := filepath.Join(cfg.dbFile, storeVersionFile)
+			plantFileHolding(version, "garbage\n")
 
-			backupIdentity := filepath.Join(cfg.dbBkFile, storeIdentityFile)
-			plantFileHolding(backupIdentity, "precious notes\n")
+			soStoreHoldsNoJobs(openStoreWiping(ctx, cfg))
 
-			warnings := wipingOpenWarnings(ctx, cfg)
-
-			So(dirNames(t, cfg.dbBkFile), ShouldResemble, []string{storeIdentityFile})
-
-			data, err := os.ReadFile(backupIdentity)
+			data, err := os.ReadFile(version)
 			So(err, ShouldBeNil)
-			So(string(data), ShouldEqual, "precious notes\n")
-			So(warnings, ShouldContainSubstring, `msg="`+devWipeKeptLogMsg+`" path=`+cfg.dbBkFile+
-				` files=[`+storeIdentityFile+`]`)
-			So(warnings, ShouldNotContainSubstring, "path="+cfg.dbFile+" ")
-			So(readIdentity(cfg.dbFile), ShouldNotEqual, original)
+			So(string(data), ShouldEqual, fmt.Sprintf("%s%d\n", storeVersionPrefix, storeVersion))
 		})
 
-		conveyUnlessRoot("with an unreadable IDENTITY in the db directory, an open fails on the read, removing "+
-			"nothing from the db directory", func() {
+		for _, name := range []string{storeIdentityFile, storeVersionFile} {
+			for _, foreign := range wipeForeignContents() {
+				Convey("with "+name+" "+foreign.how+" in the backup directory only, an open removes the store's "+
+					"IDENTITY and the backup's other files, keeps the backup's "+name+", warning that it did, "+
+					"and creates an empty store with a new identity", func() {
+					original := readIdentity(cfg.dbFile)
+					So(original, ShouldNotBeBlank)
+
+					backupFile := filepath.Join(cfg.dbBkFile, name)
+					plantFileHolding(backupFile, foreign.content)
+
+					warnings := wipingOpenWarnings(ctx, cfg)
+
+					So(dirNames(t, cfg.dbBkFile), ShouldResemble, []string{name})
+
+					data, err := os.ReadFile(backupFile)
+					So(err, ShouldBeNil)
+					So(string(data), ShouldEqual, foreign.content)
+					So(warnings, ShouldContainSubstring, `msg="`+devWipeKeptLogMsg+`" path=`+cfg.dbBkFile+
+						` files=[`+name+`]`)
+					So(warnings, ShouldNotContainSubstring, "path="+cfg.dbFile+" ")
+					So(readIdentity(cfg.dbFile), ShouldNotEqual, original)
+				})
+			}
+
+			conveyUnlessRoot("with an unreadable "+name+" in the backup directory, an open warns that it could "+
+				"not remove the backup, keeps all its files and the bbolt file kept beside it, and creates an empty "+
+				"store", func() {
+				path := filepath.Join(cfg.dbBkFile, name)
+				pre := cfg.dbBkFile + storeWipeBoltPre
+				So(os.WriteFile(pre, []byte("bbolt"), dbFilePermission), ShouldBeNil)
+
+				files := dirNames(t, cfg.dbBkFile)
+
+				So(os.Chmod(path, 0), ShouldBeNil)
+				Reset(func() { So(os.Chmod(path, dbFilePermission), ShouldBeNil) })
+
+				warnings := wipingOpenWarnings(ctx, cfg)
+
+				So(warnings, ShouldContainSubstring, `msg="Failed to remove database backup file" path=`+
+					cfg.dbBkFile)
+				So(warnings, ShouldContainSubstring, "permission denied")
+				So(dirNames(t, cfg.dbBkFile), ShouldResemble, files)
+				So(pre, shouldExist)
+			})
+		}
+
+		conveyUnlessRoot("with an unreadable IDENTITY in the db directory, and the leftovers of a conversion and "+
+			"a restore beside it, an open fails on the read, removing nothing from the db directory and none "+
+			"of the leftovers", func() {
+			plantConversionLeftovers(cfg)
+			plantRestoreLeftovers(cfg.dbFile)
+
+			leftovers := []string{
+				cfg.dbFile + storeConvertingSuffix, cfg.dbFile + storeWipeBoltPre, cfg.dbFile + storeRestoringSuffix,
+				cfg.dbFile + storeCorruptSuffix,
+			}
+
 			path := filepath.Join(cfg.dbFile, storeIdentityFile)
 			before := storeDirIdentity(t, cfg.dbFile)
 
@@ -806,6 +865,10 @@ func TestStoreDevWipe(t *testing.T) {
 			So(result.err.Error(), ShouldContainSubstring, path)
 			So(os.Chmod(path, dbFilePermission), ShouldBeNil)
 			So(storeDirIdentity(t, cfg.dbFile), ShouldResemble, before)
+
+			for _, leftover := range leftovers {
+				So(leftover, shouldExist)
+			}
 		})
 
 		Convey("with directories named as a store's files, holding a file no store writes, in the db directory "+
@@ -996,6 +1059,10 @@ func TestStoreDevWipe(t *testing.T) {
 			storeWipeS3Key+storeWipeBoltPreOld,
 		)
 
+		fake.mu.Lock()
+		fake.objects[storeWipeS3Key+"/"+storeVersionFile] = fmt.Appendf(nil, "%s%d\n", storeVersionPrefix, storeVersion)
+		fake.mu.Unlock()
+
 		Convey("with objects no store writes beside them under the backup's prefix, an open deletes only the "+
 			"store's and creates an empty store, warning that it kept the others", func() {
 			foreign := []string{storeWipeS3Key + "/sub/precious.txt", storeWipeS3Key + "/a/00000001.ckpt",
@@ -1029,53 +1096,56 @@ func TestStoreDevWipe(t *testing.T) {
 			So(kept[0], ShouldNotContainSubstring, "VERSION")
 		})
 
-		Convey("with an IDENTITY holding notes under the backup's prefix, an open deletes the store's other "+
-			"objects, keeps the IDENTITY, warning that it did, and creates an empty store", func() {
-			identity := storeWipeS3Key + "/" + storeIdentityFile
+		for _, name := range []string{storeIdentityFile, storeVersionFile} {
+			key := storeWipeS3Key + "/" + name
 
-			fake.mu.Lock()
-			fake.objects[identity] = []byte("precious notes\n")
-			fake.mu.Unlock()
+			for _, foreign := range wipeForeignContents() {
+				Convey("with "+name+" "+foreign.how+" under the backup's prefix, an open deletes the store's "+
+					"other objects, keeps the "+name+", warning that it did, and creates an empty store", func() {
+					fake.mu.Lock()
+					fake.objects[key] = []byte(foreign.content)
+					fake.mu.Unlock()
 
-			capture := captureLogsAtLevel("warn")
+					capture := captureLogsAtLevel("warn")
 
-			Reset(clog.ToDefault)
+					Reset(clog.ToDefault)
 
-			soStoreHoldsNoJobs(openStoreWiping(ctx, cfg))
+					soStoreHoldsNoJobs(openStoreWiping(ctx, cfg))
 
-			So(fake.keys(), ShouldResemble, []string{identity})
+					So(fake.keys(), ShouldResemble, []string{key})
 
-			fake.mu.Lock()
-			kept := string(fake.objects[identity])
-			fake.mu.Unlock()
+					fake.mu.Lock()
+					kept := string(fake.objects[key])
+					fake.mu.Unlock()
 
-			So(kept, ShouldEqual, "precious notes\n")
+					So(kept, ShouldEqual, foreign.content)
 
-			warnings := capture.String()
-			So(warnings, ShouldContainSubstring, `msg="`+devWipeKeptLogMsg+`" path=`+storeWipeS3Backup+
-				` files=[`+storeIdentityFile+`]`)
-			So(warnings, ShouldNotContainSubstring, "Failed to remove database backup file")
-		})
+					warnings := capture.String()
+					So(warnings, ShouldContainSubstring, `msg="`+devWipeKeptLogMsg+`" path=`+storeWipeS3Backup+
+						` files=[`+name+`]`)
+					So(warnings, ShouldNotContainSubstring, "Failed to remove database backup file")
+				})
+			}
 
-		Convey("with an IDENTITY of 100 bytes under the backup's prefix that fails part way through reading, an "+
-			"open warns with that error, keeping the IDENTITY, and creates an empty store", func() {
-			identity := storeWipeS3Key + "/" + storeIdentityFile
+			Convey("with "+name+" of 100 bytes under the backup's prefix that fails part way through reading, "+
+				"an open warns with that error, deleting nothing, and creates an empty store", func() {
+				fake.mu.Lock()
+				fake.objects[key] = bytes.Repeat([]byte("x"), 100)
+				fake.mu.Unlock()
+				fake.failDownloading(errIdentityTestDownload, key)
 
-			fake.mu.Lock()
-			fake.objects[identity] = bytes.Repeat([]byte("x"), 100)
-			fake.mu.Unlock()
-			fake.failDownloading(errIdentityTestDownload, identity)
+				before := fake.keys()
+				capture := captureLogsAtLevel("warn")
 
-			capture := captureLogsAtLevel("warn")
+				Reset(clog.ToDefault)
 
-			Reset(clog.ToDefault)
+				soStoreHoldsNoJobs(openStoreWiping(ctx, cfg))
 
-			soStoreHoldsNoJobs(openStoreWiping(ctx, cfg))
-
-			So(fake.keys(), ShouldContain, identity)
-			So(capture.String(), ShouldContainSubstring, `msg="Failed to remove database backup file" path=`+
-				storeWipeS3Backup+` err="`+errIdentityTestDownload.Error())
-		})
+				So(fake.keys(), ShouldResemble, before)
+				So(capture.String(), ShouldContainSubstring, `msg="Failed to remove database backup file" path=`+
+					storeWipeS3Backup+` err="`+errIdentityTestDownload.Error())
+			})
+		}
 
 		Convey("with a store's IDENTITY under the backup's prefix, an open deletes them all", func() {
 			fake.mu.Lock()
