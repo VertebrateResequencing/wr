@@ -107,8 +107,8 @@ const (
 	backupClaimedLogMsg = "incremental backup refused: another store is shipping to this backup; give each " +
 		"manager its own backup location"
 
-	// backupCheckDownloadName is the name in a store's directory that a tick
-	// downloads the backup's VERSION or IDENTITY to, to check it; recovery
+	// backupCheckDownloadName is the name in a store's directory that a first
+	// tick downloads the backup's VERSION or IDENTITY to, to check it; recovery
 	// deletes it, as a .tmp file, if a crash leaves it. The development wipe
 	// downloads an S3 backup's under it too, in a temporary directory.
 	backupCheckDownloadName = "backup-check" + storeTmpExt
@@ -1365,11 +1365,13 @@ func (s *logStore) claimBackup(read backupRead) ([]string, error) {
 }
 
 // readBackupIdentity returns the identity the backup's storeIdentityFile holds,
-// "" if it holds none, read through a download into the store's directory. A
-// failure to read it is an error, never "", so that it never counts as
+// "" if it holds none, read in one small read or GET of at most
+// storeVersionQuoted+1 bytes, so that a file of any size in its place costs a
+// tick no more: one longer than storeVersionQuoted holds no store's identity.
+// A failure to read it is an error, never "", so that it never counts as
 // another store's.
 func (s *logStore) readBackupIdentity() (string, error) {
-	data, err := s.readBackupFile(storeIdentityFile)
+	data, err := s.inc.target.readStart(storeIdentityFile, storeVersionQuoted)
 	if err != nil {
 		return "", err
 	}

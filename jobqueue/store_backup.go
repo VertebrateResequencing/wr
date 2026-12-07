@@ -139,6 +139,7 @@ const (
 // stand a fake in for S3 (see newS3Objects).
 type s3Objects interface {
 	DownloadFile(source, dest string) error
+	OpenFile(path string, offset int64) (io.ReadCloser, error)
 	UploadFile(source, dest, contentType string) error
 	DeleteFile(path string) error
 	ListEntries(dir string) ([]muxfys.RemoteAttr, error)
@@ -220,6 +221,11 @@ type backupTarget interface {
 	// download copies the store backup's file name to the local path local,
 	// creating any directories it needs.
 	download(name, local string) error
+
+	// readStart returns at most the first n+1 bytes of the store backup's
+	// file name, so a caller can tell a file longer than n from one of n
+	// bytes without reading, or downloading, all of it.
+	readStart(name string, n int64) ([]byte, error)
 
 	// fetchFile returns a local path holding a one-file backup: the file
 	// itself, or a download of it into dir, which done removes.
@@ -496,6 +502,19 @@ func (t s3Target) download(name, local string) error {
 	}
 
 	return t.objects.DownloadFile(t.key+"/"+name, local)
+}
+
+// readStart returns at most the first n+1 bytes of the object name under
+// t.key, reading no more of the GET's body than that.
+func (t s3Target) readStart(name string, n int64) ([]byte, error) {
+	rc, err := t.objects.OpenFile(t.key+"/"+name, 0)
+	if err != nil {
+		return nil, err
+	}
+
+	data, err := io.ReadAll(io.LimitReader(rc, n+1))
+
+	return data, errors.Join(err, rc.Close())
 }
 
 // fetchFile downloads the object at t.key into dir. Something other than a
@@ -853,6 +872,19 @@ func (t dirTarget) download(name, local string) error {
 	_, err = io.Copy(out, in)
 
 	return errors.Join(err, out.Close(), in.Close())
+}
+
+// readStart returns at most the first n+1 bytes of the file name of the
+// backup (see readFileStart). Something other than a regular file there is
+// errBackupNameTaken, naming it, and is left, as download refuses it.
+func (t dirTarget) readStart(name string, n int64) ([]byte, error) {
+	path := filepath.Join(t.path, filepath.FromSlash(name))
+
+	if err := refuseNotRegular(path, errBackupNameTaken); err != nil {
+		return nil, err
+	}
+
+	return readFileStart(path, n)
 }
 
 // fetchFile returns t.path itself, which it never changes.

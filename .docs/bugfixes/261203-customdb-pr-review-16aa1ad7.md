@@ -7014,3 +7014,77 @@
     keeps the D3 bound. Mutants (upper-case check disabled; stopped gate
     removed) killed. Gates: vet 5 tag sets, lint 0 issues, changed tests
     -race -count 20, farmgate runs/p8a4fix test, race and speed PASS.
+- [x] Every backup tick after the first reads the backup's IDENTITY in full,
+  however large (PR review pass 8 area A5 finding 1): readBackupIdentity
+  (jobqueue/store_backup_tick.go ~1371) reads through readBackupFile and
+  downloadBackupFile (store_content.go ~387), which copy the whole file into
+  the backup stage in the store's directory and os.ReadFile it, unbounded;
+  the spec says a later tick reads IDENTITY again in "one small read or
+  GET", and the first tick's backupStoreFiles skips anything longer than
+  storeVersionQuoted. A large file put in IDENTITY's place makes every tick
+  (30s) copy it onto the store's own filesystem and into memory, or GET it
+  whole from S3, before refusing with errBackupClaimed.
+  - Source: pass 8 A5 reviewer, red TestP8A5LaterTickReadsHugeIdentity
+    (IDENTITY overwritten with 16MiB after one successful tick; two more
+    ticks each downloaded 16777216 bytes, expected <= 65).
+  - Red command: `CGO_ENABLED=1 go test -tags netgo --count 1 ./jobqueue
+    -run '^TestLogStoreIncrementalBackupIdentityEachTick$'` on HEAD plus the
+    two new cases (IDENTITY replaced after a successful tick by 16MiB
+    starting with the store's own identity and a newline; two more ticks).
+    Both ticks still failed with errBackupClaimed, but the directory case
+    read `Expected '16777216' to be less than or equal to '65'` (largest
+    download, through a readSizeTarget wrapper set by setBackupTarget) and
+    the S3 case `Expected '33554432' to be less than or equal to '130'`
+    (bytes the fake S3 served for IDENTITY over the two ticks).
+  - Cause: readBackupIdentity read through readBackupFile and
+    downloadBackupFile, a whole-file download into the backup stage, then
+    os.ReadFile; nothing bounded a later tick's read, unlike the first
+    tick's backupStoreFiles, which skips an entry longer than
+    storeVersionQuoted from the listing it already has.
+  - Fix: backupTarget gains readStart(name, n), at most n+1 bytes of a
+    backup's file: dirTarget's refuses a non-regular file as download does
+    (errBackupNameTaken, left untouched) and reads with readFileStart;
+    s3Target's GETs through the s3Objects seam's new OpenFile (muxfys
+    S3Accessor.OpenFile) and reads at most n+1 bytes of the body before
+    closing it. readBackupIdentity reads readStart(IDENTITY,
+    storeVersionQuoted) directly, so a later tick puts nothing in the
+    store's directory; 65 bytes never parse as an identity, so a longer
+    file follows the existing errBackupClaimed path. A failed read stays an
+    error (startAgainIfIdentityGone, unchanged). The first tick and
+    backupContent keep their size-gated downloads. muxfys offers no
+    bounded-range GET, so the S3 GET is open-ended and its body is closed
+    after 65 bytes. Tests: the fake S3 gains OpenFile (NoSuchKey for a
+    missing object, half then failDownloading's error) and counts served
+    bytes; the later-tick "download of IDENTITY unreadable" case is removed
+    (a later tick downloads nothing, and the backup-IDENTITY-unreadable
+    case covers a failed read) and failOnceDownloadTarget became
+    failOnceReadTarget.
+  - Mutants (scratch copy, TestLogStoreIncrementalBackupIdentity* and
+    TestLogStoreBackupNamesNotRegular): dirTarget.readStart unbounded
+    KILLED (16777216 > 65); s3Target.readStart without LimitReader KILLED
+    (33554432 > 130); readBackupIdentity back on readBackupFile KILLED
+    (both); limit 32, the identity's hex length, KILLED (the huge file
+    starting with the store's identity read as its own, ticks returned
+    nil); dirTarget.readStart without refuseNotRegular KILLED (mid-run
+    symbolic-link IDENTITY message changed).
+  - Review round 1 FAIL: a mutant dropping rc.Close() from
+    s3Target.readStart survived, as the fake's OpenFile returned an
+    io.NopCloser; in production an unclosed GET body leaks a connection
+    every tick. The fake's reader now counts closes, and OpenFile the readers
+    it returns (getsOf); soEveryGetClosed asserts the expected number of
+    GETs and that every one was closed, in the S3 later-tick cases: the
+    failed read (failDownloading), a new successful tick with IDENTITY still
+    the store's own, and the 16MiB IDENTITY. The no-Close mutant is now
+    KILLED in all three (`Expected: 2 Actual: 0`, twice, and `Expected: 3
+    Actual: 0`).
+  - Gates: go vet 5 tag sets clean; make lint x3 fresh caches 0 issues;
+    changed tests (TestLogStoreIncrementalBackupIdentity*,
+    TestLogStoreBackupNamesNotRegular, TestStoreRefuseNotStoreBackup) -race
+    -count 10 pass; farmgate runs/p8a5fix2 test PASS (1408 passed,
+    farm22-hgi01) and race PASS (1408 passed, farm22-ibackup01).
+  - Review round 2 (orchestrator check, 2026-12-07): the round 1 reviewer
+    passed everything but the untested S3 body close; round 2 is test-only
+    (the fake S3 counts GETs and closes, soEveryGetClosed in the three S3
+    later-tick cases), the no-Close mutant is killed in all three, and
+    vet, lint 3x and farmgate runs/p8a5fix2 (test and race, 1408 each)
+    pass.

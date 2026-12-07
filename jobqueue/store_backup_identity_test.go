@@ -37,6 +37,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/VertebrateResequencing/wr/clog"
@@ -51,8 +52,8 @@ const storeTestForeignIdentity = "garbage\n"
 // adds at a time while it waits for a store's writer to pass a wal file.
 const identityTestBatch = 50
 
-// errIdentityTestDownload is the failure of a download of a backup's IDENTITY
-// that TestLogStoreIncrementalBackupIdentityEachTick injects.
+// errIdentityTestDownload is the failure of a download or read of a backup's
+// IDENTITY that TestLogStoreIncrementalBackupIdentityEachTick injects.
 var errIdentityTestDownload = errors.New("identity download failed")
 
 // errIdentityTestList is the failure of a listing of a backup that
@@ -62,6 +63,10 @@ var errIdentityTestList = errors.New("backup listing failed")
 // identityTestSealBatch is how many jobs TestLogStoreIncrementalBackupIdentity
 // completes for each history segment it seals.
 const identityTestSealBatch = 5
+
+// identityTestHugeBytes is the size of an IDENTITY far longer than any
+// store's.
+const identityTestHugeBytes = 16 << 20
 
 // unreadableDownloadTarget is a backupTarget whose downloads succeed but leave
 // a file that cannot be read.
@@ -493,6 +498,55 @@ func lastWALFile(dir string) uint32 {
 	return files[len(files)-1]
 }
 
+// readSizeTarget is a backupTarget that records the size of each download it
+// makes and of what each readStart returns.
+type readSizeTarget struct {
+	backupTarget
+
+	mu    sync.Mutex
+	sizes []int
+}
+
+// download downloads name to local, recording the size of what it wrote.
+func (t *readSizeTarget) download(name, local string) error {
+	if err := t.backupTarget.download(name, local); err != nil {
+		return err
+	}
+
+	info, err := os.Stat(local)
+	if err != nil {
+		return err
+	}
+
+	t.record(int(info.Size()))
+
+	return nil
+}
+
+// readStart reads the start of name, recording the size of what it returns.
+func (t *readSizeTarget) readStart(name string, n int64) ([]byte, error) {
+	data, err := t.backupTarget.readStart(name, n)
+	t.record(len(data))
+
+	return data, err
+}
+
+// record notes a read of size bytes.
+func (t *readSizeTarget) record(size int) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+
+	t.sizes = append(t.sizes, size)
+}
+
+// recorded returns the sizes of the reads made, in order.
+func (t *readSizeTarget) recorded() []int {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+
+	return slices.Clone(t.sizes)
+}
+
 func TestLogStoreIncrementalBackupIdentityEachTick(t *testing.T) {
 	if runnermode || servermode {
 		return
@@ -578,26 +632,11 @@ func TestLogStoreIncrementalBackupIdentityEachTick(t *testing.T) {
 			So(opsNamed(rec.recorded(), "put", isPart), ShouldNotBeEmpty)
 		})
 
-		Convey("when the download of the backup's IDENTITY is unreadable, its next tick fails, wrapping the "+
-			"failure, changing nothing in the backup and leaving no download behind", func() {
-			before := backupSums(cfg.dbBkFile)
-
-			setBackupTarget(s, unreadableDownloadTarget{s.inc.target})
-			rec := recordBackupOps(s)
-
-			So(s.backupTick(), ShouldWrap, fs.ErrPermission)
-			So(rec.recorded(), ShouldBeEmpty)
-			So(backupSums(cfg.dbBkFile), ShouldResemble, before)
-
-			_, errs := os.Stat(filepath.Join(cfg.dbFile, backupCheckDownloadName))
-			So(errs, ShouldWrap, fs.ErrNotExist)
-		})
-
-		Convey("when a download of the backup's IDENTITY fails once, its next tick fails, wrapping the failure, "+
+		Convey("when a read of the backup's IDENTITY fails once, its next tick fails, wrapping the failure, "+
 			"and changes nothing in the backup, and the tick after ships the new jobs", func() {
 			before := backupSums(cfg.dbBkFile)
 
-			setBackupTarget(s, &failOnceDownloadTarget{backupTarget: s.inc.target})
+			setBackupTarget(s, &failOnceReadTarget{backupTarget: s.inc.target})
 			rec := recordBackupOps(s)
 
 			So(s.backupTick(), ShouldWrap, errIdentityTestDownload)
@@ -708,6 +747,19 @@ func TestLogStoreIncrementalBackupIdentityEachTick(t *testing.T) {
 			So(s.backupTick(), ShouldBeNil)
 			So(opsNamed(rec.recorded(), "put", isPart), ShouldNotBeEmpty)
 		})
+
+		Convey("when the backup's IDENTITY is replaced by a file of 16MiB starting with its own identity, its "+
+			"next two ticks fail as claimed, each reading no more of it than storeVersionQuoted+1 bytes and "+
+			"putting nothing large in the store's directory", func() {
+			So(os.WriteFile(path, identityTestHuge(s.identity), dbFilePermission), ShouldBeNil)
+
+			sizes := &readSizeTarget{backupTarget: s.inc.target}
+			setBackupTarget(s, sizes)
+
+			soTicksRefused(s, cfg)
+			So(slices.Max(append(sizes.recorded(), 0)), ShouldBeLessThanOrEqualTo, storeVersionQuoted+1)
+			soNothingLargeIn(cfg.dbFile)
+		})
 	})
 
 	Convey("Given a log store in production deployment converted from bbolt, whose first sealed segment holds "+
@@ -786,10 +838,40 @@ func TestLogStoreIncrementalBackupIdentityEachTick(t *testing.T) {
 				before := fake.keys()
 				fake.failDownloading(errIdentityTestDownload, identityKey)
 
+				gets, _ := fake.getsOf()
 				rec := recordBackupOps(reopened)
 				So(reopened.backupTick(), ShouldWrap, errIdentityTestDownload)
 				So(rec.recorded(), ShouldBeEmpty)
 				So(fake.keys(), ShouldResemble, before)
+				soEveryGetClosed(fake, gets+1)
+			})
+
+			Convey("with the backup's IDENTITY still its own, its next tick ships the new jobs, closing the GET "+
+				"it read IDENTITY with", func() {
+				gets, _ := fake.getsOf()
+				rec := recordBackupOps(reopened)
+				So(reopened.backupTick(), ShouldBeNil)
+				So(opsNamed(rec.recorded(), "put", isPart), ShouldNotBeEmpty)
+				soEveryGetClosed(fake, gets+1)
+			})
+
+			Convey("with the backup's IDENTITY replaced by an object of 16MiB starting with its own identity, "+
+				"its next two ticks fail as claimed, each getting no more of it than storeVersionQuoted+1 "+
+				"bytes and putting nothing large in the store's directory", func() {
+				fake.putData(identityKey, identityTestHuge(reopened.identity))
+
+				before := fake.keys()
+				served := fake.servedOf(identityKey)
+				gets, _ := fake.getsOf()
+				rec := recordBackupOps(reopened)
+
+				So(reopened.backupTick(), ShouldWrap, errBackupClaimed)
+				So(reopened.backupTick(), ShouldWrap, errBackupClaimed)
+				So(rec.recorded(), ShouldBeEmpty)
+				So(fake.keys(), ShouldResemble, before)
+				So(fake.servedOf(identityKey)-served, ShouldBeLessThanOrEqualTo, 2*(storeVersionQuoted+1))
+				soNothingLargeIn(cfg.dbFile)
+				soEveryGetClosed(fake, gets+2)
 			})
 
 			Convey("with the backup's IDENTITY deleted and listing failing, its next tick fails, wrapping the "+
@@ -841,6 +923,41 @@ func setBackupTarget(s *logStore, target backupTarget) {
 	s.inc.target = target
 }
 
+// identityTestHuge returns identityTestHugeBytes of content starting with the
+// content of an IDENTITY holding id, so that only a read of all of it, or of
+// more than any store's IDENTITY, tells it from one.
+func identityTestHuge(id string) []byte {
+	data := make([]byte, identityTestHugeBytes)
+	copy(data, id+"\n")
+
+	return data
+}
+
+// soNothingLargeIn asserts that no file under dir is identityTestHugeBytes or
+// longer.
+func soNothingLargeIn(dir string) {
+	So(filepath.WalkDir(dir, func(path string, entry fs.DirEntry, err error) error {
+		if err != nil || entry.IsDir() {
+			return err
+		}
+
+		info, err := entry.Info()
+		if err == nil && info.Size() >= identityTestHugeBytes {
+			return fmt.Errorf("%s is %d bytes", path, info.Size()) //nolint:err113 // a test's failure
+		}
+
+		return err
+	}), ShouldBeNil)
+}
+
+// soEveryGetClosed asserts that fake's OpenFile has returned want readers,
+// and that every one of them has been closed.
+func soEveryGetClosed(fake *fakeS3Objects, want int) {
+	gets, closed := fake.getsOf()
+	So(gets, ShouldEqual, want)
+	So(closed, ShouldEqual, gets)
+}
+
 // soTicksRefused asserts that s's next two ticks fail with errBackupClaimed,
 // logging backupClaimedLogMsg at warn once, and change nothing in the backup
 // directory cfg names.
@@ -856,24 +973,24 @@ func soTicksRefused(s *logStore, cfg storeConfig) {
 	So(logLinesContaining(capture.String(), backupClaimedLogMsg), ShouldHaveLength, 1)
 }
 
-// failOnceDownloadTarget is a backupTarget whose first download fails with
+// failOnceReadTarget is a backupTarget whose first readStart fails with
 // errIdentityTestDownload.
-type failOnceDownloadTarget struct {
+type failOnceReadTarget struct {
 	backupTarget
 
 	failed bool
 }
 
-// download fails with errIdentityTestDownload the first time, then downloads
-// name to local.
-func (t *failOnceDownloadTarget) download(name, local string) error {
+// readStart fails with errIdentityTestDownload the first time, then reads the
+// start of name.
+func (t *failOnceReadTarget) readStart(name string, n int64) ([]byte, error) {
 	if !t.failed {
 		t.failed = true
 
-		return errIdentityTestDownload
+		return nil, errIdentityTestDownload
 	}
 
-	return t.backupTarget.download(name, local)
+	return t.backupTarget.readStart(name, n)
 }
 
 func TestLogStoreIncrementalBackupRemadeMidRun(t *testing.T) {

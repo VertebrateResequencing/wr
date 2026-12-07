@@ -29,12 +29,14 @@ package jobqueue
 // directories and S3 prefixes included, before an empty store is created.
 
 import (
+	"bytes"
 	"context"
 	"crypto/md5" //nolint:gosec // S3 etags are md5 sums
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"maps"
 	"net/http"
@@ -45,6 +47,7 @@ import (
 	"sync"
 	"syscall"
 	"testing"
+	"testing/iotest"
 	"time"
 
 	"github.com/VertebrateResequencing/muxfys/v5"
@@ -146,6 +149,35 @@ func plantSocket(_, path string) (func(), string) {
 	return nil, ""
 }
 
+// fakeS3Reader reads an object of fake at key from r, counting the bytes it
+// gives in fake's served.
+type fakeS3Reader struct {
+	fake *fakeS3Objects
+	key  string
+	r    io.Reader
+}
+
+// Read reads from r, counting what it gives.
+func (r *fakeS3Reader) Read(p []byte) (int, error) {
+	n, err := r.r.Read(p)
+
+	r.fake.mu.Lock()
+	r.fake.serve(r.key, n)
+	r.fake.mu.Unlock()
+
+	return n, err
+}
+
+// Close counts the close in fake's closedGets.
+func (r *fakeS3Reader) Close() error {
+	r.fake.mu.Lock()
+	defer r.fake.mu.Unlock()
+
+	r.fake.closedGets++
+
+	return nil
+}
+
 // fakeS3Objects is an in-memory bucket standing in for S3. Its ListEntries
 // lists as S3 does with the "/" delimiter: the objects whose keys start with
 // the prefix and have no "/" after it, and once each, ending in "/", the
@@ -170,6 +202,9 @@ type fakeS3Objects struct {
 	downloadErrs map[string]error
 	downloads    []string
 	parts        []string
+	served       map[string]int
+	gets         int
+	closedGets   int
 }
 
 // withFakeS3Objects makes newS3Objects return a new fakeS3Objects holding
@@ -290,7 +325,8 @@ func (f *fakeS3Objects) keys() []string {
 // file a killed download left, then renames it to dest. A download
 // failDownloading made fail stages half the object, then removes the part file
 // and returns the error, as minio does on a failed read. It records the path
-// of each part file, which stagedParts returns.
+// of each part file, which stagedParts returns, and counts the bytes it
+// staged, which servedOf returns.
 func (f *fakeS3Objects) DownloadFile(source, dest string) error {
 	dir := filepath.Dir(dest)
 	if err := os.MkdirAll(dir, dbUnreadableDirMode); err != nil {
@@ -304,8 +340,7 @@ func (f *fakeS3Objects) DownloadFile(source, dest string) error {
 	f.mu.Unlock()
 
 	if !ok {
-		return minio.ErrorResponse{Code: "NoSuchKey", Message: "The specified key does not exist.", Key: source,
-			StatusCode: http.StatusNotFound}
+		return fakeS3NoSuchKey(source)
 	}
 
 	etag := md5.Sum(data) //nolint:gosec // an etag, as S3 makes one
@@ -319,6 +354,7 @@ func (f *fakeS3Objects) DownloadFile(source, dest string) error {
 
 	f.mu.Lock()
 	f.parts = append(f.parts, part)
+	f.serve(source, len(staged))
 	f.mu.Unlock()
 
 	if err := appendFile(part, staged); err != nil {
@@ -332,6 +368,13 @@ func (f *fakeS3Objects) DownloadFile(source, dest string) error {
 	return os.Rename(part, dest)
 }
 
+// fakeS3NoSuchKey returns the error minio gives for a GET of the missing
+// object at key: a minio.ErrorResponse coded NoSuchKey.
+func fakeS3NoSuchKey(key string) error {
+	return minio.ErrorResponse{Code: "NoSuchKey", Message: "The specified key does not exist.", Key: key,
+		StatusCode: http.StatusNotFound}
+}
+
 // appendFile appends data to the file at path, creating it if need be.
 func appendFile(path string, data []byte) error {
 	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_APPEND, dbFilePermission)
@@ -342,6 +385,60 @@ func appendFile(path string, data []byte) error {
 	_, err = f.Write(data)
 
 	return errors.Join(err, f.Close())
+}
+
+// serve notes that size bytes of the object at key were handed out. f.mu must
+// be held.
+func (f *fakeS3Objects) serve(key string, size int) {
+	if f.served == nil {
+		f.served = make(map[string]int)
+	}
+
+	f.served[key] += size
+}
+
+// getsOf returns how many readers OpenFile has returned, and how many of
+// them have been closed.
+func (f *fakeS3Objects) getsOf() (int, int) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	return f.gets, f.closedGets
+}
+
+// servedOf returns how many bytes of the object at key f has handed out.
+func (f *fakeS3Objects) servedOf(key string) int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	return f.served[key]
+}
+
+// OpenFile returns a reader of the object at path from offset, as a GET of it
+// gives: a missing object is a minio.ErrorResponse coded NoSuchKey; for one
+// failDownloading made fail, the reader gives half the object, then the
+// error. It counts the bytes read from it, which servedOf returns, and the
+// readers it returns and those closed, which getsOf returns.
+func (f *fakeS3Objects) OpenFile(path string, offset int64) (io.ReadCloser, error) {
+	f.mu.Lock()
+	data, ok := f.objects[path]
+	failure := f.downloadErrs[path]
+	f.mu.Unlock()
+
+	if !ok {
+		return nil, fakeS3NoSuchKey(path)
+	}
+
+	var r io.Reader = bytes.NewReader(data[min(offset, int64(len(data))):])
+	if failure != nil {
+		r = io.MultiReader(io.LimitReader(r, int64(len(data)/2)), iotest.ErrReader(failure))
+	}
+
+	f.mu.Lock()
+	f.gets++
+	f.mu.Unlock()
+
+	return &fakeS3Reader{fake: f, key: path, r: r}, nil
 }
 
 // failDownloading makes every later DownloadFile of key fail with err part way
