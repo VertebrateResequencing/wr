@@ -35,6 +35,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -278,6 +279,20 @@ func openLogStoreIn(ctx context.Context, dir string) *logStore {
 	return s
 }
 
+// unsealedSamples returns how many of values, samples of kind of reqGroup,
+// segs's sealed segments do not hold.
+func unsealedSamples(segs *histIndex, reqGroup string, kind histSampleKind, values []int) int {
+	n := 0
+
+	for _, v := range values {
+		if _, sealed := slices.BinarySearch(segs.sampleValues(reqGroup, kind), v); !sealed {
+			n++
+		}
+	}
+
+	return n
+}
+
 // liveJob returns the keyed job as its latest durable spec and state, and
 // whether it is live.
 func (s *logStore) liveJob(key string) (*Job, bool, error) {
@@ -389,4 +404,26 @@ func (s *logStore) archivedDecodeCount() uint64 {
 // reqStatCache returns s's learned requirement cache.
 func (s *logStore) reqStatCache() *reqStatCache {
 	return s.reqStats
+}
+
+// sampleCount returns how many distinct learned-requirement samples history
+// holds: those of the sealed segments, and those of the open segment they do
+// not hold.
+func (s *logStore) sampleCount() int {
+	segs := s.segs()
+	n := 0
+
+	for _, samples := range segs.samples {
+		for kind := range histSampleKinds {
+			n += len(samples[kind])
+		}
+	}
+
+	for reqGroup, samples := range s.openSampled() {
+		for kind := range histSampleKinds {
+			n += unsealedSamples(segs, reqGroup, kind, samples[kind])
+		}
+	}
+
+	return n
 }

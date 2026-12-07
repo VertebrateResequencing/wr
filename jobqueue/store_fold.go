@@ -30,26 +30,23 @@ package jobqueue
 // reads the log from where it last read to up to the writer's durable end and
 // folds into the open history segment (see store_seal.go) every complete
 // record (with its spec), rglookup, modify and removed deps record, and the
-// learned-requirement samples of complete and exitstat records. It also holds
-// the log store's learned requirements, which it invalidates as it folds new
-// samples.
+// learned-requirement samples of complete and exitstat records, invalidating
+// the log store's learned requirements (see reqstat_cache.go) as it folds new
+// samples. It also holds what a fold writes (historyFold) and the batching of
+// its changes to the in-memory state (inFoldBatches).
 
 import (
-	"bytes"
-	"cmp"
 	"errors"
 	"fmt"
 	"io"
 	"iter"
 	"maps"
-	"slices"
 	"strings"
 	"sync/atomic"
 	"time"
 
 	"github.com/VertebrateResequencing/wr/clog"
 	"github.com/VertebrateResequencing/wr/internal"
-	"github.com/VertebrateResequencing/wr/jobqueue/scheduler"
 	"github.com/VertebrateResequencing/wr/jobqueue/wal"
 )
 
@@ -110,15 +107,10 @@ var (
 	logFoldChunkRecords atomic.Int64 //nolint:gochecknoglobals // a test seam
 )
 
-// compareReqStatValues orders sample values as their keys sort (see
-// reqStatKey): by value if neither is negative.
-func compareReqStatValues(a, b int) int {
-	if a >= 0 && b >= 0 {
-		return cmp.Compare(a, b)
-	}
-
-	return bytes.Compare(reqStatKey("", a), reqStatKey("", b))
-}
+// foldApplyBatch is how many of a fold's records it drops from the in-memory
+// state per hold of the store's lock (see dropFolded), so that a fold of one
+// large block, which no chunk splits, never holds it for long.
+const foldApplyBatch = 1024
 
 // foldComplete is a complete record a fold read: its key, seq and body after
 // the key, and the latest spec record of its key its chunk read before it, if
@@ -175,6 +167,55 @@ func (st *logState) appliedAs(c *foldComplete) *logHistory {
 	}
 
 	return nil
+}
+
+// historyFolded is one complete record a fold commits: its key, its seq and
+// the job of the history entry it makes, which nothing else holds.
+type historyFolded struct {
+	key logKey
+	seq uint64
+	job *Job
+}
+
+// historyLookup is one rglookup record a fold commits, or, if dropped, one
+// modify record, which drops every rglookup of its old key, key. seq is the
+// record's.
+type historyLookup struct {
+	repGroup string
+	key      logKey
+	seq      uint64
+	dropped  bool
+}
+
+// historyRemovedDeps is a removed deps record a fold reads: its key and seq,
+// and the dep groups the removed spec depended on.
+type historyRemovedDeps struct {
+	key     logKey
+	seq     uint64
+	depDeps []string
+}
+
+// historyFold is what one fold writes into the open history segment:
+// complete records, each with the job of its history entry, rglookup and
+// modify records in log order, the learned-requirement samples of exitstat
+// records, the postings of removed deps records, and the position in the log
+// it reaches.
+type historyFold struct {
+	complete    []historyFolded
+	lookups     []historyLookup
+	samples     []jobExitData
+	removedDeps []historyRemovedDeps
+	to          historyPos
+}
+
+// items returns how many records f folds.
+func (f *historyFold) items() int {
+	return len(f.complete) + len(f.lookups) + len(f.samples) + len(f.removedDeps)
+}
+
+// empty reports whether f folds no record.
+func (f *historyFold) empty() bool {
+	return f.items() == 0
 }
 
 // foldRead is one fold's reading of the log, a chunk of foldNow's: the
@@ -437,14 +478,6 @@ func frameIdxs(refs iter.Seq[wal.Ref]) (map[wal.Ref]map[uint32]bool, int) {
 	return frames, n
 }
 
-// mergeReqStatValues returns the distinct values of each of values, in the
-// order the bbolt store's keys of samples sorted in (see reqStatKey).
-func mergeReqStatValues(values ...[]int) []int {
-	merged := slices.SortedFunc(slices.Values(slices.Concat(values...)), compareReqStatValues)
-
-	return slices.Compact(merged)
-}
-
 // foldLimit returns where a fold reads wal file files[i] to: durEnd, if it is
 // durFile, the end of the durable log, else the end recovery gives it.
 func (s *logStore) foldLimit(files []uint32, i int, durFile uint32, durEnd int64) (int64, error) {
@@ -702,74 +735,17 @@ func (s *logStore) readFrameRecords(frame wal.Ref, idxs map[uint32]bool,
 	})
 }
 
-// cachedReqGroupRecs returns reqGroup's last loaded learned requirements (nil
-// if never loaded) and whether they are current. It does no I/O.
-func (s *logStore) cachedReqGroupRecs(reqGroup string) (*scheduler.Requirements, bool) {
-	return s.reqStats.cached(reqGroup)
-}
+// inFoldBatches calls fn with each index below n, foldApplyBatch at a time
+// under the store's lock.
+func (s *logStore) inFoldBatches(n int, fn func(i int)) {
+	for start := 0; start < n; start += foldApplyBatch {
+		s.mu.Lock()
 
-// refreshReqGroupRecs loads reqGroup's learned requirements if they are not
-// current (the folder invalidates them as it folds new samples), the last load
-// started at least the refresh interval ago, and no load is in flight; it
-// returns the cached value afterwards.
-func (s *logStore) refreshReqGroupRecs(reqGroup string) *scheduler.Requirements {
-	return s.reqStats.refresh(reqGroup, s.loadReqGroupRecs)
-}
-
-// refreshReqGroupRecsLater is refreshReqGroupRecs in the background, started
-// only when a load is due, and not once the store has started closing. As the
-// bbolt store's did, it takes no context.
-//
-//nolint:contextcheck,nolintlint // see above
-func (s *logStore) refreshReqGroupRecsLater(reqGroup string) {
-	s.reqStats.refreshLater(reqGroup, s.loadReqGroupRecs)
-}
-
-// warmReqGroupRecs calls refreshReqGroupRecs once for each distinct ReqGroup of
-// jobs.
-//
-//nolint:contextcheck,nolintlint // as refreshReqGroupRecsLater
-func (s *logStore) warmReqGroupRecs(jobs []*Job) {
-	s.reqStats.warm(jobs, s.loadReqGroupRecs)
-}
-
-// reqStatChanges returns the learned-requirements cache's change stamp.
-func (s *logStore) reqStatChanges() uint32 {
-	return s.reqStats.changes.Load()
-}
-
-// setReqStatRefreshInterval sets the least time between loads of one ReqGroup's
-// learned requirements.
-func (s *logStore) setReqStatRefreshInterval(d time.Duration) {
-	s.reqStats.interval = d
-}
-
-// setRecRounding sets the rounding, in seconds and MBs, of recommended reserve
-// times and memory/disk.
-func (s *logStore) setRecRounding(secRound, mbRound int) {
-	s.recSecRound = secRound
-	s.recMBRound = mbRound
-}
-
-// loadReqGroupRecs reads reqGroup's learned requirements from the samples
-// history holds: those of the sealed segments and those the folder has
-// published of the open one, each distinct value once, in the order the
-// bbolt store's keys sorted them in (see reqStatKey).
-func (s *logStore) loadReqGroupRecs(reqGroup string) (*scheduler.Requirements, error) {
-	secRound := recommendationRound(s.recSecRound, RecSecRound)
-	mbRound := recommendationRound(s.recMBRound, RecMBRound)
-
-	return loadLearnedReqsWith(reqGroup, secRound, mbRound, func(kind histSampleKind, round int) (int, error) {
-		// taken as each kind is read, once the load has begun (see
-		// loadLearnedReqsWith), so that it reads every sample published before
-		// then, as the invalidation that made it due expects
-		segs, open := s.segs(), s.openSampled()
-
-		w := newReqStatWindow()
-		for _, v := range mergeReqStatValues(segs.sampleValues(reqGroup, kind), open.values(reqGroup, kind)) {
-			w.add(v)
+		for i := start; i < min(start+foldApplyBatch, n); i++ {
+			fn(i)
 		}
 
-		return roundRecommendation(w.recommendation, w.maxVal, round), nil
-	})
+		s.mu.Unlock()
+		callHook(&logFoldBatchHook)
+	}
 }

@@ -61,11 +61,6 @@ const historyBoltFile = "history.bolt"
 // store, which can be the only copy of its jobs.
 var errStoreHistoryBolt = errors.New("store written by a pre-release wr that kept history in history.bolt")
 
-// foldApplyBatch is how many of a fold's records it drops from the in-memory
-// state per hold of the store's lock (see dropFolded), so that a fold of one
-// large block, which no chunk splits, never holds it for long.
-const foldApplyBatch = 1024
-
 // sampleReqGroups returns the req group of each of samples, once each.
 func sampleReqGroups(samples []histSample) []string {
 	reqGroups := make([]string, len(samples))
@@ -94,55 +89,6 @@ func (p historyPos) covers(ref wal.Ref) bool {
 // after reports whether p is later in the log than q.
 func (p historyPos) after(q historyPos) bool {
 	return p.file > q.file || (p.file == q.file && p.off > q.off)
-}
-
-// historyFolded is one complete record a fold commits: its key, its seq and
-// the job of the history entry it makes, which nothing else holds.
-type historyFolded struct {
-	key logKey
-	seq uint64
-	job *Job
-}
-
-// historyLookup is one rglookup record a fold commits, or, if dropped, one
-// modify record, which drops every rglookup of its old key, key. seq is the
-// record's.
-type historyLookup struct {
-	repGroup string
-	key      logKey
-	seq      uint64
-	dropped  bool
-}
-
-// historyRemovedDeps is a removed deps record a fold reads: its key and seq,
-// and the dep groups the removed spec depended on.
-type historyRemovedDeps struct {
-	key     logKey
-	seq     uint64
-	depDeps []string
-}
-
-// historyFold is what one fold writes into the open history segment:
-// complete records, each with the job of its history entry, rglookup and
-// modify records in log order, the learned-requirement samples of exitstat
-// records, the postings of removed deps records, and the position in the log
-// it reaches.
-type historyFold struct {
-	complete    []historyFolded
-	lookups     []historyLookup
-	samples     []jobExitData
-	removedDeps []historyRemovedDeps
-	to          historyPos
-}
-
-// items returns how many records f folds.
-func (f *historyFold) items() int {
-	return len(f.complete) + len(f.lookups) + len(f.samples) + len(f.removedDeps)
-}
-
-// empty reports whether f folds no record.
-func (f *historyFold) empty() bool {
-	return f.items() == 0
 }
 
 // historyRecent is an archived job retrieveCompleteJobsRecent returns, with
@@ -1135,20 +1081,6 @@ func (c *keyCursor) next(r *historyRead) bool {
 	return false
 }
 
-// unsealedSamples returns how many of values, samples of kind of reqGroup,
-// segs's sealed segments do not hold.
-func unsealedSamples(segs *histIndex, reqGroup string, kind histSampleKind, values []int) int {
-	n := 0
-
-	for _, v := range values {
-		if _, sealed := slices.BinarySearch(segs.sampleValues(reqGroup, kind), v); !sealed {
-			n++
-		}
-	}
-
-	return n
-}
-
 // closedOr returns errDBClosed in place of err, a history or live read's
 // error, once s is closed: the read checked isClosed before it began, but takes
 // no closeMu (see isClosed), so a close can overtake it and close the file it
@@ -1187,43 +1119,6 @@ func (s *logStore) historyJob(k logKey) (*Job, bool, error) {
 // waiting for closeMu, which waits for the first.
 func (s *logStore) isClosed() bool {
 	return s.closed.Load()
-}
-
-// inFoldBatches calls fn with each index below n, foldApplyBatch at a time
-// under the store's lock.
-func (s *logStore) inFoldBatches(n int, fn func(i int)) {
-	for start := 0; start < n; start += foldApplyBatch {
-		s.mu.Lock()
-
-		for i := start; i < min(start+foldApplyBatch, n); i++ {
-			fn(i)
-		}
-
-		s.mu.Unlock()
-		callHook(&logFoldBatchHook)
-	}
-}
-
-// sampleCount returns how many distinct learned-requirement samples history
-// holds: those of the sealed segments, and those of the open segment they do
-// not hold.
-func (s *logStore) sampleCount() int {
-	segs := s.segs()
-	n := 0
-
-	for _, samples := range segs.samples {
-		for kind := range histSampleKinds {
-			n += len(samples[kind])
-		}
-	}
-
-	for reqGroup, samples := range s.openSampled() {
-		for kind := range histSampleKinds {
-			n += unsealedSamples(segs, reqGroup, kind, samples[kind])
-		}
-	}
-
-	return n
 }
 
 // retrieveLastCompletionTimeByRepGroup returns, as UTC instants to the second,

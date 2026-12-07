@@ -592,8 +592,10 @@ reads of live jobs), `store_records.go` and `store_flat.go` the records and
 their codec, `store_recover.go`, `store_checkpoint.go`, `store_fold.go`,
 `store_seal.go` and `store_segment.go` recovery, checkpoints and history
 (`store_segment_builder.go` a segment's footer builder),
-`store_history*.go` the history queries, `store_open.go` the lock, VERSION,
-IDENTITY and open order (`store_restore.go` the restore from backup,
+`reqstat_cache.go` the learned requirements, `store_history*.go` the history
+queries (`store_readahead.go` their read-ahead of record blocks),
+`store_open.go` the lock, VERSION, IDENTITY and open order
+(`store_restore.go` the restore from backup,
 `store_wipe.go` the development wipe, `store_content.go` which files are a
 store's, `store_symlink.go` a symlinked db file, `store_fsutil.go` durable
 renames and writes), `store_backup*.go` the backups (`store_backup_parts.go`

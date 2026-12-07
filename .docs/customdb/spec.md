@@ -69,12 +69,18 @@ lets every live job's spec be addressed by file and offset.
     recovery it ran to `store_recover.go`.
   - `store_records.go`: record types and their encoding.
   - `store_recover.go`, `store_checkpoint.go`, `store_fold.go`.
+    Amended 2026-12-07: what a fold writes (`historyFold` and its kin) and
+    `inFoldBatches` moved from `store_history_read.go` to `store_fold.go`,
+    and the log store's learned-requirement accessors from `store_fold.go`
+    to `reqstat_cache.go`.
   - `store_history_bolt.go` (Phase 1 only), `store_history.go` and
     `store_segment.go` (Phase 2). Amended 2026-11-29 (item 2d.1): the
     history queries, which read segments alone, moved from
     `store_history_bolt.go` to `store_history_read.go`.
     Amended 2026-12-07: the footer builder and the sort helpers moved
-    from `store_segment.go` to `store_segment_builder.go`.
+    from `store_segment.go` to `store_segment_builder.go`, and the
+    read-ahead helper `eachInOrder` from `store_history.go` to
+    `store_readahead.go`.
   - `store_open.go`: location, lock, version, restore, dev wipe.
     Amended 2026-12-04: restore moved to `store_restore.go`, the dev wipe
     to `store_wipe.go`, store-content classification to `store_content.go`,
@@ -2699,8 +2705,12 @@ open segment, which queries read and which a restart keeps (Folder and
 history); a flush (test hook) folds, and also seals the open segment where a
 test asks for sealed history.
 
+Amended 2026-12-07: the log store's learned-requirement accessors live in
+`jobqueue/reqstat_cache.go`.
+
 **Package:** `jobqueue/`
-**File:** `jobqueue/store_fold.go`, `jobqueue/store_history_bolt.go`
+**File:** `jobqueue/store_fold.go`, `jobqueue/store_history_bolt.go`,
+`jobqueue/reqstat_cache.go`
 **Test file:** `jobqueue/store_fold_test.go`
 
 **Acceptance tests:**
@@ -2973,8 +2983,12 @@ blocks are mostly other rep groups' records; one of blocks the cache holds
 is unchanged. `BenchmarkRepGroupFullDetails` (`make speed`) times both on
 such history.
 
+Amended 2026-12-07: the read-ahead helper `eachInOrder` lives in
+`jobqueue/store_readahead.go`.
+
 **Package:** `jobqueue/`
-**File:** `jobqueue/store_history.go`, `jobqueue/store_facets.go`
+**File:** `jobqueue/store_history.go`, `jobqueue/store_facets.go`,
+`jobqueue/store_readahead.go`
 **Test file:** `jobqueue/store_history_test.go`,
 `jobqueue/store_history_limit_test.go`,
 `jobqueue/status_summary_decode_test.go`,

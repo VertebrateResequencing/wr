@@ -318,16 +318,6 @@ func (r *historyRead) segRefsElseJobs(keys []logKey, fn func(k logKey, job *Job)
 	return refs, nil
 }
 
-// halt stops l: dispatch starts no more loads, and none it started that has
-// not yet begun calls load. It returns once no load is running.
-func (l *loadAhead[T]) halt() {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-
-	l.stopped = true
-	close(l.stop)
-}
-
 // jobs returns the history entry's job of each of keys that has one, by key,
 // reading each segment block once (see histIndex.eachRecord) and each overlay
 // frame once (see overlayRecord), counting each it decodes in
@@ -1109,33 +1099,6 @@ func (x *histIndex) eachRecordOf(refs []histRef, fn func(rec histJobRecord) erro
 	return errors.Join(err, f.Close())
 }
 
-// eachInOrder calls use with what load returns of each i from 0 to n-1, in
-// order, calling load for up to ahead of them at once, ahead of use, and
-// returns the first error of either, after which it calls neither again. It
-// returns only once no load it called is running. A load running ahead while
-// use is called may begin before a use that fails returns.
-func eachInOrder[T any](n, ahead int, load func(i int) (T, error), use func(i int, v T) error) error {
-	if ahead <= 1 || n <= 1 {
-		return eachSerially(n, load, use)
-	}
-
-	l := &loadAhead[T]{results: make([]chan loaded[T], n), slots: make(chan struct{}, ahead),
-		stop: make(chan struct{})}
-
-	for i := range l.results {
-		l.results[i] = make(chan loaded[T], 1)
-	}
-
-	l.wg.Go(func() { l.dispatch(load) })
-
-	err := l.useInOrder(use)
-
-	l.halt()
-	l.wg.Wait()
-
-	return err
-}
-
 // allCached reports whether x's block cache holds the block of each of blocks,
 // the refs of each block read, of one segment, when reading ahead would only
 // add the cost of starting a goroutine per block.
@@ -1205,70 +1168,6 @@ func (x *histIndex) eachBlockRecord(frames []byte, refs []histRef, fn func(rec h
 // segs returns s's published index of its history segments.
 func (s *logStore) segs() *histIndex {
 	return s.segments.Load()
-}
-
-// loaded is what a load of eachInOrder's returned.
-type loaded[T any] struct {
-	v   T
-	err error
-}
-
-// loadAhead is what eachInOrder loads ahead with: the result of each load, a
-// slot for each load running or loaded and not yet used, and stop, closed
-// once eachInOrder calls use no more. Each load runs under mu's read lock, and
-// not at all once halt has set stopped under the write lock, so none begins
-// once eachInOrder has its first error.
-type loadAhead[T any] struct {
-	results []chan loaded[T]
-	slots   chan struct{}
-	stop    chan struct{}
-	wg      sync.WaitGroup
-	mu      sync.RWMutex
-	stopped bool
-}
-
-// dispatch calls load for each i in order in a goroutine of its own, once a
-// slot is free, until l stops.
-func (l *loadAhead[T]) dispatch(load func(i int) (T, error)) {
-	for i := range l.results {
-		select {
-		case l.slots <- struct{}{}:
-		case <-l.stop:
-			return
-		}
-
-		l.wg.Go(func() {
-			l.mu.RLock()
-			defer l.mu.RUnlock()
-
-			if l.stopped {
-				return
-			}
-
-			v, err := load(i)
-			l.results[i] <- loaded[T]{v: v, err: err}
-		})
-	}
-}
-
-// useInOrder calls use with each load's result in order, freeing its slot,
-// until a load or use fails, returning its error. A failed load's slot is not
-// freed, so no load is started with it.
-func (l *loadAhead[T]) useInOrder(use func(i int, v T) error) error {
-	for i, result := range l.results {
-		r := <-result
-		if r.err != nil {
-			return r.err
-		}
-
-		<-l.slots
-
-		if err := use(i, r.v); err != nil {
-			return err
-		}
-	}
-
-	return nil
 }
 
 // refUsage is the usage of the history entry ref names.
@@ -1360,22 +1259,6 @@ func (u *segUsages) readUnindexed() error {
 // newSegUsages returns the segUsages of r's entries of keys.
 func (r *historyRead) newSegUsages(keys []logKey) *segUsages {
 	return &segUsages{r: r, keys: keys, facets: newHistFacetReader(r.segs)}
-}
-
-// eachSerially is eachInOrder calling load for one at a time.
-func eachSerially[T any](n int, load func(i int) (T, error), use func(i int, v T) error) error {
-	for i := range n {
-		v, err := load(i)
-		if err == nil {
-			err = use(i, v)
-		}
-
-		if err != nil {
-			return err
-		}
-	}
-
-	return nil
 }
 
 // ownedJobState returns state, as a constant if it is a complete job's, else

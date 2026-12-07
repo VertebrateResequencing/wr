@@ -26,9 +26,12 @@
 package jobqueue
 
 import (
+	"bytes"
+	"cmp"
 	"context"
 	"fmt"
 	"math"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -165,6 +168,16 @@ func (c *reqStatCache) invalidate(reqGroup string) {
 	c.entryLocked(reqGroup).gen++
 }
 
+// compareReqStatValues orders sample values as their keys sort (see
+// reqStatKey): by value if neither is negative.
+func compareReqStatValues(a, b int) int {
+	if a >= 0 && b >= 0 {
+		return cmp.Compare(a, b)
+	}
+
+	return bytes.Compare(reqStatKey("", a), reqStatKey("", b))
+}
+
 // reqStatKey returns the key a learned-requirement sample of val for reqGroup
 // had in the bbolt store's buckets, so that a req group's samples sort
 // together, by value for values that are not negative. The store sorts samples
@@ -285,4 +298,84 @@ func mbToRoundedUpGB(mb int) int {
 	}
 
 	return int(math.Ceil(float64(mb) / float64(mbPerGB)))
+}
+
+// mergeReqStatValues returns the distinct values of each of values, in the
+// order the bbolt store's keys of samples sorted in (see reqStatKey).
+func mergeReqStatValues(values ...[]int) []int {
+	merged := slices.SortedFunc(slices.Values(slices.Concat(values...)), compareReqStatValues)
+
+	return slices.Compact(merged)
+}
+
+// cachedReqGroupRecs returns reqGroup's last loaded learned requirements (nil
+// if never loaded) and whether they are current. It does no I/O.
+func (s *logStore) cachedReqGroupRecs(reqGroup string) (*scheduler.Requirements, bool) {
+	return s.reqStats.cached(reqGroup)
+}
+
+// refreshReqGroupRecs loads reqGroup's learned requirements if they are not
+// current (the folder invalidates them as it folds new samples), the last load
+// started at least the refresh interval ago, and no load is in flight; it
+// returns the cached value afterwards.
+func (s *logStore) refreshReqGroupRecs(reqGroup string) *scheduler.Requirements {
+	return s.reqStats.refresh(reqGroup, s.loadReqGroupRecs)
+}
+
+// refreshReqGroupRecsLater is refreshReqGroupRecs in the background, started
+// only when a load is due, and not once the store has started closing. As the
+// bbolt store's did, it takes no context.
+//
+//nolint:contextcheck,nolintlint // see above
+func (s *logStore) refreshReqGroupRecsLater(reqGroup string) {
+	s.reqStats.refreshLater(reqGroup, s.loadReqGroupRecs)
+}
+
+// warmReqGroupRecs calls refreshReqGroupRecs once for each distinct ReqGroup of
+// jobs.
+//
+//nolint:contextcheck,nolintlint // as refreshReqGroupRecsLater
+func (s *logStore) warmReqGroupRecs(jobs []*Job) {
+	s.reqStats.warm(jobs, s.loadReqGroupRecs)
+}
+
+// reqStatChanges returns the learned-requirements cache's change stamp.
+func (s *logStore) reqStatChanges() uint32 {
+	return s.reqStats.changes.Load()
+}
+
+// setReqStatRefreshInterval sets the least time between loads of one ReqGroup's
+// learned requirements.
+func (s *logStore) setReqStatRefreshInterval(d time.Duration) {
+	s.reqStats.interval = d
+}
+
+// setRecRounding sets the rounding, in seconds and MBs, of recommended reserve
+// times and memory/disk.
+func (s *logStore) setRecRounding(secRound, mbRound int) {
+	s.recSecRound = secRound
+	s.recMBRound = mbRound
+}
+
+// loadReqGroupRecs reads reqGroup's learned requirements from the samples
+// history holds: those of the sealed segments and those the folder has
+// published of the open one, each distinct value once, in the order the
+// bbolt store's keys sorted them in (see reqStatKey).
+func (s *logStore) loadReqGroupRecs(reqGroup string) (*scheduler.Requirements, error) {
+	secRound := recommendationRound(s.recSecRound, RecSecRound)
+	mbRound := recommendationRound(s.recMBRound, RecMBRound)
+
+	return loadLearnedReqsWith(reqGroup, secRound, mbRound, func(kind histSampleKind, round int) (int, error) {
+		// taken as each kind is read, once the load has begun (see
+		// loadLearnedReqsWith), so that it reads every sample published before
+		// then, as the invalidation that made it due expects
+		segs, open := s.segs(), s.openSampled()
+
+		w := newReqStatWindow()
+		for _, v := range mergeReqStatValues(segs.sampleValues(reqGroup, kind), open.values(reqGroup, kind)) {
+			w.add(v)
+		}
+
+		return roundRecommendation(w.recommendation, w.maxVal, round), nil
+	})
 }

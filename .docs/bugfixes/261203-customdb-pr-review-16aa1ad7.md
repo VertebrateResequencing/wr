@@ -7494,3 +7494,69 @@
     fresh GOLANGCI_LINT_CACHE: 0 issues each; go.sum unchanged. farmgate
     (runs/p9segsplit/summary.txt): test PASS (1409 passed, 26 skipped, 37
     packages), race PASS (1409 passed, 25 skipped).
+- [x] History and fold code is mixed across files (PR review pass 9 area
+  A4 finding 1, smell): store_history.go (1426 lines) scatters the generic
+  read-ahead helper (eachInOrder, eachSerially, loadAhead, loaded, halt)
+  among the segment index, LRU and queries; store_history_read.go holds
+  fold code (foldApplyBatch, historyFold and its kin, inFoldBatches); and
+  store_fold.go holds the learned-requirement accessors
+  (refreshReqGroupRecs, setRecRounding, loadReqGroupRecs).
+  - Fix (pure moves, no code changes): whole top-level declarations, with
+    their doc comments, moved by the go/ast mover used for the earlier
+    splits, then goimports and `cleanorder -min-diff` on each file.
+    - New jobqueue/store_readahead.go (150 lines, copyright header and a
+      file comment) from store_history.go (1426 to 1309 lines):
+      `eachInOrder`, `eachSerially`, `loaded`, `loadAhead` and its
+      `halt`, `dispatch` and `useInOrder`. `histReadAhead` stays, as
+      `eachRecordOf` reads it; histLRU stays, as only the segment index's
+      caches use it.
+    - To store_fold.go from store_history_read.go: `foldApplyBatch`,
+      `historyFolded`, `historyLookup`, `historyRemovedDeps`, `historyFold`
+      with `items` and `empty`, and `inFoldBatches` (the folder makes
+      them; store_seal.go, store_segment.go and store_convert.go read
+      them). `historyPos` and `sampleReqGroups` stay, as recovery, the
+      backlog, backups and the index use them too.
+    - To reqstat_cache.go (beside the cache they wrap) from store_fold.go:
+      all the log store's learned-requirement accessors
+      (`cachedReqGroupRecs`, `refreshReqGroupRecs`,
+      `refreshReqGroupRecsLater`, `warmReqGroupRecs`, `reqStatChanges`,
+      `setReqStatRefreshInterval`, `setRecRounding`, `loadReqGroupRecs`)
+      and `mergeReqStatValues` and `compareReqStatValues`, which only
+      `loadReqGroupRecs` uses (and one test). No store_reqstat.go:
+      reqstat_cache.go already holds `loadLearnedReqsWith`, which
+      `loadReqGroupRecs` calls.
+    - store_fold.go's file comment now points at reqstat_cache.go for the
+      learned requirements, in place of saying it holds them, and names
+      historyFold and inFoldBatches. The spec's file list, D1 and D3
+      (dated 2026-12-07 notes, File lines) and DEVELOPERS.md's code map
+      name store_readahead.go and reqstat_cache.go.
+  - Pure-move proof (shared with the item below; a go/ast script): the
+    multiset of top-level declaration texts, doc and line comments included
+    and const/var/type blocks split into their specs, of HEAD's
+    store_history.go, store_history_read.go, store_fold.go,
+    reqstat_cache.go and store_log_inspect_test.go against those five and
+    the new store_readahead.go is identical (264 each side, 0 differing).
+    Changing `foldApplyBatch`'s value makes it report 2 differing.
+  - Files: jobqueue/store_history.go, jobqueue/store_history_read.go,
+    jobqueue/store_fold.go, jobqueue/reqstat_cache.go, new
+    jobqueue/store_readahead.go, DEVELOPERS.md, .docs/customdb/spec.md.
+  - Gates (shared with the item below): `go build ./...` ok; `go vet
+    ./...` clean with tags netgo, netgo,race, netgo,reliability,
+    netgo,reliability_repro and netgo,reliability_repro,reliability.
+    `make lint` 3 times, each with a fresh GOLANGCI_LINT_CACHE: 0 issues
+    each; go.sum unchanged. farmgate (runs/p9histsplit/summary.txt): test
+    PASS (1409 passed, 26 skipped, 37 packages), race PASS (1409 passed,
+    25 skipped).
+- [x] Test-only code in a production file (PR review pass 9 area A4
+  finding 2, smell): logStore.sampleCount and unsealedSamples
+  (store_history_read.go ~1140, ~1210) are called only by tests.
+  - Fix (pure move): `logStore.sampleCount` and `unsealedSamples` (only
+    `sampleCount` calls it) moved to jobqueue/store_log_inspect_test.go.
+    Before the move, a grep of every non-test .go file in the repo, build
+    tags or not, found no caller; the callers are store_fold_test.go,
+    store_history_fold_test.go and store_log_inspect_test.go, none of
+    them build-tagged. The vet runs under all five tag sets confirm it.
+  - Proof and gates: shared with the item above (264 declarations each
+    side, 0 differing; vet, lint 3x, farmgate test and race PASS).
+  - Files: jobqueue/store_history_read.go (1314 to 1209 lines with the
+    item above), jobqueue/store_log_inspect_test.go.
