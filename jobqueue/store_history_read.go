@@ -644,7 +644,8 @@ func (r *historyRead) selectOldest(query completeJobsQuery, counted map[string]i
 
 // decodeSelected decodes the selected candidates into page.jobs, counting how
 // many fell in each group, checking each entry it decodes as the selection
-// did (see archivedJob), so leaving out one r skips by now.
+// did (see archivedJob), so leaving out one r skips by now, and taking that
+// one out of page.counted too.
 func (r *historyRead) decodeSelected(selected []archivedJobCandidate, page *completeJobsPage) error {
 	keys := make([]logKey, len(selected))
 
@@ -660,10 +661,18 @@ func (r *historyRead) decodeSelected(selected []archivedJobCandidate, page *comp
 	page.jobs = make([]*Job, 0, len(selected))
 
 	for i, k := range keys {
-		if job := jobs[k]; job != nil {
-			page.jobs = append(page.jobs, job)
-			page.fetched[selected[i].group]++
+		job := jobs[k]
+		if job == nil {
+			// a candidate that became live since selectOldest counted it must
+			// leave counted as well as fetched, or the difference between
+			// them would add a phantom to its group's Similar.
+			page.counted[selected[i].group]--
+
+			continue
 		}
+
+		page.jobs = append(page.jobs, job)
+		page.fetched[selected[i].group]++
 	}
 
 	return nil

@@ -35,6 +35,7 @@ import (
 	"maps"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -208,6 +209,31 @@ func TestHistoryQueryRerunDuringQuery(t *testing.T) {
 		Convey("with its completion in the overlay, a query during which it is re-added "+
 			"answers with that completion or skips it", func() {
 			duringEachQuery(s, readd, []time.Time{rerunFirstEnd}, false)
+		})
+
+		Convey("with its completion in the overlay, an oldest page during whose selection it is re-added "+
+			"counts only the jobs it answers with", func() {
+			var readded atomic.Bool
+
+			hook := func() {
+				if readded.CompareAndSwap(false, true) {
+					_, errs := s.storeNewJobsGuarded(ctx, []*Job{rerunJob()}, false, nil)
+					So(errs, ShouldBeNil)
+				}
+			}
+
+			logFrameReadHook.Store(&hook)
+			Reset(func() { logFrameReadHook.Store(nil) })
+
+			page, err := s.retrieveOldestCompleteJobsByRepGroup(rerunTestRepGroup, completeJobsQuery{
+				group: func(*archivedJobFacets) (string, bool) { return "", true },
+				limit: func(string) int { return 10 },
+			})
+			So(err, ShouldBeNil)
+			So(readded.Load(), ShouldBeTrue)
+			So(s.liveKey(rerunKey()), ShouldBeTrue)
+			So(page.jobs, ShouldBeEmpty)
+			So(page.counted[""], ShouldEqual, page.fetched[""])
 		})
 
 		Convey("with its completion in the overlay, a query during which it folds answers with it", func() {
@@ -472,6 +498,7 @@ func TestHistoryQueryRerunDuringQuery(t *testing.T) {
 			})
 			So(err, ShouldBeNil)
 			So(page.jobs, ShouldBeEmpty)
+			So(page.counted[""], ShouldEqual, page.fetched[""])
 		})
 	})
 

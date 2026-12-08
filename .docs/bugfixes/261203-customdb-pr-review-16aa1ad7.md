@@ -9656,7 +9656,7 @@
 
 ## Pass 12, area A4 (history + fold), 2026-12-08
 
-- [ ] A candidate decodeSelected skips at decode time is still counted, so
+- [x] A candidate decodeSelected skips at decode time is still counted, so
   `wr status` reports a phantom "Similar" complete job: decodeSelected
   (jobqueue/store_history_read.go ~661-666) adds to page.fetched only for a
   decoded job but never takes the skipped candidate out of page.counted, so
@@ -9666,3 +9666,28 @@
   (`page.counted[selected[i].group]--`). Reviewer red: logFrameReadHook
   re-adds the rerun job during selectOldest; counted=1 fetched=0, expected
   counted-fetched == 0.
+  - Red: `go test -tags netgo -count 1 ./jobqueue -run
+    'TestHistoryQueryRerunDuringQuery'` on ed687b65 plus the tests: FAIL
+    twice, "Line 236: Expected: 0 Actual: 1" (new case: completion in the
+    overlay, logFrameReadHook re-adds the job while selectOldest reads its
+    frame, retrieveOldestCompleteJobsByRepGroup gives counted 1, fetched 0)
+    and "Line 501: Expected: 0 Actual: 1" (the existing sealed-segment
+    case, which re-adds between selectOldest and decodeSelected, now also
+    asserts counted == fetched instead of only no jobs).
+  - Approach: decodeSelected takes a candidate that yields no job out of
+    page.counted, as develop's decodeArchivedJobs did. Mutant (decrement
+    removed) fails both cases. Swept the other history queries: only the
+    oldest page counts in one step and decodes in another. The status
+    summary (addStatus), by-rep-group, recent (overlayRecent, segRecent)
+    and by-keys reads decide and count or keep each key in one step; the
+    byte pricing counts live keys on purpose; the live-job filter counts
+    uncopied jobs as it skips them.
+  - Accepted on the orchestrator's check (small prescribed fix restoring
+    develop's guard): red recorded, mutant killed, vet 5 tag sets and lint
+    3x clean, farmgate runs/p12a4fix test PASS (1436), race PASS (1436).
+- [ ] countUndecodedJobs drops a group's undecoded count when the group has
+  no decoded member, so with limit 1, two complete jobs in a group, and the
+  selected one re-added (live) before decode, the other complete job
+  vanishes from `wr status` instead of showing as Similar. develop has the
+  same `--` but could never reach it (a bolt View is a snapshot); here a
+  concurrent re-add reaches it.
