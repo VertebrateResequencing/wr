@@ -9534,3 +9534,12 @@
     tag sets clean; farmgate runs/p11a7fix test, race and speed PASS. Darwin
     vet under reliability_repro (bigdb_copy_sync_test.go unix.Syncfs) is
     out of scope: repro-only linux big-DB tooling, never built for release.
+
+## Pass 11, area A8 (server + client), 2026-12-08
+
+- [ ] A failed backup chunk request (eg. a client timeout) returns without
+  cancelling the stream (jobqueue/client.go:1866-1868; only a failed
+  w.Write calls c.cancelBackup), so the manager keeps the store's backup
+  open, on the log store holding ckptMu, until backupStreamIdleTimeout
+  (120s) ends it: checkpoints, E4 backup ticks and other backups wait
+  meanwhile. Cancel (best effort) on a chunk request error too.
