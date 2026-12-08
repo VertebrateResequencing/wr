@@ -199,9 +199,14 @@ type backupTarget interface {
 
 	// put writes the file name of a store backup, replacing any there, with
 	// what write writes: locally through a .tmp file, paced by a
-	// backupCopyWriter, then renamed into place, durably; on S3 as one object. It makes
-	// the backup's directory if need be.
+	// backupCopyWriter, then renamed into place, durably; on S3 as one
+	// object. It makes the backup's directory if need be, but no directory
+	// above it.
 	put(name string, write func(w io.Writer) error) error
+
+	// putsThroughTmp reports whether put writes name + ".tmp" in the backup
+	// before renaming it into place, so that a crash can leave one there.
+	putsThroughTmp() bool
 
 	// remove deletes the file name of a store backup, if it is there.
 	remove(name string) error
@@ -356,6 +361,12 @@ func writePacedFile(path string, taken error, write func(w io.Writer) error) err
 	}
 
 	return nil
+}
+
+// putsThroughTmp returns false: put uploads one object, staging it in the
+// store's directory.
+func (s3Target) putsThroughTmp() bool {
+	return false
 }
 
 // remove deletes the object t.key + "/" + name.
@@ -592,7 +603,7 @@ func (t s3Target) removeStoreObjects(prefix string) ([]string, error) {
 		return nil
 	})
 	if err == nil {
-		err = t.deleteObjects(removed)
+		err = t.deleteObjects(marksFirst(removed))
 	}
 
 	if err != nil || len(kept) > 0 {
@@ -603,10 +614,11 @@ func (t s3Target) removeStoreObjects(prefix string) ([]string, error) {
 }
 
 // isStoreWrittenObject is isStoreWritten of name, an object's name under
-// t.key + "/", but for a VERSION or IDENTITY, which is a store's only if it
-// holds a store's, and a name a store writes only in its own directory (see
-// isStoreLocalName), which is never a store's, as isStoreWrittenIn judges one
-// in a backup directory. No
+// t.key + "/", but for a VERSION, IDENTITY or backup-mark, which is a store's
+// only if it holds a store's, and a name a store writes only in its own
+// directory (see isStoreLocalName), which is never a store's, as
+// isStoreWrittenIn judges each in a backup directory. A backup-mark.tmp is
+// not a store's: a put to S3 is one object, so none ever writes one there. No
 // more of it is read than storeVersionQuoted+1 bytes, and the error of reading
 // it is returned.
 func (t s3Target) isStoreWrittenObject(name string) (bool, error) {
@@ -810,18 +822,33 @@ func (t dirTarget) put(name string, write func(w io.Writer) error) error {
 	return syncDir(t.path)
 }
 
-// makeDir makes t.path a directory, durably, if it is not there.
+// makeDir makes t.path a directory, durably, if it is not there. It makes no
+// directory above it, as the store's open makes none above dbFile: one whose
+// parent does not exist, as with a typo or an unmounted mount point, fails
+// with ENOENT, naming the backup location, so that no backup is made on the
+// wrong disk.
 func (t dirTarget) makeDir() error {
 	_, err := os.Stat(t.path)
 	if !errors.Is(err, fs.ErrNotExist) {
 		return err
 	}
 
-	if err = os.MkdirAll(t.path, logStoreDirPerm); err != nil {
+	err = os.Mkdir(t.path, logStoreDirPerm)
+	if errors.Is(err, fs.ErrNotExist) {
+		return fmt.Errorf("backup location %s cannot be made, as its parent directory does not exist: %w",
+			t.location(), err)
+	}
+
+	if err != nil {
 		return err
 	}
 
 	return syncDir(filepath.Dir(t.path))
+}
+
+// putsThroughTmp returns true: put writes through name + ".tmp".
+func (dirTarget) putsThroughTmp() bool {
+	return true
 }
 
 // remove deletes name under t.path, if it is there. Something other than a

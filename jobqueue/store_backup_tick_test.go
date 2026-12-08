@@ -329,7 +329,7 @@ func TestLogStoreIncrementalBackup(t *testing.T) {
 			So(durable, ShouldBeGreaterThan, 0)
 			So(rec.partBytes(ops), ShouldEqual, durable)
 			So(opsNamed(ops, "put", func(name string) bool { return !isPart(name) }), ShouldResemble,
-				[]string{filepath.Base(histSegmentPath("", 1))})
+				[]string{filepath.Base(histSegmentPath("", 1)), backupMarkFile})
 
 			parts := opsNamed(ops, "put", isPart)
 			So(len(parts), ShouldEqual, len(slices.Compact(slices.Sorted(slices.Values(parts)))))
@@ -355,7 +355,7 @@ func TestLogStoreIncrementalBackup(t *testing.T) {
 				So(s.backupTick(), ShouldBeNil)
 
 				So(opsNamed(rec.recorded(), "put", func(name string) bool { return !isPart(name) }), ShouldResemble,
-					[]string{filepath.Base(histSegmentPath("", 2))})
+					[]string{filepath.Base(histSegmentPath("", 2)), backupMarkFile})
 			})
 		})
 
@@ -3040,8 +3040,11 @@ func TestLogStoreIncrementalBackupFailingTicksSealOnce(t *testing.T) {
 
 			c2 := checkpointed(s)
 
+			// marked, as a tick that started the backup again would leave it,
+			// so that the next tick goes on from these notes rather than
+			// reading the backup afresh after the failing ones
 			s.inc.tickMu.Lock()
-			err := s.startBackupAgain(c2)
+			err := errors.Join(s.startBackupAgain(c2), s.markBackup())
 			s.inc.tickMu.Unlock()
 			So(err, ShouldBeNil)
 
@@ -3574,6 +3577,30 @@ func TestLogStoreIncrementalBackupFreshLocation(t *testing.T) {
 
 		soFreshBackupLocation(ctx, cfg)
 		So(dirEntryNames(empty), ShouldBeEmpty)
+	})
+
+	Convey("Given a log store in production deployment whose backup location's parent directory does not "+
+		"exist, as with a typo or an unmounted mount point", t, func() {
+		withManualBackupTicks()
+
+		cfg := incBackupConfig(t, internal.Production)
+		mount := filepath.Join(t.TempDir(), "no-such-mount")
+		cfg.dbBkFile = filepath.Join(mount, "sub", incTestBackupName)
+
+		s := openIncBackupStore(ctx, cfg)
+		addIncTestJobs(ctx, s, "inc missing parent", 10)
+
+		Convey("each tick fails with ENOENT, naming the backup location as configured, and makes no "+
+			"directory", func() {
+			for range 2 {
+				err := s.backupTick()
+				So(err, ShouldWrap, fs.ErrNotExist)
+				So(err.Error(), ShouldContainSubstring, cfg.dbBkFile)
+			}
+
+			_, err := os.Lstat(mount)
+			So(err, ShouldWrap, fs.ErrNotExist)
+		})
 	})
 
 	conveyUnlessRoot("Given a log store in production deployment with no db file and a backup directory that is "+

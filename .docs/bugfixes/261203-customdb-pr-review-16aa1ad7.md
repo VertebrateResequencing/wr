@@ -8945,3 +8945,200 @@
       with a fresh cache, clean (go.sum unchanged) after splitting
       sealedSinceSeq out of segsNewest (gocognit) and a wsl fix; farmgate
       runs/p11rerun5 test PASS (1425), race PASS (1425), speed PASS.
+
+- [x] An older copy of the backup swapped in under the same IDENTITY makes a
+  tick ship a backup that silently drops most jobs (PR review pass 11 area A5
+  finding 1): after its first tick, checkBackupStillOurs
+  (store_backup_tick.go ~1452) checks only the backup's IDENTITY, then ships,
+  deletes and drops parts and checkpoints from in-memory notes (b.parts,
+  b.ckpts, b.hists, shippedCkpt, done). An operator restoring a snapshot of the
+  backup dir, or a mount coming back over a backup a tick rebuilt on local
+  disk, gives a backup with this identity but older content; the next tick
+  leaves gaps and never ships the newer checkpoint, returns nil, and restore
+  treats the gap as a torn tail and loses everything after it.
+  - Source: pass 11 A5 reviewer, red TestP11A5OlderBackupCopySwappedIn
+    (restore Expected 2470 Actual 10) and TestP11A5BackupGoneThenBack
+    (Expected 4920 Actual 10).
+  - Red command: `go test -tags netgo --count 1 ./jobqueue -run
+    TestLogStoreIncrementalBackupOlderCopy` on HEAD with the new tests:
+    FAIL in 4 cases: the older copy put back (restore holds 10 of 2470
+    jobs); a tick failing after a wal part, then the copy put back
+    (restore fails: "store is corrupt: history's folded position, in wal
+    file 00000000 at 0, is before checkpoint 00000006 and its backlog,
+    from wal file 00000005 at 4060"); the backup moved away, made again
+    by two ticks, then moved back (10 of 2470); a fake S3 backup's older
+    objects put back (10 of 2470).
+  - Approach: a per-backup mark (spec E4, amended 2026-12-08). A tick
+    that changed the backup ends, after VERSION, by putting `backup-mark`
+    holding `crypto/rand.Text()` and a newline, and notes it; every put or
+    delete through the new incBackup.put/remove forgets the noted mark
+    first, as does forgetContents, so a tick that changed the backup and
+    then failed leaves none noted. A later tick whose IDENTITY check
+    passes reads the mark (readStart of len+1 bytes): none noted reads
+    the backup afresh silently; another mark or none in the backup logs
+    backupNotMarkedLogMsg at warn and reads it afresh (prepared=false,
+    so prepareBackup runs as at a first tick); a read failure lists the
+    backup (backupLacks, shared with startAgainIfIdentityGone): lacking
+    the mark reads afresh, else the tick fails, changing nothing. Idle
+    ticks put nothing. A listing-vs-notes comparison was rejected: it is
+    O(files) a tick (a sealed segment an hour), the mark is one small
+    read. `backup-mark` is in isStoreOnlyName (owns a location, deleted
+    by another store's first tick and the development wipe, its .tmp a
+    store leftover), and partitionBackupFiles leaves it out of a restore
+    silently (superseded by review round 1 below). Not covered: a copy put back while a tick runs (that
+    tick's mark then names the copy).
+  - Tests: TestLogStoreIncrementalBackupOlderCopy (older copy put back,
+    with and without its mark; tick failing after a wal part then the
+    copy put back, with no warning; only the mark replaced: one warning,
+    the next tick finds its own mark; mark unreadable: tick fails,
+    changes nothing, then ships; moved away, remade by two ticks, moved
+    back; fake S3 objects put back; ticks on their own backup read the
+    mark once each and never re-read). Adjusted: E4 test 1's non-part
+    puts include backup-mark; the S3 own-identity tick makes 2 GETs; the
+    other-store crash-at-each-op test skips the hold-or-refuse check once
+    VERSION is put (a crash at the mark put leaves this store's whole
+    backup); FailingTicksSealOnce marks the backup after its direct
+    startBackupAgain so the next tick keeps its notes; the one-foreign-
+    file wipe test asserts the warning does not name backup-mark.
+  - Per-tick cost (dir target on /nfs/hgi, 60 ticks x 3 alternating
+    rounds, HEAD vs fix): idle tick median 0.25-0.28ms -> 2.03-2.16ms
+    (the mark read; each idle tick here followed a tick that replaced
+    the mark, so NFS revalidates it); a tick shipping 10 jobs 4.7-5.0ms
+    -> 10.1-10.7ms (the fsync'd mark put). S3: +1 GET a tick, +1 PUT a
+    changing tick. At one tick per 30s this is under 0.04% of the time.
+  - Review round 1: FAIL, verified by the orchestrator: with backup-mark in
+    isStoreOnlyName, a user's own file of that name made the whole
+    directory wr's. Red TestP11A5RevUserBackupMarkFile, 3 cases: a user
+    dir as dbBkFile holding backup-mark and precious.txt got a backup
+    and the user's file overwritten (HEAD refused, errNotABackup); a user
+    dir as dbFile holding backup-mark and notes.txt opened as a corrupt
+    store with no VERSION (HEAD: errNotStoreOrFile); a dev wipe deleted
+    the user's backup-mark in both (HEAD refused).
+    - Fix (orchestrator's ruling): backup-mark never makes a location
+      wr's on its own. It is out of isStoreOnlyName; judgeStoreName
+      never lets it own or count as written in a backup; in a store
+      directory it is a file no store writes. In a backup its content
+      decides, as for VERSION (contentDecides, isStoreFileContent,
+      isBackupMark: 26 base32 characters and a newline), and
+      backupStoreFiles reads it. checkBackupFiles, after the location is
+      judged a store's backup by its other files, refuses a backup-mark
+      that is not wr's with errBackupForeignFile, changing nothing, so
+      markBackup never puts over another program's file: a tick reaches
+      it only after its check found its own mark or after a read afresh
+      that refuses a foreign one. The cleanup of another store's backup
+      deletes it only if wr's (splitOtherStoresFiles now takes the read
+      files); the development wipe deletes it only if wr's, after
+      refuseNotStoreBackup judged the location. backup-mark.tmp is a
+      store's leftover in a backup only (deleted at a read afresh, a
+      writing name, deleted by wipes), as VERSION.tmp. A restore leaves
+      both out, and names a backup-mark that is not wr's in its warning
+      (foreignMark). Spec E4 amendment and DEVELOPERS.md corrected.
+    - Tests: TestLogStoreBackupMarkJudgedByContent: the reviewer's three
+      cases, each with the user's notes and with a mark-shaped content
+      (errNotABackup naming backup-mark, nothing changed;
+      errNotStoreOrFile, nothing changed; the wipe deleting nothing);
+      a backup location holding only backup-mark.tmp is a new backup; a
+      dev wipe deletes a backup's mark and keeps a mark-shaped one in the
+      store directory, naming it; a user's backup-mark in this store's
+      backup fails ticks with errBackupForeignFile, changing nothing, is
+      named by a restore, and once moved the next tick ships; a leftover
+      backup-mark.tmp is deleted with no warning. The "only the mark
+      replaced" case now uses a mark-shaped value. The other-store
+      crash-at-each-op test now asserts the backup restores this store's
+      jobs when the crash came after VERSION.
+    - Mutants (scratch copy, 9; 8 killed): shape check dropped;
+      backup-mark owning alone (judge short-circuit dropped; back in
+      isStoreOnlyName); store-dir exclusion dropped; tick refusal of a
+      foreign mark dropped; mark tmp not a tick tmp; restore not naming a
+      foreign mark; mark tmp not a writing name. Survivor: the cleanup of
+      another store's backup deleting any backup-mark; equivalent, as
+      checkBackupFiles refuses a foreign one earlier in the same read,
+      so the content check there is a second guard.
+    - Gates: go vet with the five tag sets clean; `make lint` 3 times, each
+      with a fresh cache, clean (go.sum unchanged) after a funlen fix
+      (withForeignMark) and a gocyclo fix (backupNameDecides); farmgate
+      runs/p11a5fix2 test PASS (1427), race PASS (1427), speed PASS.
+  - Review round 2: FAIL on three defects, verified by the orchestrator.
+    Red tests TestP11A5Rev2UserTmpAlone, TestP11A5Rev2WipeCrashLeavesMark
+    and TestP11A5Rev2RestoreUnreadableMark, each failing on the round 1
+    tree: a user's own backup-mark.tmp alone in dbBkFile was deleted by a
+    tick and a dev wipe (HEAD: errNotABackup, untouched); a dev wipe cut
+    short before deleting backup-mark (removed in listing order, after
+    IDENTITY and VERSION) left a location every later wipe and tick
+    refused; a restore failed with EACCES on an unreadable backup-mark it
+    never copies (HEAD restored, warning).
+    - D1 fix: backup-mark.tmp is no longer a "writing" name in
+      judgeStoreName, so alone it is foreign. A put of the mark comes
+      only after IDENTITY and VERSION, so one a crash leaves is always
+      beside files that make the location a store's. It is a store's
+      leftover only in a directory backup (new backupTarget method
+      putsThroughTmp, true for dirTarget, false for s3Target, used by
+      incBackup.isMarkTmp in noteEntries and splitOtherStoresFiles), and
+      only once the location is judged a store's backup; the S3 special
+      case in isStoreWrittenObject is dropped. On S3 a tick and the dev
+      wipe keep a backup-mark.tmp object, naming it in their warnings.
+    - D2 fix: marksFirst puts backup-mark and backup-mark.tmp first in
+      the dev wipe's removals (removeJudged, removeStoreObjects). The
+      cleanup of another store's backup keeps IDENTITY to the end, so
+      has no such window. New test seam wipeRemoveHook (store_wipe.go)
+      stops a directory wipe at a chosen removal, as a crash would.
+    - D3 fix: withForeignMark names a backup-mark it cannot read in the
+      restore's warning and carries on. backupStoreFiles reads the mark
+      only for a tick (new withMark argument): the S3 backupContent
+      judgement never used it.
+    - Tests (folded into TestLogStoreBackupMarkJudgedByContent; the
+      reviewer's VERSION.tmp comparison cases, HEAD behaviour, left
+      out): a user's backup-mark.tmp alone in dbBkFile refused by ticks
+      (errNotABackup naming it, nothing changed) and kept by a dev wipe
+      (replaces the round 1 "is a new backup" case); a dev wipe of a
+      directory backup stopped at each of its removals in turn, then
+      wiped again, after which a tick makes a backup there; the same on
+      a fake S3 backup, failing each delete in turn; a restore of a
+      backup whose mark cannot be read restores every job and names the
+      mark; on S3, a tick reading the backup afresh and a dev wipe each
+      keep a backup-mark.tmp object and name it.
+    - Mutants (scratch copy, 7, all killed): writing term restored; dir
+      wipe and S3 wipe deleting marks in listing order; restore read
+      error fatal; S3 wipe deleting backup-mark.tmp; S3 tick deleting it;
+      directory tick keeping it.
+    - Gates: go vet with the five tag sets clean; `make lint` 3 times, each
+      with a fresh cache, clean (go.sum unchanged) after a gocognit fix in
+      backupStoreFiles and two whitespace fixes; farmgate runs/p11a5fix3
+      test PASS (1427), race PASS (1427), speed PASS.
+- [x] A backup tick creates the backup location's missing parent directories
+  (PR review pass 11 area A5 finding 2): dirTarget.makeDir
+  (store_backup.go ~814) uses os.MkdirAll, so a typo in managerdbbkfile or an
+  unmounted mount point silently gets a backup on the wrong disk; develop's
+  backup failed with an error when the parent was missing, and the spec's
+  dbFile rule deliberately creates no parent.
+  - Source: pass 11 A5 reviewer, red TestP11A5BackupParentsCreated.
+  - Red command: `go test -tags netgo --count 1 ./jobqueue -run
+    TestLogStoreIncrementalBackupFreshLocation` on HEAD with the new
+    "parent directory does not exist" case: FAIL, the tick returned nil
+    (it made `<tmp>/no-such-mount/sub/db_bk` and shipped there).
+  - Approach: dirTarget.makeDir uses os.Mkdir of the backup directory
+    only, then syncs the parent, as createStoreDir; ENOENT is wrapped as
+    "backup location <dbBkFile> cannot be made, as its parent directory
+    does not exist". A periodic tick's failure is logged at error at most
+    once a minute and retried next tick, as develop's failed backup was
+    logged and retried. S3 targets have no directories; cloud deploy
+    configures an S3 prefix or the default `db_bk` in the manager
+    directory, which cmd/root.go makes, so nothing relied on MkdirAll.
+    No CHANGELOG entry: released wr also needed the parent to exist.
+  - Test: TestLogStoreIncrementalBackupFreshLocation's missing-parent
+    case (2 ticks fail with ENOENT naming dbBkFile; no-such-mount is not
+    made).
+  - Mutants (scratch copy, 16 across both items, 15 killed): mark check
+    skipped (1); mark always matching (2); put keeping the mark (3); no
+    noted mark shipping on (5a) or falling through to the read (5b);
+    never marking (6); mark not noted (7); forgetContents keeping it
+    (8); read error always failing (9) or always reading afresh (10);
+    MkdirAll (11); restore copying the mark (12); mark not a store name
+    (13); mark before VERSION (14); mark read short (15). Survivor (4):
+    remove keeping the mark. Every tick path that deletes from the
+    backup before a put is in a read afresh (wipe, start again, .tmp
+    cleanup), which forgets the mark anyway; kept as a defensive rule.
+  - Gates (both items): go vet with the five tag sets clean; `make lint`
+    3 times, each with a fresh cache, clean (go.sum unchanged) after a
+    nestif and a wsl fix; farmgate runs/p11a5fix test PASS (1426), race
+    PASS (1426), speed PASS.

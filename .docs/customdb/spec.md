@@ -1603,7 +1603,10 @@ with `failures`; it never stops the manager.
   store's identity again, not at every tick that fails. Without this
   check the two stores' files would interleave in one backup. The tick
   deletes nothing because a wipe mid-run would let two stores delete each
-  other's backup tick after tick; only a first tick wipes. A failure to
+  other's backup tick after tick; only a first tick wipes. Amended
+  2026-12-08 (PR review pass 11, A5): a tick finding the store's identity
+  then checks the backup's `backup-mark` (E4, amended 2026-12-08), so its
+  check costs two small reads. A failure to
   read the backup's or the store's `IDENTITY` fails the tick or the open,
   and never counts as another store's identity. Amended 2026-11-29
   (item 2c.1 review): a backup absent mid-run is made again as a first
@@ -3989,6 +3992,90 @@ segments the backup keeps), `TestCompactOntoLeftoverInputThenBackupTick`
 (a later merge onto a leftover input: the backup keeps the segment noted
 merged into it) and `TestCompactBackupMergedNotes` (malformed and
 one-number lines).
+
+Amended 2026-12-08 (PR review pass 11, A5): a later tick confirms the
+backup is the one its notes describe, not only that it holds this
+store's `IDENTITY`. An older copy of the backup put back under the same
+identity (an operator restoring a snapshot of the backup, or a mount
+coming back over the backup a tick made again elsewhere) otherwise had
+the tick ship on, delete and drop parts from notes of another backup,
+leaving gaps that a restore took for a torn tail, losing all after them.
+A tick that changed the backup ends, after `VERSION`, by putting
+`backup-mark`, holding a new random mark (`crypto/rand.Text()` and a
+newline), and notes it; any put or delete in the backup forgets the
+noted mark first, so a tick that changed the backup and then failed
+leaves none noted, and so does a tick that reads the backup afresh. A
+tick that changed nothing puts nothing. Each later tick, once
+`IDENTITY` names this store, reads at most the noted mark's length plus
+one byte of `backup-mark` (one more small read or GET). If no mark is
+noted, the tick reads the backup afresh, as a first tick does, without a
+warning; if the backup holds another mark, or none, it logs at warn and
+does the same; either way it then puts a new mark. A failure to read
+`backup-mark` lists the backup, as for `IDENTITY`: one lacking it is
+read afresh, and otherwise the tick fails with the read's error,
+changing nothing. Comparing the backup's listing against the notes
+instead was rejected, as a listing costs a tick O(files) (a sealed
+segment an hour), where the mark costs one small read. A copy put back
+while a tick runs is not caught: that tick's check has passed, and the
+mark it puts then names the copy. Other software may use the name
+`backup-mark` too, so, like `VERSION` and `IDENTITY`, its content
+decides, and it never makes a location wr's on its own, whatever it
+holds: a location is a store's backup only by its other files (E2's
+2026-12-04 rule), so one holding only a `backup-mark` and files no
+store writes is `errNotABackup` to a tick and to the development wipe,
+changing nothing. In a location its other files make a store's backup,
+a `backup-mark` holding 26 characters of the standard base32 alphabet
+and a newline is wr's: the cleanup of another store's backup and the
+development wipe delete it. One holding anything else is another
+program's: a tick that reads the backup (a first tick, or one whose
+check found another mark) fails with `errBackupForeignFile`, naming it
+and the backup and changing nothing, as for a `VERSION` naming no store
+format, so no tick puts its mark over it, nor cleans up another store's
+backup holding one; the development wipe keeps it, naming it in its
+warning. A directory backup's put of the mark writes through
+`backup-mark.tmp`, and comes only after `IDENTITY` and `VERSION`, so
+one a crash leaves is always beside files that make the location a
+store's backup. So `backup-mark.tmp` never counts as a file a store was
+writing: alone it is another program's, refused as `errNotABackup` and
+left. In a directory backup its other files make a store's, a regular
+one is a store's leftover, deleted by a tick reading the backup, the
+cleanup of another store's backup and the development wipe. On S3 a
+put is one object, so no store writes one there, and each keeps it,
+naming it in its warning. The development wipe deletes `backup-mark`
+and `backup-mark.tmp` before the backup's other files, so a wipe cut
+short never leaves a location holding only wr's mark, which the next
+wipe and tick would refuse; the cleanup of another store's backup
+keeps `IDENTITY` to the end, so has no such window. A store's
+directory never holds either name, so there each is a file no store
+writes: it never makes a directory a store's, and the open, recovery
+and the development wipe leave it as they leave any such file. A
+restore never copies either into the store, and names in its warning a
+`backup-mark` that is not wr's or that it cannot read, which fails
+nothing; only a tick reads the mark's content, as nothing else needs
+it. A first tick of a backup holding no mark, as one
+an earlier build made, reads it afresh as before. A crash at the mark's
+put leaves the backup the tick made, `VERSION` included. Also amended
+2026-12-08 (PR review pass 11, A5): a tick makes the backup's
+directory but never one above it, as an open makes none above `dbFile`
+(E2, amended 2026-12-07): a `dbBkFile` whose parent does not exist, as
+with a typo or an unmounted mount point, fails each tick with `ENOENT`,
+naming `dbBkFile` as configured, logged at error at most once a minute
+and tried again next tick, as develop's backup failed and was tried
+again, so no backup is made on the wrong disk. Tests:
+`TestLogStoreIncrementalBackupOlderCopy` (an older copy put back, with
+and without its mark; a tick failing after a wal part, then the copy put
+back; the backup moved away, made again by two ticks, then moved back; a
+fake S3 backup's objects put back; ticks finding their own backup read
+only the mark and nothing afresh),
+`TestLogStoreBackupMarkJudgedByContent` (a user's `backup-mark`, of
+either content, in a user's directory as `dbBkFile`, as `dbFile` and
+under a development wipe of both, each left untouched; a store
+directory's kept and a backup's deleted by the wipe; a user's
+`backup-mark` in this store's backup refused and named by a restore;
+a leftover `backup-mark.tmp` deleted, a user's alone refused and left;
+a development wipe cut short at each removal, on a directory and a fake
+S3 backup, then wiped again; a restore with an unreadable mark) and
+`TestLogStoreIncrementalBackupFreshLocation` (a missing parent).
 
 **Package:** `jobqueue/`, `cmd/`
 **File:** `jobqueue/store_backup.go`, `jobqueue/store_backup_tick.go`,

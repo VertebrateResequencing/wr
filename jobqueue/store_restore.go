@@ -544,8 +544,12 @@ func copyBackupInto(ctx context.Context, cfg storeConfig, restoring string, back
 // copied: it is what a put that a crash cut short staged, never part of the
 // backup, and recovery would take a partial copy of a sealed segment,
 // NNNNNNNN.hist.tmp, as the open segment, holding history past the backup's
-// log. Nor is a file whose whole name no store writes (see isStoreWritten),
-// which the backup's location held besides the backup: it is left out, and
+// log. Nor is the backup's mark, which only says which tick last changed the
+// backup; one that holds no mark a tick puts (see isBackupMark), or that
+// cannot be read, is not known to be wr's, so it is named in the warning below
+// too (see withForeignMark).
+// Nor is a file whose whole name no store writes (see isStoreWritten), which
+// the backup's location held besides the backup: it is left out, and
 // its name logged at warn, so the restored store holds only a store's files,
 // as is a subdirectory, which no store writes: it is not read.
 func copyStoreBackup(ctx context.Context, restoring string, backup backupTarget) error {
@@ -561,6 +565,7 @@ func copyStoreBackup(ctx context.Context, restoring string, backup backupTarget)
 	}
 
 	copied, skipped := partitionBackupFiles(entries)
+	skipped = withForeignMark(backup, entries, skipped)
 
 	for _, entry := range copied {
 		if err = backup.download(entry.name, filepath.Join(restoring, filepath.FromSlash(entry.name))); err != nil {
@@ -579,8 +584,9 @@ func copyStoreBackup(ctx context.Context, restoring string, backup backupTarget)
 
 // partitionBackupFiles returns the files of entries, a store backup's, that a
 // restore copies: a store's (see isStoreFileName), but not those it was
-// writing (see isStoreTmpName); and the names of the files no store writes
-// there, those a store writes only in its own directory (see
+// writing (see isStoreTmpName), nor the backup's mark (see backupMarkFile)
+// and its .tmp, which a store's directory never holds; and the names of the files no store
+// writes there, those a store writes only in its own directory (see
 // isStoreLocalName) among them, which it leaves out.
 func partitionBackupFiles(entries []backupEntry) ([]backupEntry, []string) {
 	var (
@@ -592,7 +598,7 @@ func partitionBackupFiles(entries []backupEntry) ([]backupEntry, []string) {
 		switch {
 		case isStoreLocalName(entry.name):
 			skipped = append(skipped, entry.name)
-		case isStoreTmpName(entry.name):
+		case isStoreTmpName(entry.name), entry.name == backupMarkFile, entry.name == backupMarkTmpName:
 		case isStoreFileName(entry.name):
 			copied = append(copied, entry)
 		default:
@@ -601,6 +607,23 @@ func partitionBackupFiles(entries []backupEntry) ([]backupEntry, []string) {
 	}
 
 	return copied, skipped
+}
+
+// withForeignMark returns skipped, with backupMarkFile added if entries,
+// backup's files, hold it and it holds no mark a tick puts (see isBackupMark),
+// reading no more of it than storeVersionQuoted+1 bytes. One it cannot read is
+// not known to be wr's, so it is named too; as the restore never copies it, a
+// failure to read it fails nothing.
+func withForeignMark(backup backupTarget, entries []backupEntry, skipped []string) []string {
+	if !slices.ContainsFunc(entries, func(e backupEntry) bool { return e.name == backupMarkFile }) {
+		return skipped
+	}
+
+	if data, err := backup.readStart(backupMarkFile, storeVersionQuoted); err == nil && isBackupMark(data) {
+		return skipped
+	}
+
+	return append(skipped, backupMarkFile)
 }
 
 // leaveOutForeignIdentity removes from restoring the copy of backup's IDENTITY

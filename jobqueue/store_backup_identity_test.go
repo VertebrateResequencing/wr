@@ -30,9 +30,11 @@ package jobqueue
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -392,6 +394,7 @@ func TestLogStoreIncrementalBackupIdentity(t *testing.T) {
 			kept := logLinesContaining(capture.String(), backupForeignKeptLogMsg)
 			So(kept, ShouldHaveLength, 1)
 			So(kept[0], ShouldContainSubstring, "precious.txt")
+			So(kept[0], ShouldNotContainSubstring, backupMarkFile)
 		})
 
 		Convey("its first two ticks leave in the backup only files they put, none of the other store's, and "+
@@ -409,40 +412,44 @@ func TestLogStoreIncrementalBackupIdentity(t *testing.T) {
 			So(backupCheckpoints(cfgB.dbBkFile), ShouldResemble, []uint32{s.checkpointFrom()})
 		})
 
-		Convey("with a crash at each op of its first tick in turn, each crash leaves a backup that restores "+
-			"the other store's jobs or refuses to restore, saying to move it aside, having removed none of its "+
-			"IDENTITY, and the next tick makes it a backup of this store alone", func() {
-			restoredOther, refused := 0, 0
+		Convey("with a crash at each op of its first tick in turn, each crash before it ships VERSION leaves "+
+			"a backup that restores the other store's jobs or refuses to restore, saying to move it aside, "+
+			"having removed none of its IDENTITY, and the next tick makes it a backup of this store alone",
+			func() {
+				restoredOther, refused := 0, 0
 
-			crashes := crashAtEachFirstTickOp(ctx, t, cfgB, func(*logStore) {},
-				func(s *logStore, crashCfg storeConfig, ops []string, done bool) {
-					identity := func(name string) bool { return name == storeIdentityFile }
-					So(opsNamed(ops, "remove", identity), ShouldBeEmpty)
+				crashes := crashAtEachFirstTickOp(ctx, t, cfgB, func(*logStore) {},
+					func(s *logStore, crashCfg storeConfig, ops []string, done bool) {
+						identity := func(name string) bool { return name == storeIdentityFile }
+						So(opsNamed(ops, "remove", identity), ShouldBeEmpty)
 
-					if done {
-						return
-					}
+						if done {
+							return
+						}
 
-					if backupHoldsOrRefuses(crashCfg.dbBkFile, other) {
-						refused++
-					} else {
-						restoredOther++
-					}
+						switch {
+						case slices.Contains(ops, "put "+storeVersionFile):
+							So(heldIn(restoredBackup(crashCfg.dbBkFile), mine), ShouldResemble, sortedKeys(mine...))
+						case backupHoldsOrRefuses(crashCfg.dbBkFile, other):
+							refused++
+						default:
+							restoredOther++
+						}
 
-					retargetBackup(s, dirTarget{path: crashCfg.dbBkFile})
-					So(s.backupTick(), ShouldBeNil)
-					So(s.backupTick(), ShouldBeNil)
+						retargetBackup(s, dirTarget{path: crashCfg.dbBkFile})
+						So(s.backupTick(), ShouldBeNil)
+						So(s.backupTick(), ShouldBeNil)
 
-					restored := restoredBackup(crashCfg.dbBkFile)
-					So(heldIn(restored, mine), ShouldResemble, sortedKeys(mine...))
-					So(heldIn(restored, other), ShouldBeEmpty)
-					So(readIdentity(crashCfg.dbBkFile), ShouldEqual, s.identity)
-				})
+						restored := restoredBackup(crashCfg.dbBkFile)
+						So(heldIn(restored, mine), ShouldResemble, sortedKeys(mine...))
+						So(heldIn(restored, other), ShouldBeEmpty)
+						So(readIdentity(crashCfg.dbBkFile), ShouldEqual, s.identity)
+					})
 
-			So(crashes, ShouldBeGreaterThan, 3)
-			So(restoredOther, ShouldBeGreaterThan, 0)
-			So(refused, ShouldBeGreaterThan, 0)
-		})
+				So(crashes, ShouldBeGreaterThan, 3)
+				So(restoredOther, ShouldBeGreaterThan, 0)
+				So(refused, ShouldBeGreaterThan, 0)
+			})
 	})
 
 	Convey("Given a closed log store in production deployment whose backup holds no identity, as one made "+
@@ -871,13 +878,13 @@ func TestLogStoreIncrementalBackupIdentityEachTick(t *testing.T) {
 				soEveryGetClosed(fake, gets+1)
 			})
 
-			Convey("with the backup's IDENTITY still its own, its next tick ships the new jobs, closing the GET "+
-				"it read IDENTITY with", func() {
+			Convey("with the backup's IDENTITY still its own, its next tick ships the new jobs, closing the GETs "+
+				"it read IDENTITY and the mark with", func() {
 				gets, _ := fake.getsOf()
 				rec := recordBackupOps(reopened)
 				So(reopened.backupTick(), ShouldBeNil)
 				So(opsNamed(rec.recorded(), "put", isPart), ShouldNotBeEmpty)
-				soEveryGetClosed(fake, gets+1)
+				soEveryGetClosed(fake, gets+2)
 			})
 
 			Convey("with the backup's IDENTITY replaced by an object of 16MiB starting with its own identity, "+
@@ -998,6 +1005,264 @@ func soTicksRefused(s *logStore, cfg storeConfig) {
 	So(logLinesContaining(capture.String(), backupClaimedLogMsg), ShouldHaveLength, 1)
 }
 
+func TestLogStoreIncrementalBackupOlderCopy(t *testing.T) {
+	if runnermode || servermode {
+		return
+	}
+
+	ctx := context.Background()
+
+	Convey("Given a log store in production deployment that has made its first backup tick, with a copy of "+
+		"its backup kept", t, func() {
+		withManualBackupTicks()
+		smallWALSegments()
+
+		cfg := incBackupConfig(t, internal.Production)
+		s := openIncBackupStore(ctx, cfg)
+
+		jobs := addIncTestJobs(ctx, s, "older copy", 10)
+		So(s.checkpoint(), ShouldBeNil)
+		So(s.backupTick(), ShouldBeNil)
+
+		older := filepath.Join(t.TempDir(), "older")
+		So(copyCrashStore(cfg.dbBkFile, older), ShouldBeNil)
+
+		putBack := func() {
+			So(os.RemoveAll(cfg.dbBkFile), ShouldBeNil)
+			So(os.Rename(older, cfg.dbBkFile), ShouldBeNil)
+		}
+
+		for _, copied := range []struct {
+			how    string
+			change func()
+		}{
+			{"", func() {}},
+			{" with no mark, as an earlier build made it,", func() {
+				So(os.Remove(filepath.Join(older, backupMarkFile)), ShouldBeNil)
+			}},
+		} {
+			Convey("when the store writes past 2 more wal files, checkpoints and ticks, then the copy"+copied.how+
+				" replaces the backup, as when an operator restores a snapshot of it, its next tick reads the "+
+				"backup afresh, logging at warn, and leaves a backup that restores every job, with no mark in "+
+				"the restored store", func() {
+				jobs = slices.Concat(jobs, addUntilWritingPast(ctx, s, lastWALFile(cfg.dbFile)+2))
+				So(s.checkpoint(), ShouldBeNil)
+				So(s.backupTick(), ShouldBeNil)
+
+				copied.change()
+				putBack()
+
+				jobs = slices.Concat(jobs, addIncTestJobs(ctx, s, "older copy after", 10))
+				capture := captureLogsAtLevel("warn")
+
+				So(s.backupTick(), ShouldBeNil)
+				So(logLinesContaining(capture.String(), backupNotMarkedLogMsg), ShouldHaveLength, 1)
+
+				restored := restoredBackup(cfg.dbBkFile)
+				So(heldIn(restored, jobs), ShouldResemble, sortedKeys(jobs...))
+
+				_, err := os.Lstat(filepath.Join(restored.dir, backupMarkFile))
+				So(err, ShouldWrap, fs.ErrNotExist)
+			})
+		}
+
+		Convey("when the next ticks find the backup it left, they log no warning and read nothing afresh, "+
+			"each reading the mark once", func() {
+			capture := captureLogsAtLevel("warn")
+			reads := &markReadTarget{backupTarget: s.inc.target}
+			setBackupTarget(s, reads)
+
+			for i := range 3 {
+				addIncTestJobs(ctx, s, fmt.Sprintf("older copy unchanged %d", i), 10)
+				So(s.backupTick(), ShouldBeNil)
+				So(s.inc.prepared, ShouldBeTrue)
+			}
+
+			So(s.backupTick(), ShouldBeNil)
+			So(capture.String(), ShouldNotContainSubstring, backupNotMarkedLogMsg)
+			So(reads.markReads(), ShouldEqual, 4)
+		})
+
+		Convey("when a tick fails after shipping a wal part, then the copy replaces the backup, the next "+
+			"tick leaves a backup that restores every job", func() {
+			jobs = slices.Concat(jobs, addUntilWritingPast(ctx, s, lastWALFile(cfg.dbFile)+2))
+
+			rec := recordBackupOps(s)
+			rec.afterPut = func(name string) {
+				if isPart(name) {
+					rec.afterPut = nil
+					rec.failFromNextOp()
+				}
+			}
+
+			So(s.backupTick(), ShouldWrap, errIncTestCrash)
+
+			rec.mu.Lock()
+			rec.failAt = -1
+			rec.mu.Unlock()
+
+			putBack()
+
+			So(s.checkpoint(), ShouldBeNil)
+
+			capture := captureLogsAtLevel("warn")
+
+			So(s.backupTick(), ShouldBeNil)
+			So(capture.String(), ShouldNotContainSubstring, backupNotMarkedLogMsg)
+
+			restored := restoredBackup(cfg.dbBkFile)
+			So(heldIn(restored, jobs), ShouldResemble, sortedKeys(jobs...))
+		})
+
+		Convey("when only the backup's mark is replaced, its next tick reads the backup afresh, logging at "+
+			"warn, and the tick after finds the mark that tick put", func() {
+			mark := filepath.Join(cfg.dbBkFile, backupMarkFile)
+			So(os.WriteFile(mark, []byte(rand.Text()+"\n"), dbFilePermission), ShouldBeNil)
+
+			capture := captureLogsAtLevel("warn")
+
+			So(s.backupTick(), ShouldBeNil)
+			So(logLinesContaining(capture.String(), backupNotMarkedLogMsg), ShouldHaveLength, 1)
+
+			So(s.backupTick(), ShouldBeNil)
+			So(logLinesContaining(capture.String(), backupNotMarkedLogMsg), ShouldHaveLength, 1)
+			So(s.inc.prepared, ShouldBeTrue)
+		})
+
+		Convey("when the backup's mark cannot be read, its next tick fails, wrapping the failure, and changes "+
+			"nothing in the backup; once it is readable again, the next tick ships the new jobs", func() {
+			mark := filepath.Join(cfg.dbBkFile, backupMarkFile)
+			before := backupSums(cfg.dbBkFile)
+
+			So(os.Chmod(mark, 0), ShouldBeNil)
+			Reset(func() { So(os.Chmod(mark, dbFilePermission), ShouldBeNil) })
+
+			addIncTestJobs(ctx, s, "older copy unreadable mark", 10)
+
+			rec := recordBackupOps(s)
+			So(s.backupTick(), ShouldWrap, fs.ErrPermission)
+			So(rec.recorded(), ShouldBeEmpty)
+
+			So(os.Chmod(mark, dbFilePermission), ShouldBeNil)
+			So(backupSums(cfg.dbBkFile), ShouldResemble, before)
+
+			So(s.backupTick(), ShouldBeNil)
+			So(opsNamed(rec.recorded(), "put", isPart), ShouldNotBeEmpty)
+		})
+	})
+
+	Convey("Given a log store in production deployment that has made its first backup tick", t, func() {
+		withManualBackupTicks()
+		smallWALSegments()
+
+		cfg := incBackupConfig(t, internal.Production)
+		s := openIncBackupStore(ctx, cfg)
+
+		jobs := addIncTestJobs(ctx, s, "gone then back", 10)
+		So(s.checkpoint(), ShouldBeNil)
+		So(s.backupTick(), ShouldBeNil)
+
+		Convey("when the backup is moved away, two ticks make it again, then it is moved back over the one "+
+			"they made, as when a mount comes back, the next tick leaves a backup that restores every job",
+			func() {
+				away := filepath.Join(t.TempDir(), "away")
+				So(os.Rename(cfg.dbBkFile, away), ShouldBeNil)
+
+				jobs = slices.Concat(jobs, addUntilWritingPast(ctx, s, lastWALFile(cfg.dbFile)+2))
+				So(s.checkpoint(), ShouldBeNil)
+				So(s.backupTick(), ShouldBeNil)
+
+				jobs = slices.Concat(jobs, addIncTestJobs(ctx, s, "gone then back between", identityTestBatch))
+				So(s.checkpoint(), ShouldBeNil)
+				So(s.backupTick(), ShouldBeNil)
+
+				So(os.Rename(cfg.dbBkFile, filepath.Join(t.TempDir(), "hidden")), ShouldBeNil)
+				So(os.Rename(away, cfg.dbBkFile), ShouldBeNil)
+
+				jobs = slices.Concat(jobs, addIncTestJobs(ctx, s, "gone then back after", 10))
+				So(s.backupTick(), ShouldBeNil)
+
+				restored := restoredBackup(cfg.dbBkFile)
+				So(heldIn(restored, jobs), ShouldResemble, sortedKeys(jobs...))
+			})
+	})
+
+	Convey("Given a log store with forced backups to S3 in development deployment that has made its first "+
+		"backup tick, with a copy of its backup's objects kept", t, func() {
+		withManualBackupTicks()
+		smallWALSegments()
+
+		fake := withFakeS3Objects()
+		cfg := incBackupConfig(t, internal.Development)
+		cfg.dbBkFile = storeWipeS3Backup
+		cfg.forceBackups = true
+
+		s := openIncBackupStore(ctx, cfg)
+
+		jobs := addIncTestJobs(ctx, s, "older copy s3", 10)
+		So(s.checkpoint(), ShouldBeNil)
+		So(s.backupTick(), ShouldBeNil)
+
+		fake.mu.Lock()
+		older := maps.Clone(fake.objects)
+		fake.mu.Unlock()
+
+		Convey("when the store writes past 2 more wal files, checkpoints and ticks, then the copy replaces "+
+			"the backup's objects, its next tick leaves a backup that restores every job", func() {
+			jobs = slices.Concat(jobs, addUntilWritingPast(ctx, s, lastWALFile(cfg.dbFile)+2))
+			So(s.checkpoint(), ShouldBeNil)
+			So(s.backupTick(), ShouldBeNil)
+
+			fake.mu.Lock()
+			fake.objects = older
+			fake.mu.Unlock()
+
+			jobs = slices.Concat(jobs, addIncTestJobs(ctx, s, "older copy s3 after", 10))
+			So(s.backupTick(), ShouldBeNil)
+
+			target, err := backupTargetAt(storeWipeS3Backup, internal.Development)
+			So(err, ShouldBeNil)
+
+			dir := filepath.Join(t.TempDir(), "restored")
+			So(restoreLogStore(ctx, storeConfig{dbFile: dir, configuredDBFile: dir}, target), ShouldBeNil)
+
+			restored := openLogStoreIn(ctx, dir)
+
+			Reset(func() { So(restored.close(ctx), ShouldBeNil) })
+
+			So(heldIn(restored, jobs), ShouldResemble, sortedKeys(jobs...))
+		})
+	})
+}
+
+// markReadTarget is a backupTarget that counts the reads of the backup's
+// mark.
+type markReadTarget struct {
+	backupTarget
+
+	mu    sync.Mutex
+	reads int
+}
+
+// readStart reads the start of name, counting it if it is the mark.
+func (t *markReadTarget) readStart(name string, n int64) ([]byte, error) {
+	if name == backupMarkFile {
+		t.mu.Lock()
+		t.reads++
+		t.mu.Unlock()
+	}
+
+	return t.backupTarget.readStart(name, n)
+}
+
+// markReads returns how many reads of the mark t has made.
+func (t *markReadTarget) markReads() int {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+
+	return t.reads
+}
+
 // foreignIdentity is the content of an IDENTITY no store wrote, and how a test
 // describes it.
 type foreignIdentity struct {
@@ -1033,6 +1298,411 @@ func (t *failOnceReadTarget) readStart(name string, n int64) ([]byte, error) {
 	}
 
 	return t.backupTarget.readStart(name, n)
+}
+
+func TestLogStoreBackupMarkJudgedByContent(t *testing.T) {
+	if runnermode || servermode {
+		return
+	}
+
+	ctx := context.Background()
+
+	for _, mark := range []struct {
+		how     string
+		content string
+	}{
+		{"holding the user's notes", "my own notes\n"},
+		{"holding what looks like a mark a tick puts", rand.Text() + "\n"},
+	} {
+		Convey("Given a log store in production deployment made with no backup, whose backup location is then a "+
+			"user's directory holding precious.txt and a backup-mark "+mark.how, t, func() {
+			withManualBackupTicks()
+
+			cfg := incBackupConfig(t, internal.Production)
+			bk := cfg.dbBkFile
+			cfg.dbBkFile = ""
+
+			s0, err := openLogStoreLocked(ctx, cfg)
+			So(err, ShouldBeNil)
+			addIncTestJobs(ctx, s0, "user mark before", 5)
+			So(s0.close(ctx), ShouldBeNil)
+
+			cfg.dbBkFile = bk
+			plantFileHolding(filepath.Join(cfg.dbBkFile, backupMarkFile), mark.content)
+			plantFileHolding(filepath.Join(cfg.dbBkFile, "precious.txt"), "precious\n")
+			before := backupSums(cfg.dbBkFile)
+
+			s := openIncBackupStore(ctx, cfg)
+			addIncTestJobs(ctx, s, "user mark", 5)
+
+			Convey("each tick fails with errNotABackup naming backup-mark, changing nothing", func() {
+				for range 2 {
+					err := s.backupTick()
+					So(err, ShouldWrap, errNotABackup)
+					So(err.Error(), ShouldContainSubstring, backupMarkFile)
+				}
+
+				So(backupSums(cfg.dbBkFile), ShouldResemble, before)
+			})
+		})
+
+		Convey("Given a user's directory holding notes.txt and a backup-mark "+mark.how+" as dbFile", t, func() {
+			cfg := incBackupConfig(t, internal.Production)
+			plantFileHolding(filepath.Join(cfg.dbFile, backupMarkFile), mark.content)
+			plantFileHolding(filepath.Join(cfg.dbFile, "notes.txt"), "notes\n")
+			before := backupSums(cfg.dbFile)
+
+			Convey("it is not a store directory, so an open fails with errNotStoreOrFile, changing nothing", func() {
+				content, _, err := storeDirContentAt(cfg.dbFile)
+				So(err, ShouldBeNil)
+				So(content, ShouldEqual, storeDirForeign)
+
+				_, err = openLogStoreLocked(ctx, cfg)
+				So(err, ShouldWrap, errNotStoreOrFile)
+				So(backupSums(cfg.dbFile), ShouldResemble, before)
+			})
+		})
+
+		Convey("Given a development manager wiping its db, whose dbFile and dbBkFile are user directories each "+
+			"holding notes.txt and a backup-mark "+mark.how, t, func() {
+			cfg := incBackupConfig(t, internal.Development)
+			cfg.wipeDevDB = true
+			cfg.configuredDBFile = cfg.dbFile
+
+			for _, dir := range []string{cfg.dbFile, cfg.dbBkFile} {
+				plantFileHolding(filepath.Join(dir, backupMarkFile), mark.content)
+				plantFileHolding(filepath.Join(dir, "notes.txt"), "notes\n")
+			}
+
+			dbBefore, bkBefore := backupSums(cfg.dbFile), backupSums(cfg.dbBkFile)
+
+			Convey("the wipe deletes nothing in either", func() {
+				So(wipeDevStore(ctx, cfg), ShouldWrap, errNotStoreOrFile)
+				So(backupSums(cfg.dbFile), ShouldResemble, dbBefore)
+				So(backupSums(cfg.dbBkFile), ShouldResemble, bkBefore)
+			})
+		})
+	}
+
+	Convey("Given a log store in production deployment made with no backup, whose backup location is then a "+
+		"user's directory holding only a backup-mark.tmp of the user's", t, func() {
+		withManualBackupTicks()
+
+		cfg := incBackupConfig(t, internal.Production)
+		bk := cfg.dbBkFile
+		cfg.dbBkFile = ""
+
+		s0, err := openLogStoreLocked(ctx, cfg)
+		So(err, ShouldBeNil)
+
+		addIncTestJobs(ctx, s0, "mark tmp only", 5)
+		So(s0.close(ctx), ShouldBeNil)
+
+		cfg.dbBkFile = bk
+		plantFileHolding(filepath.Join(cfg.dbBkFile, backupMarkTmpName), "the user's own data\n")
+		before := backupSums(cfg.dbBkFile)
+
+		s := openIncBackupStore(ctx, cfg)
+		addIncTestJobs(ctx, s, "mark tmp only more", 5)
+
+		Convey("each tick fails with errNotABackup naming it, changing nothing, as a put of the mark comes "+
+			"only after files that make the location a store's", func() {
+			for range 2 {
+				errt := s.backupTick()
+				So(errt, ShouldWrap, errNotABackup)
+				So(errt.Error(), ShouldContainSubstring, backupMarkTmpName)
+			}
+
+			So(backupSums(cfg.dbBkFile), ShouldResemble, before)
+		})
+	})
+
+	Convey("Given a development manager wiping its db, whose dbBkFile is a user's directory holding only a "+
+		"backup-mark.tmp of the user's", t, func() {
+		cfg := incBackupConfig(t, internal.Development)
+		cfg.wipeDevDB = true
+		cfg.configuredDBFile = cfg.dbFile
+
+		plantFileHolding(filepath.Join(cfg.dbBkFile, backupMarkTmpName), "the user's own data\n")
+		before := backupSums(cfg.dbBkFile)
+
+		Convey("the wipe leaves it untouched", func() {
+			So(wipeDevStore(ctx, cfg), ShouldBeNil)
+			So(backupSums(cfg.dbBkFile), ShouldResemble, before)
+		})
+	})
+
+	Convey("Given a development store's backup made by a tick, holding its mark and a backup-mark.tmp, as a "+
+		"put of a mark cut short leaves", t, func() {
+		withManualBackupTicks()
+
+		cfg := incBackupConfig(t, internal.Development)
+		cfg.forceBackups = true
+		s := openIncBackupStore(ctx, cfg)
+		addIncTestJobs(ctx, s, "wipe cut short", 5)
+		So(s.checkpoint(), ShouldBeNil)
+		So(s.backupTick(), ShouldBeNil)
+		So(s.close(ctx), ShouldBeNil)
+		plantFileHolding(filepath.Join(cfg.dbBkFile, backupMarkTmpName), "partial")
+
+		cfg.wipeDevDB = true
+		cfg.configuredDBFile = cfg.dbFile
+
+		Convey("a development wipe cut short at each of its removals in turn leaves a backup the next wipe "+
+			"removes, after which a tick makes a backup there", func() {
+			names := backupNames(cfg.dbBkFile)
+			base := t.TempDir()
+
+			Reset(func() { wipeRemoveHook.Store(nil) })
+
+			for k, name := range names {
+				kc := cfg
+				kc.dbFile = filepath.Join(base, fmt.Sprintf("store%d", k))
+				kc.dbBkFile = filepath.Join(base, fmt.Sprintf("backup%d", k))
+				kc.configuredDBFile = kc.dbFile
+				So(os.CopyFS(kc.dbBkFile, os.DirFS(cfg.dbBkFile)), ShouldBeNil)
+
+				stop := func(removing string) error {
+					if removing == name {
+						return errIncTestCrash
+					}
+
+					return nil
+				}
+				wipeRemoveHook.Store(&stop)
+
+				So(wipeDevStore(ctx, kc), ShouldBeNil)
+				So(kc.dbBkFile, shouldExist)
+
+				wipeRemoveHook.Store(nil)
+
+				So(wipeDevStore(ctx, kc), ShouldBeNil)
+				So(kc.dbBkFile, shouldNotExist)
+
+				soTickMakesBackup(ctx, kc, k)
+			}
+		})
+	})
+
+	Convey("Given a development store's backup made by a tick to a fake S3 prefix", t, func() {
+		withManualBackupTicks()
+
+		fake := withFakeS3Objects()
+		cfg := incBackupConfig(t, internal.Development)
+		cfg.dbBkFile = storeWipeS3Backup
+		cfg.forceBackups = true
+
+		s := openIncBackupStore(ctx, cfg)
+		addIncTestJobs(ctx, s, "s3 wipe cut short", 5)
+		So(s.checkpoint(), ShouldBeNil)
+		So(s.backupTick(), ShouldBeNil)
+		So(s.close(ctx), ShouldBeNil)
+
+		cfg.wipeDevDB = true
+		cfg.configuredDBFile = cfg.dbFile
+
+		Convey("a development wipe cut short at each of its deletes in turn leaves a backup the next wipe "+
+			"removes", func() {
+			fake.mu.Lock()
+			made := maps.Clone(fake.objects)
+			fake.mu.Unlock()
+
+			for _, key := range slices.Sorted(maps.Keys(made)) {
+				fake.mu.Lock()
+				fake.objects = maps.Clone(made)
+				fake.deleteErrs = nil
+				fake.mu.Unlock()
+
+				fake.failDeleting(errIncTestCrash, key)
+				So(wipeDevStore(ctx, cfg), ShouldBeNil)
+				So(fake.keys(), ShouldContain, key)
+
+				fake.mu.Lock()
+				fake.deleteErrs = nil
+				fake.mu.Unlock()
+
+				So(wipeDevStore(ctx, cfg), ShouldBeNil)
+				So(fake.keys(), ShouldBeEmpty)
+			}
+		})
+	})
+
+	Convey("Given a log store with forced backups to a fake S3 prefix that has made a backup tick", t, func() {
+		withManualBackupTicks()
+
+		fake := withFakeS3Objects()
+		cfg := incBackupConfig(t, internal.Development)
+		cfg.dbBkFile = storeWipeS3Backup
+		cfg.forceBackups = true
+
+		s := openIncBackupStore(ctx, cfg)
+		addIncTestJobs(ctx, s, "s3 mark tmp", 5)
+		So(s.checkpoint(), ShouldBeNil)
+		So(s.backupTick(), ShouldBeNil)
+
+		Convey("a backup-mark.tmp object, which no store writes to S3, is kept by a tick reading the backup "+
+			"afresh, which names it in its warning", func() {
+			tmpKey := storeWipeS3Key + "/" + backupMarkTmpName
+			fake.putData(tmpKey, []byte("the user's own data\n"))
+			fake.putData(storeWipeS3Key+"/"+backupMarkFile, []byte(rand.Text()+"\n"))
+
+			capture := captureLogsAtLevel("warn")
+
+			So(s.backupTick(), ShouldBeNil)
+			So(fake.keys(), ShouldContain, tmpKey)
+
+			kept := logLinesContaining(capture.String(), backupForeignTmpKeptLogMsg)
+			So(kept, ShouldHaveLength, 1)
+			So(kept[0], ShouldContainSubstring, backupMarkTmpName)
+		})
+
+		Convey("a development wipe keeps a backup-mark.tmp object, naming it in its warning, and deletes the "+
+			"backup's other objects", func() {
+			tmpKey := storeWipeS3Key + "/" + backupMarkTmpName
+			fake.putData(tmpKey, []byte("the user's own data\n"))
+
+			wc := cfg
+			wc.dbFile = filepath.Join(t.TempDir(), "none")
+			wc.configuredDBFile = wc.dbFile
+			wc.wipeDevDB = true
+
+			capture := captureLogsAtLevel("warn")
+
+			So(wipeDevStore(ctx, wc), ShouldBeNil)
+			So(fake.keys(), ShouldResemble, []string{tmpKey})
+			So(capture.String(), ShouldContainSubstring, backupMarkTmpName)
+		})
+	})
+
+	conveyUnlessRoot("Given a store's backup whose backup-mark cannot be read", t, func() {
+		withManualBackupTicks()
+
+		cfg := incBackupConfig(t, internal.Production)
+		s := openIncBackupStore(ctx, cfg)
+		jobs := addIncTestJobs(ctx, s, "unreadable mark", 5)
+		So(s.checkpoint(), ShouldBeNil)
+		So(s.backupTick(), ShouldBeNil)
+
+		mark := filepath.Join(cfg.dbBkFile, backupMarkFile)
+		So(os.Chmod(mark, 0), ShouldBeNil)
+		Reset(func() { So(os.Chmod(mark, dbFilePermission), ShouldBeNil) })
+
+		Convey("a restore of it restores every job, naming the mark in its warning, as it never copies it",
+			func() {
+				capture := captureLogsAtLevel("warn")
+
+				dir := filepath.Join(t.TempDir(), "restored")
+				So(restoreLogStore(ctx, storeConfig{dbFile: dir, configuredDBFile: dir}, dirTarget{path: cfg.dbBkFile}),
+					ShouldBeNil)
+
+				restored := openLogStoreIn(ctx, dir)
+
+				Reset(func() { So(restored.close(ctx), ShouldBeNil) })
+				So(heldIn(restored, jobs), ShouldResemble, sortedKeys(jobs...))
+
+				skipped := logLinesContaining(capture.String(), restoreForeignSkippedLogMsg)
+				So(skipped, ShouldHaveLength, 1)
+				So(skipped[0], ShouldContainSubstring, backupMarkFile)
+			})
+	})
+
+	Convey("Given a closed log store in production deployment that has made a backup tick, with a backup-mark "+
+		"holding what looks like a mark a tick puts in its store directory", t, func() {
+		withManualBackupTicks()
+
+		cfg := incBackupConfig(t, internal.Production)
+		s, err := openLogStoreLocked(ctx, cfg)
+		So(err, ShouldBeNil)
+
+		addIncTestJobs(ctx, s, "mark wiped", 5)
+		So(s.checkpoint(), ShouldBeNil)
+		So(s.backupTick(), ShouldBeNil)
+		So(s.close(ctx), ShouldBeNil)
+		So(filepath.Join(cfg.dbBkFile, backupMarkFile), shouldExist)
+
+		storeMark := filepath.Join(cfg.dbFile, backupMarkFile)
+		plantFileHolding(storeMark, rand.Text()+"\n")
+
+		Convey("a development wipe deletes the backup's mark but keeps the store directory's, which no store "+
+			"writes there, naming it in a warning", func() {
+			cfg.deployment = internal.Development
+			cfg.wipeDevDB = true
+			cfg.configuredDBFile = cfg.dbFile
+
+			capture := captureLogsAtLevel("warn")
+
+			So(wipeDevStore(ctx, cfg), ShouldBeNil)
+			So(filepath.Join(cfg.dbBkFile, backupMarkFile), shouldNotExist)
+			So(storeMark, shouldExist)
+			So(capture.String(), ShouldContainSubstring, backupMarkFile)
+		})
+	})
+
+	Convey("Given a log store in production deployment that has made a backup tick", t, func() {
+		withManualBackupTicks()
+
+		cfg := incBackupConfig(t, internal.Production)
+		s := openIncBackupStore(ctx, cfg)
+
+		jobs := addIncTestJobs(ctx, s, "foreign mark", 10)
+		So(s.checkpoint(), ShouldBeNil)
+		So(s.backupTick(), ShouldBeNil)
+
+		mark := filepath.Join(cfg.dbBkFile, backupMarkFile)
+
+		Convey("when a user's backup-mark replaces its mark, its ticks fail with errBackupForeignFile naming "+
+			"it, changing nothing, and a restore leaves it out, naming it; once it is moved, the next tick "+
+			"ships the new jobs", func() {
+			So(os.WriteFile(mark, []byte("my own notes\n"), dbFilePermission), ShouldBeNil)
+
+			jobs = slices.Concat(jobs, addIncTestJobs(ctx, s, "foreign mark more", 10))
+			before := backupSums(cfg.dbBkFile)
+
+			for range 2 {
+				errt := s.backupTick()
+				So(errt, ShouldWrap, errBackupForeignFile)
+				So(errt.Error(), ShouldContainSubstring, backupMarkFile)
+			}
+
+			So(backupSums(cfg.dbBkFile), ShouldResemble, before)
+
+			capture := captureLogsAtLevel("warn")
+			restored := restoredBackup(cfg.dbBkFile)
+			skipped := logLinesContaining(capture.String(), restoreForeignSkippedLogMsg)
+			So(skipped, ShouldHaveLength, 1)
+			So(skipped[0], ShouldContainSubstring, backupMarkFile)
+
+			_, errs := os.Lstat(filepath.Join(restored.dir, backupMarkFile))
+			So(errs, ShouldWrap, fs.ErrNotExist)
+
+			So(os.Rename(mark, filepath.Join(t.TempDir(), backupMarkFile)), ShouldBeNil)
+			So(s.backupTick(), ShouldBeNil)
+			So(heldIn(restoredBackup(cfg.dbBkFile), jobs), ShouldResemble, sortedKeys(jobs...))
+		})
+
+		Convey("when the backup holds a backup-mark.tmp, as a crash in the put of a mark leaves, the next tick "+
+			"that reads the backup afresh deletes it, naming it in no warning", func() {
+			tmp := filepath.Join(cfg.dbBkFile, backupMarkTmpName)
+			plantFileHolding(tmp, "partial")
+			So(os.WriteFile(mark, []byte(rand.Text()+"\n"), dbFilePermission), ShouldBeNil)
+
+			capture := captureLogsAtLevel("warn")
+
+			So(s.backupTick(), ShouldBeNil)
+			So(tmp, shouldNotExist)
+			So(logLinesContaining(capture.String(), backupForeignTmpKeptLogMsg), ShouldBeEmpty)
+		})
+	})
+}
+
+// soTickMakesBackup opens a store with cfg, the k-th of a test's, and
+// requires its first tick to make a backup at cfg's location.
+func soTickMakesBackup(ctx context.Context, cfg storeConfig, k int) {
+	cfg.wipeDevDB = false
+	s := openIncBackupStore(ctx, cfg)
+	addIncTestJobs(ctx, s, fmt.Sprintf("tick after wipe %d", k), 5)
+	So(s.checkpoint(), ShouldBeNil)
+	So(s.backupTick(), ShouldBeNil)
 }
 
 func TestLogStoreIncrementalBackupRemadeMidRun(t *testing.T) {

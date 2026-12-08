@@ -34,12 +34,20 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
+	"slices"
 	"strings"
+	"sync/atomic"
 
 	"github.com/VertebrateResequencing/wr/clog"
 	"github.com/VertebrateResequencing/wr/internal"
 )
+
+// wipeRemoveHook, a test seam nil outside tests, is called by a development
+// wipe before it removes each file of a directory it judged, with the file's
+// name; an error it returns stops the wipe there, as a crash would.
+var wipeRemoveHook atomic.Pointer[func(name string) error] //nolint:gochecknoglobals // a test seam
 
 // wipeDevStore, if cfg asks for a development wipe (see wipesDevStore),
 // removes everything the DB at cfg.dbFile owns, so that a development manager
@@ -281,7 +289,13 @@ func storeDirFilesToRemove(dir string, storeDir bool) ([]string, []string, error
 // removeJudged removes the entries removed of the directory dir, then dir if
 // it keeps none, kept naming the others, and returns kept.
 func removeJudged(dir string, removed, kept []string) ([]string, error) {
-	for _, name := range removed {
+	for _, name := range marksFirst(removed) {
+		if hook := wipeRemoveHook.Load(); hook != nil {
+			if err := (*hook)(name); err != nil {
+				return nil, err
+			}
+		}
+
 		if err := os.RemoveAll(filepath.Join(dir, name)); err != nil {
 			return nil, err
 		}
@@ -292,6 +306,23 @@ func removeJudged(dir string, removed, kept []string) ([]string, error) {
 	}
 
 	return nil, os.Remove(dir)
+}
+
+// marksFirst returns names with those whose last element is backup-mark or
+// backup-mark.tmp first, the rest after them in their order, so that a wipe
+// removing them in that order and cut short never leaves a backup holding
+// only wr's mark, which no later wipe or tick takes for a store's backup, as
+// the mark never makes a location a store's on its own (see judgeStoreName).
+func marksFirst(names []string) []string {
+	isMark := func(name string) bool {
+		base := path.Base(name)
+
+		return base == backupMarkFile || base == backupMarkTmpName
+	}
+
+	marks := slices.DeleteFunc(slices.Clone(names), func(name string) bool { return !isMark(name) })
+
+	return append(marks, slices.DeleteFunc(slices.Clone(names), isMark)...)
 }
 
 // warnWipeKept logs at warn, if there are any, the names of the files no store

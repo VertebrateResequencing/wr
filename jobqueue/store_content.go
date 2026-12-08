@@ -29,6 +29,7 @@ package jobqueue
 // the names, and for VERSION and IDENTITY the content, of the files in it.
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"io"
@@ -148,7 +149,7 @@ func backupContent(backup backupTarget) (storeDirContent, string, error) {
 		return storeDirFresh, "", err
 	}
 
-	files, err := backupStoreFiles(entries, func(name string) ([]byte, error) {
+	files, err := backupStoreFiles(entries, false, func(name string) ([]byte, error) {
 		return downloadBackupFile(backup, name, stage)
 	})
 	if err = errors.Join(err, os.RemoveAll(stage)); err != nil {
@@ -254,16 +255,43 @@ func notStoreBackupError(backup backupTarget, foreign string) error {
 // storeDir, else in a store backup, shows it is a store's, by owns, and
 // whether it is a file a store was writing there (see isStoreTmpName). In a
 // backup, a name a store writes only in its own directory (see
-// isStoreLocalName) is neither, and owns is not asked.
+// isStoreLocalName) is neither, nor is backup-mark, whatever it holds, so
+// that a file of that name never makes a location a store's backup on its
+// own; owns is not asked of either. Nor is backup-mark.tmp either, though a
+// directory backup's put of the mark writes through it: that put comes only
+// after IDENTITY and VERSION, so one a crash leaves is always beside files
+// that make the location a store's, and one alone is another program's. A
+// store's directory never holds either, so there they are files no store
+// writes.
 func judgeStoreName(name string, storeDir bool, owns func(name string) (bool, error)) (owned, writing bool,
 	err error) {
-	if !storeDir && isStoreLocalName(name) {
+	if !storeDir && (isStoreLocalName(name) || name == backupMarkFile) {
 		return false, false, nil
 	}
 
 	owned, err = owns(name)
 
 	return owned, isStoreTmpName(name), err
+}
+
+// backupNameDecides reports whether entry, of a backup's directory unless
+// storeDir, is a store's by its name alone in a backup, and whether its name
+// decides that there: a name a store writes only in its own directory (see
+// isStoreLocalName) is not, and a regular backup-mark.tmp, a store's put of
+// the mark cut short, is. In a store's directory no name decides here.
+func backupNameDecides(entry fs.DirEntry, storeDir bool) (written, decided bool) {
+	if storeDir {
+		return false, false
+	}
+
+	switch name := entry.Name(); {
+	case isStoreLocalName(name):
+		return false, true
+	case name == backupMarkTmpName:
+		return entry.Type().IsRegular(), true
+	}
+
+	return false, false
 }
 
 // isStoreLocalName reports whether name is that of a file a store writes only
@@ -290,6 +318,20 @@ func isBackupStagedName(name string) bool {
 	return slices.Contains([]string{
 		backupUploadName, backupPreDownloadName, backupDownloadName, backupCheckDownloadName,
 	}, name)
+}
+
+// isBackupMark reports whether data, a backup-mark's content, is a mark a tick
+// puts (see markBackup): backupMarkChars characters of the standard base32
+// alphabet, as crypto/rand.Text gives, and a newline.
+func isBackupMark(data []byte) bool {
+	body, ok := bytes.CutSuffix(data, []byte("\n"))
+	if !ok || len(body) != backupMarkChars {
+		return false
+	}
+
+	return !slices.ContainsFunc(body, func(c byte) bool {
+		return (c < 'A' || c > 'Z') && (c < '2' || c > '7')
+	})
 }
 
 // countsForNothing reports whether entry, of the directory dir, counts for
@@ -377,21 +419,25 @@ func isEmptyDir(path string) bool {
 // isStoreWrittenIn is isStoreWrittenEntry of entry, of the directory dir, but
 // for a regular file whose content decides (see contentDecides), which is a
 // store's only if it holds a store's (see isStoreFileContent): wr writes
-// VERSION and IDENTITY only whole, and other software uses the names too, so
-// one holding anything else is another program's. storeDir says whether dir
-// is a store's directory rather than a backup's; in a backup, a file under a
-// name a store writes only in its own directory (see isStoreLocalName) is not
-// a store's, whatever it holds. No more of the file is read
+// VERSION, IDENTITY and a backup's backup-mark only whole, and other software
+// may use the names too, so one holding anything else is another program's.
+// storeDir says whether dir is a store's directory rather than a backup's; in
+// a backup, a file under a name a store writes only in its own directory (see
+// isStoreLocalName) is not a store's, whatever it holds, and a regular
+// backup-mark.tmp, a store's put of the mark cut short, is. Callers judge the
+// location first (see refuseNotStoreBackup), as backup-mark never makes one a
+// store's (see judgeStoreName). No more of the file is read
 // than storeVersionQuoted+1 bytes, as no store's is longer, and the error of
 // reading it is returned: a file that cannot be read is not known to be wr's,
 // nor another program's.
 func isStoreWrittenIn(dir string, entry fs.DirEntry, storeDir bool) (bool, error) {
 	name := entry.Name()
 
-	switch {
-	case !storeDir && isStoreLocalName(name):
-		return false, nil
-	case !contentDecides(name, storeDir) || !entry.Type().IsRegular():
+	if written, decided := backupNameDecides(entry, storeDir); decided {
+		return written, nil
+	}
+
+	if !contentDecides(name, storeDir) || !entry.Type().IsRegular() {
 		return isStoreWrittenEntry(entry), nil
 	}
 
@@ -406,11 +452,12 @@ func isStoreWrittenIn(dir string, entry fs.DirEntry, storeDir bool) (bool, error
 // contentDecides reports whether the content of a store's file name, in a
 // store's directory if storeDir, else in its backup, decides whether it is a
 // store's: an IDENTITY's anywhere, as at an open (see storeIdentity), and a
-// VERSION's in a backup, as at a tick (errBackupForeignFile). A store
-// directory's VERSION naming no store format is damage (see
-// checkStoreVersion), which a restore replaces.
+// VERSION's and a backup-mark's in a backup, as at a tick
+// (errBackupForeignFile). A store directory's VERSION naming no store format
+// is damage (see checkStoreVersion), which a restore replaces; a store's
+// directory never holds a backup-mark, so one there is not a store's.
 func contentDecides(name string, storeDir bool) bool {
-	return name == storeIdentityFile || (!storeDir && name == storeVersionFile)
+	return name == storeIdentityFile || (!storeDir && (name == storeVersionFile || name == backupMarkFile))
 }
 
 // isStoreWrittenEntry is isStoreWritten of entry, an entry of a store's
@@ -439,14 +486,22 @@ func isBackupStage(entry fs.DirEntry) bool {
 }
 
 // backupStoreFiles returns, by name, the content of each of VERSION and
-// IDENTITY that entries, a backup's files, hold, read with read: nil, unread,
-// for one longer than storeVersionQuoted, which no store's is, so that a
-// backup's big file of another program's is never read.
-func backupStoreFiles(entries []backupEntry, read func(name string) ([]byte, error)) (map[string][]byte, error) {
+// IDENTITY, and backup-mark if withMark, that entries, a backup's files, hold,
+// read with read: nil, unread, for one longer than storeVersionQuoted, which
+// no store's is, so that a backup's big file of another program's is never
+// read. Only a tick needs the mark's content (see checkBackupFiles): it never
+// decides what a location is.
+func backupStoreFiles(entries []backupEntry, withMark bool, read func(name string) ([]byte, error)) (
+	map[string][]byte, error) {
+	names := []string{storeVersionFile, storeIdentityFile}
+	if withMark {
+		names = append(names, backupMarkFile)
+	}
+
 	files := make(map[string][]byte)
 
 	for _, entry := range entries {
-		if entry.name != storeVersionFile && entry.name != storeIdentityFile {
+		if !slices.Contains(names, entry.name) {
 			continue
 		}
 
@@ -588,11 +643,15 @@ func readFileStart(path string, n int64) ([]byte, error) {
 }
 
 // isStoreFileContent reports whether data, the content of a store's file
-// name, VERSION or IDENTITY, is a store's: a VERSION naming a store format
-// (see isStoreVersion) or an IDENTITY holding a store's identity.
+// name, VERSION, IDENTITY or a backup's backup-mark, is a store's: a VERSION
+// naming a store format (see isStoreVersion), a backup-mark holding a mark a
+// tick puts (see isBackupMark), or an IDENTITY holding a store's identity.
 func isStoreFileContent(name string, data []byte) bool {
-	if name == storeVersionFile {
+	switch name {
+	case storeVersionFile:
 		return isStoreVersion(data)
+	case backupMarkFile:
+		return isBackupMark(data)
 	}
 
 	_, ok := parseStoreIdentity(data)

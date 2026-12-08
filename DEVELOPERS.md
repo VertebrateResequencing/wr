@@ -629,7 +629,15 @@ conversion builds a store, and `db.bolt-pre-<version>`, the bbolt file a
 conversion kept for rollback. `managerdbbkfile` (default `db_bk`) is a
 directory or S3 prefix holding `VERSION`, `IDENTITY`, the sealed segments,
 one checkpoint and the log as parts named `NNNNNNNN.wal.<16-hex offset>`; a
-tick every 30 seconds at most ships what changed. A backup directory holding
+tick every 30 seconds at most ships what changed. A tick that changed the
+backup ends by putting a new random `backup-mark` there; each later tick
+reads it after `IDENTITY`, and reads the whole backup again, as a first tick
+does, when it is not the one the store last put, as when an older copy of
+the backup was put back. Its content decides whether it is wr's (26 base32
+characters and a newline), and it never makes a directory a store or a
+backup on its own; a tick refuses a backup whose `backup-mark` is not wr's.
+A restore never copies it into a store, and a store's directory never holds
+one. A backup directory holding
 nothing but `lost+found` (never read) and empty subdirectories, as a new
 mount point or a directory made for it does, is a new backup: an open
 restores nothing from it, the first tick makes the backup there, and both

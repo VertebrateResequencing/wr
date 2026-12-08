@@ -34,6 +34,7 @@ package jobqueue
 import (
 	"cmp"
 	"context"
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"io"
@@ -144,6 +145,29 @@ const (
 	// keeps them, as the backup's may be their only copy.
 	backupSegmentsKeptLogMsg = "incremental backup kept sealed segments the store no longer has, as no merge " +
 		"is proven to have replaced them; the backup may hold their only copy"
+
+	// backupMarkFile names the file in a backup, never in a store directory,
+	// that a tick which changed the backup puts last, holding a new random
+	// mark, so that a later tick can tell the backup is the one it left, not
+	// an older copy of it put back under the same identity (see
+	// checkBackupMarked).
+	backupMarkFile = "backup-mark"
+
+	// backupMarkTmpName is the name a directory backup's put of
+	// backupMarkFile writes through (see dirTarget.put).
+	backupMarkTmpName = backupMarkFile + storeTmpExt
+
+	// backupMarkChars is how many characters a mark has before its newline:
+	// as many as crypto/rand.Text gives.
+	backupMarkChars = 26
+
+	// backupNotMarkedLogMsg is logged at warn by a tick that finds the backup
+	// holds this store's identity but not the mark the store's last tick put
+	// in it, as when an older copy of the backup was put back, so it reads
+	// what the backup holds afresh, as a first tick does (see
+	// checkBackupMarked).
+	backupNotMarkedLogMsg = "incremental backup read again as a first tick reads it: it is not the backup this " +
+		"store's last tick left, as when an older copy of it was put back"
 )
 
 // logBackupEvery, if above 0, replaces minimumTimeBetweenBackups (in
@@ -255,13 +279,14 @@ func (b *incBackup) removeDurably(names ...string) error {
 }
 
 // forgetContents notes that the backup holds nothing: no VERSION, checkpoint,
-// history or wal part, so that it needs every byte of each local wal file, and
-// gets VERSION only once it holds a checkpoint whose walFrom is at or past
-// first, the store's first local wal file, as it can hold no file before that
-// (see shipVersion). The caller holds tickMu.
+// history, wal part or mark, so that it needs every byte of each local wal
+// file, and gets VERSION only once it holds a checkpoint whose walFrom is at
+// or past first, the store's first local wal file, as it can hold no file
+// before that (see shipVersion). The caller holds tickMu.
 func (b *incBackup) forgetContents(first uint32) {
 	b.ckpts, b.parts, b.hists = nil, make(map[uint32][]backupPart), make(map[uint32]bool)
 	b.versionPending, b.versionFrom, b.histShipped, b.segShipped = true, first, false, false
+	b.mark = ""
 
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -346,7 +371,7 @@ func (b *incBackup) removeReplaced(replaced []uint32) error {
 	}
 
 	for _, n := range replaced {
-		if err := b.target.remove(filepath.Base(histSegmentPath("", n))); err != nil {
+		if err := b.remove(filepath.Base(histSegmentPath("", n))); err != nil {
 			return err
 		}
 
@@ -354,6 +379,29 @@ func (b *incBackup) removeReplaced(replaced []uint32) error {
 	}
 
 	return b.target.sync()
+}
+
+// put is target.put, after forgetting the backup's mark, which no longer
+// says what the backup holds once anything in it may have changed.
+func (b *incBackup) put(name string, write func(w io.Writer) error) error {
+	b.mark = ""
+
+	return b.target.put(name, write)
+}
+
+// remove is target.remove, after forgetting the backup's mark, as put does.
+func (b *incBackup) remove(name string) error {
+	b.mark = ""
+
+	return b.target.remove(name)
+}
+
+// isMarkTmp reports whether name is backup-mark.tmp in a backup whose put
+// writes through it (see backupTarget.putsThroughTmp), so whose crash can
+// leave one: a store's leftover there, which a tick deletes once the
+// backup's other files make it a store's. On S3 no store writes one.
+func (b *incBackup) isMarkTmp(name string) bool {
+	return name == backupMarkTmpName && b.target.putsThroughTmp()
 }
 
 // foreignStoreFile returns the name of the first file of entries, a backup's,
@@ -477,16 +525,19 @@ func writeMergedSegments(dir string, merged map[uint32]uint32) error {
 
 // splitOtherStoresFiles returns the names of entries, the files of another
 // store's backup, but VERSION and IDENTITY: rest, those a store writes in a
-// backup (see isStoreFileName and isStoreTmpName, but not isStoreLocalName),
-// by their whole names, and kept, the others, which the backup's location
-// held besides the backup.
-func splitOtherStoresFiles(entries []backupEntry) (rest, kept []string) {
+// backup (see isStoreFileName and isStoreTmpName, but not isStoreLocalName,
+// and the backup-mark.tmp markTmp says is a store's), by their whole names, with a backup-mark whose
+// content in files (see backupStoreFiles) is a mark a tick puts, and kept, the
+// others, which the backup's location held besides the backup.
+func splitOtherStoresFiles(entries []backupEntry, files map[string][]byte, markTmp func(name string) bool) (rest,
+	kept []string) {
 	rest = make([]string, 0, len(entries))
 
 	for _, entry := range entries {
 		switch {
 		case entry.name == storeVersionFile || entry.name == storeIdentityFile:
-		case isStoreWritten(entry.name) && !isStoreLocalName(entry.name):
+		case isStoreWritten(entry.name) && !isStoreLocalName(entry.name), markTmp(entry.name),
+			entry.name == backupMarkFile && isBackupMark(files[entry.name]):
 			rest = append(rest, entry.name)
 		default:
 			kept = append(kept, entry.name)
@@ -531,19 +582,22 @@ func (s *logStore) forgetMergedSegments(segs []*histSegment) error {
 // backupRead is what a tick read the backup holds: its files, the names of
 // the leftover .tmp files of a store's among them, and of the other .tmp
 // files, which no store writes (see noteEntries), the names of its
-// subdirectories (see backupTarget.list), and the identity its IDENTITY holds,
-// "" if it holds none (see checkBackupFiles).
+// subdirectories (see backupTarget.list), the content of its VERSION,
+// IDENTITY and backup-mark (see checkBackupFiles), and the identity its
+// IDENTITY holds, "" if it holds none.
 type backupRead struct {
 	entries     []backupEntry
 	tmps        []string
 	foreignTmps []string
 	dirs        []string
+	files       map[string][]byte
 	identity    string
 }
 
 // readBackupAfresh forgets what the tick noted the backup holds (see
 // forgetBackupContents), then lists the backup's files (see backupEntries),
-// notes what they are (see noteEntries) and reads its VERSION and IDENTITY,
+// notes what they are (see noteEntries) and reads its VERSION, IDENTITY and
+// backup-mark,
 // refusing a backup holding files of another program's (see
 // checkBackupFiles), returning what it read. It reads afresh too the segments
 // mergedSegmentsFile notes a merge replaced, and what it merged them into.
@@ -564,9 +618,14 @@ func (s *logStore) readBackupAfresh() (backupRead, error) {
 
 	read := backupRead{entries: entries, dirs: dirs}
 	read.tmps, read.foreignTmps = s.inc.noteEntries(entries)
-	read.identity, err = s.checkBackupFiles(entries, dirs)
 
-	return read, err
+	if read.files, err = s.checkBackupFiles(entries, dirs); err != nil {
+		return read, err
+	}
+
+	read.identity, _ = parseStoreIdentity(read.files[storeIdentityFile])
+
+	return read, nil
 }
 
 // forgetBackupContents is forgetContents from the store's first local wal
@@ -648,7 +707,7 @@ func (s *logStore) shipPart(n uint32, end int64) error {
 
 	name := backupPartName(n, from)
 
-	if err := b.target.put(name, copyFileTo(wal.SegmentPath(s.dir, n), from, end-from)); err != nil {
+	if err := b.put(name, copyFileTo(wal.SegmentPath(s.dir, n), from, end-from)); err != nil {
 		return err
 	}
 
@@ -745,7 +804,7 @@ func (s *logStore) replaceTornParts(files []uint32, n uint32) error {
 	end = min(end, int64(wal.FrameHeader+wal.HeaderLen))
 	first := backupPart{name: parts[0].name, size: end}
 
-	if err = b.target.put(first.name, copyFileTo(wal.SegmentPath(s.dir, n), 0, end)); err != nil {
+	if err = b.put(first.name, copyFileTo(wal.SegmentPath(s.dir, n), 0, end)); err != nil {
 		return err
 	}
 
@@ -801,6 +860,13 @@ type incBackup struct {
 	merged     map[uint32]uint32
 	keptWarned []uint32
 
+	// mark, which tickMu guards, is what the backup's backupMarkFile holds
+	// as the store's last tick put it: "" from a tick's first change to the
+	// backup until it puts a new one, and from a read of the backup afresh
+	// (see forgetContents) until a tick puts one, as no mark then says the
+	// backup holds what the tick noted.
+	mark string
+
 	// mu, under which nothing else is taken, guards gating, whether the store
 	// keeps what the backup may need, held and heldNext, the local checkpoints
 	// a tick holds (see holdCheckpoints), shippedCkpt, the newest checkpoint
@@ -852,7 +918,7 @@ func newIncBackup(cfg storeConfig) (*incBackup, error) {
 // removeAll deletes the files of the backup named names.
 func (b *incBackup) removeAll(names []string) error {
 	for _, name := range names {
-		if err := b.target.remove(name); err != nil {
+		if err := b.remove(name); err != nil {
 			return err
 		}
 	}
@@ -982,7 +1048,7 @@ func (b *incBackup) neededFrom() uint32 {
 // of a wal file always tiles it from 0, returning those that are left.
 func (b *incBackup) removeParts(parts []backupPart) ([]backupPart, error) {
 	for i := len(parts) - 1; i >= 0; i-- {
-		if err := b.target.remove(parts[i].name); err != nil {
+		if err := b.remove(parts[i].name); err != nil {
 			return parts[:i+1], err
 		}
 	}
@@ -1003,7 +1069,8 @@ func (b *incBackup) forgetBelow(n uint32) {
 // noteEntries notes the backup's checkpoints, the parts of each wal file and
 // whether it lacks VERSION or an identity, changing nothing. It returns the
 // names of the leftover .tmp files of a store's it holds (see isStoreTmpName,
-// by their whole names), and, apart, those of the .tmp files no store writes
+// by their whole names, and backup-mark.tmp, which only a directory backup's
+// put leaves (see isMarkTmp)), and, apart, those of the .tmp files no store writes
 // in a backup, those a store writes only in its own directory (see
 // isStoreLocalName) among them, which the backup's location held besides the
 // backup.
@@ -1012,7 +1079,7 @@ func (b *incBackup) noteEntries(entries []backupEntry) (tmps, foreign []string) 
 
 	for _, entry := range entries {
 		switch {
-		case isStoreTmpName(entry.name) && !isStoreLocalName(entry.name):
+		case isStoreTmpName(entry.name) && !isStoreLocalName(entry.name), b.isMarkTmp(entry.name):
 			tmps = append(tmps, entry.name)
 		case strings.HasSuffix(entry.name, storeTmpExt):
 			foreign = append(foreign, entry.name)
@@ -1239,17 +1306,16 @@ func (s *logStore) warnForeignKept(foreign, dirs []string) {
 	}
 }
 
-// wipeOtherStoresBackup deletes the files of a backup, entries, made from
+// wipeOtherStoresBackup deletes the files of a backup, read, made from
 // another store's files: VERSION first, durably, so that restore refuses the
 // backup, saying to move it aside, until a tick has made it again as a first
 // backup, then the rest but its identity, which claimBackup replaces last, so
 // that a crash leaves the backup naming the other store until nothing of it is
 // left. Only files a store writes in a backup are deleted (see
 // splitOtherStoresFiles); any others, which the backup's location held
-// besides the backup, are left and logged at warn, with dirs, the names of
-// its subdirectories, which it leaves too. It notes that the backup holds
-// nothing.
-func (s *logStore) wipeOtherStoresBackup(entries []backupEntry, dirs []string) error {
+// besides the backup, are left and logged at warn, with the names of its
+// subdirectories, which it leaves too. It notes that the backup holds nothing.
+func (s *logStore) wipeOtherStoresBackup(read backupRead) error {
 	b := s.inc
 
 	clog.Warn(s.ctx, backupOtherStoreLogMsg, "backup", b.target.describe())
@@ -1258,9 +1324,9 @@ func (s *logStore) wipeOtherStoresBackup(entries []backupEntry, dirs []string) e
 		return err
 	}
 
-	rest, kept := splitOtherStoresFiles(entries)
-	if len(kept) > 0 || len(dirs) > 0 {
-		clog.Warn(s.ctx, backupForeignKeptLogMsg, "backup", b.target.describe(), "files", kept, "dirs", dirs)
+	rest, kept := splitOtherStoresFiles(read.entries, read.files, b.isMarkTmp)
+	if len(kept) > 0 || len(read.dirs) > 0 {
+		clog.Warn(s.ctx, backupForeignKeptLogMsg, "backup", b.target.describe(), "files", kept, "dirs", read.dirs)
 	}
 
 	if err := b.removeDurably(rest...); err != nil {
@@ -1381,8 +1447,9 @@ func (s *logStore) finishBackups() {
 // yet shipped as parts, then C, if new, or else the other, deleting the
 // backup's other checkpoints, then deletes the parts of the wal files the
 // backup no longer needs, then ships VERSION if the backup lacks it and is
-// whole (see shipVersion). Last it deletes the local files the store kept for
-// the backup that it now has.
+// whole (see shipVersion), then a new mark if it changed the backup (see
+// markBackup). Last it deletes the local files the store kept for the backup
+// that it now has.
 //
 // The wal bytes go before C so that a crash between never leaves a backup whose
 // newest checkpoint's walFrom file is missing.
@@ -1416,7 +1483,8 @@ func (s *logStore) backupTick() (err error) {
 
 // prepareBackupOnce reads what the backup holds, at a store's first tick (see
 // prepareBackup), or at a later one checks the backup still holds the store's
-// identity (see checkBackupStillOurs), reading it again if it holds none, then
+// identity and its last tick's mark (see checkBackupStillOurs), reading it
+// again if it holds no identity or another mark, then
 // seals the open history segment if the backup lacks VERSION (see
 // sealForVersion).
 func (s *logStore) prepareBackupOnce() error {
@@ -1447,8 +1515,10 @@ func (s *logStore) prepareBackupOnce() error {
 // first to find it after one found the identity this store's again. It deletes
 // nothing, so the two stores never delete each other's backup tick after tick;
 // the other store's backup is left to it. A backup holding no identity is made
-// again (see startAgainIfIdentityGone). It costs one read of the small
-// identity file a tick.
+// again (see startAgainIfIdentityGone), and one holding this store's identity
+// but not its last tick's mark is read afresh (see checkBackupMarked). It
+// costs one read of the small identity file a tick, and one of the smaller
+// mark.
 func (s *logStore) checkBackupStillOurs() error {
 	b := s.inc
 
@@ -1460,7 +1530,7 @@ func (s *logStore) checkBackupStillOurs() error {
 	if id == s.identity {
 		b.claimed = false
 
-		return nil
+		return s.checkBackupMarked()
 	}
 
 	if !b.claimed {
@@ -1490,6 +1560,24 @@ func (s *logStore) checkBackupStillOurs() error {
 func (s *logStore) startAgainIfIdentityGone(readErr error) error {
 	b := s.inc
 
+	if err := s.backupLacks(storeIdentityFile, readErr); err != nil {
+		return err
+	}
+
+	clog.Warn(s.ctx, backupGoneLogMsg, "backup", b.target.describe(), "err", s.underName(readErr))
+
+	b.prepared, b.claimed = false, false
+
+	return nil
+}
+
+// backupLacks, for a tick that failed with readErr to read the backup's file
+// name, returns nil if the backup's listing (see backupEntries) lacks name,
+// else readErr, joined with the failure to list the backup if there is one,
+// so that a failure to read a file that may be there fails the tick. A name
+// that is not a regular file (errBackupNameTaken) is not lacking but refused,
+// so its readErr is returned as it is, unlisted.
+func (s *logStore) backupLacks(name string, readErr error) error {
 	if errors.Is(readErr, errBackupNameTaken) {
 		return readErr
 	}
@@ -1499,13 +1587,76 @@ func (s *logStore) startAgainIfIdentityGone(readErr error) error {
 		return errors.Join(readErr, err)
 	}
 
-	if slices.ContainsFunc(entries, func(e backupEntry) bool { return e.name == storeIdentityFile }) {
+	if slices.ContainsFunc(entries, func(e backupEntry) bool { return e.name == name }) {
 		return readErr
 	}
 
-	clog.Warn(s.ctx, backupGoneLogMsg, "backup", b.target.describe(), "err", s.underName(readErr))
+	return nil
+}
 
-	b.prepared, b.claimed = false, false
+// checkBackupMarked makes the tick read what the backup holds afresh, as a
+// first tick does (see prepareBackup), unless the backup holds the mark the
+// store's last tick put in it (see markBackup), so that a tick never ships on,
+// deletes or drops parts from what it noted the backup holds when the backup
+// holds something else under this store's identity: an older copy of it put
+// back, as when an operator restores a snapshot of it, or a mount comes back
+// over the backup a tick made again elsewhere, or what a tick changed before
+// it failed, which no mark covers. Shipping on would leave the backup gaps
+// that a restore takes for a torn tail, losing all after them. A backup
+// holding another mark, or none, is logged at warn. A failure to read the
+// mark lists the backup (see backupLacks): one lacking it is read afresh, and
+// otherwise the tick fails with the read's error, changing nothing, as a read
+// error is no evidence the backup changed.
+func (s *logStore) checkBackupMarked() error {
+	b := s.inc
+
+	if b.mark == "" {
+		b.prepared = false
+
+		return nil
+	}
+
+	data, err := b.target.readStart(backupMarkFile, int64(len(b.mark)))
+
+	switch {
+	case err != nil:
+		if err = s.backupLacks(backupMarkFile, err); err != nil {
+			return err
+		}
+	case string(data) == b.mark:
+		return nil
+	}
+
+	clog.Warn(s.ctx, backupNotMarkedLogMsg, "backup", b.target.describe())
+
+	b.prepared = false
+
+	return nil
+}
+
+// markBackup puts a new mark in the backup, if the tick changed it or read it
+// afresh, so that the next tick can tell the backup is the one this tick left
+// (see checkBackupMarked). It is the tick's last change to the backup, so a
+// tick that fails before it, having changed the backup, leaves no mark noted,
+// and the next tick reads the backup afresh.
+func (s *logStore) markBackup() error {
+	b := s.inc
+	if b.mark != "" {
+		return nil
+	}
+
+	mark := rand.Text() + "\n"
+
+	err := b.target.put(backupMarkFile, func(w io.Writer) error {
+		_, err := io.WriteString(w, mark)
+
+		return err
+	})
+	if err != nil {
+		return err
+	}
+
+	b.mark = mark
 
 	return nil
 }
@@ -1571,7 +1722,8 @@ func (s *logStore) holdCheckpoints() (uint32, uint32, error) {
 }
 
 // shipBackup is backupTick's shipping, of checkpoint ckpt, or, if that cannot
-// be shipped yet, next.
+// be shipped yet, next, ending with a new mark if it changed the backup (see
+// markBackup).
 func (s *logStore) shipBackup(ckpt, next uint32) error {
 	if err := s.shipHistory(); err != nil {
 		return err
@@ -1589,7 +1741,11 @@ func (s *logStore) shipBackup(ckpt, next uint32) error {
 		return err
 	}
 
-	return s.shipVersion(ckpt)
+	if err := s.shipVersion(ckpt); err != nil {
+		return err
+	}
+
+	return s.markBackup()
 }
 
 // shipVersion ships VERSION to a backup lacking it once the backup is whole:
@@ -1606,7 +1762,7 @@ func (s *logStore) shipVersion(ckpt uint32) error {
 		return nil
 	}
 
-	if err := b.target.put(storeVersionFile, copyFileTo(filepath.Join(s.dir, storeVersionFile), 0, -1)); err != nil {
+	if err := b.put(storeVersionFile, copyFileTo(filepath.Join(s.dir, storeVersionFile), 0, -1)); err != nil {
 		return err
 	}
 
@@ -1632,7 +1788,7 @@ func (s *logStore) claimBackup(read backupRead) ([]string, error) {
 
 	switch {
 	case read.identity != "" && read.identity != s.identity:
-		if err := s.wipeOtherStoresBackup(read.entries, read.dirs); err != nil {
+		if err := s.wipeOtherStoresBackup(read); err != nil {
 			return nil, err
 		}
 
@@ -1641,7 +1797,7 @@ func (s *logStore) claimBackup(read backupRead) ([]string, error) {
 		return tmps, nil
 	}
 
-	if err := b.target.put(storeIdentityFile, copyFileTo(filepath.Join(s.dir, storeIdentityFile), 0, -1)); err != nil {
+	if err := b.put(storeIdentityFile, copyFileTo(filepath.Join(s.dir, storeIdentityFile), 0, -1)); err != nil {
 		return nil, err
 	}
 
@@ -1756,8 +1912,9 @@ func (s *logStore) inBackupStage(fn func(stage string) error) error {
 	return errors.Join(fn(stage), os.RemoveAll(stage))
 }
 
-// checkBackupFiles reads the content of the backup's VERSION and IDENTITY,
-// those of entries, its files, it holds, once each (see backupStoreFiles). It
+// checkBackupFiles reads the content of the backup's VERSION, IDENTITY and
+// backup-mark, those of entries, its files, it holds, once each (see
+// backupStoreFiles). It
 // returns errBackupForeignFile, naming the file and the backup, if either is
 // not a store's: a VERSION that names no store format (see isStoreVersion), or
 // an IDENTITY that holds no store's identity, is another program's file under
@@ -1774,30 +1931,36 @@ func (s *logStore) inBackupStage(fn func(stage string) error) error {
 // another program's files, which the tick must not make a backup in, nor
 // delete a .tmp file of. Either way the tick fails, changing nothing, until
 // those files are moved; a periodic tick's failure is logged at error (see
-// noteFailure). Otherwise it returns the identity the backup's IDENTITY holds,
-// "" if it holds none, so that the tick reads it no more (see claimBackup).
-func (s *logStore) checkBackupFiles(entries []backupEntry, dirs []string) (string, error) {
-	files, err := backupStoreFiles(entries, s.readBackupFile)
+// noteFailure). Last, in a location its other files make a store's backup, a
+// backup-mark that does not hold a mark a tick puts (see isBackupMark) is
+// errBackupForeignFile too, as for VERSION: the tick would otherwise put its
+// mark over another program's file, and backup-mark never makes a location a
+// store's on its own (see judgeStoreName). Otherwise it returns the content of
+// the files it read, so that the tick reads them no more (see claimBackup).
+func (s *logStore) checkBackupFiles(entries []backupEntry, dirs []string) (map[string][]byte, error) {
+	files, err := backupStoreFiles(entries, true, s.readBackupFile)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 
 	if name := foreignStoreFile(entries, files); name != "" {
-		return "", fmt.Errorf("%w: %s in %s", errBackupForeignFile, name, s.inc.target.describe())
+		return nil, fmt.Errorf("%w: %s in %s", errBackupForeignFile, name, s.inc.target.describe())
 	}
 
 	content, foreign, err := backupContentOf(entries, dirs, files)
 
 	switch {
 	case err != nil:
-		return "", err
+		return nil, err
 	case content == storeDirForeign:
-		return "", notStoreBackupError(s.inc.target, foreign)
+		return nil, notStoreBackupError(s.inc.target, foreign)
 	}
 
-	id, _ := parseStoreIdentity(files[storeIdentityFile])
+	if mark, ok := files[backupMarkFile]; ok && !isBackupMark(mark) {
+		return nil, fmt.Errorf("%w: %s in %s", errBackupForeignFile, backupMarkFile, s.inc.target.describe())
+	}
 
-	return id, nil
+	return files, nil
 }
 
 // startBackupAgain makes the backup's next ticks make it again as a first
@@ -1816,7 +1979,7 @@ func (s *logStore) startBackupAgain(first uint32) error {
 
 	clog.Warn(s.ctx, backupStartedAgainLogMsg, "backup", b.target.describe(), "first_wal_file", first)
 
-	if err := b.target.remove(storeVersionFile); err != nil {
+	if err := b.remove(storeVersionFile); err != nil {
 		return err
 	}
 
@@ -1989,7 +2152,7 @@ func (s *logStore) reshipSpanning(n uint32, end int64) error {
 		return nil
 	}
 
-	if err := b.target.put(last.name, copyFileTo(wal.SegmentPath(s.dir, n), last.off, end-last.off)); err != nil {
+	if err := b.put(last.name, copyFileTo(wal.SegmentPath(s.dir, n), last.off, end-last.off)); err != nil {
 		return err
 	}
 
@@ -2101,7 +2264,7 @@ func (s *logStore) shipSegments() error {
 		}
 
 		path := histSegmentPath(s.dir, seg.n)
-		if err := b.target.put(filepath.Base(path), copyFileTo(path, 0, -1)); err != nil {
+		if err := b.put(filepath.Base(path), copyFileTo(path, 0, -1)); err != nil {
 			return err
 		}
 
@@ -2225,7 +2388,7 @@ func (s *logStore) dropOtherCheckpoints() error {
 			continue
 		}
 
-		if err := b.target.remove(filepath.Base(checkpointPath("", n))); err != nil {
+		if err := b.remove(filepath.Base(checkpointPath("", n))); err != nil {
 			return err
 		}
 
@@ -2278,7 +2441,7 @@ func (s *logStore) shipNewCheckpoint(ckpt uint32) (bool, error) {
 
 	path := checkpointPath(s.dir, ckpt)
 
-	if err = b.target.put(filepath.Base(path), copyFileTo(path, 0, -1)); err != nil {
+	if err = b.put(filepath.Base(path), copyFileTo(path, 0, -1)); err != nil {
 		return false, err
 	}
 
