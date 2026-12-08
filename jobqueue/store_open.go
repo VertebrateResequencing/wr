@@ -255,6 +255,15 @@ func openDBFileForm(ctx context.Context, cfg storeConfig, converted bool) (*logS
 		return openNotStoreDBFile(ctx, cfg, form)
 	}
 
+	fresh, err := isFreshStoreDir(cfg.dbFile, cfg.configuredDBFile)
+	if err != nil {
+		return nil, "", unreadableOr(err, cfg.configuredDBFile)
+	}
+
+	if fresh {
+		return openFreshStoreDir(ctx, cfg)
+	}
+
 	s, err := openLogStoreFor(ctx, cfg)
 	if errors.Is(err, errStoreCorrupt) {
 		return restoreCorruptLogStore(ctx, cfg, err)
@@ -267,6 +276,152 @@ func openDBFileForm(ctx context.Context, cfg storeConfig, converted bool) (*logS
 	s.upgraded = converted
 
 	return s, "", nil
+}
+
+// isFreshStoreDir reports whether the store directory dir, named as name,
+// holds no store: no VERSION, and nothing else but files a store was writing
+// (see storeDirContentAt), as an operator's mkdir or a store made new and cut
+// short leaves it. A VERSION that cannot be looked up is not known to be
+// absent, so dir is not fresh, and the store's open reports what it cannot
+// read, as it did before this check. A dir with no VERSION that holds
+// anything other than a regular file under a name a store writes is refused
+// (see refuseStoreNamesTaken). The error of reading dir is returned, as what
+// it holds is not known.
+func isFreshStoreDir(dir, name string) (bool, error) {
+	_, err := os.Lstat(filepath.Join(dir, storeVersionFile))
+	if !errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	}
+
+	if err = refuseStoreNamesTaken(dir, name); err != nil {
+		return false, err
+	}
+
+	content, _, err := storeDirContentAt(dir)
+
+	return content == storeDirFresh, err
+}
+
+// openFreshStoreDir opens the log store at cfg.dbFile, a directory holding no
+// store (see isFreshStoreDir), as openMissingLogStore does at an absent one:
+// with no backup, a new empty store is made in the directory, which is kept,
+// so it may be a mount point; else the directory is removed (see
+// removeFreshStoreDir) and the backup restored in its place.
+func openFreshStoreDir(ctx context.Context, cfg storeConfig) (*logStore, string, error) {
+	backup, err := backupToRestore(cfg)
+	if err != nil {
+		return nil, "", err
+	}
+
+	if backup == nil {
+		return openNewLogStore(ctx, cfg)
+	}
+
+	if err = removeFreshStoreDir(cfg.dbFile, cfg.configuredDBFile); err != nil {
+		return nil, "", err
+	}
+
+	return restoreMissingLogStore(ctx, cfg, backup)
+}
+
+// openNewLogStore opens the log store at cfg.dbFile, absent or a directory
+// holding no store (see isFreshStoreDir), as a new empty one, saying so.
+func openNewLogStore(ctx context.Context, cfg storeConfig) (*logStore, string, error) {
+	s, err := openLogStoreFor(ctx, cfg)
+
+	return s, "created new empty db file " + cfg.configuredDBFile, err
+}
+
+// removeFreshStoreDir removes the directory dir, which holds no store (see
+// isFreshStoreDir), durably, so that a store can be restored in its place: it
+// calls logRestoreHook at restoreAtEmptyDBFile, removes what dir holds that a
+// store was writing, and its backup stage (see isBackupStage), then dir
+// itself, which fails if it holds anything else, as one written to since
+// would, and fsyncs dir's parent. One written to is errDBFileChanged, leaving
+// what was written; a dir that cannot be removed, such as a mount point,
+// fails with that error, leaving it. Its errors name dir as name.
+func removeFreshStoreDir(dir, name string) error {
+	if err := callRestoreHook(restoreAtEmptyDBFile); err != nil {
+		return err
+	}
+
+	if err := removeFreshEntries(dir, name); err != nil {
+		return err
+	}
+
+	if err := removeFreshDir(dir, name); err != nil {
+		return err
+	}
+
+	if err := syncDir(filepath.Dir(dir)); err != nil {
+		return notDurableError(err, name, "it was a directory holding no store, and has been removed")
+	}
+
+	return nil
+}
+
+// removeFreshEntries removes what the directory dir, holding no store, holds
+// that a store was writing, and its backup stage (see removeFreshEntry). Its
+// errors name dir as name.
+func removeFreshEntries(dir, name string) error {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return unreadableOr(err, name)
+	}
+
+	for _, entry := range entries {
+		if err = removeFreshEntry(dir, entry); err != nil {
+			return err
+		}
+	}
+
+	return nil
+}
+
+// removeFreshEntry removes entry, of the directory dir holding no store, if
+// it is a file a store was writing or the backup stage, with all in it.
+// Anything else is left, for removeFreshStoreDir's removal of dir to refuse.
+func removeFreshEntry(dir string, entry fs.DirEntry) error {
+	path := filepath.Join(dir, entry.Name())
+
+	switch {
+	case isBackupStage(entry):
+		return os.RemoveAll(path)
+	case entry.Type().IsRegular() && isStoreTmpName(entry.Name()):
+		return os.Remove(path)
+	default:
+		return nil
+	}
+}
+
+// removeFreshDir removes the directory dir, which removeFreshEntries has
+// emptied of what a store was writing: one still holding anything was
+// written to since, by something that does not take the store lock, which is
+// errDBFileChanged, naming dir as name, and it is left.
+func removeFreshDir(dir, name string) error {
+	err := os.Remove(dir)
+	if errors.Is(err, syscall.ENOTEMPTY) || errors.Is(err, fs.ErrExist) {
+		return fmt.Errorf("%w: %s was a directory holding no store, but was written to by something other "+
+			"than wr before wr replaced it with a store restored from backup; what it holds has been left",
+			errDBFileChanged, name)
+	}
+
+	return err
+}
+
+// restoreMissingLogStore restores the log store at the absent cfg.dbFile from
+// backup and opens it, saying so.
+func restoreMissingLogStore(ctx context.Context, cfg storeConfig, backup backupTarget) (*logStore, string,
+	error) {
+	msg := "recreated missing db file " + cfg.configuredDBFile + " from " + backup.describe()
+
+	if err := restoreLogStore(ctx, cfg, backup); err != nil {
+		return nil, msg, err
+	}
+
+	s, err := openLogStoreFor(ctx, cfg)
+
+	return s, msg, err
 }
 
 // openNotStoreDBFile opens the log store at cfg.dbFile, where form, which is
@@ -294,20 +449,10 @@ func openMissingLogStore(ctx context.Context, cfg storeConfig) (*logStore, strin
 	}
 
 	if backup == nil {
-		s, erro := openLogStoreFor(ctx, cfg)
-
-		return s, "created new empty db file " + cfg.configuredDBFile, erro
+		return openNewLogStore(ctx, cfg)
 	}
 
-	msg := "recreated missing db file " + cfg.configuredDBFile + " from " + backup.describe()
-
-	if err = restoreLogStore(ctx, cfg, backup); err != nil {
-		return nil, msg, err
-	}
-
-	s, err := openLogStoreFor(ctx, cfg)
-
-	return s, msg, err
+	return restoreMissingLogStore(ctx, cfg, backup)
 }
 
 // openLogStoreFor opens the log store at cfg.dbFile with the incremental

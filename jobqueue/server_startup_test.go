@@ -580,6 +580,28 @@ func TestUnderLoadBenchServerSurvivesTakenManagerPort(t *testing.T) {
 	}
 }
 
+// TestServeSlashedDBFileKeepsSidecarBeside covers spec E2 acceptance test 19
+// for Serve: a DBFile given with a trailing slash names the same store, so the
+// startup sidecar is beside it, where `wr manager status` reads it, not in it.
+func TestServeSlashedDBFileKeepsSidecarBeside(t *testing.T) {
+	Convey("Serve of a DBFile given with a trailing slash writes its startup sidecar beside the store", t, func() {
+		ctx := context.Background()
+		_, serverConfig, _, _, _ := jobqueueTestInit(true)
+		serverConfig.dontWipeDevDB = true
+		clean := serverConfig.DBFile
+		serverConfig.DBFile += "/"
+
+		server, _, release := pausedRecoveringFixtureServer(ctx, serverConfig)
+
+		defer dgsCleanup(ctx, server, release)()
+
+		status, _, err := internal.ReadDBUpgradeStatus(clean)
+		So(err, ShouldBeNil)
+		So(status.State, ShouldEqual, internal.DBStartupRecoveryState)
+		So(filepath.Join(clean, ".upgrade"), shouldNotExist)
+	})
+}
+
 func unblockFIFOReader(tokenFile string) {
 	fd, err := syscall.Open(tokenFile, syscall.O_WRONLY|syscall.O_NONBLOCK, 0)
 	if err != nil {

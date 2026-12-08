@@ -695,6 +695,17 @@ func TestConfig(t *testing.T) {
 			So(defConfig.ManagerUploadDir, ShouldEqual, "~/.wr/uploads")
 		})
 
+		Convey("it cleans an absolute path, so one given with a trailing slash names the same file", func() {
+			dir := t.TempDir()
+			defConfig.ManagerDBFile = dir + "/db/"
+			defConfig.ManagerDBBkFile = dir + "/./db_bk/"
+
+			defConfig.convRelativeToAbsPaths()
+
+			So(defConfig.ManagerDBFile, ShouldEqual, filepath.Join(dir, "db"))
+			So(defConfig.ManagerDBBkFile, ShouldEqual, filepath.Join(dir, "db_bk"))
+		})
+
 		Convey("it can convert the relative to an actual Abs path", func() {
 			tempHome := t.TempDir()
 

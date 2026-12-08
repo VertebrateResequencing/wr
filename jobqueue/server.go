@@ -5491,6 +5491,7 @@ func currentServerIP(config ServerConfig, serverLogger log15.Logger) (string, er
 //
 //nolint:gocyclo,funlen // entry point: sequential fallible setup + large Server literal, already split into helpers
 func Serve(ctx context.Context, config ServerConfig) (s *Server, msg string, token []byte, err error) {
+	config.DBFile, config.DBFileBackup = cleanStorePath(config.DBFile), cleanStorePath(config.DBFileBackup)
 	serverLogger := resolveServerLogger(config)
 
 	defer internal.LogPanic(ctx, "jobqueue serve", true)

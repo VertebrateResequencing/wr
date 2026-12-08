@@ -88,6 +88,8 @@ func ReadStore(dbDir string, fn func(live bool, job *Job) error) error {
 // symbolic link is opened at the path resolveDBFile gives it, as a manager
 // start's is, and its errors name dbDir.
 func openStoppedStore(dbDir string) (*logStore, error) {
+	dbDir = cleanStorePath(dbDir)
+
 	if err := checkStoreDir(dbDir, dbDir); err != nil {
 		return nil, err
 	}

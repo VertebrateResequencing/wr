@@ -82,12 +82,17 @@ func callRestoreHook(at restorePoint) error {
 // a dbFile + ".sync" is renamed to dbFile the same way: it is the
 // remote database a cloud teardown killed between its renames left (spec E7),
 // and only a whole backup is ever renamed to that name. Then it removes any
-// dbFile + ".restoring", and any ".corrupt" beside a store directory, the
-// restored store a restore's rename to dbFile leaves, so the restore, if still
-// needed, runs again from the original dbFile. A ".corrupt" beside a dbFile
-// that is not a directory, even an empty one, was not left by a restore, so it
-// returns errCorruptBesideDBFile, removing nothing, naming dbFile as name, as
-// configured, and the ".corrupt" by its real path. A ".sync" put back is
+// dbFile + ".restoring", and any ".corrupt" beside a directory holding a
+// store's files (see storeDirContentAt), the restored store a restore's rename
+// to dbFile leaves, so the restore, if still needed, runs again from the
+// original dbFile. A ".corrupt" beside a dbFile that is not a directory, even
+// an empty file, or is a directory holding none of a store's files, such as an
+// empty one or one holding only files no store writes, was not left by a
+// restore, whose restored store always holds its VERSION, so it returns
+// errCorruptBesideDBFile, removing nothing, naming dbFile as name, as
+// configured, and the ".corrupt" by its real path; the error of reading such
+// a directory is returned the same way, as what it holds is not known. A
+// ".sync" put back is
 // logged, so a stale one used in place of dbBkFile can be seen. Before any of
 // this, it refuses any ".converting", ".restoring" or ".corrupt" of a type no
 // conversion or restore leaves (see refuseLeftoversNotWrs), so that it, and
@@ -99,19 +104,7 @@ func undoRestoreLeftovers(ctx context.Context, dbFile, name string, overEmpty bo
 
 	corrupt := dbFile + storeCorruptSuffix
 
-	info, err := os.Lstat(dbFile)
-
-	switch {
-	case errors.Is(err, fs.ErrNotExist):
-		err = putBackSetAside(ctx, dbFile, name, overEmpty)
-	case err == nil && !info.IsDir():
-		err = refuseCorruptBeside(name, corrupt)
-		if err == nil {
-			err = putBackSynced(ctx, dbFile, name, overEmpty)
-		}
-	}
-
-	if err != nil {
+	if err := putBackOrRefuse(ctx, dbFile, name, corrupt, overEmpty); err != nil {
 		return err
 	}
 
@@ -157,12 +150,37 @@ func refuseLeftoversNotWrs(dbFile string) error {
 // ResolveDBFile gives it, as a manager start's is, keeping the link, and its
 // errors and log name dbFile as configured.
 func PutBackSetAsideDB(ctx context.Context, dbFile string) error {
+	dbFile = cleanStorePath(dbFile)
+
 	target, err := resolveDBFile(dbFile)
 	if err != nil {
 		return err
 	}
 
 	return putBackSetAside(ctx, target, dbFile, true)
+}
+
+// putBackOrRefuse is undoRestoreLeftovers before it removes what a restore
+// left: it puts back what was set aside beside an absent dbFile, or a ".sync"
+// over an empty one, or refuses a corrupt beside a dbFile that a restore did
+// not leave there.
+func putBackOrRefuse(ctx context.Context, dbFile, name, corrupt string, overEmpty bool) error {
+	info, err := os.Lstat(dbFile)
+
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return putBackSetAside(ctx, dbFile, name, overEmpty)
+	case err != nil:
+		return err
+	case info.IsDir():
+		return refuseCorruptBesideNotStore(dbFile, name, corrupt)
+	}
+
+	if err = refuseCorruptBeside(name, corrupt); err != nil {
+		return err
+	}
+
+	return putBackSynced(ctx, dbFile, name, overEmpty)
 }
 
 // putBackSetAside is PutBackSetAsideDB, logging dbFile as name, as
@@ -176,18 +194,48 @@ func putBackSetAside(ctx context.Context, dbFile, name string, overEmpty bool) e
 	return putBackSynced(ctx, dbFile, name, overEmpty)
 }
 
-// refuseCorruptBeside returns errCorruptBesideDBFile, naming dbFile and
-// corrupt, if corrupt is there.
-func refuseCorruptBeside(dbFile, corrupt string) error {
-	_, err := os.Lstat(corrupt)
-	if errors.Is(err, fs.ErrNotExist) {
-		return nil
-	}
-
-	if err != nil {
+// refuseCorruptBesideNotStore returns errCorruptBesideDBFile, naming the
+// directory dir as name and corrupt, if corrupt is there and dir holds none of
+// a store's files (see storeDirContentAt), so is not the restored store a
+// restore's rename to dir leaves, or the error of reading dir.
+func refuseCorruptBesideNotStore(dir, name, corrupt string) error {
+	there, err := corruptThere(corrupt)
+	if err != nil || !there {
 		return err
 	}
 
+	content, _, err := storeDirContentAt(dir)
+	if err != nil || content == storeDirStore {
+		return err
+	}
+
+	return corruptBesideError(name, corrupt)
+}
+
+// refuseCorruptBeside returns errCorruptBesideDBFile, naming dbFile and
+// corrupt, if corrupt is there.
+func refuseCorruptBeside(dbFile, corrupt string) error {
+	there, err := corruptThere(corrupt)
+	if err != nil || !there {
+		return err
+	}
+
+	return corruptBesideError(dbFile, corrupt)
+}
+
+// corruptThere reports whether something is at corrupt.
+func corruptThere(corrupt string) (bool, error) {
+	_, err := os.Lstat(corrupt)
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	}
+
+	return err == nil, err
+}
+
+// corruptBesideError is the errCorruptBesideDBFile of dbFile, with corrupt
+// beside it.
+func corruptBesideError(dbFile, corrupt string) error {
 	return fmt.Errorf("%w: %s and %s; both have been left untouched, so keep the one holding the data, "+
 		"remove the other", errCorruptBesideDBFile, dbFile, corrupt)
 }

@@ -5085,13 +5085,13 @@ func TestStoreOpenDirectoryWithoutVersion(t *testing.T) {
 		backupPreDownloadName, backupDownloadName, backupCheckDownloadName,
 	} {
 		Convey("Given a directory at the db file holding only "+name+", as a store writes it, an open creates a "+
-			"store in it", t, func() {
+			"store in it, saying it made a new one", t, func() {
 			cfg, _ := logStoreOpenConfig(t)
 			plantFile(filepath.Join(cfg.dbFile, name))
 
 			result := openRestoring(ctx, cfg)
 			So(result.err, ShouldBeNil)
-			So(result.msg, ShouldBeBlank)
+			So(result.msg, ShouldEqual, "created new empty db file "+cfg.dbFile)
 			So(filepath.Join(cfg.dbFile, storeVersionFile), shouldExist)
 		})
 	}

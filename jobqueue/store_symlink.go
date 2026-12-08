@@ -49,7 +49,7 @@ const storeMaxLinks = 40
 // a ".corrupt" beside a dbFile that is a link, which a teardown never touches
 // and the next open refuses. Its errors name dbFile as configured.
 func ResolveDBFile(dbFile string) (string, error) {
-	return followDBFileLinks(dbFile, false)
+	return followDBFileLinks(cleanStorePath(dbFile), false)
 }
 
 // resolveDBFile returns dbFile, or, if it is a symbolic link, the path the

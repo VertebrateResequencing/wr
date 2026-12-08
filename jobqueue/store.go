@@ -31,10 +31,12 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"slices"
 	"time"
 
 	"github.com/VertebrateResequencing/wr/clog"
+	"github.com/VertebrateResequencing/wr/internal"
 	"github.com/VertebrateResequencing/wr/jobqueue/scheduler"
 	"github.com/VertebrateResequencing/wr/limiter"
 )
@@ -203,6 +205,8 @@ type store interface {
 // call made to it there (see recordingStore); otherwise it is not wrapped at
 // all, so recording costs nothing unless asked for.
 func openStore(ctx context.Context, cfg storeConfig) (store, string, error) {
+	cfg = cfg.cleaned()
+
 	s, msg, err := openStoreUnwrapped(ctx, cfg)
 	if err != nil {
 		return nil, msg, adviseStart(err, cfg.dbFile)
@@ -236,6 +240,8 @@ func openStoreUnwrapped(ctx context.Context, cfg storeConfig) (s store, msg stri
 		}
 	}()
 
+	cfg = cfg.cleaned()
+
 	lock, err := lockStoreResolving(ctx, &cfg)
 	if err != nil {
 		return nil, "", err
@@ -257,6 +263,33 @@ type storeConfig struct {
 	// messages and logs name it.
 	configuredDBFile        string
 	wipeDevDB, forceBackups bool
+}
+
+// cleaned returns cfg with its dbFile and dbBkFile cleaned (see
+// cleanStorePath).
+func (cfg storeConfig) cleaned() storeConfig {
+	cfg.dbFile = cleanStorePath(cfg.dbFile)
+	cfg.dbBkFile = cleanStorePath(cfg.dbBkFile)
+
+	return cfg
+}
+
+// cleanStorePath returns path, a dbFile or a dbBkFile, as filepath.Clean gives
+// it, so that a path configured with a trailing slash, such as "queue.db/",
+// names the same file as one without, and the names made by adding to it,
+// such as its lock (dbFile + ".lock"), and the ".corrupt", ".restoring" and
+// ".upgrade" beside it, are beside it, not in it: else two managers, one
+// configured with the slash, would each lock a different file and open the
+// same store. Every entry point that takes a dbFile cleans it first, and its
+// messages and errors name it cleaned, as wr's config already gives a
+// relative path joined to the manager directory, which cleans it. "" (no
+// backup) and an S3 location are returned as they are.
+func cleanStorePath(path string) string {
+	if path == "" || internal.InS3(path) {
+		return path
+	}
+
+	return filepath.Clean(path)
 }
 
 // lockStoreResolving takes the lock of the store cfg names, beside its dbFile

@@ -1,0 +1,322 @@
+/*******************************************************************************
+ * Copyright (c) 2026 Genome Research Ltd.
+ *
+ * Author: Sendu Bala <sb10@sanger.ac.uk>
+ *
+ * Permission is hereby granted, free of charge, to any person obtaining
+ * a copy of this software and associated documentation files (the
+ * "Software"), to deal in the Software without restriction, including
+ * without limitation the rights to use, copy, modify, merge, publish,
+ * distribute, sublicense, and/or sell copies of the Software, and to
+ * permit persons to whom the Software is furnished to do so, subject to
+ * the following conditions:
+ *
+ * The above copyright notice and this permission notice shall be included
+ * in all copies or substantial portions of the Software.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
+ * EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+ * MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
+ * IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+ * CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,
+ * TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
+ * SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+ ******************************************************************************/
+
+package jobqueue
+
+import (
+	"context"
+	"errors"
+	"io"
+	"os"
+	"path/filepath"
+	"testing"
+
+	. "github.com/smartystreets/goconvey/convey"
+)
+
+// storeOpenKeptDirMode is the mode of an operator's empty directory at the
+// db file, which no store directory is made with.
+const storeOpenKeptDirMode = os.FileMode(0o711)
+
+func TestStoreOpenCorruptBesideDirectory(t *testing.T) {
+	if runnermode || servermode {
+		return
+	}
+
+	ctx := context.Background()
+
+	Convey("Given a log store set aside as .corrupt by a restore interrupted between its renames, "+
+		"with no backup", t, func() {
+		f := newRestoreFixture(ctx, t)
+		f.cfg.dbBkFile = filepath.Join(f.dir, "absent")
+		corrupt := f.cfg.dbFile + storeCorruptSuffix
+		So(os.Rename(f.cfg.dbFile, corrupt), ShouldBeNil)
+
+		corruptBefore := storeDirIdentity(t, corrupt)
+
+		soRefusedKeepingBoth := func(result storeOpenResult) {
+			So(result.err, ShouldWrap, errCorruptBesideDBFile)
+			So(result.err.Error(), ShouldContainSubstring, f.cfg.dbFile+" and "+corrupt)
+			So(storeDirIdentity(t, corrupt), ShouldResemble, corruptBefore)
+		}
+
+		for name, content := range map[string]map[string]string{
+			"a directory holding nothing":                {},
+			"a directory holding only a VERSION.tmp":     {storeVersionFile + storeTmpExt: "wr-st"},
+			"a directory holding a file no store writes": {"notes.txt": "mine"},
+		} {
+			Convey("and "+name+" made at its db file since, an open fails naming both, removing "+
+				"neither", func() {
+				So(os.Mkdir(f.cfg.dbFile, logStoreDirPerm), ShouldBeNil)
+
+				for file, data := range content {
+					plantFileHolding(filepath.Join(f.cfg.dbFile, file), data)
+				}
+
+				dbBefore := dirEntryNames(f.cfg.dbFile)
+				restoring := f.cfg.dbFile + storeRestoringSuffix
+				So(os.Mkdir(restoring, logStoreDirPerm), ShouldBeNil)
+
+				soRefusedKeepingBoth(openRestoring(ctx, f.cfg))
+				So(dirEntryNames(f.cfg.dbFile), ShouldResemble, dbBefore)
+
+				for file, data := range content {
+					got, err := os.ReadFile(filepath.Join(f.cfg.dbFile, file))
+					So(err, ShouldBeNil)
+					So(string(got), ShouldEqual, data)
+				}
+
+				So(restoring, shouldExist)
+			})
+		}
+
+		conveyUnlessRoot("and a store directory whose IDENTITY cannot be read made at its db file since, an open "+
+			"fails with that read's error, removing neither", func() {
+			So(os.Mkdir(f.cfg.dbFile, logStoreDirPerm), ShouldBeNil)
+
+			identity := filepath.Join(f.cfg.dbFile, storeIdentityFile)
+			plantFileHolding(identity, "0123456789abcdef0123456789abcdef\n")
+			So(os.Chmod(identity, 0), ShouldBeNil)
+
+			Reset(func() { So(os.Chmod(identity, dbFilePermission), ShouldBeNil) })
+
+			result := openRestoring(ctx, f.cfg)
+			So(result.err, ShouldWrap, ErrDBUnreadable)
+			So(storeDirIdentity(t, corrupt), ShouldResemble, corruptBefore)
+		})
+
+		Convey("and a compaction of an empty directory made at its db file since fails naming both, removing "+
+			"neither", func() {
+			So(os.Mkdir(f.cfg.dbFile, logStoreDirPerm), ShouldBeNil)
+
+			_, err := CompactDBFileStats(f.cfg.dbFile, "")
+			So(err, ShouldWrap, errCorruptBesideDBFile)
+			So(storeDirIdentity(t, corrupt), ShouldResemble, corruptBefore)
+		})
+	})
+}
+
+func TestStoreDBFileTrailingSlash(t *testing.T) {
+	if runnermode || servermode {
+		return
+	}
+
+	ctx := context.Background()
+
+	Convey("Given a log store held open at its db file", t, func() {
+		withStoreLockOpenTimeout()
+
+		cfg, _ := logStoreOpenConfig(t)
+		closedLogStoreWithBackup(ctx, cfg)
+
+		// the holder's folder would fold what its open recovered into its
+		// history segments while the other opens are tried.
+		pauseLogFolder()
+
+		holder, err := openLogStoreLocked(ctx, cfg)
+		So(err, ShouldBeNil)
+
+		Reset(func() { So(holder.close(ctx), ShouldBeNil) })
+
+		slashed := cfg.dbFile + "/"
+		inStoreLock := filepath.Join(cfg.dbFile, storeLockSuffix)
+
+		Convey("a second open of it configured with a trailing slash fails with ErrDBLocked, making no lock "+
+			"in the store", func() {
+			second := cfg
+			second.dbFile = slashed
+
+			result := openStoreBounded(ctx, second)
+			closeOpenResult(ctx, result)
+
+			So(result.err, ShouldWrap, ErrDBLocked)
+			So(inStoreLock, shouldNotExist)
+		})
+
+		Convey("a compaction, an export and a read of it with a trailing slash each fail with ErrDBLocked, "+
+			"making no lock in the store", func() {
+			_, err = CompactDBFileStats(slashed, "")
+			So(err, ShouldWrap, ErrDBLocked)
+
+			So(ExportStore(slashed, io.Discard), ShouldWrap, ErrDBLocked)
+			So(ReadStore(slashed, func(bool, *Job) error { return nil }), ShouldWrap, ErrDBLocked)
+			So(inStoreLock, shouldNotExist)
+		})
+	})
+
+	Convey("Given no db file, configured with a trailing slash", t, func() {
+		cfg, dir := logStoreOpenConfig(t)
+		clean := cfg.dbFile
+		cfg.dbFile += "/"
+		cfg.dbBkFile = filepath.Join(dir, "absent")
+
+		Convey("an open makes the store with its lock beside it, naming it without the slash", func() {
+			result := openRestoring(ctx, cfg)
+			So(result.err, ShouldBeNil)
+			So(result.msg, ShouldEqual, "created new empty db file "+clean)
+			So(clean+storeLockSuffix, shouldExist)
+			So(filepath.Join(clean, storeLockSuffix), shouldNotExist)
+		})
+
+		Convey("with a .corrupt beside it, PutBackSetAsideDB puts it back", func() {
+			corrupt := clean + storeCorruptSuffix
+			plantFileHolding(corrupt, "set aside")
+
+			So(PutBackSetAsideDB(ctx, cfg.dbFile), ShouldBeNil)
+			So(corrupt, shouldNotExist)
+
+			data, err := os.ReadFile(clean)
+			So(err, ShouldBeNil)
+			So(string(data), ShouldEqual, "set aside")
+		})
+
+		Convey("ResolveDBFile gives it without the slash", func() {
+			resolved, err := ResolveDBFile(cfg.dbFile)
+			So(err, ShouldBeNil)
+			So(resolved, ShouldEqual, clean)
+		})
+	})
+
+	Convey("Given no db file and a backup directory configured with a trailing slash", t, func() {
+		f := newRestoreFixture(ctx, t)
+		So(os.RemoveAll(f.cfg.dbFile), ShouldBeNil)
+		f.cfg.dbBkFile = f.backupDir + "/"
+
+		Convey("an open restores it, naming the backup without the slash", func() {
+			result := openRestoring(ctx, f.cfg)
+			soRestored(result, f.backup)
+			So(result.msg, ShouldEqual, "recreated missing db file "+f.cfg.dbFile+" from backup file "+
+				f.backupDir)
+		})
+	})
+}
+
+func TestStoreOpenEmptyDirectory(t *testing.T) {
+	if runnermode || servermode {
+		return
+	}
+
+	ctx := context.Background()
+
+	Convey("Given a log store with a backup directory", t, func() {
+		f := newRestoreFixture(ctx, t)
+		So(os.RemoveAll(f.cfg.dbFile), ShouldBeNil)
+		f.cfg.dbBkFile = f.backupDir
+
+		for name, content := range map[string]map[string]string{
+			"a directory holding nothing": {},
+			"a directory holding only files a store was writing": {
+				storeVersionFile + storeTmpExt: "wr-st", storeIdentityFile + storeTmpExt: "01",
+				filepath.Join(backupStageName, "x.part.minio"): "partial",
+			},
+		} {
+			Convey("and "+name+" as its db file, an open restores the backup, as with no db file", func() {
+				for file, data := range content {
+					plantFileHolding(filepath.Join(f.cfg.dbFile, file), data)
+				}
+
+				So(os.MkdirAll(f.cfg.dbFile, logStoreDirPerm), ShouldBeNil)
+
+				result := openRestoring(ctx, f.cfg)
+				soRestored(result, f.backup)
+				So(result.msg, ShouldEqual, "recreated missing db file "+f.cfg.dbFile+" from backup file "+
+					f.backupDir)
+				soNoRestoreLeftovers(f.cfg.dbFile)
+			})
+		}
+
+		Convey("and an empty directory as its db file, with no backup, an open makes the store in it, saying "+
+			"it made a new one", func() {
+			So(os.Mkdir(f.cfg.dbFile, logStoreDirPerm), ShouldBeNil)
+
+			// a mode no store directory is made with, which only the
+			// operator's directory, kept, still has after the open.
+			So(os.Chmod(f.cfg.dbFile, storeOpenKeptDirMode), ShouldBeNil)
+			before, err := os.Stat(f.cfg.dbFile)
+			So(err, ShouldBeNil)
+
+			f.cfg.dbBkFile = filepath.Join(f.dir, "absent")
+
+			result := openRestoring(ctx, f.cfg)
+			So(result.err, ShouldBeNil)
+			So(result.msg, ShouldEqual, "created new empty db file "+f.cfg.dbFile)
+
+			after, err := os.Stat(f.cfg.dbFile)
+			So(err, ShouldBeNil)
+			So(os.SameFile(before, after), ShouldBeTrue)
+			So(after.Mode().Perm(), ShouldEqual, storeOpenKeptDirMode)
+		})
+
+		Convey("and an empty directory as its db file, with a crash after the restored store recovered, the "+
+			"next open restores the backup", func() {
+			So(os.Mkdir(f.cfg.dbFile, logStoreDirPerm), ShouldBeNil)
+
+			crashRestoreAt(restoreAtRecovered, 1)
+
+			crashed := openRestoring(ctx, f.cfg)
+			So(crashed.err, ShouldWrap, errRestoreTestCrash)
+
+			logRestoreHook.Store(nil)
+
+			result := openRestoring(ctx, f.cfg)
+			soRestored(result, f.backup)
+			So(result.msg, ShouldStartWith, "recreated missing db file")
+			soNoRestoreLeftovers(f.cfg.dbFile)
+		})
+
+		Convey("and an empty directory as its db file that a test hook writes a file into after the open "+
+			"finds it empty, the open fails with errDBFileChanged, keeping that file", func() {
+			So(os.Mkdir(f.cfg.dbFile, logStoreDirPerm), ShouldBeNil)
+
+			notes := filepath.Join(f.cfg.dbFile, "notes.txt")
+
+			setRestoreHook(func(at restorePoint) error {
+				if at != restoreAtEmptyDBFile {
+					return nil
+				}
+
+				return os.WriteFile(notes, []byte("mine"), dbFilePermission)
+			})
+
+			result := openRestoring(ctx, f.cfg)
+			So(result.err, ShouldWrap, errDBFileChanged)
+			So(result.err.Error(), ShouldContainSubstring, f.cfg.dbFile)
+
+			data, err := os.ReadFile(notes)
+			So(err, ShouldBeNil)
+			So(string(data), ShouldEqual, "mine")
+		})
+
+		Convey("and a directory holding a file no store writes as its db file, an open still refuses it, "+
+			"restoring nothing", func() {
+			plantFileHolding(filepath.Join(f.cfg.dbFile, "notes.txt"), "mine")
+
+			result := openRestoring(ctx, f.cfg)
+			So(result.err, ShouldWrap, errNotStoreOrFile)
+			So(errors.Is(result.err, errStoreCorrupt), ShouldBeFalse)
+			So(filepath.Join(f.cfg.dbFile, "notes.txt"), shouldExist)
+		})
+	})
+}

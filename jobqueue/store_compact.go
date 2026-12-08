@@ -537,6 +537,8 @@ type CompactStats struct {
 // start's backup ticks continue the incremental backup (spec E4) rather than
 // make it again, and delete them once they have shipped what it lacks.
 func CompactDBFileStats(dbFile, dbBkFile string) (stats CompactStats, err error) {
+	dbFile, dbBkFile = cleanStorePath(dbFile), cleanStorePath(dbBkFile)
+
 	// a missing dbFile is reported as stat's error before taking the lock, so
 	// it names dbFile and leaves no dbFile + ".lock" behind.
 	if _, err = os.Stat(dbFile); err != nil {

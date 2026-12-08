@@ -1273,6 +1273,19 @@ with `failures`; it never stops the manager.
   anything else, so a manager that gets `ErrDBLocked` has changed nothing.
   The path is `dbFile` as configured, not resolved, so two configs naming
   one store by different paths (such as a symlink) do not share a lock.
+  Amended 2026-12-08 (PR review pass 11, A6): `dbFile` and a local
+  `dbBkFile` are cleaned (`filepath.Clean`) before anything is built from
+  them, so `queue.db/` and `queue.db` are one path, locked as
+  `queue.db.lock`. The config cleans an absolute `managerdbfile` and
+  `managerdbbkfile`, as joining a relative one to the manager directory
+  already did, and every entry point taking a `dbFile` cleans it again for
+  other callers: `openStore`, `Serve`, `CompactDBFileStats`, `ExportStore`
+  and `ReadStore`, `PutBackSetAsideDB` and `ResolveDBFile`. Messages and
+  errors name the cleaned path, which is `dbFile` as configured. Before
+  this, `queue.db/` locked `queue.db/.lock`, inside the store, so a manager
+  configured with the slash and one without could open one store at once,
+  and `.corrupt`, `.restoring` and the `.upgrade` sidecar landed inside it
+  too; develop's bbolt open failed on `queue.db/`.
 - At open, `dbFile` may be: absent; a store directory; a bbolt file (bbolt meta
   magic `0xED0CDAED` on its first meta page, or, as bbolt falls back to it, on
   its second meta page at one of the page sizes bbolt tries, 1KiB to 16MiB, with
@@ -3735,11 +3748,49 @@ replaced that might be the only copy of data:
   backup and deleting the file; with none, the start failed. The lines
   of `backup-cuts` and `backup-merged` are wr's own content, not names,
   and are read as before.
+- Amended 2026-12-08 (PR review pass 11, A6): step 2 removes a
+  `.corrupt` beside a directory at `dbFile` only when that directory holds
+  a store's files, judged as the open judges a store directory (pass 3,
+  A6), since a restore's rename to `dbFile` always leaves its restored
+  store there, which holds `VERSION`. A `.corrupt` beside a directory
+  holding nothing, only files a store was writing, or only files no store
+  writes, such as an operator's `mkdir` or a mount point made at `dbFile`
+  after a restore was interrupted between its renames, is refused with
+  `errCorruptBesideDBFile`, naming both, as beside a `dbFile` that is not
+  a directory: nothing is removed, `.restoring` included, and either may
+  be the only copy of the data. An error reading the directory, such as
+  an `IDENTITY` it cannot read, is returned (`ErrDBUnreadable` for the
+  errnos that claims), never taken for a store's or another's, and
+  likewise removes nothing. A compaction does the same. Every crash point
+  of a restore still completes: before the rename to `.corrupt` and after
+  it, `dbFile` is as it was or absent, and after the rename to `dbFile`
+  the restored store is there. Before this, step 2 removed the `.corrupt`
+  beside any directory, so an empty or foreign one deleted the store's
+  only copy, after which the open made a new empty store in the empty one
+  or refused the foreign one.
+- Amended 2026-12-08 (PR review pass 11, A6): a store directory at
+  `dbFile` holding no store, that is no `VERSION` and nothing but files a
+  store was writing (pass 3, A6) and the backup stage, empty included, is
+  opened as an absent `dbFile`, as an empty regular file is (pass 9, A6).
+  With no backup, step 4 makes the store in the directory, which is kept
+  (so a mount point works), with the message "created new empty db file
+  <dbFile>". With a backup, the open removes what the directory holds that
+  a store was writing, then the directory itself, with `rmdir`, which
+  cannot remove anything else, and fsyncs its parent; then it restores as
+  with no `dbFile` ("recreated missing db file <dbFile> from ...").
+  A file written into the directory by something that does not take the
+  lock makes the `rmdir` fail: the open fails with `errDBFileChanged`,
+  naming `dbFile` as configured, and keeps that file. A directory that
+  cannot be removed, such as a mount point, fails the open with that
+  error, leaving it. A crash after the removal leaves no `dbFile`, which
+  the next open restores. Before this, such a directory became a new
+  empty store, with no message, while the backup held the jobs; develop's
+  bbolt open failed on a directory.
 
 **Package:** `jobqueue/`
 **File:** `jobqueue/store_open.go`, `jobqueue/store_restore.go`,
 `jobqueue/store_symlink.go`
-**Test file:** `jobqueue/store_open_test.go`
+**Test file:** `jobqueue/store_open_test.go`, `jobqueue/store_open_dirs_test.go`
 
 **Acceptance tests:**
 
@@ -3824,6 +3875,32 @@ replaced that might be the only copy of data:
     beside it fails with `errNotStoreDir`, leaving both unchanged; and
     `PutBackSetAsideDB` leaves a `dbFile` that is a link to an empty file,
     and the `.sync` beside the link, unchanged.
+18. Given a store set aside as `.corrupt` by a restore interrupted between
+    its renames, no backup, and an empty directory, a directory holding only
+    `VERSION.tmp`, or one holding `notes.txt` made at `dbFile` since, when
+    opened, then the error wraps `errCorruptBesideDBFile` naming both, and
+    the `.corrupt`, the directory and a `.restoring` are unchanged; with a
+    directory whose `IDENTITY` cannot be read, the error wraps
+    `ErrDBUnreadable` and the `.corrupt` is unchanged; a compaction of the
+    empty directory fails the same way.
+19. Given a store held open at `dbFile`, when opened, compacted, exported
+    or read at `dbFile + "/"`, then each fails with `ErrDBLocked` and no
+    `.lock` is made in the store; given no `dbFile`, an open at
+    `dbFile + "/"` makes the lock at `dbFile + ".lock"` and says "created
+    new empty db file <dbFile>", `PutBackSetAsideDB` puts back the
+    `.corrupt` beside `dbFile`, `ResolveDBFile` gives `dbFile`, and a
+    backup directory configured with a trailing slash is restored from
+    and named without it.
+20. Given an empty store directory at `dbFile`, or one holding only
+    `VERSION.tmp`, `IDENTITY.tmp` and a backup stage, and a store-directory
+    backup, when opened, then the store equals the backup, the message is
+    "recreated missing db file <dbFile> from backup file <backup>" and no
+    restore leftovers remain; with no backup, the store is made in the same
+    directory and the message is "created new empty db file <dbFile>"; with
+    a crash after the restored store recovered, the next open restores the
+    backup; with a test hook writing `notes.txt` into the directory after
+    the open found it empty, the open fails with `errDBFileChanged` and
+    `notes.txt` is kept.
 
 ### E3: Recursive deletes
 

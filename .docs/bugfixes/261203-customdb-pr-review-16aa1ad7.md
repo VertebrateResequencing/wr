@@ -9180,3 +9180,138 @@
   - Gates: go vet with the five tag sets clean; `make lint` 3 times, each
     with a fresh cache, clean (go.sum unchanged); farmgate runs/p11a5fix4
     test PASS (1427), race PASS (1427).
+
+- [x] An empty or foreign directory at dbFile makes the open delete
+  dbFile.corrupt, which can be the store's only copy (PR review pass 11 area
+  A6 finding 1): undoRestoreLeftovers (store_restore.go ~102-118) treats any
+  directory at dbFile as the restored store a restore's rename leaves and
+  removes .corrupt before anything judges the directory's content.
+  - Source: pass 11 A6 reviewer, red TestP11A6EmptyDirBesideCorrupt (open
+    returns nil, .corrupt gone, empty queue) and
+    TestP11A6ForeignDirBesideCorrupt (open refuses the dir yet .corrupt is
+    already gone).
+  - Red command: `go test -tags netgo --count 1 ./jobqueue -run
+    TestStoreOpenCorruptBesideDirectory` on HEAD (efb2b7b7) with the new
+    test file jobqueue/store_open_dirs_test.go: FAIL. An empty directory
+    and one holding only VERSION.tmp beside .corrupt: the open returned nil
+    (line 56, no error to wrap); one holding notes.txt: errNotStoreOrFile,
+    not errCorruptBesideDBFile, and .corrupt gone; a store directory whose
+    IDENTITY cannot be read: `open .../queue.db.corrupt: no such file or
+    directory` (line 264, .corrupt removed); a compaction of the empty
+    directory: "not a store directory: .../queue.db has no VERSION", the
+    .corrupt already removed.
+  - Fix: undoRestoreLeftovers sends a directory at dbFile to new
+    refuseCorruptBesideNotStore, which, with a .corrupt there, removes it
+    only if storeDirContentAt judges the directory a store's (a restore's
+    restored store always holds VERSION); a fresh (empty, or only files a
+    store was writing) or foreign directory is errCorruptBesideDBFile
+    naming both, and a read error is returned (ErrDBUnreadable via
+    unreadableOr), each removing nothing, .restoring included. Every
+    restore crash point still completes: before the set-aside dbFile is
+    the original, after it there is no dbFile (put back), after the
+    rename the restored store is there. .sync is untouched beside a
+    directory, as before. A compaction gets the same rule. Spec E2
+    amendment 2026-12-08 and acceptance test 18.
+  - Tests: TestStoreOpenCorruptBesideDirectory (store_open_dirs_test.go):
+    empty, VERSION.tmp-only and notes.txt directories beside .corrupt
+    refused, all three kept; unreadable IDENTITY gives ErrDBUnreadable,
+    .corrupt kept; compaction refused. The existing restore crash-point
+    tests (TestStoreOpenRestore) still pass.
+- [x] A dbFile configured with a trailing slash puts the lock inside the
+  store, so two managers can open one store (PR review pass 11 area A6
+  finding 2): takeStoreLock (store_open.go ~534) builds dbFile+".lock"
+  without cleaning, and an absolute managerdbfile is passed through
+  unchanged; queue.db/ locks queue.db/.lock while queue.db locks
+  queue.db.lock; .corrupt and .restoring also land inside the store, and a
+  later restore refuses the store for holding .lock.
+  - Source: pass 11 A6 reviewer, red TestP11A6TwoManagersSlash and
+    TestP11A6TrailingSlash.
+  - Red command: `go test -tags netgo --count 1 ./jobqueue -run
+    TestStoreDBFileTrailingSlash` on HEAD with the new test file: FAIL.
+    With a store held open, a compaction and an export at `queue.db/`
+    returned nil (lines 150, 157) and the slashed open made
+    `queue.db/.lock` (the lock was taken, so no ErrDBLocked); with no db
+    file, the slashed open made `queue.db/.lock` (line 173: queue.db.lock
+    absent); ResolveDBFile gave `.../queue.db/` (line 194); a slashed
+    backup directory was named `.../backup.dir/` (line 206).
+  - Fix: cleanStorePath (store.go) is filepath.Clean, leaving "" and S3
+    locations alone. Applied at every entry point: openStore and
+    openStoreUnwrapped (storeConfig.cleaned, dbFile and dbBkFile), Serve
+    (DBFile, DBFileBackup, so the startup sidecar lands beside the store),
+    CompactDBFileStats, openStoppedStore (ExportStore, ReadStore),
+    PutBackSetAsideDB and ResolveDBFile (the cmd/cloud.go paths). The
+    config (internal/config.go convRelativeToAbsPath) now cleans an
+    absolute path too, as its join already cleaned a relative one, so all
+    cmd paths (cmd/manager.go, cmd/cloud.go, the .upgrade sidecar reads)
+    get it. Errors and messages name the cleaned path: that is dbFile as
+    the config gives it, and the default (relative) managerdbfile was
+    always cleaned. Spec Location amendment 2026-12-08, E2 test 19;
+    CHANGELOG lock bullet gains one sentence (develop failed on `db/`).
+  - Tests: TestStoreDBFileTrailingSlash (open, compaction, export, read
+    ErrDBLocked against a holder; lock beside; PutBackSetAsideDB;
+    ResolveDBFile; slashed backup named clean);
+    TestServeSlashedDBFileKeepsSidecarBeside (server_startup_test.go);
+    TestConfig's new absolute-path case (internal/config_test.go).
+- [x] An empty directory at dbFile ignores the backup and silently starts an
+  empty store (PR review pass 11 area A6 finding 3): createStoreDir makes a
+  new store in it with no message, while an absent dbFile or an empty
+  regular file is restored from the backup and announced; develop failed
+  here. Decision (coordinator, consistent with the 2026-12-07 empty-file
+  amendment): open an empty store directory as an absent dbFile - restore
+  from the backup if there is one, else create the store with the "created
+  new empty db file" message.
+  - Source: pass 11 A6 reviewer, red TestP11A6EmptyDirIgnoresBackup (msg "",
+    0 live jobs, backup holds 2).
+  - Red command: `go test -tags netgo --count 1 ./jobqueue -run
+    TestStoreOpenEmptyDirectory` on HEAD with the new test file: FAIL.
+    An empty directory and one holding only VERSION.tmp, IDENTITY.tmp and
+    a backup stage, with a backup: snapshot live/complete nil, want the
+    backup's 2 live and 2 complete (store_open_test.go line 3463); with no
+    backup: msg "", want "created new empty db file .../queue.db" (line
+    256); the crash test and the errDBFileChanged hook test failed too
+    (lines 270, 295).
+  - Fix: openDBFileForm asks isFreshStoreDir (no VERSION, names checked
+    by refuseStoreNamesTaken, storeDirContentAt fresh; a VERSION lstat
+    error is left to the normal open, so its errors are unchanged). A
+    fresh directory goes to openFreshStoreDir: no backup, the store is made
+    in the kept directory (a mount point works) with "created new empty db
+    file"; with a backup, removeFreshStoreDir calls the
+    restoreAtEmptyDBFile hook, removes the regular store-.tmp leftovers and
+    the backup stage, rmdirs the directory (anything else written there
+    makes it fail as errDBFileChanged, kept), fsyncs the parent, then
+    restoreMissingLogStore ("recreated missing db file"). "Empty" =
+    storeDirFresh, the existing rule for a new store. The
+    TestStoreOpenDirectoryWithoutVersion cases for directories holding
+    only a store's .tmp now expect the "created new empty db file"
+    message. Spec E2 amendment 2026-12-08 and acceptance test 20.
+  - Tests: TestStoreOpenEmptyDirectory (restore from an empty and a
+    leftovers-only directory; no backup keeps the same directory and its
+    mode; crash after recovery; hook-written notes.txt kept with
+    errDBFileChanged; foreign directory still refused).
+  - Mutants (scratch copy, 18, all killed after strengthening one test):
+    no content check beside a directory; fresh judged a store's; read
+    error taken as a store's; never fresh; no-backup path removing the
+    directory (survived at first: the inode was reused, so the test now
+    also checks the kept directory's mode); removing everything; removing
+    no leftovers; ENOTEMPTY not errDBFileChanged; no hook; openStore,
+    dbBkFile, compaction, export/read, PutBackSetAsideDB, ResolveDBFile,
+    Serve and config each not cleaned; "" cleaned to ".".
+  - Gates (all three items): go vet with the five tag sets clean; `make
+    lint` 3 times, each with a fresh cache, clean (go.sum unchanged) after
+    gocyclo splits (putBackOrRefuse, removeFreshEntries, removeFreshDir)
+    and goconst/format fixes in the new test file; farmgate
+    runs/p11a6fix test PASS (1431), race PASS (1431), speed PASS.
+  - Reviewed (all three items): PASS by a fresh reviewer; red tests pass,
+    vet (5 tag sets) and lint 3x clean, farmgate runs/p11a6rev test PASS
+    (1431), race PASS (1431). Two non-blocking notes logged below.
+- [ ] A `.sync` beside an empty directory at dbFile is ignored: an absent or
+  empty-file dbFile gets the `.sync` (the cloud's newest database) put back,
+  but an empty directory restores the older dbBkFile and leaves the `.sync`
+  behind, never used again by later starts (store_restore.go putBackOrRefuse,
+  the IsDir branch). Probe: empty dir + .sync + backup gave "recreated missing
+  db file ... from backup file ..." with .sync still there; absent dbFile +
+  .sync + backup restored from the .sync.
+- [ ] An undeletable fresh directory at dbFile fails the start with a bare
+  "remove <dbFile>: permission denied" (or EBUSY for a mount point), with no
+  hint that wr wanted to replace the empty directory with the backup
+  (store_open.go removeFreshDir returns the os.Remove error unwrapped).
