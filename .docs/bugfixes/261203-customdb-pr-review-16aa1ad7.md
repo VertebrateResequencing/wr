@@ -9543,3 +9543,12 @@
   open, on the log store holding ckptMu, until backupStreamIdleTimeout
   (120s) ends it: checkpoints, E4 backup ticks and other backups wait
   meanwhile. Cancel (best effort) on a chunk request error too.
+
+## Pass 11, area A9 (cmd + tooling + docs), 2026-12-08
+
+- [ ] `wr cloud deploy` without S3 now writes the whole exported store to a
+  temporary file beside dbFile (cmd/cloud.go uploadExportedStore, via
+  createExportFile) before uploading it, so it needs free disk about the
+  size of the local database there and write access to that directory;
+  develop uploaded the bbolt file directly. Neither the deploy help
+  (cmd/cloud.go:170-176) nor the CHANGELOG says so.
