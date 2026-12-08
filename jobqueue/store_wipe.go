@@ -234,8 +234,10 @@ func refuseNotRemovable(path, name string, storeDir bool) error {
 // directory: a regular file or a symbolic link, as removeOwned refuses
 // anything else. If it is, the function removes each of its files a store
 // writes, judged now (see storeDirFilesToRemove, which storeDir is passed
-// to), by their whole names, then path if that leaves it empty, and returns
-// the names of the files it kept, which no store writes.
+// to), by their whole names, and returns the names of the files it kept,
+// which no store writes. It keeps the directory, even emptied: wr may not
+// have made it, it may be a mount point, which cannot be removed, and the
+// next open makes a store in it, or the next tick a backup.
 func storeFilesRemoval(path string, storeDir bool) (func() ([]string, error), error) {
 	info, err := os.Lstat(path)
 
@@ -257,11 +259,11 @@ func storeFilesRemoval(path string, storeDir bool) (func() ([]string, error), er
 }
 
 // storeDirFilesToRemove returns the names of the entries in the directory dir
-// that a development wipe removes, and of those it keeps: each a store writes
-// (see isStoreWrittenIn, which storeDir is passed to), and, if storeDir, as
-// dir is a store's directory, its backup stage (see isBackupStage), is
-// removed; any other is kept, such as a subdirectory named as a store's file,
-// or an IDENTITY, or a backup's VERSION, holding no store's.
+// that a development wipe removes, and of those it keeps: each it wipes (see
+// isWipedIn) is removed; one that counts for nothing in what dir holds (see
+// countsForNothing), as a backup's lost+found does, is neither; any other is
+// kept, such as a subdirectory named as a store's file, or an IDENTITY, or a
+// backup's VERSION, holding no store's.
 func storeDirFilesToRemove(dir string, storeDir bool) ([]string, []string, error) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
@@ -271,14 +273,14 @@ func storeDirFilesToRemove(dir string, storeDir bool) ([]string, []string, error
 	var removed, kept []string
 
 	for _, entry := range entries {
-		written, errw := isStoreWrittenIn(dir, entry, storeDir)
-		if errw != nil {
-			return nil, nil, errw
-		}
+		wiped, errw := isWipedIn(dir, entry, storeDir)
 
-		if written || (storeDir && isBackupStage(entry)) {
+		switch {
+		case errw != nil:
+			return nil, nil, errw
+		case wiped:
 			removed = append(removed, entry.Name())
-		} else {
+		case !countsForNothing(dir, entry, storeDir):
 			kept = append(kept, entry.Name())
 		}
 	}
@@ -286,8 +288,21 @@ func storeDirFilesToRemove(dir string, storeDir bool) ([]string, []string, error
 	return removed, kept, nil
 }
 
-// removeJudged removes the entries removed of the directory dir, then dir if
-// it keeps none, kept naming the others, and returns kept.
+// isWipedIn reports whether a development wipe removes entry, of the
+// directory dir: a file a store writes (see isStoreWrittenIn, which storeDir
+// is passed to), or, if storeDir, as dir is a store's directory, its backup
+// stage (see isBackupStage).
+func isWipedIn(dir string, entry fs.DirEntry, storeDir bool) (bool, error) {
+	written, err := isStoreWrittenIn(dir, entry, storeDir)
+	if err != nil {
+		return false, err
+	}
+
+	return written || (storeDir && isBackupStage(entry)), nil
+}
+
+// removeJudged removes the entries removed of the directory dir, kept naming
+// the others, and returns kept.
 func removeJudged(dir string, removed, kept []string) ([]string, error) {
 	for _, name := range marksFirst(removed) {
 		if hook := wipeRemoveHook.Load(); hook != nil {
@@ -301,11 +316,7 @@ func removeJudged(dir string, removed, kept []string) ([]string, error) {
 		}
 	}
 
-	if len(kept) > 0 {
-		return kept, nil
-	}
-
-	return nil, os.Remove(dir)
+	return kept, nil
 }
 
 // marksFirst returns names with those whose last element is backup-mark or

@@ -579,11 +579,12 @@ func TestStoreDevWipe(t *testing.T) {
 		cfg := storeWipeSeeded(ctx, t)
 		cfg.wipeDevDB = true
 
-		Convey("an open removes the store and backup before creating an empty store", func() {
+		Convey("an open empties the store's and backup's directories, keeping them, before creating an empty "+
+			"store", func() {
 			s := openStoreWiping(ctx, cfg)
 
 			soStoreHoldsNoJobs(s)
-			So(cfg.dbBkFile, shouldNotExist)
+			So(dirNames(t, cfg.dbBkFile), ShouldBeEmpty)
 			So(cfg.dbFile+storeLockSuffix, shouldExist)
 		})
 
@@ -1204,11 +1205,18 @@ func TestStoreDevWipe(t *testing.T) {
 			So(fake.keys(), ShouldResemble, outside)
 		})
 
-		Convey("and a folder marker object at the backup's prefix, an open deletes them all", func() {
-			fake.put(storeWipeS3Key + "/")
+		Convey("and folder marker objects at and under the backup's prefix, which no store writes, an open "+
+			"deletes all but them, naming none as kept", func() {
+			markers := []string{storeWipeS3Key + "/", storeWipeS3Key + "/" + lostFoundName + "/"}
+			fake.put(markers...)
+
+			capture := captureLogsAtLevel("warn")
+
+			Reset(clog.ToDefault)
 
 			soStoreHoldsNoJobs(openStoreWiping(ctx, cfg))
-			So(fake.keys(), ShouldBeEmpty)
+			So(fake.keys(), ShouldResemble, markers)
+			So(logLinesContaining(capture.String(), devWipeKeptLogMsg), ShouldBeEmpty)
 		})
 
 		Convey("when S3 cannot be reached, an open warns that it could not remove the backup, then fails with "+
@@ -1934,13 +1942,13 @@ func TestStoreDevWipeNotRegular(t *testing.T) {
 						owned = "00000001" + checkpointFileExt
 					}
 
-					Convey("beside a store's "+owned+", a wipe returns, removing both and the directory, but not "+
-						"what a link leads to", func() {
+					Convey("beside a store's "+owned+", a wipe returns, removing both, but not the directory, "+
+						"nor what a link leads to", func() {
 						plantFile(filepath.Join(target, owned))
 
 						So(wipeDevStoreWithin(ctx, cfg, unblock), ShouldBeNil)
 						So(entry, shouldNotExist)
-						So(target, shouldNotExist)
+						So(dirNames(t, target), ShouldBeEmpty)
 
 						if leadsTo != "" {
 							So(leadsTo, shouldExist)
@@ -2239,4 +2247,127 @@ func receiveUnblocking[T any](done <-chan T, wait time.Duration, unblock func())
 	}
 
 	return zero, false
+}
+
+func TestStoreDevWipeKeepsDirs(t *testing.T) {
+	if runnermode || servermode {
+		return
+	}
+
+	ctx := context.Background()
+
+	conveyUnlessRoot("Given a development db directory holding a store's wal file, in a directory wr cannot "+
+		"write, as a mount point's directory cannot be removed", t, func() {
+		parent := t.TempDir()
+		dbFile := filepath.Join(parent, "queue.db")
+		cfg := storeConfig{
+			deployment: internal.Development, wipeDevDB: true, dbFile: dbFile, configuredDBFile: dbFile,
+		}
+
+		plantFile(filepath.Join(dbFile, "00000001.wal"))
+		unwritableUntilEnd(parent)
+
+		Convey("each of two wipes removes the wal file and keeps the emptied directory", func() {
+			for range 2 {
+				So(wipeDevStore(ctx, cfg), ShouldBeNil)
+				So(dirNames(t, dbFile), ShouldBeEmpty)
+			}
+		})
+	})
+
+	for _, where := range []struct{ name, sub string }{
+		{"both in a directory wr cannot write, as mount points' directories cannot be removed", ""},
+		{"its backup directory alone in a directory wr cannot write, as a mount point's cannot be removed",
+			"bkmount"},
+	} {
+		conveyUnlessRoot("Given a development log store holding a job, with a backup directory, "+where.name+
+			", and forced backups", t, func() {
+			withManualBackupTicks()
+
+			cfg := storeWipeSeeded(ctx, t)
+			cfg.wipeDevDB, cfg.forceBackups = true, true
+
+			if where.sub != "" {
+				moved := filepath.Join(filepath.Dir(cfg.dbBkFile), where.sub, testStoreBackupFile)
+				So(os.Mkdir(filepath.Dir(moved), dbUnreadableDirMode), ShouldBeNil)
+				So(os.Rename(cfg.dbBkFile, moved), ShouldBeNil)
+				cfg.dbBkFile = moved
+			}
+
+			unwritableUntilEnd(filepath.Dir(cfg.dbBkFile))
+
+			Convey("each of two starts wipes both, keeping their directories, makes a new store in the db "+
+				"directory, and its first tick fills the backup directory", func() {
+				for range 2 {
+					soDevStartKeepsDirs(ctx, t, cfg, nil)
+				}
+			})
+		})
+	}
+
+	conveyUnlessRoot("Given a development log store holding a job, with a backup directory also holding an "+
+		"unreadable lost+found and an empty subdirectory, as a new filesystem's mount point does, and forced "+
+		"backups", t, func() {
+		withManualBackupTicks()
+
+		cfg := storeWipeSeeded(ctx, t)
+		cfg.wipeDevDB, cfg.forceBackups = true, true
+
+		So(os.Mkdir(filepath.Join(cfg.dbBkFile, "empty"), dbUnreadableDirMode), ShouldBeNil)
+		lostFound := plantUnreadableLostFound(cfg.dbBkFile)
+
+		Convey("a start wipes the store's files from both, naming neither subdirectory as kept, makes a new "+
+			"store in the db directory, and its first tick fills the backup directory", func() {
+			soDevStartKeepsDirs(ctx, t, cfg, []string{"empty", lostFoundName})
+			soLostFoundKept(lostFound)
+		})
+	})
+}
+
+// unwritableUntilEnd makes the directory dir one wr cannot write, so that no
+// entry of it can be removed, as a mount point cannot, until the Convey block
+// ends.
+func unwritableUntilEnd(dir string) {
+	Reset(func() { So(os.Chmod(dir, dbUnreadableDirMode), ShouldBeNil) })
+
+	So(os.Chmod(dir, storeOpenUnwritableDirMode), ShouldBeNil)
+}
+
+// soDevStartKeepsDirs asserts that a wiping open of cfg, a development store
+// with forced backups and its backup at a directory, succeeds, warning of
+// nothing it kept or failed to remove, making a new empty store in the kept
+// db directory, and leaves the backup directory holding only held, after
+// which a first tick makes the store's backup there.
+func soDevStartKeepsDirs(ctx context.Context, t *testing.T, cfg storeConfig, held []string) {
+	t.Helper()
+
+	capture := captureLogsAtLevel("warn")
+
+	Reset(clog.ToDefault)
+
+	result := openStoreBounded(ctx, cfg)
+	So(result.err, ShouldBeNil)
+
+	So(result.s, ShouldHaveSameTypeAs, &logStore{})
+
+	s := result.s.(*logStore) //nolint:forcetypeassert,errcheck // asserted just above
+
+	So(result.msg, ShouldEqual, "created new empty db file "+cfg.dbFile)
+	soStoreHoldsNoJobs(s)
+
+	logged := capture.String()
+	So(logLinesContaining(logged, devWipeKeptLogMsg), ShouldBeEmpty)
+	So(logLinesContaining(logged, "Failed to remove database backup file"), ShouldBeEmpty)
+
+	if held == nil {
+		So(dirNames(t, cfg.dbBkFile), ShouldBeEmpty)
+	} else {
+		So(dirNames(t, cfg.dbBkFile), ShouldResemble, held)
+	}
+
+	addIncTestJobs(ctx, s, "dev start keeps dirs", 2)
+	So(s.backupTick(), ShouldBeNil)
+	So(s.close(ctx), ShouldBeNil)
+
+	So(dirNames(t, cfg.dbBkFile), ShouldContain, storeVersionFile)
 }

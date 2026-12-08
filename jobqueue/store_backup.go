@@ -559,8 +559,9 @@ func (t s3Target) location() string {
 // a store's (see isStoreWrittenObject), an old bbolt backup at
 // key, and the bbolt files E1 keeps beside it at key + ".bolt-pre-" + v. It
 // keeps, and returns the names under key + "/" of, the other objects there,
-// and keeps the folder markers there too unless it kept none. Other objects
-// whose keys merely start with key are left.
+// and keeps the folder markers there, which no store writes, as a directory
+// backup's wipe keeps the directory, naming none of them. Other objects whose
+// keys merely start with key are left.
 func (t s3Target) removeAll() ([]string, error) {
 	kept, err := t.removeStoreObjects(t.key + "/")
 	if err != nil {
@@ -576,13 +577,13 @@ func (t s3Target) removeAll() ([]string, error) {
 
 // removeStoreObjects deletes the objects under prefix whose names under it
 // are a store's (see isStoreWritten), but for a VERSION or IDENTITY holding
-// no store's (see isStoreWrittenObject), then, if it kept no other, the
-// folder markers there, returning the names under prefix of the objects it
-// kept. It judges every object before deleting any, as a directory backup's
+// no store's (see isStoreWrittenObject), returning the names under prefix of
+// the objects it kept, the folder markers there counting for nothing. It
+// judges every object before deleting any, as a directory backup's
 // wipe does, so a VERSION or IDENTITY it cannot read fails it with nothing
 // deleted.
 func (t s3Target) removeStoreObjects(prefix string) ([]string, error) {
-	var kept, markers, removed []string
+	var kept, removed []string
 
 	err := t.walkUnder(prefix, func(entry muxfys.RemoteAttr) error {
 		name := strings.TrimPrefix(entry.Name, prefix)
@@ -593,7 +594,7 @@ func (t s3Target) removeStoreObjects(prefix string) ([]string, error) {
 		case err != nil:
 			return err
 		case strings.HasSuffix(entry.Name, "/"):
-			markers = append(markers, entry.Name)
+			// a folder marker, which no store writes, counts for nothing
 		case written:
 			removed = append(removed, entry.Name)
 		default:
@@ -606,11 +607,7 @@ func (t s3Target) removeStoreObjects(prefix string) ([]string, error) {
 		err = t.deleteObjects(marksFirst(removed))
 	}
 
-	if err != nil || len(kept) > 0 {
-		return kept, err
-	}
-
-	return nil, t.deleteObjects(markers)
+	return kept, err
 }
 
 // isStoreWrittenObject is isStoreWritten of name, an object's name under

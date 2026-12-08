@@ -9701,7 +9701,7 @@
 
 ## Pass 12, area A5 (backup/compact/export), 2026-12-08
 
-- [ ] The development wipe rmdirs the emptied dbFile directory (and a
+- [x] The development wipe rmdirs the emptied dbFile directory (and a
   backup directory, via dirTarget.removeAll) after deleting the store's
   files (store_wipe.go removeJudged: `return nil, os.Remove(dir)`), so a
   dbFile or backup directory that is a mount point (EBUSY) or has an
@@ -9716,3 +9716,49 @@
   store or backup writes); the next open makes a store in the empty dir,
   and a tick fills an empty backup dir; holdsNoData entries count for
   nothing in the wipe's listing.
+
+  Red (2026-12-08, before the fix, `TestStoreDevWipeKeepsDirs` and the
+  amended S3 marker case of `TestStoreDevWipe`):
+  `go test -tags netgo -count 1 ./jobqueue -run 'TestStoreDevWipeKeepsDirs'`
+
+  ```text
+  Line 2264: Expected: nil
+  Actual: 'wipe development db /tmp/TestStoreDevWipeKeepsDirs2431572270/001/queue.db:
+    remove /tmp/TestStoreDevWipeKeepsDirs2431572270/001/queue.db: permission denied'
+  Line 2341: Expected: nil
+  Actual: 'wipe development db .../002/queue.db: remove .../002/queue.db: permission denied'
+  Line 2352: Expected [... msg="Failed to remove database backup file"
+    path=.../003/bkmount/queue.db.bak err="remove ...: permission denied" ...] to be empty
+  Line 2351: Expected [... msg="development wipe left files no store writes"
+    path=.../004/queue.db.bak files="[empty lost+found]" ...] to be empty
+  --- FAIL: TestStoreDevWipeKeepsDirs (0.04s)
+  ```
+
+  `go test -tags netgo -count 1 ./jobqueue -run 'TestStoreDevWipe$'`
+
+  ```text
+  Line 1217: Expected: []string{"wr/db_bk.development/", "wr/db_bk.development/lost+found/"}
+  Actual: []string(nil)
+  --- FAIL: TestStoreDevWipe (1.00s)
+  ```
+
+  Fixed: removeJudged no longer rmdirs; storeDirFilesToRemove skips
+  entries that countsForNothing (via new isWipedIn); the S3 wipe keeps
+  folder markers and names none. Files: jobqueue/store_wipe.go,
+  jobqueue/store_backup.go, jobqueue/store_wipe_test.go
+  (TestStoreDevWipeKeepsDirs, S3 marker case),
+  jobqueue/store_backup_identity_test.go, jobqueue/jobqueue_test.go,
+  .docs/customdb/spec.md (E3 amendment 2026-12-08). Mutants (restore the
+  rmdir, drop the skip, delete S3 markers) all killed. Gates: vet 5 tag
+  sets, lint 3x, farmgate p12a5fix2 test and p12a5fix3 race PASS
+  (p12a5fix2 race failed only on the deferred TestFuseMountReaping flake,
+  delivery-queue row 23). Accepted on the orchestrator's check.
+
+- [ ] A store directory at dbFile that holds lost+found (as every ext4
+  mount point does) is refused by the open as not a store's, and the
+  development wipe keeps and names it, because countsForNothing with
+  storeDir true covers only the backup stage, so the mount point at
+  dbFile that E2's 2026-12-08 amendment means to support fails on ext4.
+  Found by the A5 fix's implementor. Decision: in a store directory,
+  lost+found counts for nothing, as in a backup directory, for the open's
+  content check and the wipe alike; nothing else changes.

@@ -4024,6 +4024,29 @@ link. A `dbFile` link leading to such an entry is named as configured,
 saying where it leads: "<dbFile> leads to <target>, which is neither a
 directory nor a regular file".
 
+Amended 2026-12-08 (PR review pass 12, A5): the wipe keeps the
+directory at `dbFile` and a directory backup's directory, emptied of
+what a store or backup writes, and removes neither: wr may not have made
+them, and either may be a mount point, which `rmdir` cannot remove
+(`EBUSY`), or sit in a directory wr cannot write. The next open makes a
+store in the emptied `dbFile` directory ("created new empty db file
+<dbFile>", E2 2026-12-08) and the backup's first tick fills the emptied
+backup directory (E4); a restore takes it for no backup (E2 2026-12-05).
+On S3, which has no directories, the wipe likewise keeps the folder
+markers under the backup's prefix, which no store writes, and creates
+none. In a backup directory, a subdirectory that holds no data
+(`lost+found`, never read, and an empty one; E2 2026-12-05) counts for
+nothing in the wipe's listing, as it does in a tick's and a restore's: it
+is neither removed nor named in the `development wipe left files no store
+writes` warning; folder markers likewise. Before this, the wipe removed
+an emptied directory, so a `dbFile` directory that could not be removed
+failed every development start with "wipe development db <dbFile>:
+remove <dbFile>: permission denied", a backup directory that could not
+be removed logged `Failed to remove database backup file` at every
+start, a backup's `lost+found` was named as kept at every start, and the
+S3 folder markers were deleted when nothing else was kept. A one-file
+`dbFile` or backup, the bbolt file wr wrote, is still removed whole.
+
 ```go
 type backupTarget interface {
 	list() ([]string, error)
@@ -4042,8 +4065,9 @@ type backupTarget interface {
 **Acceptance tests:**
 
 1. Given development deployment with `wipeDevDB` and a populated store
-   directory and backup directory, when opened, then both are gone before
-   an empty store is created (0 jobs).
+   directory and backup directory, when opened, then both are emptied
+   before an empty store is created (0 jobs) (amended 2026-12-08: both
+   directories are kept).
 2. Given the same with an S3 backup (fake target holding 5 objects), when
    opened, then the fake holds 0 objects.
 3. Given development deployment with `wipeDevDB`, a store directory, a

@@ -7360,8 +7360,15 @@ func TestJobqueueProduction(t *testing.T) {
 
 		_, err := os.Stat(config.ManagerDBFile)
 		So(err, ShouldBeNil)
-		_, err = os.Stat(managerDBBkFile)
-		So(err, ShouldNotBeNil)
+
+		// the development wipe emptied any backup an earlier server made,
+		// keeping its directory
+		backupEntries, errr := os.ReadDir(managerDBBkFile)
+		if !errors.Is(errr, fs.ErrNotExist) {
+			So(errr, ShouldBeNil)
+		}
+
+		So(backupEntries, ShouldBeEmpty)
 
 		Convey("A kill requested after reservation survives job start", func() {
 			jq, err := Connect(addr, config.ManagerCAFile, config.ManagerCertDomain, token, clientConnectTime)

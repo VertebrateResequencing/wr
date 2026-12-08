@@ -1449,7 +1449,7 @@ func TestLogStoreBackupMarkJudgedByContent(t *testing.T) {
 		cfg.configuredDBFile = cfg.dbFile
 
 		Convey("a development wipe cut short at each of its removals in turn leaves a backup the next wipe "+
-			"removes, after which a tick makes a backup there", func() {
+			"empties, keeping its directory, after which a tick makes a backup there", func() {
 			names := backupNames(cfg.dbBkFile)
 			base := t.TempDir()
 
@@ -1477,7 +1477,7 @@ func TestLogStoreBackupMarkJudgedByContent(t *testing.T) {
 				wipeRemoveHook.Store(nil)
 
 				So(wipeDevStore(ctx, kc), ShouldBeNil)
-				So(kc.dbBkFile, shouldNotExist)
+				So(dirNames(t, kc.dbBkFile), ShouldBeEmpty)
 
 				soTickMakesBackup(ctx, kc, k)
 			}
