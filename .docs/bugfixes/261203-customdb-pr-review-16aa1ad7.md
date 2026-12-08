@@ -9383,16 +9383,79 @@
     (1432), speed PASS. The one-off report-storm speed failure in
     runs/p11a6fix2 did not recur in a load-matched A/B (0/36 head, 0/36 base);
     the changed code is unreachable from that test's setup (fresh DBFile).
-- [ ] A failure removing one of wr's leftovers from a fresh directory at
+- [x] A failure removing one of wr's leftovers from a fresh directory at
   dbFile, after another was removed, says "it has been left untouched",
   which is false (store_open.go removeFreshEntries, reached via
   store_restore.go putBackOverFresh; errors pass through unreadableOr).
   Probe: VERSION.tmp plus a mode-0500 backup-stage.tmp/x.part.minio, with a
   .sync beside: the error said untouched but VERSION.tmp was gone.
-- [ ] On the cloud deploy path with a symlinked dbFile, the raw os.Remove /
+  - Red command: `go test -tags netgo --count 1 ./jobqueue -run
+    TestStoreRemoveFreshDirErrors` on 06e09005 with the new test: FAIL.
+    With the .sync: "could not open the database .../queue.db (unlinkat
+    .../queue.db/backup-stage.tmp/x.part.minio: permission denied); it has
+    been left untouched, ..." (line 512); with only the backup: the bare
+    "unlinkat ...: permission denied", not ErrDBUnreadable (line 507).
+  - Fix: removeFreshEntries takes the replacement; a ReadDir failure,
+    before anything is removed, stays unreadableOr's ("left untouched" is
+    true there); a failed entry removal is a dbUnreadableError: "...; it
+    holds no store, and wr was replacing it with <...>, but could not
+    remove all wr had left in it; only files wr writes may have been
+    removed from it". Spec E2 amendment extended, acceptance test 22.
+- [x] On the cloud deploy path with a symlinked dbFile, the raw os.Remove /
   RemoveAll errors of the fresh-directory removal name the link's resolved
   target, not dbFile as configured.
-- [ ] developers/wrdev.sh speed scenarios keep only lines matching
+  - Red command: same run: PutBackSetAsideDB on a link to a fresh
+    directory gave "unlinkat .../elsewhere/queue.db/backup-stage.tmp/
+    x.part.minio: permission denied" (line 541) and "... (remove
+    .../elsewhere/queue.db: permission denied); ..." (line 553), naming
+    the target.
+  - Fix: removeFreshEntries and removeFreshDir pass every os error
+    through namedUnder(err, dir, name) before wrapping it, so the paths in
+    dir are named under dbFile as configured; errors.Is still sees the
+    errno. putBack's rename errors were left as they were (a different
+    seam, pre-existing).
+  - Tests (items 1 and 2): TestStoreRemoveFreshDirErrors
+    (store_open_dirs_test.go).
+  - Mutants (scratch copy, 5, all killed): entry error back through
+    unreadableOr; entry error bare; entry error not named under dbFile;
+    rmdir error not named; wrong replacement passed to
+    removeFreshEntries. The ReadDir branch's naming is not separately
+    reachable (isFreshStoreDir has just listed the directory).
+- [x] developers/wrdev.sh speed scenarios keep only lines matching
   REPORTSTORM|PASS|FAIL|panic|^ok, so a failed run's t.Fatalf reason is lost
   (runs/p11a6fix2 report-storm failed with a bare "--- FAIL (5.30s)"). Keep
   the full output of a failed run.
+  - Red: in a scratch copy with a forced `t.Fatalf("serve failed: forced
+    failure FORCED-REASON-1234")` after serve in TestReliable4ReportStorm,
+    HEAD's wrdev.sh `report-storm 200 20 2000 30` printed only "--- FAIL:
+    TestReliable4ReportStorm (0.11s)", "FAIL", "FAIL jobqueue 0.125s"
+    (exit 1): the reason was lost.
+  - Fix: new show_failed_go_test <rc> <out> in wrdev.sh prints, only when
+    go test exited non-zero, where its full output is kept and its last
+    WRDEV_FAIL_TAIL (default 60) lines prefixed "  | ". report-storm now
+    tees go test's full output to $WRDEV_ROOT/report-storm.out (still
+    streaming the same filtered lines live) and calls it; archive-rate,
+    archive-ceiling (and so archive-capacity) and add-storm, which already
+    kept $WRDEV_ROOT/<scenario>.out, call it too. make speed keeps each
+    scenario's stdout as <tree>.<scenario>.<round>.out, which farmgate
+    copies into speed-results, so the reason now survives there.
+    speed.sh's report-storm secs parse takes the first `--- PASS|FAIL`
+    match (head -1), as a failed run's tail repeats it; a passing run has
+    one, so its parsing is unchanged.
+  - Proof: the same forced-failure copy with the new wrdev.sh printed the
+    tail including "reliable4_reportstorm_test.go:477: serve failed:
+    forced failure FORCED-REASON-1234" (exit 1), and scenario_line gave no
+    line for it (not measured, so FAILED as before). A real end-to-end
+    report-storm 20000 500 2000 300 passed (exit 0), printing exactly the
+    old lines, and scenario_line parsed it to "BenchmarkScenarioReportStorm
+    1 3300.3 jobs/s 112.000 max-archive-ms 6.06 wall-sec".
+  - Gates (all three items): go vet with the five tag sets clean; `make
+    lint` 3 times, each with a fresh cache, clean (go.sum unchanged);
+    farmgate runs/p11a6fix3 test PASS (1433), race PASS (1433), speed
+    PASS (report-storm head 3350 jobs/s vs base 3145, through the changed
+    wrdev.sh and speed.sh).
+  - Accepted on the orchestrator's check (small prescribed round): red
+    tests recorded, 5 mutants killed, vet (5 tag sets) and lint 3x clean,
+    farmgate runs/p11a6fix3 test PASS (1433), race PASS (1433), speed PASS
+    through the changed wrdev.sh/speed.sh; forced-failure probe shows the
+    reason kept.

@@ -271,7 +271,9 @@ scenario_line() {
   case "$s" in
     report-storm)
       local secs jobs max
-      secs=$(grep -aoE -- '--- (PASS|FAIL): TestReliable4ReportStorm \([0-9.]+s\)' "$f" | grep -oE '[0-9.]+s' | tr -d s)
+      # head -1: a failed run's output repeats the line in the tail wrdev.sh prints of it.
+      secs=$(grep -aoE -- '--- (PASS|FAIL): TestReliable4ReportStorm \([0-9.]+s\)' "$f" | grep -oE '[0-9.]+s' \
+        | head -1 | tr -d s)
       jobs=$(grep -aoE 'VERDICT: completed=[0-9]+' "$f" | grep -oE '[0-9]+$' | tail -1)
       max=$(grep -aoE 'archive latency max=[^ ]+' "$f" | tail -1 | cut -d= -f2)
       [ -n "$secs" ] && [ -n "$jobs" ] || return 0

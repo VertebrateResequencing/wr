@@ -3794,9 +3794,15 @@ replaced that might be the only copy of data:
   configured and saying it holds no store and wr was replacing it with
   the `.sync` or a store restored from backup but could not remove it,
   leaving it (amended again 2026-12-08, review follow-up; before, the
-  start failed with the bare "remove <dbFile>: ..."). A crash after the
-  removal leaves no `dbFile`, which the next open puts the `.sync` back
-  at or restores. Before this, such a directory became a new empty store,
+  start failed with the bare "remove <dbFile>: ..."). Likewise a file wr
+  left in the directory that cannot be removed, after others may have
+  been, is `ErrDBUnreadable` saying wr could not remove all it had left
+  there and only files wr writes may have been removed, never that the
+  directory was left untouched; and every path these errors give is named
+  under `dbFile` as configured, so a deploy's `PutBackSetAsideDB` on a
+  `dbFile` that is a link names the link, not its target (third
+  2026-12-08 review follow-up). A crash after the removal leaves no
+  `dbFile`, which the next open puts the `.sync` back at or restores. Before this, such a directory became a new empty store,
   with no message, while the backup held the jobs; develop's bbolt open
   failed on a directory. Also amended again 2026-12-08 (review
   follow-up): before, a `.sync` beside such a directory was ignored, the
@@ -3931,6 +3937,14 @@ replaced that might be the only copy of data:
     `ErrDBUnreadable` and `EACCES`, names `dbFile` and says wr was
     replacing it with the `.sync` or a store restored from backup but
     could not remove it.
+22. Given a directory at `dbFile` holding `VERSION.tmp` and a backup stage
+    whose file cannot be removed, with or without a `.sync`, when opened,
+    then the error wraps `ErrDBUnreadable` and `EACCES`, names the stage's
+    file under `dbFile`, says only files wr writes may have been removed,
+    and does not say "untouched"; given a `dbFile` that is a link to such a
+    directory, or to an empty one in a directory that cannot be written,
+    with a `.sync` beside the target, `PutBackSetAsideDB`'s error names
+    paths under the link, never the target.
 
 ### E3: Recursive deletes
 

@@ -512,6 +512,7 @@ cmd_archive_rate() {  # archive-rate [archivers] [seconds] [thinkMs] - reliable4
     timeout $((secs + 1800)) go -C "$REPO" test -tags reliability_repro ./jobqueue/ \
       -run TestReliable4ArchiveRate -count=1 -v -timeout $((secs + 1700))s > "$out" 2>&1 || gorc=$?
   grep -aE 'ARCHRATE|PASS|FAIL|panic|^ok |^---' "$out" | grep -avE 'no test files'
+  show_failed_go_test "$gorc" "$out"
 
   local sum archives mean p99 maxms rate meandepth maxdepth overfloor errs
   sum=$(grep -aoE 'ARCHRATE-SUMMARY .*' "$out" | tail -1)
@@ -551,6 +552,18 @@ cmd_archive_rate() {  # archive-rate [archivers] [seconds] [thinkMs] - reliable4
   echo "## CLEANUP"
   bigdb_cleanup "$work"
   return "$verdict"
+}
+
+# show_failed_go_test <rc> <out> prints, when a scenario's go test exited rc != 0, where its
+# full output is kept and the last WRDEV_FAIL_TAIL (default 60) lines of it, each prefixed
+# "  | ", so a t.Fatalf reason the scenario's summary grep keeps no line of still reaches the
+# caller's log (make speed keeps each scenario's output as <tree>.<scenario>.<round>.out in its
+# results). A passing run prints nothing more.
+show_failed_go_test() {  # <rc> <out>
+  local rc="$1" out="$2"
+  [ "$rc" -eq 0 ] && return 0
+  echo "go test exited $rc; its full output is kept at $out; its last ${WRDEV_FAIL_TAIL:-60} lines:"
+  tail -n "${WRDEV_FAIL_TAIL:-60}" "$out" | sed 's/^/  | /'
 }
 
 # bigdb_cleanup <work> removes a big-DB scenario's copy and everything its run leaves named
@@ -619,6 +632,7 @@ cmd_archive_ceiling() {  # archive-ceiling [lowArchivers] [highArchivers] [secon
     timeout $((secs * 2 + 2400)) go -C "$REPO" test -tags reliability_repro ./jobqueue/ \
       -run TestReliable4ArchiveCeiling -count=1 -v -timeout $((secs * 2 + 2300))s > "$out" 2>&1 || gorc=$?
   grep -aE 'ARCHCEIL|PASS|FAIL|panic|^ok |^---' "$out" | grep -avE 'no test files'
+  show_failed_go_test "$gorc" "$out"
 
   local sum lowrate highrate factor lowmax highmax overfloor errs archives backupmb lowarch higharch
   sum=$(grep -aoE 'ARCHCEIL-SUMMARY .*' "$out" | tail -1)
@@ -771,6 +785,7 @@ cmd_add_storm() {  # add-storm [lowClients] [highClients] [seconds] [thinkMs] - 
     timeout $((secs * 2 + 2400)) go -C "$REPO" test -tags reliability_repro ./jobqueue/ \
       -run TestReliable4AddStorm -count=1 -v -timeout $((secs * 2 + 2300))s > "$out" 2>&1 || gorc=$?
   grep -aE 'ADDSTORM|PASS|FAIL|panic|^ok |^---' "$out" | grep -avE 'no test files'
+  show_failed_go_test "$gorc" "$out"
 
   local sum lowrate highrate factor lowp50 highp50 highp99 highmax overslow overfloor errs
   local adds txnsperadd maxbatch maxbeginrw backupmb lowcl highcl timedout
@@ -1798,7 +1813,7 @@ cmd_report_storm() {  # report-storm [jobs] [runners] [limit] [seconds] - reliab
   # LSF-scale limit-drain for that.
   need_repo
   local jobs="${1:-5000}" runners="${2:-200}" limit="${3:-2000}" secs="${4:-120}"
-  local work="$WRDEV_ROOT/reliable4_reportstorm_work_db" rc=0
+  local work="$WRDEV_ROOT/reliable4_reportstorm_work_db" out="$WRDEV_ROOT/report-storm.out" rc=0
   echo "in-process report-storm: jobs=$jobs runners=$runners limit=$limit seconds=$secs bigDB=${WR_RS_DB:-none}"
   echo "  knobs: WR_RS_TTR_MS=${WR_RS_TTR_MS:-60000} WR_RS_CMD_MS=${WR_RS_CMD_MS:-0} WRDEV_ROOT=$WRDEV_ROOT"
   echo "  status_pollers=${WR_RS_STATUS:-0} (interval ${WR_RS_STATUS_MS:-500}ms) profile=${WR_RS_PROFILE_DIR:-off}"
@@ -1811,8 +1826,9 @@ cmd_report_storm() {  # report-storm [jobs] [runners] [limit] [seconds] - reliab
   WR_RS_STATUS="${WR_RS_STATUS:-0}" WR_RS_STATUS_MS="${WR_RS_STATUS_MS:-500}" \
     timeout $((secs + 600)) go -C "$REPO" test -tags reliability_repro ./jobqueue/ \
       -run TestReliable4ReportStorm -count=1 -v -timeout $((secs + 540))s 2>&1 \
-    | grep -aE 'REPORTSTORM|PASS|FAIL|panic|^ok ' | grep -avE 'no test files'
+    | tee "$out" | grep -aE 'REPORTSTORM|PASS|FAIL|panic|^ok ' | grep -avE 'no test files'
   rc=${PIPESTATUS[0]}
+  show_failed_go_test "$rc" "$out"
   # the Go test removes its own copy (and its backups), but only if it lives to run
   # its cleanup: a timeout-killed or interrupted run would otherwise leave the whole
   # DB behind. The copy is converted to a store directory, with the bbolt file kept

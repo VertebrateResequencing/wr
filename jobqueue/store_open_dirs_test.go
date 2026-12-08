@@ -471,3 +471,87 @@ func TestStoreOpenEmptyDirectorySynced(t *testing.T) {
 		}
 	})
 }
+
+func TestStoreRemoveFreshDirErrors(t *testing.T) {
+	if runnermode || servermode {
+		return
+	}
+
+	ctx := context.Background()
+
+	Convey("Given a log store's self-contained backup as a .sync beside its db file", t, func() {
+		f := newRestoreFixture(ctx, t)
+		So(os.RemoveAll(f.cfg.dbFile), ShouldBeNil)
+		f.cfg.dbBkFile = f.backupDir
+
+		synced := f.cfg.dbFile + SyncedDBSuffix
+		So(os.Rename(f.backupTar, synced), ShouldBeNil)
+
+		for name, keepSync := range map[string]bool{freshReplacedBySynced: true, freshReplacedByBackup: false} {
+			conveyUnlessRoot("and a directory at its db file holding a VERSION.tmp and a backup stage whose file "+
+				"cannot be removed, replacing it with "+name+", an open fails saying wr may have removed its "+
+				"own files, not that it left the directory untouched", func() {
+				if !keepSync {
+					So(os.Remove(synced), ShouldBeNil)
+				}
+
+				plantFileHolding(filepath.Join(f.cfg.dbFile, storeVersionFile+storeTmpExt), storeOpenVersionTmpData)
+
+				stage := filepath.Join(f.cfg.dbFile, backupStageName)
+				plantFileHolding(filepath.Join(stage, "x.part.minio"), "partial")
+				So(os.Chmod(stage, 0o500), ShouldBeNil)
+
+				Reset(func() { So(os.Chmod(stage, logStoreDirPerm), ShouldBeNil) })
+
+				result := openRestoring(ctx, f.cfg)
+				So(result.err, ShouldWrap, ErrDBUnreadable)
+				So(result.err, ShouldWrap, fs.ErrPermission)
+
+				msg := result.err.Error()
+				So(msg, ShouldStartWith, ErrDBUnreadable.Error()+" "+f.cfg.dbFile+" (")
+				So(msg, ShouldContainSubstring, filepath.Join(stage, "x.part.minio")+": permission denied); it "+
+					"holds no store, and wr was replacing it with "+name+", but could not remove all wr had "+
+					"left in it; only files wr writes may have been removed from it")
+				So(msg, ShouldNotContainSubstring, "untouched")
+				So(filepath.Join(stage, "x.part.minio"), shouldExist)
+			})
+		}
+	})
+
+	Convey("Given a db file that is a symbolic link to an empty directory, with a .sync beside that", t, func() {
+		f := newRestoreFixture(ctx, t)
+		So(os.RemoveAll(f.cfg.dbFile), ShouldBeNil)
+
+		elsewhere := filepath.Join(f.dir, "elsewhere")
+		target := filepath.Join(elsewhere, "queue.db")
+		So(os.MkdirAll(target, logStoreDirPerm), ShouldBeNil)
+		So(os.Symlink(target, f.cfg.dbFile), ShouldBeNil)
+		So(os.Rename(f.backupTar, target+SyncedDBSuffix), ShouldBeNil)
+
+		conveyUnlessRoot("whose wr-written file cannot be removed, PutBackSetAsideDB's error names the db file as "+
+			"configured, not the link's target", func() {
+			stage := filepath.Join(target, backupStageName)
+			plantFileHolding(filepath.Join(stage, "x.part.minio"), "partial")
+			So(os.Chmod(stage, 0o500), ShouldBeNil)
+
+			Reset(func() { So(os.Chmod(stage, logStoreDirPerm), ShouldBeNil) })
+
+			err := PutBackSetAsideDB(ctx, f.cfg.dbFile)
+			So(err, ShouldWrap, fs.ErrPermission)
+			So(err.Error(), ShouldContainSubstring, filepath.Join(f.cfg.dbFile, backupStageName, "x.part.minio"))
+			So(err.Error(), ShouldNotContainSubstring, target)
+		})
+
+		conveyUnlessRoot("in a directory that cannot be written, PutBackSetAsideDB's error names the db file as "+
+			"configured, not the link's target", func() {
+			So(os.Chmod(elsewhere, 0o500), ShouldBeNil)
+
+			Reset(func() { So(os.Chmod(elsewhere, dbUnreadableDirMode), ShouldBeNil) })
+
+			err := PutBackSetAsideDB(ctx, f.cfg.dbFile)
+			So(err, ShouldWrap, fs.ErrPermission)
+			So(err.Error(), ShouldContainSubstring, "remove "+f.cfg.dbFile+": permission denied")
+			So(err.Error(), ShouldNotContainSubstring, target)
+		})
+	})
+}

@@ -348,13 +348,15 @@ func openNewLogStore(ctx context.Context, cfg storeConfig) (*logStore, string, e
 // fsyncs dir's parent. One written to is errDBFileChanged, leaving what was
 // written; a dir that cannot be removed for another reason, such as a mount
 // point, fails saying wr was replacing it with replacement (see
-// removeFreshDir), leaving it. Its errors name dir as name.
+// removeFreshDir), leaving it. Its errors name dir as name, as does every path
+// in dir that they give, so dbFile as configured when dir is the target of a
+// link at it (see namedUnder).
 func removeFreshStoreDir(dir, name, replacement string) error {
 	if err := callRestoreHook(restoreAtEmptyDBFile); err != nil {
 		return err
 	}
 
-	if err := removeFreshEntries(dir, name); err != nil {
+	if err := removeFreshEntries(dir, name, replacement); err != nil {
 		return err
 	}
 
@@ -370,17 +372,23 @@ func removeFreshStoreDir(dir, name, replacement string) error {
 }
 
 // removeFreshEntries removes what the directory dir, holding no store, holds
-// that a store was writing, and its backup stage (see removeFreshEntry). Its
-// errors name dir as name.
-func removeFreshEntries(dir, name string) error {
+// that a store was writing, and its backup stage (see removeFreshEntry), to
+// replace dir with replacement. A failure to list dir, before anything is
+// removed, is returned as unreadableOr words it; a failure to remove an entry,
+// after others may have been, is ErrDBUnreadable saying that only files wr
+// writes may have been removed, never that dir was left untouched (see
+// dbUnreadableError). Its errors name dir, and the paths in it, as name.
+func removeFreshEntries(dir, name, replacement string) error {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
-		return unreadableOr(err, name)
+		return unreadableOr(namedUnder(err, dir, name), name)
 	}
 
 	for _, entry := range entries {
 		if err = removeFreshEntry(dir, entry); err != nil {
-			return err
+			return &dbUnreadableError{name: name, err: namedUnder(err, dir, name), done: "it holds no store, " +
+				"and wr was replacing it with " + replacement + ", but could not remove all wr had left in it; " +
+				"only files wr writes may have been removed from it"}
 		}
 	}
 
@@ -409,7 +417,8 @@ func removeFreshEntry(dir string, entry fs.DirEntry) error {
 // take the store lock, which is errDBFileChanged, and it is left. Any other
 // failure, such as EACCES or a mount point's EBUSY, is ErrDBUnreadable
 // wrapping it, saying wr was replacing dir with replacement but could not
-// remove it (see dbUnreadableError). Both name dir as name.
+// remove it (see dbUnreadableError). Both name dir, and the paths in it, as
+// name.
 func removeFreshDir(dir, name, replacement string) error {
 	err := os.Remove(dir)
 
@@ -421,8 +430,8 @@ func removeFreshDir(dir, name, replacement string) error {
 			"than wr before wr replaced it with %s; what it holds has been left", errDBFileChanged, name,
 			replacement)
 	default:
-		return &dbUnreadableError{name: name, err: err, done: "it holds no store, and wr was replacing it with " +
-			replacement + ", but could not remove it"}
+		return &dbUnreadableError{name: name, err: namedUnder(err, dir, name), done: "it holds no store, and wr " +
+			"was replacing it with " + replacement + ", but could not remove it"}
 	}
 }
 
