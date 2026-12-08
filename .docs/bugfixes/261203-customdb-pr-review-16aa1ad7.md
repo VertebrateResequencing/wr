@@ -9459,3 +9459,18 @@
     farmgate runs/p11a6fix3 test PASS (1433), race PASS (1433), speed PASS
     through the changed wrdev.sh/speed.sh; forced-failure probe shows the
     reason kept.
+
+## Pass 11, area A7 (convert + glue), 2026-12-08
+
+- [ ] The darwin release build fails: jobqueue/wal/writer.go:867 calls
+  `unix.Fdatasync`, which does not exist on darwin, and .goreleaser.yaml
+  builds darwin/arm64. Red: `GOOS=darwin GOARCH=arm64 CGO_ENABLED=0 go build
+  -tags netgo -o /dev/null .` gives "jobqueue/wal/writer.go:867:53:
+  undefined: unix.Fdatasync" (origin/develop builds). `go vet` for darwin also
+  fails on jobqueue/store_checkpoint_pace_test.go:137 (`unix.Fadvise`).
+- [ ] Six comments still define persisted fields by the removed `encodeJob`
+  (store_flat.go:33, store_flat.go:800, store_record.go:655,
+  store_record_digest.go:42, store_flat_test.go:506, store_flat_test.go:781).
+- [ ] developers/wrdev.sh:1151-1156 (`add-storm-lsf` header) still describes
+  the gate as validating the removed `newJobsWriter` competing with
+  `archiveWriter`/`bestEffortWriter`.
