@@ -39,8 +39,8 @@ import (
 
 // storeDigest hashes a call's results in a canonical form, so that two stores
 // giving the same answer give the same digest: jobs are sorted by key and
-// reduced to the fields encodeJob persists, maps are sorted, and lists whose
-// order a store does not promise are sorted.
+// reduced to their persisted fields as recordJob encodes them, maps are
+// sorted, and lists whose order a store does not promise are sorted.
 func storeDigest(results ...any) [32]byte {
 	canonical := make([]any, len(results))
 	for i, result := range results {

@@ -9462,15 +9462,75 @@
 
 ## Pass 11, area A7 (convert + glue), 2026-12-08
 
-- [ ] The darwin release build fails: jobqueue/wal/writer.go:867 calls
+- [x] The darwin release build fails: jobqueue/wal/writer.go:867 calls
   `unix.Fdatasync`, which does not exist on darwin, and .goreleaser.yaml
   builds darwin/arm64. Red: `GOOS=darwin GOARCH=arm64 CGO_ENABLED=0 go build
   -tags netgo -o /dev/null .` gives "jobqueue/wal/writer.go:867:53:
   undefined: unix.Fdatasync" (origin/develop builds). `go vet` for darwin also
   fails on jobqueue/store_checkpoint_pace_test.go:137 (`unix.Fadvise`).
-- [ ] Six comments still define persisted fields by the removed `encodeJob`
+  - Red: on HEAD 9695823e, `GOOS=darwin GOARCH=arm64 CGO_ENABLED=0 go build
+    -tags netgo -o /dev/null .` exits 1 with "jobqueue/wal/writer.go:867:53:
+    undefined: unix.Fdatasync" (darwin/amd64 the same). `GOOS=darwin go vet
+    -tags netgo ./...` exits 1 with that and with "developers/soak/fusestall/
+    main.go:122:43: cannot use sst.Dev (variable of type int32) as uint64";
+    with the wal fixed it then also gives "jobqueue/store_convert_test.go:
+    1952:17: undefined: unix.Dup3" beside the `unix.Fadvise` one.
+  - Approach: the repo's `_linux.go`/`_other.go` split, as
+    store_backupsync_*.go. `(*Writer).fdatasync` moved out of writer.go into
+    jobqueue/wal/datasync_linux.go, its body unchanged (linux runs the same
+    code), and datasync_other.go, which syncs with f.Sync (fsync, the durable
+    superset). The test helpers that use linux-only calls moved into
+    jobqueue/testfs_linux_test.go (residencyUnobservable, with FADV_DONTNEED,
+    and failWritesTo, with Dup3 over /proc/self/fd); testfs_other_test.go
+    gives the "checked on linux only" reason and an ErrUnsupported error, so
+    the tests using them still compile, and run in full on linux.
+    fusestall (a linux FUSE soak tool, on develop since #666) is now
+    `//go:build linux`. Guard: `make lint` (which CI's lint workflow runs)
+    ends with `GOOS=darwin GOARCH=arm64 CGO_ENABLED=0 go vet -tags netgo
+    ./...`: vet type-checks every package and its tests for the released
+    darwin build that golangci-lint, linux-only, never sees; it costs ~9s and
+    needs no new workflow or job. That command exits 1 on HEAD's tree with
+    the output above, 0 after.
+  - Green: darwin/arm64 and darwin/amd64 build and vet clean; linux/arm64
+    build and vet clean; on linux TestLogStoreCheckpointPacesItsWrite,
+    TestLogStoreIncrementalBackupDropsHistoryCopyFromCache (residency
+    checked, not skipped), TestStoreConvert,
+    TestStoreConvertLiveJobWriteError (ENOSPC via failWritesTo) and
+    ./jobqueue/wal pass.
+  - Not fixed (outside netgo): darwin vet with reliability_repro still fails
+    on jobqueue/bigdb_copy_sync_test.go:76 (`unix.Syncfs`), repro-only
+    big-DB tooling new on this branch.
+- [x] Six comments still define persisted fields by the removed `encodeJob`
   (store_flat.go:33, store_flat.go:800, store_record.go:655,
   store_record_digest.go:42, store_flat_test.go:506, store_flat_test.go:781).
-- [ ] developers/wrdev.sh:1151-1156 (`add-storm-lsf` header) still describes
+  - Approach: store_flat.go's header now defines a Job's persisted fields:
+    its exported fields, the ones its Binc encoding holds, as bbolt's
+    records and recordJobLocked's recordings do (what setPersistedFields and
+    zeroPersistedFields iterate). The other sites say "persisted field(s)",
+    and recordJob/storeDigest name recordJobLocked/recordJob as the encoder.
+    Two more references the finding missed were reworded the same way:
+    store_replay.go:642 (setPersistedFields) and the Convey title at
+    store_flat_test.go:60. No "encodeJob" remains in Go code.
+- [x] developers/wrdev.sh:1151-1156 (`add-storm-lsf` header) still describes
   the gate as validating the removed `newJobsWriter` competing with
   `archiveWriter`/`bestEffortWriter`.
+  - Approach: the header now says the gate validates that every add the
+    client was told succeeded survives a manager kill, whichever store the
+    manager uses (it asks what the manager kept, not how it wrote it). The
+    same stale "one bolt writer"/"the new writer"/"the fix" phrasing in that
+    header, in add-storm-fixture's header (line 879) and in the usage text
+    (line 5096) now says "the store's writes"/"the store's add path".
+    `bash -n` clean.
+- Gates (all three items, uncommitted): go vet with netgo; netgo,race;
+  netgo,reliability; netgo,reliability_repro; and
+  netgo,reliability_repro,reliability clean on linux; darwin/arm64 and
+  darwin/amd64 build and netgo vet clean; linux/arm64 build and vet clean;
+  `make lint` (with the new darwin vet step) 3 times, each with a fresh
+  cache, 0 issues (go.sum unchanged); farmgate runs/p11a7fix test PASS (1433),
+  race PASS (1433), speed PASS (no row worse beyond its limit).
+  - Accepted on the orchestrator's check (A7 round): linux keeps the same
+    fdatasync code (moved to datasync_linux.go); darwin arm64/amd64 build and
+    vet clean; `make lint` now vets darwin/arm64 netgo; lint 3x clean; vet 5
+    tag sets clean; farmgate runs/p11a7fix test, race and speed PASS. Darwin
+    vet under reliability_repro (bigdb_copy_sync_test.go unix.Syncfs) is
+    out of scope: repro-only linux big-DB tooling, never built for release.

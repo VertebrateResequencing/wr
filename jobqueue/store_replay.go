@@ -639,8 +639,8 @@ func (rp *replayer) sharedJob(decoded *Job, set bool) *Job {
 	return job
 }
 
-// setPersistedFields sets dst's exported fields, the ones encodeJob persists,
-// to src's. The caller holds dst's write lock.
+// setPersistedFields sets dst's persisted fields, its exported ones, which a
+// Binc encoding of it holds, to src's. The caller holds dst's write lock.
 func setPersistedFields(dst, src *Job) {
 	d, s := reflect.ValueOf(dst).Elem(), reflect.ValueOf(src).Elem()
 	t := d.Type()

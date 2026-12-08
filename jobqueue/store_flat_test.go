@@ -57,7 +57,7 @@ func TestFlatCodec(t *testing.T) {
 	Convey("Given the codec handle bbolt records were encoded with", t, func() {
 		ch := new(codec.BincHandle)
 
-		Convey("the fixture sets every field encodeJob persists", func() {
+		Convey("the fixture sets every persisted field", func() {
 			So(zeroPersistedFields(fullFlatJob()), ShouldBeEmpty)
 		})
 
@@ -503,8 +503,8 @@ func TestFlatCodec(t *testing.T) {
 	})
 }
 
-// zeroPersistedFields names job's exported fields, the ones encodeJob
-// persists, that are zero.
+// zeroPersistedFields names job's persisted fields, its exported ones, which a
+// Binc encoding of it holds, that are zero.
 func zeroPersistedFields(job *Job) []string {
 	v := reflect.ValueOf(job).Elem()
 
@@ -778,8 +778,8 @@ func flatRunStateClaiming(claimed uint64) []byte {
 	return append(claiming, ids...)
 }
 
-// fullFlatJob returns a Job with every field encodeJob persists set to a
-// non-zero value, nested ones included.
+// fullFlatJob returns a Job with every persisted field, which is every
+// exported field, set to a non-zero value, nested ones included.
 func fullFlatJob() *Job {
 	bst := time.FixedZone("BST", 3600)
 	reqs := func(ram int) *jqs.Requirements {

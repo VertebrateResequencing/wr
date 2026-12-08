@@ -34,8 +34,6 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
-
-	"golang.org/x/sys/unix"
 )
 
 const (
@@ -860,11 +858,6 @@ func appendHeader(dst []byte, prevFile uint32, prevEnd uint64) []byte {
 	dst = binary.LittleEndian.AppendUint32(dst, prevFile)
 
 	return binary.LittleEndian.AppendUint64(dst, prevEnd)
-}
-
-// fdatasync makes f's data durable, after the sync hook.
-func (w *Writer) fdatasync(f *os.File) error {
-	return w.sync(f.Name(), func() error { return unix.Fdatasync(int(f.Fd())) })
 }
 
 // sync calls the sync hook with path, then, if it returned no error, fn.

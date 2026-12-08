@@ -876,7 +876,7 @@ cmd_add_storm_fixture() {  # add-storm-fixture [jobs] [selfAddPct] [depGroups] -
   # add-storm-lsf needs a database that looks like production's did when the add storm happened:
   # production had 118,213 INCOMPLETE jobs with dependencies, dep groups and limit groups, and
   # the add path interacts with all of it - recovery re-enqueues them, the scheduler groups them,
-  # rac scans them, they compete with the storm's adds for the one bolt writer, and (production's
+  # rac scans them, they compete with the storm's adds for the store's writes, and (production's
   # actual shape) some of them ADD MORE JOBS as they run. A complete-only fixture removes every
   # one of those conditions, so this command manufactures them, harmlessly.
   #
@@ -1148,37 +1148,37 @@ asl_prefix_audit() {  # <safe prefix> <jobCwd> <kidRepGrp> <blockGroup> - "comma
 }
 
 cmd_add_storm_lsf() {  # add-storm-lsf [adders] [preKillSec] [postRestartSec] [limit] [thinkMs] - REAL-LSF ADD-PATH TIER-B GATE
-  # TIER-B (real LSF) validation of the add-path coalescing writer landed in dc54666, which took
-  # an add's bolt commit OFF the calling goroutine and onto a shared newJobsWriter. DEVELOPERS.md
-  # §3 requires this for a reliability change, on the grounds that "in-process tests have
-  # repeatedly passed while real LSF failed": the in-process gate (add-storm) has a real server, a
-  # real socket and real clients but a MOCK scheduler - no bsub, no runner, no command ever runs -
-  # so it can neither watch the new writer compete with archiveWriter/bestEffortWriter under real
-  # runner traffic, nor kill the manager and ask what it kept.
+  # TIER-B (real LSF) validation that every add the client was told succeeded survives a manager
+  # kill, whichever store the manager uses: it asks the manager what it kept, not how it wrote it.
+  # DEVELOPERS.md §3 requires this for a reliability change, on the grounds that "in-process tests
+  # have repeatedly passed while real LSF failed": the in-process gate (add-storm) has a real
+  # server, a real socket and real clients but a MOCK scheduler - no bsub, no runner, no command
+  # ever runs - so it can neither watch adds' writes compete with the archives and other writes of
+  # real runner traffic, nor kill the manager and ask what it kept.
   #
   # THE LOAD IT RUNS. A fixture from `add-storm-fixture` (see its header) supplies production's
   # missing condition: tens of thousands of INCOMPLETE jobs with dependencies, dep groups and a
   # limit group, blocked at limit 0. This command raises that limit at the start, so across the
-  # whole run three sources of work contend for the one bolt writer: the storm's own concurrent
+  # whole run three sources of work contend for the store's writes: the storm's own concurrent
   # `wr add` processes, the recovered population running on real LSF and archiving, and the adds
   # that the recovered population's self-adding jobs issue themselves (production's portal_builder
   # shape). Then the manager is kill -9'd in the middle of it.
   #
   # WHAT THIS PROVES, in the order the three properties are worth:
-  #  1. AN ACKNOWLEDGED ADD SURVIVES A MANAGER KILL - the property the fix puts at risk. Adds are
-  #     real `wr add` CLI processes; each logs whether the client was TOLD its add succeeded
-  #     ("Added 1 new commands", rc 0). Mid-storm the manager is kill -9'd (via safe_kill, which
-  #     refuses any pid that is not our isolated binary) and restarted on the SAME database, and
-  #     then EVERY acknowledged command is looked up by key with `wr status -f`, which searches the
-  #     live queue AND the complete store (server.getJobsByKeys), so an add that has since run and
-  #     been archived still counts as present. An add whose reply was lost to the outage is NOT
-  #     acknowledged and is excluded: the assertion is "the manager knows at least every
-  #     acknowledged add", and both numbers are printed so the margin is visible. The same lookup
-  #     is run over a command the run never added (must find 0: otherwise "present" is vacuous)
-  #     and over the adds the client was NOT told about (informative). createJobs waits on the disk
-  #     write before replying deliberately (jobqueue/server.go: "we must guarantee that jobs are
-  #     never lost"), so a reply-before-commit defect in the new writer shows up here and nowhere
-  #     else.
+  #  1. AN ACKNOWLEDGED ADD SURVIVES A MANAGER KILL - the property any add-path change puts at
+  #     risk. Adds are real `wr add` CLI processes; each logs whether the client was TOLD its add
+  #     succeeded ("Added 1 new commands", rc 0). Mid-storm the manager is kill -9'd (via
+  #     safe_kill, which refuses any pid that is not our isolated binary) and restarted on the
+  #     SAME database, and then EVERY acknowledged command is looked up by key with
+  #     `wr status -f`, which searches the live queue AND the complete store
+  #     (server.getJobsByKeys), so an add that has since run and been archived still counts as
+  #     present. An add whose reply was lost to the outage is NOT acknowledged and is excluded:
+  #     the assertion is "the manager knows at least every acknowledged add", and both numbers
+  #     are printed so the margin is visible. The same lookup is run over a command the run never
+  #     added (must find 0: otherwise "present" is vacuous) and over the adds the client was NOT
+  #     told about (informative). createJobs waits on the disk write before replying deliberately
+  #     (jobqueue/server.go: "we must guarantee that jobs are never lost"), so a
+  #     reply-before-commit defect in the store's add path shows up here and nowhere else.
   #  2. THE CRITICAL PATH IS INTACT ON REAL LSF - add -> ready -> Reserve -> Started -> Touch ->
   #     Archive (DEVELOPERS.md §1) - evidenced by our namespaced LSF jobs seen in RUN by bjobs and
   #     by the storm's and the recovered population's complete counts rising, reported separately.
@@ -5093,7 +5093,7 @@ wrdev.sh - isolated wr reliability testing (see ../DEVELOPERS.md). NOT part of t
                         limit group it raises so the recovered incomplete population runs on real
                         LSF and adds jobs of its own, WHILE N concurrent real 'wr add' CLI loops
                         each add ONE sleep job (defaults 24 120 120 30 1000). Three sources of
-                        work then contend for the one bolt writer, and the manager is kill -9'd in
+                        work then contend for the store's writes, and the manager is kill -9'd in
                         the middle. Proves, in this order: (1) every add the client was TOLD
                         succeeded is still in the DB after the kill and a DB-preserving restart
                         (looked up by key with status -f, so live AND complete jobs count; adds

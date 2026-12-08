@@ -652,8 +652,8 @@ func (r *recordingStore) archiveCompletion(key string, job *Job) (archiveOutcome
 	return outcome, err
 }
 
-// recordJob returns job's persisted fields encoded, as encodeJob would, under
-// its read lock; nil for a nil job.
+// recordJob returns job's persisted fields Binc-encoded by recordJobLocked,
+// under its read lock; nil for a nil job.
 func recordJob(job *Job) []byte {
 	if job == nil {
 		return nil

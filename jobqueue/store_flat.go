@@ -30,8 +30,10 @@ package jobqueue
 // binary record that encodes into a caller's buffer and decodes without
 // allocating. The run state is every jobRunState field plus the persisted
 // fields a transition changes after the add without writing a new spec; the
-// spec is every other field encodeJob persists, fixed from the add until a
-// modify or put-back writes a new spec.
+// spec is every other persisted field, fixed from the add until a modify or
+// put-back writes a new spec. A Job's persisted fields are its exported fields,
+// the ones its Binc encoding holds, as bbolt's records and recordJobLocked's
+// recordings do.
 //
 // Both records decode to exactly what bbolt's Binc encoding of the same Job
 // decodes to: times keep Binc's whole-minute UTC offset, and nil and empty
@@ -797,8 +799,8 @@ func decodeFlatSpec(src []byte, j *Job, ch codec.Handle) error {
 	return nil
 }
 
-// appendFlatSpec appends j's flat spec to dst: every field encodeJob persists
-// that logRunState does not. It allocates nothing when dst has room and
+// appendFlatSpec appends j's flat spec to dst: every persisted field that
+// logRunState does not hold. It allocates nothing when dst has room and
 // Dependencies, Behaviours and MountConfigs are all nil; otherwise it encodes
 // those with ch. The caller holds j's read lock, or j is not yet shared.
 func appendFlatSpec(dst []byte, j *Job, ch codec.Handle) ([]byte, error) {

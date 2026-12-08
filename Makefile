@@ -123,7 +123,10 @@ speed-full:
 # file the tests build: with .golangci.yml's netgo,reliability,reliability_repro
 # (the tags combine), then with race added (--build-tags adds to those) for the
 # one file needing race, whose !race twin the first run lints. Both runs always
-# report, so one fix pass sees every issue.
+# report, so one fix pass sees every issue. Then go vet, which also always
+# reports, type-checks every package and its tests for darwin/arm64 with the
+# release's netgo tag, because .goreleaser.yaml releases that build and
+# golangci-lint, checking linux only, misses a linux-only call that breaks it.
 LINT_BASE_REV = $(lastword $(shell sed -n 's/^[[:space:]]*new-from-rev:[[:space:]]*//p' .golangci.yml) \
 	$(patsubst --new-from-rev=%,%,$(filter --new-from-rev=%,${GOLANGCI_LINT_ARGS})))
 
@@ -140,6 +143,7 @@ lint:
 	@status=0; \
 	golangci-lint run ${GOLANGCI_LINT_ARGS} || status=1; \
 	golangci-lint run --build-tags race ${GOLANGCI_LINT_ARGS} || status=1; \
+	GOOS=darwin GOARCH=arm64 CGO_ENABLED=0 go vet -tags netgo ./... || status=1; \
 	exit $$status
 
 # Browser-only status page regression gate. It is intentionally not a

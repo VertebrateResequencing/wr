@@ -52,7 +52,6 @@ import (
 	"github.com/ugorji/go/codec"
 	bolt "go.etcd.io/bbolt"
 	berrors "go.etcd.io/bbolt/errors"
-	"golang.org/x/sys/unix"
 )
 
 // downgradeBoltOpenTimeout is the bbolt open timeout C7 test 4 uses, as a
@@ -1918,49 +1917,6 @@ func soResumable(dbFile string, err error) {
 	source, err := os.ReadFile(filepath.Join(dbFile+storeConvertingSuffix, storeConvertSourceFile))
 	So(err, ShouldBeNil)
 	So(string(source), ShouldEqual, convertPreName)
-}
-
-// failWritesTo makes writes to the file at path, which this process has
-// open, fail with ENOSPC, as on a full disk, by putting /dev/full in place of
-// each of its descriptors open on it.
-func failWritesTo(path string) error {
-	full, err := os.OpenFile("/dev/full", os.O_WRONLY, 0)
-	if err != nil {
-		return err
-	}
-
-	defer full.Close()
-
-	entries, err := os.ReadDir("/proc/self/fd")
-	if err != nil {
-		return err
-	}
-
-	replaced := 0
-
-	for _, entry := range entries {
-		target, errl := os.Readlink(filepath.Join("/proc/self/fd", entry.Name()))
-		if errl != nil || target != path {
-			continue
-		}
-
-		fd, errc := strconv.Atoi(entry.Name())
-		if errc != nil {
-			return errc
-		}
-
-		if err = unix.Dup3(int(full.Fd()), fd, unix.O_CLOEXEC); err != nil {
-			return err
-		}
-
-		replaced++
-	}
-
-	if replaced == 0 {
-		return fmt.Errorf("%w: no descriptor of this process is open on %s", os.ErrNotExist, path)
-	}
-
-	return nil
 }
 
 // zeroBoltBucketRoot pads the bucket name of the closed bbolt file at path

@@ -30,7 +30,6 @@ import (
 	"math/rand"
 	"os"
 	"path/filepath"
-	"runtime"
 	"sync/atomic"
 	"testing"
 	"unsafe"
@@ -98,49 +97,6 @@ func soResidency(t *testing.T, f *os.File, size int64, assertion func(any, ...an
 	}
 
 	So(residentFraction(f, size), assertion, expected)
-}
-
-// residencyUnobservable returns why files in dir cannot show whether pages are
-// kept in the page cache or dropped from it, or "" if they can: a probe file
-// there, written, synced, renamed and opened again, as the tests' files are,
-// must have its pages resident, as on ext4 (NFS's mincore then shows none),
-// and must lose them on FADV_DONTNEED (tmpfs keeps them).
-func residencyUnobservable(dir string) string {
-	if runtime.GOOS != osLinux {
-		return "mincore and FADV_DONTNEED are checked on linux only"
-	}
-
-	w, err := os.CreateTemp(dir, "residency-probe")
-	So(err, ShouldBeNil)
-
-	const size = 16 << 12
-
-	_, err = w.Write(make([]byte, size))
-	So(err, ShouldBeNil)
-	So(w.Sync(), ShouldBeNil)
-	So(w.Close(), ShouldBeNil)
-
-	path := w.Name() + ".renamed"
-	So(os.Rename(w.Name(), path), ShouldBeNil)
-
-	defer func() { So(os.Remove(path), ShouldBeNil) }()
-
-	f, err := os.Open(path)
-	So(err, ShouldBeNil)
-
-	defer f.Close()
-
-	if residentFraction(f, size) == 0 {
-		return "a file written, synced, renamed and opened again there shows no page resident (as on NFS)"
-	}
-
-	So(unix.Fadvise(int(f.Fd()), 0, size, unix.FADV_DONTNEED), ShouldBeNil)
-
-	if residentFraction(f, size) == 1 {
-		return "FADV_DONTNEED leaves its pages resident there (as on tmpfs)"
-	}
-
-	return ""
 }
 
 // residentFraction returns the fraction of f's pages, f being size bytes, that
