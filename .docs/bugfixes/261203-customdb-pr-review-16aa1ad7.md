@@ -9579,3 +9579,20 @@
   - Accepted on the orchestrator's check (A8/A9 round): red test recorded,
     mutant (no cancel) killed, vet 5 tag sets and lint 3x clean, farmgate
     runs/p11a89fix test PASS (1433), race PASS (1433).
+
+## Pass 12, area A1 (live log), 2026-12-08
+
+- [ ] An add is quadratic while a modify waits for its fold:
+  reverseDepKeys (jobqueue/store_log.go ~2733) copies the whole
+  s.state.unlooked map once per dep group a dependent scan visits, and a
+  modify of N folded jobs puts N keys there until the folder folds it (or
+  recovery rebuilds it from backlogs). Reviewer red (scratch test): add of
+  2000 jobs with unique DepGroups took 21ms with unlooked empty, 2.2s with
+  100k unlooked keys, holding its key claims throughout. viewHistory
+  (store_history_read.go ~1181) also copies the whole map per query.
+- [ ] close can fail a change queued just before it sets closed: a
+  queueJobChange push landing after s.changes.wait() returns but before
+  closeMu sets closed starts a drain that finds the store closed and fails
+  the change (failQueuedChanges), though it was queued before closed was
+  set; server queue callbacks (eg. releaseAbandonedItem) can fire during
+  db close. Unproven (no hook between wait and Lock).
