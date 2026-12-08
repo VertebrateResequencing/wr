@@ -32,7 +32,6 @@ package jobqueue
 // their records through Refs.
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -137,6 +136,15 @@ var (
 	// change queue is encoded and appended, by the drain or by a write
 	// appending the records queued before it.
 	logChangeAppendHook atomic.Pointer[func(*logStore)] //nolint:gochecknoglobals // a test seam
+
+	// logCloseWaitedHook is called by close once the change queue's drain has
+	// stopped, before it takes closeMu to refuse further writes.
+	logCloseWaitedHook atomic.Pointer[func()] //nolint:gochecknoglobals // a test seam
+
+	// logReverseDepsReadHook is called by reverseDepKeys once it has read the
+	// postings of its dep group, before it skips the keys of those a modify
+	// not yet folded dropped.
+	logReverseDepsReadHook atomic.Pointer[func()] //nolint:gochecknoglobals // a test seam
 
 	// logArchiveDecidedHook is called by an archive once it has decided what
 	// it does with its job's live record and made its records, before it
@@ -611,6 +619,40 @@ func (s *logStore) writeFramesCounted(f *logFrames, after func(), counted *bool)
 	w.placed(refs)
 
 	return w, nil
+}
+
+// appendLooked appends to keys each of posted that unlooked does not hold.
+func appendLooked(keys, posted []logKey, unlooked map[logKey]uint64) []logKey {
+	for _, k := range posted {
+		if _, dropped := unlooked[k]; !dropped {
+			keys = append(keys, k)
+		}
+	}
+
+	return keys
+}
+
+// sortedUniqueKeys sorts keys and removes their duplicates.
+func sortedUniqueKeys(keys []logKey) []logKey {
+	slices.SortFunc(keys, compareLogKeys)
+
+	return slices.Compact(keys)
+}
+
+// reverseDepKeysCopying is reverseDepKeys, skipping the keys of a copy of
+// unlooked taken before the history read, for when unlooked changes during
+// the read.
+func (s *logStore) reverseDepKeysCopying(depGroup string) ([]logKey, error) {
+	s.mu.RLock()
+	keys := slices.Collect(maps.Keys(s.state.reverseDeps[depGroup]))
+	unlooked := maps.Clone(s.state.unlooked)
+	s.mu.RUnlock()
+
+	var posted []logKey
+
+	err := s.foldedReverseDeps(depGroup, func(k logKey) { posted = append(posted, k) })
+
+	return sortedUniqueKeys(appendLooked(keys, posted, unlooked)), err
 }
 
 // logStateCommit is the durability of a state record appendState appends:
@@ -1822,9 +1864,10 @@ func (s *logStore) close(ctx context.Context) (retErr error) {
 	defer s.nameErr(&retErr)
 
 	s.changes.wait()
+	callHook(&logCloseWaitedHook)
 
 	s.closeMu.Lock()
-	already := s.closed.Swap(true)
+	already := s.closeChanges()
 	s.closeMu.Unlock()
 
 	if already {
@@ -2727,24 +2770,42 @@ func (s *logStore) dependentJobs(depGroups, newKeys map[string]bool) (jobsToQueu
 // not yet folded dropped (unlooked). The index holds a key from its spec
 // record, but only while the log or a checkpoint does, and a checkpoint holds
 // the specs of live keys and of completions not yet folded alone, so a folded
-// completion's key is found by its postings. unlooked is copied before the
-// history read: the folder deletes or drops a modify's postings before it
-// stops queries skipping them.
+// completion's key is found by its postings.
+//
+// It must skip the keys unlooked held before the history read: the folder
+// deletes or drops a modify's postings before it stops queries skipping them,
+// so the read can find postings of a key unlooked no longer holds. Rather
+// than copy unlooked before the read, which a big modify not yet folded can
+// make large, for each dep group an add's dependent scan visits, it looks up
+// the keys the read found in unlooked once it has read them, if unlooked has
+// not changed since before the read; if it has, it reads again, copying
+// unlooked first (see reverseDepKeysCopying).
 func (s *logStore) reverseDepKeys(depGroup string) ([]logKey, error) {
 	s.mu.RLock()
 	keys := slices.Collect(maps.Keys(s.state.reverseDeps[depGroup]))
-	unlooked := maps.Clone(s.state.unlooked)
+	changes := s.state.unlookedChanges
 	s.mu.RUnlock()
 
-	err := s.foldedReverseDeps(depGroup, func(k logKey) {
-		if _, dropped := unlooked[k]; !dropped {
-			keys = append(keys, k)
-		}
-	})
+	var posted []logKey
 
-	slices.SortFunc(keys, func(a, b logKey) int { return bytes.Compare(a[:], b[:]) })
+	err := s.foldedReverseDeps(depGroup, func(k logKey) { posted = append(posted, k) })
 
-	return slices.Compact(keys), err
+	callHook(&logReverseDepsReadHook)
+
+	s.mu.RLock()
+
+	unchanged := s.state.unlookedChanges == changes
+	if unchanged {
+		keys = appendLooked(keys, posted, s.state.unlooked)
+	}
+
+	s.mu.RUnlock()
+
+	if !unchanged {
+		return s.reverseDepKeysCopying(depGroup)
+	}
+
+	return sortedUniqueKeys(keys), err
 }
 
 // appendAdd appends an add's records. If atRisk is not nil, it first adds

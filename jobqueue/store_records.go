@@ -205,6 +205,11 @@ type logState struct {
 	// until the folder folds the modify and deletes them.
 	unlooked map[logKey]uint64
 
+	// unlookedChanges counts the changes made to unlooked, so a reader can
+	// tell it did not change between two holds of the store's lock (see
+	// logStore.reverseDepKeys).
+	unlookedChanges uint64
+
 	// overlayDrops and unlookedDrops count the entries deleted from overlay
 	// and unlooked since each was made, and lookupDrops those deleted from
 	// each rep group's repGroupKeys, for shrinkDropped.
@@ -488,6 +493,7 @@ func (st *logState) relook(key logKey, seq uint64) {
 		delete(st.unlooked, key)
 
 		st.unlookedDrops++
+		st.unlookedChanges++
 	}
 }
 
@@ -515,6 +521,14 @@ func (st *logState) unindexAll(key logKey) {
 	}
 
 	delete(st.keyDeps, key)
+}
+
+// unlook makes queries skip the rglookups and reverse dep group postings
+// history holds of key, a modify's old key, until the folder folds the modify
+// of seq (see relook).
+func (st *logState) unlook(key logKey, seq uint64) {
+	st.unlooked[key] = max(st.unlooked[key], seq)
+	st.unlookedChanges++
 }
 
 // stdRefs returns the Refs of a key's std streams, and which it has.
@@ -819,7 +833,7 @@ func (st *logState) applyModify(op *logOp) {
 	st.unindexAll(op.key)
 
 	if !st.folded.covers(op.ref) {
-		st.unlooked[op.key] = max(st.unlooked[op.key], op.seq)
+		st.unlook(op.key, op.seq)
 	}
 
 	if op.newKey != op.key {

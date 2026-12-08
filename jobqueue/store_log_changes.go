@@ -47,13 +47,53 @@ type logQueuedChange struct {
 	finished func()
 }
 
+// closeChanges marks s closed, reporting whether it already was, and, if it
+// was not, appends the records queued in its change queue. It marks s closed
+// and takes them in one hold of the queue's lock, so every record pushed
+// before s was closed is appended, even one pushed once close had waited for
+// the drain (a server queue callback can change a job as the store closes),
+// and every record pushed after is left to the drain that push starts, which
+// finds s closed and fails it. The caller holds closeMu's write lock, so no
+// write or drain is appending meanwhile.
+func (s *logStore) closeChanges() bool {
+	q := &s.changes
+
+	q.appendMu.Lock()
+	defer q.appendMu.Unlock()
+
+	q.mu.Lock()
+
+	already := s.closed.Swap(true)
+
+	var pending []logQueuedChange
+	if !already {
+		pending, q.pending = q.pending, nil
+	}
+
+	q.mu.Unlock()
+
+	s.appendChanges(pending)
+
+	return already
+}
+
+// appendChanges appends pending, records taken from s's change queue, in
+// order. The caller holds the queue's appendMu.
+func (s *logStore) appendChanges(pending []logQueuedChange) {
+	for i := range pending {
+		s.appendChange(&pending[i])
+		s.writing.Add(-1)
+		s.changes.queued.Add(-1)
+	}
+}
+
 // appendChange encodes and appends c, without waiting for it; the caller holds
-// closeMu's read lock and the change queue's appendMu. A panic doing so
-// is logged with its stack and treated as a failed append, as the store treats
-// a failed write: the record is lost, its key is no longer noted as written
-// (finished), and the drain goes on to the next, so the store is never left
-// with records it will not write, a writing count that never falls, or a drain
-// that close waits for in vain.
+// closeMu, its read lock or, closing, its write lock, and the change queue's
+// appendMu. A panic doing so is logged with its stack and treated as a failed
+// append, as the store treats a failed write: the record is lost, its key is
+// no longer noted as written (finished), and the drain goes on to the next, so
+// the store is never left with records it will not write, a writing count
+// that never falls, or a drain that close waits for in vain.
 func (s *logStore) appendChange(c *logQueuedChange) {
 	finished := sync.OnceFunc(c.finished)
 
@@ -315,12 +355,7 @@ func (s *logStore) appendQueuedChanges() {
 	q.appendMu.Lock()
 	defer q.appendMu.Unlock()
 
-	pending := q.take()
-	for i := range pending {
-		s.appendChange(&pending[i])
-		s.writing.Add(-1)
-		q.queued.Add(-1)
-	}
+	s.appendChanges(q.take())
 }
 
 // failQueuedChanges drops the records queued in s's change queue, as an append

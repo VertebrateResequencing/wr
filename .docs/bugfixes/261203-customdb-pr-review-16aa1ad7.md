@@ -9582,7 +9582,7 @@
 
 ## Pass 12, area A1 (live log), 2026-12-08
 
-- [ ] An add is quadratic while a modify waits for its fold:
+- [x] An add is quadratic while a modify waits for its fold:
   reverseDepKeys (jobqueue/store_log.go ~2733) copies the whole
   s.state.unlooked map once per dep group a dependent scan visits, and a
   modify of N folded jobs puts N keys there until the folder folds it (or
@@ -9590,9 +9590,66 @@
   2000 jobs with unique DepGroups took 21ms with unlooked empty, 2.2s with
   100k unlooked keys, holding its key claims throughout. viewHistory
   (store_history_read.go ~1181) also copies the whole map per query.
-- [ ] close can fail a change queued just before it sets closed: a
+  - Red: `go test -tags netgo -count 1 ./jobqueue -run
+    'TestLogStoreAddCostWithUnlooked'` on 60d17027 plus the test: FAIL,
+    "Expected '440643016' to be less than '7499744'" (an add of 500 jobs
+    each in its own dep group allocates 440MB with 20000 unlooked keys,
+    against 3.75MB with none).
+  - Approach: reverseDepKeys no longer copies unlooked. It notes a new
+    count of changes to unlooked (logState.unlookedChanges, bumped by relook
+    and by the new unlook, which applyModify and applyBacklogModify now
+    call) before the history read, reads the postings, then, under s.mu,
+    looks up only the keys found in unlooked if the count is unchanged, so
+    unlooked is as it was before the read. If a modify or fold changed it
+    meanwhile, it reads again with the old copy-first method
+    (reverseDepKeysCopying), which is correct and rare. New test seam
+    logReverseDepsReadHook after the read; TestLogStoreReverseDepsChangedDuringRead
+    folds the modify during the read (key must stay out) and applies a
+    modify making the key depend on the group during the read (key must
+    be found, as before the fix). Benchmark (BenchmarkLogStoreAddWithUnlooked,
+    2000 dep-grouped jobs, 6 runs): unlooked=0 ~21ms/23MB before and
+    after; unlooked=100000 2.3-2.7s/7.0GB before, 21-27ms/24MB after.
+    Mutants killed: per-group copy, count taken after the read, no count
+    check, unlook not counting, relook not counting, old copy-after-read.
+    viewHistory not changed: its fn reads keys over a whole query, so a
+    count check after it cannot work without redoing the query. Measured
+    with the real retrieveCompleteJobsByRepGroup: 3.7µs with no unlooked
+    keys, 24ms and 56MB per query with 1M. That is one copy per query, not
+    per dep group, the same order as the overlay copy viewHistory already
+    makes (bounded by shrinkDropped), and only while a modify of ~1M jobs
+    waits for its fold, so it is left as is. comparableLogState (tests)
+    zeroes unlookedChanges, a count a replay starts afresh, as it does the
+    drop counts.
+- [x] close can fail a change queued just before it sets closed: a
   queueJobChange push landing after s.changes.wait() returns but before
   closeMu sets closed starts a drain that finds the store closed and fails
   the change (failQueuedChanges), though it was queued before closed was
   set; server queue callbacks (eg. releaseAbandonedItem) can fire during
   db close. Unproven (no hook between wait and Lock).
+  - Red: `go test -tags netgo -count 1 ./jobqueue -run
+    'TestLogStoreCloseAppendsChangeQueuedWhileClosing'` on 60d17027 plus
+    the test and the new seam: FAIL, "Expected: "buried" Actual: "ready""
+    after reopen (the change queued between wait and closeMu was dropped).
+  - Approach: close now calls closeChanges with closeMu write-held, which
+    takes appendMu, then, in one hold of the queue's mu, sets closed and
+    takes the pending records, and appends them (appendChanges, shared
+    with appendQueuedChanges) before w.Close makes them durable. Lock order
+    closeMu, appendMu, queue mu matches the drain and write; no append path
+    takes closeMu. A push after closed is set still goes to its drain,
+    which fails it with errDBClosed (TestLogStoreChangeAfterClose). New test
+    seam logCloseWaitedHook between wait and closeMu. Mutant (plain
+    closed.Swap) killed; taking the records outside the queue lock before
+    the swap survives, as that window needs a seam inside the lock hold.
+    TestLogStoreRevivingJobChange's "made once close is waiting for the
+    put-back ... is refused" case relied on the old behaviour: its reviving
+    change could now be pushed before closed is set and be appended. It now
+    holds that push (logRevivingPushHook) until the store is closed, so it
+    still proves a change pushed after close refused writes is refused and
+    logged.
+  - Reviewed (both items): PASS by a fresh reviewer; every unlooked write
+    counted (unlook/relook; shrinkDropped copies, newLogState at open);
+    fallback bounded to one copying read; close lock order closeMu ->
+    appendMu -> queue mu matches drain/writes. Tests -race -count=20 clean;
+    vet 5 tag sets, lint 3x clean; farmgate runs/p12a1rev test PASS (1436),
+    race PASS (1436), speed PASS. Reviewer mutants: 4 killed, 2 survived as
+    equivalent (recovery-only backlog unlook; take-outside-lock window).

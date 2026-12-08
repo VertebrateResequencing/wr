@@ -373,6 +373,43 @@ func TestLogStoreCloseWaitsForQueuedChanges(t *testing.T) {
 	})
 }
 
+// TestLogStoreCloseAppendsChangeQueuedWhileClosing proves that close makes
+// durable a job change queued once it has waited for the change queue's drain
+// but before it refuses writes, as server queue callbacks can queue changes
+// while the store closes, rather than leaving the drain that change starts to
+// find the store closed and drop it.
+func TestLogStoreCloseAppendsChangeQueuedWhileClosing(t *testing.T) {
+	ctx := context.Background()
+
+	Convey("Given a log store holding a live job, whose change queue's drain is held until the store is closed",
+		t, func() {
+			s, dir, release := openDrainHeldLogStore(t, ctx)
+			jobs := storeChangeTestJobs(ctx, s, 1)
+
+			Convey("a change of it queued once close has waited for the drain survives a reopen", func() {
+				queue := sync.OnceFunc(func() {
+					s.queueJobChange(ctx, jobs[0], buryChange)
+
+					go func() {
+						pollUntilFor(reserveTestWait, s.isClosed)
+						release()
+					}()
+				})
+				logCloseWaitedHook.Store(&queue)
+
+				Reset(func() { logCloseWaitedHook.Store(nil) })
+
+				So(s.close(ctx), ShouldBeNil)
+
+				reopened := openLogStoreIn(ctx, dir)
+
+				defer func() { So(reopened.close(ctx), ShouldBeNil) }()
+
+				soLiveState(reopened, jobs[0].Key(), JobStateBuried)
+			})
+		})
+}
+
 // TestLogStoreDrainHoldsCloseMu proves that the drain appends each queued
 // change holding closeMu's read lock, as every append must (spec "Write
 // path"), so close cannot refuse writes while one is being appended.
@@ -519,8 +556,13 @@ func TestLogStoreRevivingJobChange(t *testing.T) {
 			soLiveState(reopened, x.Key(), JobStateBuried)
 		})
 
-		Convey("a change of it, made once close is waiting for the put-back, is refused and the refusal logged", func() {
+		Convey("a change of it, made once close is waiting for the put-back and pushed once close has refused "+
+			"writes, is refused and the refusal logged", func() {
 			Reset(clog.ToDefault)
+
+			logRevivingPushHook = func() { pollUntilFor(reserveTestWait, s.isClosed) }
+
+			Reset(func() { logRevivingPushHook = nil })
 
 			buff := clog.ToBufferAtLevel("error")
 

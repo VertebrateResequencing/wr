@@ -507,7 +507,7 @@ func (st *logState) applyBacklogModify(op, at *logOp) {
 	}
 
 	if !st.folded.covers(at.ref) {
-		st.unlooked[op.key] = max(st.unlooked[op.key], op.seq)
+		st.unlook(op.key, op.seq)
 	}
 }
 
