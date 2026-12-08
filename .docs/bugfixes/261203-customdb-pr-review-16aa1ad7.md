@@ -9142,3 +9142,41 @@
     3 times, each with a fresh cache, clean (go.sum unchanged) after a
     nestif and a wsl fix; farmgate runs/p11a5fix test PASS (1426), race
     PASS (1426), speed PASS.
+
+- [x] Backup-mark follow-ups from the A5 round-3 review (non-blocking notes):
+  an S3 restore leaves out a user's backup-mark.tmp object without naming it
+  (store_restore.go ~601 skips it silently for every target, while a tick and
+  a dev wipe on S3 name it); a tick that keeps failing after changing the
+  backup reads it afresh every tick and re-logs backupForeignTmpKeptLogMsg
+  each tick without a rate limit; several changed doc comments are wrapped
+  raggedly or run past 80 columns (splitOtherStoresFiles ~528, noteEntries,
+  readBackupAfresh, prepareBackupOnce, checkBackupFiles, copyStoreBackup,
+  partitionBackupFiles).
+  - Source: pass 11 A5 fix review round 3 (PASS with notes),
+    TestP11A5Rev3S3RestoreMarkTmp.
+  - Red: the two new TestLogStoreBackupMarkJudgedByContent cases on HEAD
+    (84c59ad6) with the new test file: the S3 restore's warning named
+    nothing (length 0, want 1); ticks failing after changing the backup
+    logged backupForeignTmpKeptLogMsg 3 times (want 2: once, then once for
+    a changed set).
+  - Fix: partitionBackupFiles takes markTmpOurs, copyStoreBackup passing
+    backup.putsThroughTmp(): a backup-mark.tmp is left out silently only
+    where the backup's put writes through it (a directory), else named
+    as a file no store writes, as a tick and a dev wipe on S3 name it.
+    warnForeignKept warns only when the foreign .tmp files and
+    subdirectories differ from those it last named (incBackup
+    .foreignWarned, under tickMu), as warnSegmentsKept does; chosen over
+    a per-minute limit as it is simpler and still names every new set.
+    Rewrapped the doc comments of splitOtherStoresFiles, noteEntries,
+    readBackupAfresh, prepareBackupOnce, checkBackupFiles,
+    copyStoreBackup and partitionBackupFiles to 80 columns.
+  - Tests: an S3 restore of a backup holding a backup-mark.tmp object
+    leaves it out, naming it; a directory restore leaves a backup-mark.tmp
+    out without naming it; 4 ticks failing at the mark put after changing
+    the backup, a second .tmp planted before the third, warn twice.
+  - Mutants (scratch copy, 5, all killed): restore always silent on
+    backup-mark.tmp; always naming it; no dedupe; last warned never
+    noted; subdirectories left out of the comparison.
+  - Gates: go vet with the five tag sets clean; `make lint` 3 times, each
+    with a fresh cache, clean (go.sum unchanged); farmgate runs/p11a5fix4
+    test PASS (1427), race PASS (1427).

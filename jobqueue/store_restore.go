@@ -545,13 +545,12 @@ func copyBackupInto(ctx context.Context, cfg storeConfig, restoring string, back
 // backup, and recovery would take a partial copy of a sealed segment,
 // NNNNNNNN.hist.tmp, as the open segment, holding history past the backup's
 // log. Nor is the backup's mark, which only says which tick last changed the
-// backup; one that holds no mark a tick puts (see isBackupMark), or that
-// cannot be read, is not known to be wr's, so it is named in the warning below
-// too (see withForeignMark).
-// Nor is a file whose whole name no store writes (see isStoreWritten), which
-// the backup's location held besides the backup: it is left out, and
-// its name logged at warn, so the restored store holds only a store's files,
-// as is a subdirectory, which no store writes: it is not read.
+// backup; one that holds no mark a tick puts (see isBackupMark), or that cannot
+// be read, is not known to be wr's, so it is named in the warning below too
+// (see withForeignMark). Nor is a file whose whole name no store writes (see
+// isStoreWritten), which the backup's location held besides the backup: it is
+// left out, and its name logged at warn, so the restored store holds only a
+// store's files, as is a subdirectory, which no store writes: it is not read.
 func copyStoreBackup(ctx context.Context, restoring string, backup backupTarget) error {
 	entries, dirs, err := backup.list()
 	if err != nil {
@@ -564,7 +563,7 @@ func copyStoreBackup(ctx context.Context, restoring string, backup backupTarget)
 			entries[i].name)
 	}
 
-	copied, skipped := partitionBackupFiles(entries)
+	copied, skipped := partitionBackupFiles(entries, backup.putsThroughTmp())
 	skipped = withForeignMark(backup, entries, skipped)
 
 	for _, entry := range copied {
@@ -583,12 +582,14 @@ func copyStoreBackup(ctx context.Context, restoring string, backup backupTarget)
 }
 
 // partitionBackupFiles returns the files of entries, a store backup's, that a
-// restore copies: a store's (see isStoreFileName), but not those it was
-// writing (see isStoreTmpName), nor the backup's mark (see backupMarkFile)
-// and its .tmp, which a store's directory never holds; and the names of the files no store
-// writes there, those a store writes only in its own directory (see
-// isStoreLocalName) among them, which it leaves out.
-func partitionBackupFiles(entries []backupEntry) ([]backupEntry, []string) {
+// restore copies: a store's (see isStoreFileName), but not those it was writing
+// (see isStoreTmpName), nor the backup's mark (see backupMarkFile), which a
+// store's directory never holds, nor, if markTmpOurs, as the backup's put
+// writes through it (see backupTarget.putsThroughTmp), its .tmp; and the names
+// of the files no store writes there, those a store writes only in its own
+// directory (see isStoreLocalName) among them, and a backup-mark.tmp no store
+// writes there, which it leaves out.
+func partitionBackupFiles(entries []backupEntry, markTmpOurs bool) ([]backupEntry, []string) {
 	var (
 		copied  []backupEntry
 		skipped []string
@@ -598,7 +599,7 @@ func partitionBackupFiles(entries []backupEntry) ([]backupEntry, []string) {
 		switch {
 		case isStoreLocalName(entry.name):
 			skipped = append(skipped, entry.name)
-		case isStoreTmpName(entry.name), entry.name == backupMarkFile, entry.name == backupMarkTmpName:
+		case isStoreTmpName(entry.name), entry.name == backupMarkFile, markTmpOurs && entry.name == backupMarkTmpName:
 		case isStoreFileName(entry.name):
 			copied = append(copied, entry)
 		default:

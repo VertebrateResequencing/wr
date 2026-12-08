@@ -1540,6 +1540,23 @@ func TestLogStoreBackupMarkJudgedByContent(t *testing.T) {
 		So(s.checkpoint(), ShouldBeNil)
 		So(s.backupTick(), ShouldBeNil)
 
+		Convey("a restore of a backup holding a backup-mark.tmp object, which no store writes to S3, leaves it "+
+			"out, naming it in its warning", func() {
+			fake.putData(storeWipeS3Key+"/"+backupMarkTmpName, []byte("the user's own data\n"))
+
+			target, err := backupTargetAt(storeWipeS3Backup, internal.Development)
+			So(err, ShouldBeNil)
+
+			capture := captureLogsAtLevel("warn")
+			dir := filepath.Join(t.TempDir(), "restored")
+			So(restoreLogStore(ctx, storeConfig{dbFile: dir, configuredDBFile: dir}, target), ShouldBeNil)
+
+			skipped := logLinesContaining(capture.String(), restoreForeignSkippedLogMsg)
+			So(skipped, ShouldHaveLength, 1)
+			So(skipped[0], ShouldContainSubstring, backupMarkTmpName)
+			So(filepath.Join(dir, backupMarkTmpName), shouldNotExist)
+		})
+
 		Convey("a backup-mark.tmp object, which no store writes to S3, is kept by a tick reading the backup "+
 			"afresh, which names it in its warning", func() {
 			tmpKey := storeWipeS3Key + "/" + backupMarkTmpName
@@ -1679,6 +1696,42 @@ func TestLogStoreBackupMarkJudgedByContent(t *testing.T) {
 			So(s.backupTick(), ShouldBeNil)
 			So(heldIn(restoredBackup(cfg.dbBkFile), jobs), ShouldResemble, sortedKeys(jobs...))
 		})
+
+		Convey("a restore of a backup holding a backup-mark.tmp, as a crash in the put of a mark leaves, "+
+			"leaves it out without naming it", func() {
+			plantFileHolding(filepath.Join(cfg.dbBkFile, backupMarkTmpName), "partial")
+
+			capture := captureLogsAtLevel("warn")
+			restored := restoredBackup(cfg.dbBkFile)
+
+			So(logLinesContaining(capture.String(), restoreForeignSkippedLogMsg), ShouldBeEmpty)
+			So(filepath.Join(restored.dir, backupMarkTmpName), shouldNotExist)
+		})
+
+		Convey("when the backup holds a .tmp no store writes and ticks keep failing after changing the "+
+			"backup, so each reads it afresh, they warn of it once, and again only once it holds another",
+			func() {
+				plantFile(filepath.Join(cfg.dbBkFile, "notes.tmp"))
+
+				rec := recordBackupOps(s)
+				rec.failOn = "put " + backupMarkFile
+
+				capture := captureLogsAtLevel("warn")
+
+				for i := range 4 {
+					if i == 2 {
+						plantFile(filepath.Join(cfg.dbBkFile, "more.tmp"))
+					}
+
+					addIncTestJobs(ctx, s, fmt.Sprintf("foreign warned %d", i), 5)
+					So(s.backupTick(), ShouldWrap, errIncTestCrash)
+				}
+
+				kept := logLinesContaining(capture.String(), backupForeignTmpKeptLogMsg)
+				So(kept, ShouldHaveLength, 2)
+				So(kept[0], ShouldNotContainSubstring, "more.tmp")
+				So(kept[1], ShouldContainSubstring, "more.tmp")
+			})
 
 		Convey("when the backup holds a backup-mark.tmp, as a crash in the put of a mark leaves, the next tick "+
 			"that reads the backup afresh deletes it, naming it in no warning", func() {

@@ -525,10 +525,11 @@ func writeMergedSegments(dir string, merged map[uint32]uint32) error {
 
 // splitOtherStoresFiles returns the names of entries, the files of another
 // store's backup, but VERSION and IDENTITY: rest, those a store writes in a
-// backup (see isStoreFileName and isStoreTmpName, but not isStoreLocalName,
-// and the backup-mark.tmp markTmp says is a store's), by their whole names, with a backup-mark whose
-// content in files (see backupStoreFiles) is a mark a tick puts, and kept, the
-// others, which the backup's location held besides the backup.
+// backup (see isStoreFileName and isStoreTmpName, but not isStoreLocalName, and
+// the backup-mark.tmp markTmp says is a store's), by their whole names, with a
+// backup-mark whose content in files (see backupStoreFiles) is a mark a tick
+// puts, and kept, the others, which the backup's location held besides the
+// backup.
 func splitOtherStoresFiles(entries []backupEntry, files map[string][]byte, markTmp func(name string) bool) (rest,
 	kept []string) {
 	rest = make([]string, 0, len(entries))
@@ -597,8 +598,7 @@ type backupRead struct {
 // readBackupAfresh forgets what the tick noted the backup holds (see
 // forgetBackupContents), then lists the backup's files (see backupEntries),
 // notes what they are (see noteEntries) and reads its VERSION, IDENTITY and
-// backup-mark,
-// refusing a backup holding files of another program's (see
+// backup-mark, refusing a backup holding files of another program's (see
 // checkBackupFiles), returning what it read. It reads afresh too the segments
 // mergedSegmentsFile notes a merge replaced, and what it merged them into.
 func (s *logStore) readBackupAfresh() (backupRead, error) {
@@ -860,6 +860,10 @@ type incBackup struct {
 	merged     map[uint32]uint32
 	keptWarned []uint32
 
+	// foreignWarned, which tickMu guards, holds the names warnForeignKept
+	// last logged: the foreign .tmp files, "/", then the subdirectories.
+	foreignWarned []string
+
 	// mark, which tickMu guards, is what the backup's backupMarkFile holds
 	// as the store's last tick put it: "" from a tick's first change to the
 	// backup until it puts a new one, and from a read of the backup afresh
@@ -1070,8 +1074,8 @@ func (b *incBackup) forgetBelow(n uint32) {
 // whether it lacks VERSION or an identity, changing nothing. It returns the
 // names of the leftover .tmp files of a store's it holds (see isStoreTmpName,
 // by their whole names, and backup-mark.tmp, which only a directory backup's
-// put leaves (see isMarkTmp)), and, apart, those of the .tmp files no store writes
-// in a backup, those a store writes only in its own directory (see
+// put leaves (see isMarkTmp)), and, apart, those of the .tmp files no store
+// writes in a backup, those a store writes only in its own directory (see
 // isStoreLocalName) among them, which the backup's location held besides the
 // backup.
 func (b *incBackup) noteEntries(entries []backupEntry) (tmps, foreign []string) {
@@ -1298,12 +1302,21 @@ func backupTickInterval() time.Duration {
 
 // warnForeignKept logs at warn, if there are any, foreign, the names of the
 // backup's files that end in .tmp but are not a store's (see noteEntries),
-// and dirs, the names of its subdirectories, which the tick leaves.
+// and dirs, the names of its subdirectories, which the tick leaves, unless
+// the last warning named the same ones: a tick that failed after changing the
+// backup makes the next read it afresh (see checkBackupMarked), so ticks that
+// keep failing would otherwise warn of the same files every tick.
 func (s *logStore) warnForeignKept(foreign, dirs []string) {
-	if len(foreign) > 0 || len(dirs) > 0 {
-		clog.Warn(s.ctx, backupForeignTmpKeptLogMsg, "backup", s.inc.target.describe(), "files", foreign,
-			"dirs", dirs)
+	b := s.inc
+	kept := slices.Concat(foreign, []string{"/"}, dirs)
+
+	if len(foreign) == 0 && len(dirs) == 0 || slices.Equal(kept, b.foreignWarned) {
+		return
 	}
+
+	b.foreignWarned = kept
+
+	clog.Warn(s.ctx, backupForeignTmpKeptLogMsg, "backup", b.target.describe(), "files", foreign, "dirs", dirs)
 }
 
 // wipeOtherStoresBackup deletes the files of a backup, read, made from
@@ -1484,9 +1497,8 @@ func (s *logStore) backupTick() (err error) {
 // prepareBackupOnce reads what the backup holds, at a store's first tick (see
 // prepareBackup), or at a later one checks the backup still holds the store's
 // identity and its last tick's mark (see checkBackupStillOurs), reading it
-// again if it holds no identity or another mark, then
-// seals the open history segment if the backup lacks VERSION (see
-// sealForVersion).
+// again if it holds no identity or another mark, then seals the open history
+// segment if the backup lacks VERSION (see sealForVersion).
 func (s *logStore) prepareBackupOnce() error {
 	b := s.inc
 
@@ -1914,29 +1926,28 @@ func (s *logStore) inBackupStage(fn func(stage string) error) error {
 
 // checkBackupFiles reads the content of the backup's VERSION, IDENTITY and
 // backup-mark, those of entries, its files, it holds, once each (see
-// backupStoreFiles). It
-// returns errBackupForeignFile, naming the file and the backup, if either is
-// not a store's: a VERSION that names no store format (see isStoreVersion), or
-// an IDENTITY that holds no store's identity, is another program's file under
-// a name the backup needs, which the tick must neither delete nor overwrite,
-// nor ship a backup beside that a restore would refuse. So, then, is a file
-// under the name of one a store writes only in its own directory (see
-// foreignStoreFile), which no store writes in a backup, and which an older
-// wr's restore would copy into the store, where a backup-cuts or
+// backupStoreFiles). It returns errBackupForeignFile, naming the file and the
+// backup, if either is not a store's: a VERSION that names no store format (see
+// isStoreVersion), or an IDENTITY that holds no store's identity, is another
+// program's file under a name the backup needs, which the tick must neither
+// delete nor overwrite, nor ship a backup beside that a restore would refuse.
+// So, then, is a file under the name of one a store writes only in its own
+// directory (see foreignStoreFile), which no store writes in a backup, and
+// which an older wr's restore would copy into the store, where a backup-cuts or
 // backup-merged would be taken for the store's own note of what to change in
 // the backup. Then it returns errNotABackup, naming the backup and a file, if
 // the backup holds files no store writes, its subdirectories among them, and
 // none of a store's (see backupContentOf), as the development wipe refuses it
-// (see refuseNotStoreBackup): a location of
-// another program's files, which the tick must not make a backup in, nor
-// delete a .tmp file of. Either way the tick fails, changing nothing, until
-// those files are moved; a periodic tick's failure is logged at error (see
-// noteFailure). Last, in a location its other files make a store's backup, a
-// backup-mark that does not hold a mark a tick puts (see isBackupMark) is
-// errBackupForeignFile too, as for VERSION: the tick would otherwise put its
-// mark over another program's file, and backup-mark never makes a location a
-// store's on its own (see judgeStoreName). Otherwise it returns the content of
-// the files it read, so that the tick reads them no more (see claimBackup).
+// (see refuseNotStoreBackup): a location of another program's files, which the
+// tick must not make a backup in, nor delete a .tmp file of. Either way the
+// tick fails, changing nothing, until those files are moved; a periodic tick's
+// failure is logged at error (see noteFailure). Last, in a location its other
+// files make a store's backup, a backup-mark that does not hold a mark a tick
+// puts (see isBackupMark) is errBackupForeignFile too, as for VERSION: the tick
+// would otherwise put its mark over another program's file, and backup-mark
+// never makes a location a store's on its own (see judgeStoreName). Otherwise
+// it returns the content of the files it read, so that the tick reads them no
+// more (see claimBackup).
 func (s *logStore) checkBackupFiles(entries []backupEntry, dirs []string) (map[string][]byte, error) {
 	files, err := backupStoreFiles(entries, true, s.readBackupFile)
 	if err != nil {
