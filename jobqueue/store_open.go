@@ -193,6 +193,13 @@ var (
 	errDBFileChanged = errors.New("the db file changed while it was being opened")
 )
 
+// freshReplacedByBackup and freshReplacedBySynced say what replaces a
+// directory at dbFile holding no store, in removeFreshStoreDir's errors.
+const (
+	freshReplacedByBackup = "a store restored from backup"
+	freshReplacedBySynced = "the .sync file beside it"
+)
+
 // dbFileForm is what is at dbFile once any conversion is done.
 type dbFileForm uint8
 
@@ -317,7 +324,7 @@ func openFreshStoreDir(ctx context.Context, cfg storeConfig) (*logStore, string,
 		return openNewLogStore(ctx, cfg)
 	}
 
-	if err = removeFreshStoreDir(cfg.dbFile, cfg.configuredDBFile); err != nil {
+	if err = removeFreshStoreDir(cfg.dbFile, cfg.configuredDBFile, freshReplacedByBackup); err != nil {
 		return nil, "", err
 	}
 
@@ -333,14 +340,16 @@ func openNewLogStore(ctx context.Context, cfg storeConfig) (*logStore, string, e
 }
 
 // removeFreshStoreDir removes the directory dir, which holds no store (see
-// isFreshStoreDir), durably, so that a store can be restored in its place: it
-// calls logRestoreHook at restoreAtEmptyDBFile, removes what dir holds that a
-// store was writing, and its backup stage (see isBackupStage), then dir
-// itself, which fails if it holds anything else, as one written to since
-// would, and fsyncs dir's parent. One written to is errDBFileChanged, leaving
-// what was written; a dir that cannot be removed, such as a mount point,
-// fails with that error, leaving it. Its errors name dir as name.
-func removeFreshStoreDir(dir, name string) error {
+// isFreshStoreDir), durably, so that replacement, a store restored from
+// backup or the .sync file beside it, can take its place: it calls
+// logRestoreHook at restoreAtEmptyDBFile, removes what dir holds that a store
+// was writing, and its backup stage (see isBackupStage), then dir itself,
+// which fails if it holds anything else, as one written to since would, and
+// fsyncs dir's parent. One written to is errDBFileChanged, leaving what was
+// written; a dir that cannot be removed for another reason, such as a mount
+// point, fails saying wr was replacing it with replacement (see
+// removeFreshDir), leaving it. Its errors name dir as name.
+func removeFreshStoreDir(dir, name, replacement string) error {
 	if err := callRestoreHook(restoreAtEmptyDBFile); err != nil {
 		return err
 	}
@@ -349,7 +358,7 @@ func removeFreshStoreDir(dir, name string) error {
 		return err
 	}
 
-	if err := removeFreshDir(dir, name); err != nil {
+	if err := removeFreshDir(dir, name, replacement); err != nil {
 		return err
 	}
 
@@ -395,18 +404,26 @@ func removeFreshEntry(dir string, entry fs.DirEntry) error {
 }
 
 // removeFreshDir removes the directory dir, which removeFreshEntries has
-// emptied of what a store was writing: one still holding anything was
-// written to since, by something that does not take the store lock, which is
-// errDBFileChanged, naming dir as name, and it is left.
-func removeFreshDir(dir, name string) error {
+// emptied of what a store was writing, to replace it with replacement: one
+// still holding anything was written to since, by something that does not
+// take the store lock, which is errDBFileChanged, and it is left. Any other
+// failure, such as EACCES or a mount point's EBUSY, is ErrDBUnreadable
+// wrapping it, saying wr was replacing dir with replacement but could not
+// remove it (see dbUnreadableError). Both name dir as name.
+func removeFreshDir(dir, name, replacement string) error {
 	err := os.Remove(dir)
-	if errors.Is(err, syscall.ENOTEMPTY) || errors.Is(err, fs.ErrExist) {
-		return fmt.Errorf("%w: %s was a directory holding no store, but was written to by something other "+
-			"than wr before wr replaced it with a store restored from backup; what it holds has been left",
-			errDBFileChanged, name)
-	}
 
-	return err
+	switch {
+	case err == nil:
+		return nil
+	case errors.Is(err, syscall.ENOTEMPTY), errors.Is(err, fs.ErrExist):
+		return fmt.Errorf("%w: %s was a directory holding no store, but was written to by something other "+
+			"than wr before wr replaced it with %s; what it holds has been left", errDBFileChanged, name,
+			replacement)
+	default:
+		return &dbUnreadableError{name: name, err: err, done: "it holds no store, and wr was replacing it with " +
+			replacement + ", but could not remove it"}
+	}
 }
 
 // restoreMissingLogStore restores the log store at the absent cfg.dbFile from

@@ -9304,14 +9304,95 @@
   - Reviewed (all three items): PASS by a fresh reviewer; red tests pass,
     vet (5 tag sets) and lint 3x clean, farmgate runs/p11a6rev test PASS
     (1431), race PASS (1431). Two non-blocking notes logged below.
-- [ ] A `.sync` beside an empty directory at dbFile is ignored: an absent or
+- [x] A `.sync` beside an empty directory at dbFile is ignored: an absent or
   empty-file dbFile gets the `.sync` (the cloud's newest database) put back,
   but an empty directory restores the older dbBkFile and leaves the `.sync`
   behind, never used again by later starts (store_restore.go putBackOrRefuse,
   the IsDir branch). Probe: empty dir + .sync + backup gave "recreated missing
   db file ... from backup file ..." with .sync still there; absent dbFile +
   .sync + backup restored from the .sync.
-- [ ] An undeletable fresh directory at dbFile fails the start with a bare
+  - Red command: `go test -tags netgo --count 1 ./jobqueue -run
+    TestStoreOpenEmptyDirectorySynced` on 0bad71bc with the new test:
+    FAIL. Empty and leftovers-only directories with a .sync and the backup
+    directory: msg "recreated missing db file .../queue.db from backup
+    file .../backup.dir", want "restored db directory ... from
+    self-contained backup file" (line 346); with no backup: snapshot
+    empty (store_open_test.go line 3463), the .sync ignored; a named pipe
+    at .sync: no error (line 409); PutBackSetAsideDB left the .sync
+    (line 421).
+  - Fix: putBackOrRefuse calls putBackSynced for a directory too, after
+    refuseCorruptBesideNotStore; putBackSynced, on a manager start, tries
+    new putBackOverNoStore: putBackOverEmpty, else new putBackOverFresh,
+    which, with a .sync there and a fresh directory (isFreshStoreDir),
+    refuses a .sync that is not a regular file (errLeftoverNotWrs), then
+    removeFreshStoreDir (hook, wr leftovers, rmdir: ENOTEMPTY is
+    errDBFileChanged, keeping both) and putBack renames the .sync to
+    dbFile, logging the usual warning; step 5 restores it.
+    PutBackSetAsideDB gets the same (it goes through putBackSynced with
+    overEmpty); compaction (overEmpty false) leaves both. Spec E2
+    2026-12-08 amendment rewritten, acceptance test 21.
+- [x] An undeletable fresh directory at dbFile fails the start with a bare
   "remove <dbFile>: permission denied" (or EBUSY for a mount point), with no
   hint that wr wanted to replace the empty directory with the backup
   (store_open.go removeFreshDir returns the os.Remove error unwrapped).
+  - Red command: same run: the two read-only-parent cases (with and
+    without the .sync) failed at line 454 with the bare
+    "remove .../queue.db: permission denied" (via the backup path, as the
+    .sync was ignored).
+  - Fix: removeFreshStoreDir and removeFreshDir take what replaces the
+    directory (freshReplacedByBackup, freshReplacedBySynced); an rmdir
+    failure other than ENOTEMPTY/EEXIST is a dbUnreadableError: "could
+    not open the database <dbFile> (remove <dbFile>: permission denied);
+    it holds no store, and wr was replacing it with <the .sync file
+    beside it | a store restored from backup>, but could not remove it",
+    to which a start adds its advice. It is ErrDBUnreadable rather than a
+    plain wrap so that both paths read alike: the .sync path runs in step
+    2, whose errors pass through unreadableOr, which would otherwise
+    re-wrap EACCES as "has been left untouched". errors.Is still finds the
+    errno.
+  - Tests (both items): TestStoreOpenEmptyDirectorySynced
+    (store_open_dirs_test.go): empty and leftovers-only directories with a
+    .sync and a backup, and an empty one with no backup, restore the .sync
+    and log the warning; hook-written notes.txt is kept with the .sync
+    (errDBFileChanged); a named pipe .sync is refused, both left;
+    PutBackSetAsideDB puts the .sync back; a compaction leaves both; a
+    read-only parent, with and without the .sync, gives the wrapped
+    ErrDBUnreadable naming dbFile and what wr was replacing it with.
+  - Mutants (scratch copy, 10, all killed): no put-back beside a
+    directory; putBackOverFresh never called; fresh not checked; pipe
+    .sync not refused; RemoveAll in place of the fresh removal; no
+    warning; compaction putting back; bare remove error; wrong replacement
+    named; no .sync existence check (removes the directory with no .sync).
+    The four touched by the gocyclo split (syncedBesideFresh) were re-run
+    on the final code and killed.
+  - Gates (both items): go vet with the five tag sets clean; `make lint`
+    3 times, each with a fresh cache, clean (go.sum unchanged) after a
+    gocyclo split (syncedBesideFresh) and two goconst test constants;
+    farmgate runs/p11a6fix2 test PASS (1432), race PASS (1432), speed
+    FAIL: head's report-storm scenario exited 1 after 5.3s, before its
+    first REPORTSTORM line, so in TestReliable4ReportStorm's setup
+    (serve, add or group wait); wrdev.sh's grep dropped the reason and the
+    run's /tmp dir was gone. Not attributed to a flake: the same
+    scenario on the same tree passed locally (20000/20000, 6.2s), and a
+    rerun of the speed gate alone on the same tree, runs/p11a6fix2-speed2,
+    PASS (report-storm head 3361 jobs/s vs base 3145). Nothing in this
+    change runs in that test's setup unless its fresh db path is a
+    directory holding no store with a .sync beside it.
+  - Reviewed (both follow-ups): PASS by a fresh reviewer; vet (5 tag sets),
+    lint 3x clean; farmgate runs/p11a6rev2 test PASS (1432), race PASS
+    (1432), speed PASS. The one-off report-storm speed failure in
+    runs/p11a6fix2 did not recur in a load-matched A/B (0/36 head, 0/36 base);
+    the changed code is unreachable from that test's setup (fresh DBFile).
+- [ ] A failure removing one of wr's leftovers from a fresh directory at
+  dbFile, after another was removed, says "it has been left untouched",
+  which is false (store_open.go removeFreshEntries, reached via
+  store_restore.go putBackOverFresh; errors pass through unreadableOr).
+  Probe: VERSION.tmp plus a mode-0500 backup-stage.tmp/x.part.minio, with a
+  .sync beside: the error said untouched but VERSION.tmp was gone.
+- [ ] On the cloud deploy path with a symlinked dbFile, the raw os.Remove /
+  RemoveAll errors of the fresh-directory removal name the link's resolved
+  target, not dbFile as configured.
+- [ ] developers/wrdev.sh speed scenarios keep only lines matching
+  REPORTSTORM|PASS|FAIL|panic|^ok, so a failed run's t.Fatalf reason is lost
+  (runs/p11a6fix2 report-storm failed with a bare "--- FAIL (5.30s)"). Keep
+  the full output of a failed run.

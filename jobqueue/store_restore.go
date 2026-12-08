@@ -173,10 +173,12 @@ func putBackOrRefuse(ctx context.Context, dbFile, name, corrupt string, overEmpt
 	case err != nil:
 		return err
 	case info.IsDir():
-		return refuseCorruptBesideNotStore(dbFile, name, corrupt)
+		err = refuseCorruptBesideNotStore(dbFile, name, corrupt)
+	default:
+		err = refuseCorruptBeside(name, corrupt)
 	}
 
-	if err = refuseCorruptBeside(name, corrupt); err != nil {
+	if err != nil {
 		return err
 	}
 
@@ -238,6 +240,38 @@ func corruptThere(corrupt string) (bool, error) {
 func corruptBesideError(dbFile, corrupt string) error {
 	return fmt.Errorf("%w: %s and %s; both have been left untouched, so keep the one holding the data, "+
 		"remove the other", errCorruptBesideDBFile, dbFile, corrupt)
+}
+
+// syncedBesideFresh reports whether something is at synced and dbFile is a
+// directory holding no store (see isFreshStoreDir), named as name.
+func syncedBesideFresh(synced, dbFile, name string) (bool, error) {
+	_, err := os.Lstat(synced)
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	}
+
+	if err != nil {
+		return false, err
+	}
+
+	info, err := os.Lstat(dbFile)
+	if err != nil || !info.IsDir() {
+		return false, err
+	}
+
+	return isFreshStoreDir(dbFile, name)
+}
+
+// putBackOverNoStore is putBackOverEmpty, or, if that did not put synced
+// back, putBackOverFresh: a dbFile that holds no data, an empty regular file
+// or a directory holding no store, counts as absent.
+func putBackOverNoStore(synced, dbFile, name string) (bool, error) {
+	moved, err := putBackOverEmpty(synced, dbFile, name)
+	if err != nil || moved {
+		return moved, err
+	}
+
+	return putBackOverFresh(synced, dbFile, name)
 }
 
 // putBackOverEmpty renames synced, if it is there, over dbFile, if that is an
@@ -325,16 +359,16 @@ func leftoverNotWrsWhat(dirOK, fileOK bool) string {
 
 // putBackSynced puts back the dbFile + ".sync" a cloud teardown left, which
 // is the regular file a backup writes (see putBack), in place of no dbFile,
-// or, if overEmpty, of an empty one (see putBackOverEmpty), logging a warning,
-// naming dbFile as name, as configured, if it did. A compaction, which puts
-// back nothing a manager start would (spec E6), leaves an empty dbFile and
-// its ".sync" as they are.
+// or, if overEmpty, of an empty one or a directory holding no store (see
+// putBackOverNoStore), logging a warning, naming dbFile as name, as
+// configured, if it did. A compaction, which puts back nothing a manager
+// start would (spec E6), leaves such a dbFile and its ".sync" as they are.
 func putBackSynced(ctx context.Context, dbFile, name string, overEmpty bool) error {
 	synced := dbFile + SyncedDBSuffix
 
 	moved, err := putBack(synced, dbFile, name, false)
 	if err == nil && !moved && overEmpty {
-		moved, err = putBackOverEmpty(synced, dbFile, name)
+		moved, err = putBackOverNoStore(synced, dbFile, name)
 	}
 
 	if moved {
@@ -378,6 +412,31 @@ func putBack(setAside, dbFile, name string, dirOK bool) (bool, error) {
 	}
 
 	return true, nil
+}
+
+// putBackOverFresh renames synced, if it is there, to dbFile, if that is a
+// directory holding no store (see isFreshStoreDir), durably, saying if it did:
+// such a directory holds no data, so it counts as absent, as an empty dbFile
+// does (see putBackOverEmpty), and synced holds the cloud's newest database.
+// The directory is removed first (see removeFreshStoreDir), which never
+// removes a file no store writes: one written into it since fails with
+// errDBFileChanged, leaving both. A synced that is not a regular file is
+// errLeftoverNotWrs, and both are left. Its errors name dbFile as name.
+func putBackOverFresh(synced, dbFile, name string) (bool, error) {
+	besideFresh, err := syncedBesideFresh(synced, dbFile, name)
+	if err != nil || !besideFresh {
+		return false, err
+	}
+
+	if err = refuseLeftoverNotWrs(synced, false, true); err != nil {
+		return false, err
+	}
+
+	if err = removeFreshStoreDir(dbFile, name, freshReplacedBySynced); err != nil {
+		return false, err
+	}
+
+	return putBack(synced, dbFile, name, false)
 }
 
 // openSelfContainedLogStore restores the self-contained backup at cfg.dbFile

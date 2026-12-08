@@ -29,16 +29,29 @@ import (
 	"context"
 	"errors"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
+	"syscall"
 	"testing"
 
+	"github.com/VertebrateResequencing/wr/clog"
 	. "github.com/smartystreets/goconvey/convey"
 )
 
 // storeOpenKeptDirMode is the mode of an operator's empty directory at the
 // db file, which no store directory is made with.
 const storeOpenKeptDirMode = os.FileMode(0o711)
+
+const (
+	// storeOpenNothingDir names, in these tests, a directory at the db file
+	// holding nothing.
+	storeOpenNothingDir = "a directory holding nothing"
+
+	// storeOpenVersionTmpData is what these tests write to a VERSION.tmp, as a
+	// store cut short writing its VERSION leaves it.
+	storeOpenVersionTmpData = "wr-st"
+)
 
 func TestStoreOpenCorruptBesideDirectory(t *testing.T) {
 	if runnermode || servermode {
@@ -63,8 +76,8 @@ func TestStoreOpenCorruptBesideDirectory(t *testing.T) {
 		}
 
 		for name, content := range map[string]map[string]string{
-			"a directory holding nothing":                {},
-			"a directory holding only a VERSION.tmp":     {storeVersionFile + storeTmpExt: "wr-st"},
+			storeOpenNothingDir:                          {},
+			"a directory holding only a VERSION.tmp":     {storeVersionFile + storeTmpExt: storeOpenVersionTmpData},
 			"a directory holding a file no store writes": {"notes.txt": "mine"},
 		} {
 			Convey("and "+name+" made at its db file since, an open fails naming both, removing "+
@@ -226,9 +239,9 @@ func TestStoreOpenEmptyDirectory(t *testing.T) {
 		f.cfg.dbBkFile = f.backupDir
 
 		for name, content := range map[string]map[string]string{
-			"a directory holding nothing": {},
+			storeOpenNothingDir: {},
 			"a directory holding only files a store was writing": {
-				storeVersionFile + storeTmpExt: "wr-st", storeIdentityFile + storeTmpExt: "01",
+				storeVersionFile + storeTmpExt: storeOpenVersionTmpData, storeIdentityFile + storeTmpExt: "01",
 				filepath.Join(backupStageName, "x.part.minio"): "partial",
 			},
 		} {
@@ -318,5 +331,143 @@ func TestStoreOpenEmptyDirectory(t *testing.T) {
 			So(errors.Is(result.err, errStoreCorrupt), ShouldBeFalse)
 			So(filepath.Join(f.cfg.dbFile, "notes.txt"), shouldExist)
 		})
+	})
+}
+
+func TestStoreOpenEmptyDirectorySynced(t *testing.T) {
+	if runnermode || servermode {
+		return
+	}
+
+	ctx := context.Background()
+
+	Convey("Given a log store with a backup directory, and its self-contained backup as a .sync beside its "+
+		"db file", t, func() {
+		f := newRestoreFixture(ctx, t)
+		So(os.RemoveAll(f.cfg.dbFile), ShouldBeNil)
+		f.cfg.dbBkFile = f.backupDir
+
+		synced := f.cfg.dbFile + SyncedDBSuffix
+		So(os.Rename(f.backupTar, synced), ShouldBeNil)
+		syncSum := sha256Of(synced)
+
+		soSyncedRestored := func(result storeOpenResult) {
+			soRestored(result, f.backup)
+			So(result.msg, ShouldEqual, "restored db directory "+f.cfg.dbFile+" from self-contained backup file")
+			So(synced, shouldNotExist)
+			soNoRestoreLeftovers(f.cfg.dbFile)
+		}
+
+		for name, content := range map[string]map[string]string{
+			storeOpenNothingDir: {},
+			"a directory holding only files a store was writing": {
+				storeVersionFile + storeTmpExt: storeOpenVersionTmpData, filepath.Join(backupStageName, "x.part.minio"): "partial",
+			},
+		} {
+			Convey("and "+name+" as its db file, an open puts the .sync back in its place, logging it, and "+
+				"restores it, not the backup, as with no db file", func() {
+				for file, data := range content {
+					plantFileHolding(filepath.Join(f.cfg.dbFile, file), data)
+				}
+
+				So(os.MkdirAll(f.cfg.dbFile, logStoreDirPerm), ShouldBeNil)
+
+				logs := clog.ToBufferAtLevel("warn")
+
+				defer clog.ToDefault()
+
+				soSyncedRestored(openRestoring(ctx, f.cfg))
+				So(logs.String(), ShouldContainSubstring, `msg="recovering: recovered the database from an `+
+					`interrupted teardown's .sync file" db=`+f.cfg.dbFile+" sync="+synced)
+			})
+		}
+
+		Convey("and an empty directory as its db file and no backup, an open restores the .sync", func() {
+			So(os.Mkdir(f.cfg.dbFile, logStoreDirPerm), ShouldBeNil)
+			f.cfg.dbBkFile = filepath.Join(f.dir, "absent")
+
+			soSyncedRestored(openRestoring(ctx, f.cfg))
+		})
+
+		Convey("and an empty directory as its db file that a test hook writes a file into after the open "+
+			"finds it empty, the open fails with errDBFileChanged, keeping that file and the .sync", func() {
+			So(os.Mkdir(f.cfg.dbFile, logStoreDirPerm), ShouldBeNil)
+
+			notes := filepath.Join(f.cfg.dbFile, "notes.txt")
+
+			setRestoreHook(func(at restorePoint) error {
+				if at != restoreAtEmptyDBFile {
+					return nil
+				}
+
+				return os.WriteFile(notes, []byte("mine"), dbFilePermission)
+			})
+
+			result := openRestoring(ctx, f.cfg)
+			So(result.err, ShouldWrap, errDBFileChanged)
+			So(notes, shouldExist)
+			So(sha256Of(synced), ShouldEqual, syncSum)
+		})
+
+		Convey("and an empty directory as its db file and a named pipe at .sync, an open fails with "+
+			"errLeftoverNotWrs, leaving both", func() {
+			So(os.Mkdir(f.cfg.dbFile, logStoreDirPerm), ShouldBeNil)
+			So(os.Remove(synced), ShouldBeNil)
+			So(syscall.Mkfifo(synced, dbFilePermission), ShouldBeNil)
+
+			result := openRestoring(ctx, f.cfg)
+			So(result.err, ShouldWrap, errLeftoverNotWrs)
+			So(dirEntryNames(f.cfg.dbFile), ShouldBeEmpty)
+
+			info, err := os.Lstat(synced)
+			So(err, ShouldBeNil)
+			So(info.Mode().Type(), ShouldEqual, fs.ModeNamedPipe)
+		})
+
+		Convey("and an empty directory as its db file, PutBackSetAsideDB puts the .sync back in its place", func() {
+			So(os.Mkdir(f.cfg.dbFile, logStoreDirPerm), ShouldBeNil)
+
+			So(PutBackSetAsideDB(ctx, f.cfg.dbFile), ShouldBeNil)
+			So(synced, shouldNotExist)
+			So(sha256Of(f.cfg.dbFile), ShouldEqual, syncSum)
+		})
+
+		Convey("and an empty directory as its db file, a compaction leaves both", func() {
+			So(os.Mkdir(f.cfg.dbFile, logStoreDirPerm), ShouldBeNil)
+
+			_, err := CompactDBFileStats(f.cfg.dbFile, "")
+			So(err, ShouldNotBeNil)
+			So(dirEntryNames(f.cfg.dbFile), ShouldBeEmpty)
+			So(sha256Of(synced), ShouldEqual, syncSum)
+		})
+
+		for name, keepSync := range map[string]bool{"the .sync file beside it": true, "a store restored from backup": false} {
+			conveyUnlessRoot("and an empty directory as its db file that cannot be removed, replacing it with "+
+				name+", an open fails saying so, naming the db file and keeping the remove's error", func() {
+				So(os.Mkdir(f.cfg.dbFile, logStoreDirPerm), ShouldBeNil)
+
+				if !keepSync {
+					So(os.Remove(synced), ShouldBeNil)
+				}
+
+				Reset(func() { So(os.Chmod(f.dir, dbUnreadableDirMode), ShouldBeNil) })
+				setRestoreHook(func(at restorePoint) error {
+					if at != restoreAtEmptyDBFile {
+						return nil
+					}
+
+					return os.Chmod(f.dir, 0o500)
+				})
+
+				result := openRestoring(ctx, f.cfg)
+				So(result.err, ShouldWrap, ErrDBUnreadable)
+				So(result.err, ShouldWrap, fs.ErrPermission)
+				So(result.err.Error(), ShouldEqual, ErrDBUnreadable.Error()+" "+f.cfg.dbFile+" (remove "+
+					f.cfg.dbFile+": permission denied); it holds no store, and wr was replacing it with "+name+
+					", but could not remove it, so resolve the reported problem and start wr again")
+				So(os.Chmod(f.dir, dbUnreadableDirMode), ShouldBeNil)
+				So(dirEntryNames(f.cfg.dbFile), ShouldBeEmpty)
+			})
+		}
 	})
 }

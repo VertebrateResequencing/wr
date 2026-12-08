@@ -3772,20 +3772,35 @@ replaced that might be the only copy of data:
   `dbFile` holding no store, that is no `VERSION` and nothing but files a
   store was writing (pass 3, A6) and the backup stage, empty included, is
   opened as an absent `dbFile`, as an empty regular file is (pass 9, A6).
-  With no backup, step 4 makes the store in the directory, which is kept
-  (so a mount point works), with the message "created new empty db file
-  <dbFile>". With a backup, the open removes what the directory holds that
-  a store was writing, then the directory itself, with `rmdir`, which
-  cannot remove anything else, and fsyncs its parent; then it restores as
-  with no `dbFile` ("recreated missing db file <dbFile> from ...").
-  A file written into the directory by something that does not take the
-  lock makes the `rmdir` fail: the open fails with `errDBFileChanged`,
-  naming `dbFile` as configured, and keeps that file. A directory that
-  cannot be removed, such as a mount point, fails the open with that
-  error, leaving it. A crash after the removal leaves no `dbFile`, which
-  the next open restores. Before this, such a directory became a new
-  empty store, with no message, while the backup held the jobs; develop's
-  bbolt open failed on a directory.
+  So step 2 puts a `dbFile + ".sync"` back in its place, as for an absent
+  or empty `dbFile`: the cloud's newest database wins over any backup,
+  the warning is logged, and step 5 restores it ("restored db directory
+  <dbFile> from self-contained backup file"); a `.sync` that is not a
+  regular file is `errLeftoverNotWrs`, leaving both; a compaction leaves
+  both as they are; and a deploy's `PutBackSetAsideDB` does the same as
+  step 2. With no `.sync` and no backup, step 4 makes the store in the
+  directory, which is kept (so a mount point works), with the message
+  "created new empty db file <dbFile>". To put the `.sync` back, or with
+  a backup, the open removes what the directory holds that a store was
+  writing, then the directory itself, with `rmdir`, which cannot remove
+  anything else, and fsyncs its parent; then it renames the `.sync` to
+  `dbFile`, or restores the backup as with no `dbFile` ("recreated
+  missing db file <dbFile> from ..."). A file written into the directory
+  by something that does not take the lock makes the `rmdir` fail: the
+  open fails with `errDBFileChanged`, naming `dbFile` as configured, and
+  keeps that file and the `.sync`. A directory that cannot be removed for
+  another reason, such as `EACCES` or a mount point's `EBUSY`, fails the
+  open with `ErrDBUnreadable` wrapping that error, naming `dbFile` as
+  configured and saying it holds no store and wr was replacing it with
+  the `.sync` or a store restored from backup but could not remove it,
+  leaving it (amended again 2026-12-08, review follow-up; before, the
+  start failed with the bare "remove <dbFile>: ..."). A crash after the
+  removal leaves no `dbFile`, which the next open puts the `.sync` back
+  at or restores. Before this, such a directory became a new empty store,
+  with no message, while the backup held the jobs; develop's bbolt open
+  failed on a directory. Also amended again 2026-12-08 (review
+  follow-up): before, a `.sync` beside such a directory was ignored, the
+  older backup restored and the `.sync` left beside the store for good.
 
 **Package:** `jobqueue/`
 **File:** `jobqueue/store_open.go`, `jobqueue/store_restore.go`,
@@ -3901,6 +3916,21 @@ replaced that might be the only copy of data:
     backup; with a test hook writing `notes.txt` into the directory after
     the open found it empty, the open fails with `errDBFileChanged` and
     `notes.txt` is kept.
+21. Given an empty store directory at `dbFile`, or one holding only
+    `VERSION.tmp` and a backup stage, with a self-contained backup at
+    `dbFile + ".sync"` and a store-directory backup, or with no backup,
+    when opened, then the store equals the `.sync`'s, the message is
+    "restored db directory <dbFile> from self-contained backup file", the
+    `.sync` is gone and the warning is logged; with a test hook writing
+    `notes.txt` into the directory after it was found empty, the error
+    wraps `errDBFileChanged` and `notes.txt` and the `.sync` are kept;
+    with a named pipe at `.sync`, the error wraps `errLeftoverNotWrs` and
+    both are left; `PutBackSetAsideDB` puts the `.sync` back at `dbFile`;
+    a compaction leaves both. With the directory's parent made read-only
+    after it was found empty, with or without the `.sync`, the error wraps
+    `ErrDBUnreadable` and `EACCES`, names `dbFile` and says wr was
+    replacing it with the `.sync` or a store restored from backup but
+    could not remove it.
 
 ### E3: Recursive deletes
 
