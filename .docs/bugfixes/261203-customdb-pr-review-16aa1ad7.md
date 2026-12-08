@@ -9698,3 +9698,21 @@
     re-entering the race. History reads are not snapshots on the log store
     (spec, Folder and history), so one query racing a re-add may show
     either side of it; this is that, not a lasting difference from develop.
+
+## Pass 12, area A5 (backup/compact/export), 2026-12-08
+
+- [ ] The development wipe rmdirs the emptied dbFile directory (and a
+  backup directory, via dirTarget.removeAll) after deleting the store's
+  files (store_wipe.go removeJudged: `return nil, os.Remove(dir)`), so a
+  dbFile or backup directory that is a mount point (EBUSY) or has an
+  unwritable parent fails every dev start with a bare "wipe development db
+  <dbFile>: remove <dbFile>: permission denied" (or warns "Failed to remove
+  database backup file" every wipe), though E2's 2026-12-08 amendment keeps
+  a store directory at dbFile so a mount point works. Also
+  storeDirFilesToRemove does not skip holdsNoData entries, so a lost+found
+  in a backup dir is reported as kept every wipe. Reviewer red
+  (TestP12A5DevWipeUnremovableDir, parent 0555): both starts fail.
+  Decision: the wipe keeps the emptied directories (removing only what a
+  store or backup writes); the next open makes a store in the empty dir,
+  and a tick fills an empty backup dir; holdsNoData entries count for
+  nothing in the wipe's listing.
