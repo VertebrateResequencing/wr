@@ -317,6 +317,11 @@ type histOpen struct {
 	blocks []uint64
 	foot   histFooterBuilder
 	histOpenMark
+
+	// commits counts the commits applied to o, each counted, under mu, before
+	// it changes o, so a reader that sees it unchanged since an earlier
+	// lookup of o knows o's key index is as that lookup read it.
+	commits atomic.Uint64
 }
 
 // newHistOpen returns the histOpen of open segment n in dir, with no commit.
@@ -358,6 +363,8 @@ func (o *histOpen) apply(blocks []uint64, d *histFoldDelta, mark histOpenMark) {
 func (o *histOpen) applyFold(blocks []uint64, d *histFoldDelta, mark histOpenMark) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
+
+	o.commits.Add(1)
 
 	o.blocks = append(o.blocks, blocks...)
 	d.applyTo(&o.foot)

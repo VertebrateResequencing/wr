@@ -34,9 +34,13 @@ package jobqueue
 // commits a fold to the open segment, which the index holds, before it drops
 // what it folded from the overlay, so a completion is in the copy, the index,
 // or both, and never in neither. Where both hold a key, the copy's entry is
-// used, so the query answers for that key as of its copy, though a newer
-// completion may since have been folded. Copying the whole overlay is
-// O(overlay), which the folder keeps to about a second of completions.
+// used. A key's liveness is not copied, so before it reads an entry a query
+// that skips live keys checks, under the store's lock, that the key is not
+// live and the entry is the newest completion the store holds of it, and
+// skips the key otherwise (see historyRead.skips): an older entry would
+// answer for a re-run that was live at the copy and has completed since.
+// Copying the whole overlay is O(overlay), which the folder keeps to about a
+// second of completions.
 
 import (
 	"bytes"
@@ -271,6 +275,135 @@ func (r *historyRead) unlinked(checks []elsewhereCheck) ([]elsewhereCheck, error
 	return unlinked, nil
 }
 
+// skips reports whether r skips k rather than answer for it with its
+// completion of seq, the complete record r is about to read: it answers only
+// if, at once under s.mu, k is not live and seq is the newest complete record
+// the store holds of k: the higher of its history key index entry and its
+// newest entry in the store's segments (see segsNewest). So its answer for k
+// is the store's at that moment, not an older completion of a re-run of k
+// that was live at r's copy and has completed since, however that completion
+// has been applied or folded meanwhile.
+//
+// segSeq is the seq of k's entry in r's segments, as the caller looked it up
+// before calling, or 0 if they hold none.
+func (r *historyRead) skips(k logKey, seq, segSeq uint64) bool {
+	r.s.mu.RLock()
+	defer r.s.mu.RUnlock()
+
+	if _, live := r.s.state.live[k]; live {
+		return true
+	}
+
+	return max(r.s.state.history[k], r.segsNewest(k, segSeq)) != seq
+}
+
+// segsNewest returns the seq of k's newest entry in the store's segments, or
+// 0 if they hold none, given segSeq, that of its entry in r's segments as a
+// lookup of them gave it. Sealed segments never change, so only r's open
+// segment, once a commit has changed it, the store's open segment and the
+// segments sealed since r took its index, numbered after r's last sealed one
+// (r's open segment, once sealed, among them), can hold a newer one: it reads
+// those alone, so a key costs the same however many segments the store has.
+func (r *historyRead) segsNewest(k logKey, segSeq uint64) uint64 {
+	cur := r.s.segs()
+	if cur == r.segs {
+		if r.segs.open == nil || r.segs.open.commits.Load() == r.openCommits {
+			return segSeq
+		}
+
+		return max(segSeq, openEntrySeq(r.segs.open, k))
+	}
+
+	newest := max(segSeq, r.sealedSinceSeq(cur, k))
+	if cur.open != nil {
+		newest = max(newest, openEntrySeq(cur.open, k))
+	}
+
+	return newest
+}
+
+// openEntrySeq returns the seq of k's entry in open segment o, or 0 if it has
+// none.
+func openEntrySeq(o *histOpen, k logKey) uint64 {
+	entry, _ := o.entry(k)
+
+	return entry.seq
+}
+
+// sealedSinceSeq returns the seq of k's entry in the newest of x's sealed
+// segments numbered after r's last sealed one that holds k, or 0 if none
+// does.
+func (r *historyRead) sealedSinceSeq(x *histIndex, k logKey) uint64 {
+	for _, seg := range slices.Backward(x.segs) {
+		if seg.n <= r.lastSealed {
+			return 0
+		}
+
+		if entry, found := seg.entry(k); found {
+			return entry.seq
+		}
+	}
+
+	return 0
+}
+
+// segSkips is skips for k's entry in r's segments that ref names, the one a
+// lookup of k in r's segments gives.
+func (r *historyRead) segSkips(k logKey, ref histRef) bool {
+	return r.skips(k, ref.entry.seq, ref.entry.seq)
+}
+
+// overlaySkips is skips for k's entry h in r's overlay copy.
+func (r *historyRead) overlaySkips(k logKey, h *logHistory) bool {
+	var segSeq uint64
+	if ref, ok := r.segs.lookup(k); ok {
+		segSeq = ref.entry.seq
+	}
+
+	return r.skips(k, h.seq, segSeq)
+}
+
+// takeSegs takes the store's segment index for r, noting how many commits its
+// open segment has had and its last sealed segment's number (see
+// segsNewest).
+func (r *historyRead) takeSegs() {
+	r.segs = r.s.segs()
+
+	if r.segs.open != nil {
+		r.openCommits = r.segs.open.commits.Load()
+	}
+
+	if n := len(r.segs.segs); n > 0 {
+		r.lastSealed = r.segs.segs[n-1].n
+	}
+}
+
+// archivedJobsByKey returns archivedJob of each of keys that is not nil, by
+// key, reading the entries in r's segments first, each block once.
+func (r *historyRead) archivedJobsByKey(keys []logKey) (map[logKey]*Job, error) {
+	jobs := make(map[logKey]*Job, len(keys))
+	if err := r.segJobs(r.segRefs(keys, true), jobs); err != nil {
+		return nil, err
+	}
+
+	for _, k := range keys {
+		if _, ok := jobs[k]; ok {
+			continue
+		}
+
+		job, err := r.archivedJob(k)
+		if err != nil {
+			return nil, err
+		}
+
+		if job != nil {
+			jobs[k] = job
+		}
+	}
+
+	return jobs, nil
+}
+
 // keyCursorHeap is a heap of keyCursors, by their keys.
 type keyCursorHeap struct {
 	keyCursors []*keyCursor
@@ -351,6 +484,12 @@ type historyRead struct {
 	repGroup string
 	lookups  map[logKey]uint64
 	unlooked map[logKey]uint64
+
+	// openCommits is the count of commits to segs' open segment when r took
+	// segs, and lastSealed the number of segs' last sealed segment, or 0 (see
+	// segsNewest).
+	openCommits uint64
+	lastSealed  uint32
 
 	// records holds the records of overlay entries the read has read, by Ref,
 	// and unread the index of each of the others by its frame's Ref (see
@@ -439,25 +578,17 @@ func (r *historyRead) job(k logKey) (*Job, error) {
 }
 
 // archivedJobs returns archivedJob of each of keys that is not nil, in keys'
-// order, reading the entries in r's segments first, each block once.
+// order (see archivedJobsByKey).
 func (r *historyRead) archivedJobs(keys []logKey) ([]*Job, error) {
-	segJobs := make(map[logKey]*Job)
-	if err := r.segJobs(r.segRefs(keys, true), segJobs); err != nil {
+	byKey, err := r.archivedJobsByKey(keys)
+	if err != nil {
 		return nil, err
 	}
 
 	var jobs []*Job
 
 	for _, k := range keys {
-		job, ok := segJobs[k]
-		if !ok {
-			var err error
-			if job, err = r.archivedJob(k); err != nil {
-				return nil, err
-			}
-		}
-
-		if job != nil {
+		if job := byKey[k]; job != nil {
 			jobs = append(jobs, job)
 		}
 	}
@@ -465,14 +596,26 @@ func (r *historyRead) archivedJobs(keys []logKey) ([]*Job, error) {
 	return jobs, nil
 }
 
-// archivedJob is job, but nil for a key that is live (being re-run), as was
-// the bbolt store's decodeArchivedJob.
+// archivedJob is job, but nil for a key r skips (see skips) with the entry it
+// would read, such as one that is live (being re-run), as the bbolt store's
+// decodeArchivedJob skipped those.
 func (r *historyRead) archivedJob(k logKey) (*Job, error) {
-	if r.s.liveKey(k) {
-		return nil, nil //nolint:nilnil // a live key is skipped, not an error
+	if h, ok := r.overlay[k]; ok {
+		if r.overlaySkips(k, h) {
+			return nil, nil //nolint:nilnil // a skipped key is not an error
+		}
+
+		r.s.archivedDecodes.Add(1)
+
+		return r.overlayJob(h)
 	}
 
-	return r.job(k)
+	ref, ok := r.segRef(k)
+	if !ok || r.segSkips(k, ref) {
+		return nil, nil //nolint:nilnil // as above
+	}
+
+	return r.segJob(ref)
 }
 
 // selectOldest offers each archived job of r's rep group that is not live to
@@ -500,7 +643,8 @@ func (r *historyRead) selectOldest(query completeJobsQuery, counted map[string]i
 }
 
 // decodeSelected decodes the selected candidates into page.jobs, counting how
-// many fell in each group. Each was selected in this read, so has an entry.
+// many fell in each group, checking each entry it decodes as the selection
+// did (see archivedJob), so leaving out one r skips by now.
 func (r *historyRead) decodeSelected(selected []archivedJobCandidate, page *completeJobsPage) error {
 	keys := make([]logKey, len(selected))
 
@@ -508,7 +652,7 @@ func (r *historyRead) decodeSelected(selected []archivedJobCandidate, page *comp
 		keys[i] = selected[i].key
 	}
 
-	jobs, err := r.jobs(keys)
+	jobs, err := r.archivedJobsByKey(keys)
 	if err != nil {
 		return err
 	}
@@ -516,25 +660,27 @@ func (r *historyRead) decodeSelected(selected []archivedJobCandidate, page *comp
 	page.jobs = make([]*Job, 0, len(selected))
 
 	for i, k := range keys {
-		page.jobs = append(page.jobs, jobs[k])
-		page.fetched[selected[i].group]++
+		if job := jobs[k]; job != nil {
+			page.jobs = append(page.jobs, job)
+			page.fetched[selected[i].group]++
+		}
 	}
 
 	return nil
 }
 
-// offerArchived offers k's history entry to scan, unless k is live or has no
-// entry, reading the facets of an entry in r's segments with facets.
+// offerArchived offers k's history entry to scan, unless r skips k or it has
+// no entry, reading the facets of an entry in r's segments with facets.
 func (r *historyRead) offerArchived(scan *archivedScan, k logKey, facets *histFacetReader) error {
-	if r.s.liveKey(k) {
-		return nil
-	}
-
 	if ref, ok := r.segRef(k); ok {
+		if r.segSkips(k, ref) {
+			return nil
+		}
+
 		return offerSegmentEntry(scan, k, ref, facets)
 	}
 
-	if _, ok := r.overlay[k]; !ok {
+	if h, ok := r.overlay[k]; !ok || r.overlaySkips(k, h) {
 		return nil
 	}
 
@@ -563,29 +709,30 @@ func offerSegmentEntry(scan *archivedScan, key logKey, ref histRef, facets *hist
 	return nil
 }
 
-// addStatus adds k's history entry to summary, unless k is live or has no
+// addStatus adds k's history entry to summary, unless r skips k or it has no
 // entry. With includeDetails, it adds the usage of an entry in r's segments
 // read through usages.
 func (r *historyRead) addStatus(summary *RepGroupStatus, k logKey, includeDetails bool, usages *segUsages) error {
-	if r.s.liveKey(k) {
-		return nil
-	}
+	if h, ok := r.overlay[k]; ok {
+		if r.overlaySkips(k, h) {
+			return nil
+		}
 
-	if _, ok := r.overlay[k]; ok {
 		return r.addOverlayStatus(summary, k, includeDetails)
 	}
 
-	return r.addSegStatus(summary, k, includeDetails, usages)
-}
-
-// addSegStatus is addStatus for k's entry in r's segments, if r finds it
-// there.
-func (r *historyRead) addSegStatus(summary *RepGroupStatus, k logKey, includeDetails bool, usages *segUsages) error {
 	ref, ok := r.segRef(k)
-	if !ok {
+	if !ok || r.segSkips(k, ref) {
 		return nil
 	}
 
+	return r.addSegStatus(summary, k, ref, includeDetails, usages)
+}
+
+// addSegStatus is addStatus for k's entry in r's segments, which ref names.
+func (r *historyRead) addSegStatus(summary *RepGroupStatus, k logKey, ref histRef, includeDetails bool,
+	usages *segUsages,
+) error {
 	if !includeDetails {
 		summary.AddState(JobStateComplete, 1)
 
@@ -621,7 +768,7 @@ func (r *historyRead) addOverlayStatus(summary *RepGroupStatus, k logKey, includ
 }
 
 // overlayRecent returns the overlay's archived jobs that ended at or after
-// cutoff and are not live.
+// cutoff and r does not skip.
 func (r *historyRead) overlayRecent(cutoff time.Time) ([]historyRecent, error) {
 	var recent []historyRecent
 
@@ -920,7 +1067,7 @@ func (s *logStore) viewHistoryKeys(keys []logKey, fn func(r *historyRead) error)
 
 	callHook(&logViewHistoryHook)
 
-	r.segs = s.segs()
+	r.takeSegs()
 
 	return s.closedOr(fn(r))
 }
@@ -1039,7 +1186,7 @@ func (s *logStore) viewHistory(repGroup string, fn func(r *historyRead) error) e
 
 	callHook(&logViewHistoryHook)
 
-	r.segs = s.segs()
+	r.takeSegs()
 
 	return s.closedOr(fn(r))
 }

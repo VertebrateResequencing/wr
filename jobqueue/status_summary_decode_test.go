@@ -97,6 +97,163 @@ const (
 	statusSummaryMixedUnfacetedBlocks = 2
 )
 
+const (
+	// manySegsJobs is how many jobs BenchmarkRepGroupStatusManySegments'
+	// rep group has, in the oldest of 1+manySegsOthers sealed segments, each
+	// of the others holding manySegsOtherJobs jobs of another rep group.
+	manySegsJobs      = 10000
+	manySegsOthers    = 40
+	manySegsOtherJobs = 2000
+
+	// manySegsFoldEvery is how often a job of another rep group completes
+	// and folds into the open segment during the "folding" benchmarks, as the
+	// folder folds a busy manager's completions about once a second.
+	manySegsFoldEvery = 5 * time.Millisecond
+
+	manySegsRepGroup = "many-segs"
+)
+
+// manySegsFolder completes and folds one job of another rep group at a time
+// into its store's open segment.
+type manySegsFolder struct {
+	s *logStore
+	n int
+}
+
+// foldOne adds a job, archives it and folds it.
+func (f *manySegsFolder) foldOne(ctx context.Context) error {
+	f.n++
+
+	job := testDBJob(fmt.Sprintf("echo %s folding %d", manySegsRepGroup, f.n), manySegsRepGroup+"-folding")
+	if _, err := f.s.storeNewJobsGuarded(ctx, []*Job{job}, false, nil); err != nil {
+		return err
+	}
+
+	if err := archiveJobsInStore(f.s, []*Job{job}); err != nil {
+		return err
+	}
+
+	return f.s.foldNow()
+}
+
+// foldEvery calls foldOne every interval until the returned func is called,
+// which waits for it to stop.
+func (f *manySegsFolder) foldEvery(ctx context.Context, b *testing.B, interval time.Duration) func() {
+	b.Helper()
+
+	stop, done := make(chan struct{}), make(chan error, 1)
+
+	go func() {
+		ticker := time.NewTicker(interval)
+		defer ticker.Stop()
+
+		for {
+			select {
+			case <-stop:
+				done <- nil
+
+				return
+			case <-ticker.C:
+				if err := f.foldOne(ctx); err != nil {
+					done <- err
+
+					return
+				}
+			}
+		}
+	}()
+
+	return func() {
+		close(stop)
+
+		if err := <-done; err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
+// BenchmarkRepGroupStatusManySegments measures the status summary, with and
+// without details, of a rep group whose jobs completed in the oldest of many
+// sealed segments: quiet, and while other jobs complete and fold into the
+// open segment, so that each query sees its open segment change, as a long
+// query on a busy manager does.
+func BenchmarkRepGroupStatusManySegments(b *testing.B) {
+	ctx := context.Background()
+
+	pauseFolder := func() bool { return false }
+	logFoldHook.Store(&pauseFolder)
+
+	defer logFoldHook.CompareAndSwap(&pauseFolder, nil)
+
+	s, err := openLogStore(ctx, filepath.Join(b.TempDir(), "store"))
+	if err != nil {
+		b.Fatal(err)
+	}
+
+	defer func() {
+		if errc := s.close(ctx); errc != nil {
+			b.Fatal(errc)
+		}
+	}()
+
+	if err = seedSealedRepGroup(ctx, s, manySegsRepGroup, manySegsJobs); err != nil {
+		b.Fatal(err)
+	}
+
+	for i := range manySegsOthers {
+		if err = seedSealedRepGroup(ctx, s, fmt.Sprintf("%s-other-%d", manySegsRepGroup, i), manySegsOtherJobs); err != nil {
+			b.Fatal(err)
+		}
+	}
+
+	folds := &manySegsFolder{s: s}
+	if err = folds.foldOne(ctx); err != nil {
+		b.Fatal(err)
+	}
+
+	for _, folding := range []bool{false, true} {
+		for _, details := range []bool{false, true} {
+			name := fmt.Sprintf("%s/details-%t", map[bool]string{false: "quiet", true: "folding"}[folding], details)
+
+			b.Run(name, func(b *testing.B) {
+				if folding {
+					stop := folds.foldEvery(ctx, b, manySegsFoldEvery)
+					defer stop()
+				}
+
+				for b.Loop() {
+					if _, errr := s.retrieveCompleteJobStatusByRepGroup(manySegsRepGroup, details); errr != nil {
+						b.Fatal(errr)
+					}
+				}
+			})
+		}
+	}
+}
+
+// seedSealedRepGroup adds n jobs of repGroup to s, archives them, folds them
+// and seals the open segment.
+func seedSealedRepGroup(ctx context.Context, s *logStore, repGroup string, n int) error {
+	jobs := make([]*Job, n)
+	for i := range jobs {
+		jobs[i] = testDBJob(fmt.Sprintf("echo %s %d", repGroup, i), repGroup)
+	}
+
+	if _, err := s.storeNewJobsGuarded(ctx, jobs, false, nil); err != nil {
+		return err
+	}
+
+	if err := archiveJobsInStore(s, jobs); err != nil {
+		return err
+	}
+
+	if err := s.foldNow(); err != nil {
+		return err
+	}
+
+	return s.sealNow()
+}
+
 // TestStatusSummaryWithoutDecodingHistory pins that a RepGroup's detailed
 // status summary (counts plus memory, disk, walltime, cputime and start/end)
 // is built without fully decoding any archived job, and that it is exactly the
@@ -182,7 +339,8 @@ func TestStatusSummaryWithoutDecodingHistory(t *testing.T) {
 // usage of each archived job, read from its segment's facets or, for one they
 // hold none of, from its record, is what the full decode gives: after a
 // restart rebuilds the open segment's facets from its fold frames, for times
-// facets cannot hold, and for a job archived again while the summary is read.
+// facets cannot hold, and for a job deleted while live, or archived again,
+// while the summary is read.
 func TestStatusSummaryDetailsMatchFullDecode(t *testing.T) {
 	ctx := context.Background()
 
@@ -246,7 +404,7 @@ func TestStatusSummaryDetailsMatchFullDecode(t *testing.T) {
 		_, err = s.storeNewJobsGuarded(ctx, []*Job{again}, false, nil)
 		So(err, ShouldBeNil)
 
-		Convey("a detailed summary that reads the first's record, then finds the second archived again, adds "+
+		Convey("a detailed summary that reads the first's record, then finds the second no longer live, adds "+
 			"the second's usage from its record", func() {
 			summary := NewRepGroupStatus()
 
@@ -264,9 +422,8 @@ func TestStatusSummaryDetailsMatchFullDecode(t *testing.T) {
 					}
 				}
 
-				again.State, again.Exited = JobStateComplete, true
-				if erra := archiveJobsInStore(s, []*Job{again}); erra != nil {
-					return erra
+				if errd := s.deleteLiveJobs(ctx, []string{again.Key()}); errd != nil {
+					return errd
 				}
 
 				for _, k := range keys {

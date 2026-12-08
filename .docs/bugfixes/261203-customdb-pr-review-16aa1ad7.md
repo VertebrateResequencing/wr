@@ -8657,3 +8657,291 @@
     fixes (digits-only export names; one CHANGELOG sentence); 4 mutants
     killed; vet, lint 3x and farmgate runs/p10export (test and race, 1424
     each) pass; committed on that check.
+- [x] A re-run that completes during a history query is answered with the
+  job's previous completion (PR review pass 11 area A4 finding 1): queries
+  copy the overlay under s.mu (viewHistory, store_history_read.go ~1030)
+  but check liveness later, key by key, through liveKey (archivedJob ~468,
+  segRefs in store_history.go ~223, offerArchived, addStatus, segRecent);
+  an archive publishes the new overlay entry and the live removal together,
+  so a re-run of a key with an older sealed completion that archives
+  between the copy and the check is neither in the copy nor live, and
+  segRef finds the old completion; develop's View snapshot returned nothing
+  or the new one.
+  - Source: pass 11 A4 reviewer, red TestA4StaleRerunCompletion (job
+    archived, folded, sealed; re-added live; logViewHistoryHook archives the
+    re-run; retrieveCompleteJobsByRepGroup returns the first run's EndTime).
+  - Red: new TestHistoryQueryRerunDuringQuery
+    (jobqueue/store_history_rerun_test.go) on HEAD fails 16 assertions:
+    the by-rep-group, oldest-page, recent and status-details queries answer
+    with the first run's EndTime when the re-run archives from
+    logViewHistoryHook, with the first completion sealed, in the overlay, or
+    in the overlay and folded with the re-run (12); and a by-rep-group and a
+    status-details read during which the re-run archives and folds into a
+    segment the read's index lacks answer with the first run (4). The
+    sealed-then-fold-in-hook case and the reverse-race cases already pass.
+  - Cause: liveKey was the only per-key check, and the copy held no
+    liveness, so a key live at the copy whose re-run archived (and maybe
+    folded) before the check was not live and not in the copy, and segRef
+    (or the copy's older overlay entry) gave the old completion.
+  - Fix: historyRead.skips (store_history_read.go) replaces liveKey in
+    archivedJob, segRefs, offerArchived, addStatus and segRecent: under one
+    s.mu read lock it skips k if live, or if its current overlay entry is
+    not the copy's; if neither has one and the folded position moved since
+    the copy, foldedSince checks the segments a fold since the copy can
+    have committed to (numbered from histIndex.foldSeg at the copy, via
+    histIndex.newestFrom) for a newer completion than the copy's entry, or
+    r's segments' (no second lookup when that is r's open segment). Both
+    view functions note folded and foldSeg under s.mu (noteFolded). A key
+    re-added and re-archived after the copy is now skipped rather than
+    answered with the copy's entry (develop gave the copy's). Live-or-not
+    queries (by keys, historyJobs) are unchanged: their copy-time answer is
+    as of the copy. TestStatusSummaryDetailsMatchFullDecode's "finds the
+    second archived again" case asserted the stale answer; it now deletes
+    the live re-add mid-read instead, keeping its point (segUsages reads a
+    key skipped as live at readUnindexed from its record).
+  - Speed: BenchmarkRepGroupStatusDetails and BenchmarkRepGroupFullDetails
+    A/B vs HEAD, 6 alternating rounds, medians within -1.0%..+4.7% (noise;
+    the per-key check takes the same one read lock). Worst case, every key
+    taking the fold-since path (fast path disabled): status details 10k
+    about 9.0ms to 11.2ms (open-segment history), full details unchanged;
+    that path runs only when a fold drops overlay entries mid-query.
+  - Mutants (scratch copy, 14, all killed): overlay-entry check dropped;
+    copy-has-k `>=` and `false`; copy-lacks-k `false` and `true`; open
+    shortcut always taken; foldSeg +2; newestFrom open `>`; live check
+    dropped; liveKey back in segRecent, segRefs, offerArchived, addStatus,
+    archivedJob.
+  - Gates: go vet with the five tag sets clean; `make lint` 3 times, each
+    with a fresh cache, clean (go.sum unchanged); farmgate runs/p11rerun:
+    test PASS (1425), race PASS (1425), speed PASS. A first farmgate run
+    failed test and race only on TestStatusSummaryDetailsMatchFullDecode's
+    stale-answer case, since adapted (see Fix).
+  - Review round 1 FAIL, two defects in skips, both fixed:
+    - Checkpoint regression: skips compared overlay entries by pointer, but
+      a checkpoint's swapRefs replaces each unfolded entry with a
+      ref-swapped copy while queries hold their refs, so every query
+      dropped every unfolded completion during a checkpoint. Red (new case
+      "a query during which a checkpoint swaps its overlay entry's Refs
+      answers with it"; HEAD passes): the pass-1 fix fails all 5 queries
+      (Expected 1, Actual 0). Fix: compare by seq
+      (`!ok || current.seq != copied.seq`): putOverlay installs only a new
+      complete record's entry, always of a higher seq (applyComplete drops
+      outranked ones), and swappedHistory copies seq, so the same seq is
+      the same completion; st.replaced is not read by queries.
+    - Overtaken re-run hole (also on HEAD): dropFolded raises folded before
+      it drops overlay entries, so a query copying in between saw an
+      unchanged folded position and answered with the dropped first
+      completion once a re-run whose fold overtook its apply left the key
+      not live. Red (new case "a query that copies the overlay while a fold
+      of the re-run's completion, overtaking its archive, drops the first";
+      logFoldBatchHook starts the query, logViewHistoryHook holds it until
+      the fold is done and the held archive applied): HEAD and the pass-1
+      fix both fail 4 (Expected 06:06:07, Actual 05:06:07). Fix: note and
+      compare logState.dropped, raised only once a fold has dropped all it
+      folded, instead of folded (historyRead.dropped); foldedSince then
+      finds the re-run in the open segment at or after foldSeg and skips.
+    - Also added: a job re-run twice during a query, with and without a
+      fold after each run, answers with neither earlier run (in the sealed
+      and overlay Givens); the decode test's doc comment now names the
+      delete.
+    - Red on HEAD with the final test file: 32 failures (24 stale
+      first-run answers across 6 scenarios, 4 post-index reads, 4
+      overtaken folds); the checkpoint case passes on HEAD.
+    - Mutants (scratch copy, 18; 17 killed): pointer compare (5), folded in
+      noteFolded (4), copy-missing not skipped, plus the 14 above re-run.
+      Survivor: folded read in skips against the dropped snapshot. It was
+      called equivalent here; that was wrong. It is the round-3 fix (see
+      below), and the round-2 code was the defect.
+    - Speed A/B vs HEAD, 6 alternating rounds: StatusDetails +1.9..+3.9%,
+      FullDetails -3.6..+9.3% under load 3-5; a 10-round rerun of
+      FullDetails/1400 gave +0.7% cold, +2.3% warm (about 6us per 1000
+      keys).
+    - Gates: go vet with the five tag sets clean; `make lint` 3 times, each
+      with a fresh cache, clean (go.sum unchanged); farmgate runs/p11rerun2
+      test PASS (1425), race PASS (1425), speed FAIL twice on one row
+      only, BenchmarkJobKey +137% and +141% (base ~29ns; head 37ns in
+      layout 0, 62-84ns in layouts 1-5). Job.Key is not in this diff. With
+      CGO_ENABLED=0 as speed.sh builds: HEAD product code plus this
+      round's test files alone reproduces it (layout 0 ~29ns but layouts
+      1-2 52-57ns, 3 36ns), this round's product code alone does not
+      (29-31ns in every layout), and both together give 37ns / 67-77ns.
+      `go tool nm` shows the test files move (*Job).Key and
+      (*jobKeyMemo).matches by 0x140 bytes in the binary; speedlayout.sh
+      pads only test code after the product code, so its layouts cannot
+      pool this away. A code-placement artifact of the test files, not a
+      product slowdown; needs the orchestrator's call on the speed gate.
+  - Review round 2 FAIL, one hole, fixed:
+    - Mid-drop hole: comparing the current dropped position with the one
+      noted holds throughout a fold that is already dropping at the copy,
+      since dropFolded raises folded, drops complete records batch by
+      batch, and only then raises dropped. A query that copies after the
+      fold raised folded and reads a key once that fold has dropped its
+      first completion and the overtaken re-run's archive has applied (to
+      the live plane only) saw it not live, with no overlay entry and an
+      unchanged dropped position, and answered with the first run. Red:
+      the reviewer's TestRevRedDropMidFold, folded into
+      TestHistoryQueryRerunDuringQuery as the overtaking-fold case's
+      mid-drop variant (the query reads from logFoldBatchHook once the
+      overlay entry is gone, asserting folded is past dropped then); the
+      round-2 code fails 4 queries (Expected 06:06:07, Actual 05:06:07);
+      the status count can only check n <= 1.
+    - Fix: skips compares the current folded position with the dropped
+      position noted at the copy. A fold raises folded before it drops
+      anything and dropped only once it has dropped it all, so equality
+      proves no drop since the copy nor one in progress at it; otherwise
+      foldedSince decides. Comments on historyRead.dropped, noteFolded and
+      skips state that invariant.
+    - JobKey speed waiver (orchestrator decision, reviewer confirmed):
+      BenchmarkJobKey's farmgate speed regression is a code-placement
+      artifact of the test files; the product diff alone leaves
+      (*Job).Key at the same address and about 29-30ns (evidence above).
+      A speed FAIL on that row alone is accepted; any other row is not.
+    - Red on HEAD with the final test file: 36 failures (24 stale first-run
+      answers, 4 post-index reads, 4 overtaken folds, 4 mid-drop reads).
+    - Mutants (scratch copy, 18, all killed): compare current dropped (the
+      round-2 code, 4), note folded (the round-1 code, 8), pointer compare
+      (5), copy-missing not skipped (8), plus the 14 earlier ones.
+    - Speed A/B vs HEAD, 6 alternating rounds: StatusDetails +1.4..+5.4%,
+      FullDetails -3.1..+6.8% (noise range as before).
+    - Gates: go vet with the five tag sets clean; `make lint` 3 times, each
+      with a fresh cache, clean (go.sum unchanged); farmgate runs/p11rerun3
+      test PASS (1425), race PASS (1425), speed PASS.
+  - Review round 3 FAIL, two more holes, and a redesign:
+    - Overtaken re-run read before its fold drops anything: the query
+      copies (first completion A, key live) once the fold that folded the
+      re-run B has raised folded; B's archive applies to the live plane
+      only; the query reads before the fold's batch drops A, so the overlay
+      entry is still A (same seq) and the key not live, and it answered A.
+    - segRefs and segRecent looked the key up before asking skips, so a
+      re-run archiving and folding into r's open segment between the two
+      left skips trusting a later lookup the caller had already made.
+    - Three rounds each found a new interleaving in the position-comparison
+      design (folded/dropped snapshots, foldSeg, foldedSince), so it is
+      replaced, by the orchestrator's decision, with a rule that depends on
+      no fold or drop ordering: a query answers for k with the complete
+      record of seq it is about to read only if, checked at once under
+      s.mu, k is not live and seq is the newest complete seq the store
+      holds of k (then logState.newestComplete: the higher of the history key
+      index entry and the seq the current segments' key index maps k to,
+      sealed or open). skips is now skips(k, seq), called with the seq of
+      the very entry each caller then reads.
+    - Premises checked in code: the history key index and the segments'
+      key entries hold the same complete record seqs (historyOutranksIn
+      compares them directly); foldIntoSegment commits the fold (applying
+      it to the open segment in place, under its lock) before dropFolded,
+      and unhistory drops a key's index entry only at or below the seq a
+      segment now holds; an overtaken complete record is outranked only by
+      the folded position or a held seq, so its seq is then in a segment;
+      lookup returns the newest segment's entry, open first, and a fold
+      writes a key's record only above the segments' last
+      (appendCompletions), so that entry has the highest seq; compaction
+      is offline and copies records unchanged; a seal publishes the sealed
+      segment in place of the open one with the same records; swapRefs
+      keeps each entry's seq. So at every instant either k is live, or its
+      newest completion is in the history key index or a segment.
+    - Callers now read exactly the entry they checked: archivedJob checks
+      the copy's overlay entry or the segRef it decodes; segRefs checks
+      each ref it returns; segRecent checks and decodes the looked-up ref
+      (the endedSince ref carries no seq, which the first draft passed and
+      the folds-answer-with-it cases caught); offerArchived and addStatus
+      check the entry they offer or add, addSegStatus taking the ref;
+      decodeSelected decodes through archivedJobsByKey, so re-checks what
+      it decodes and leaves out a candidate skipped by then. Removed as
+      dead: noteFolded, historyRead.dropped, foldedSince,
+      histIndex.newestFrom and foldSeg.
+    - Tests: the reviewer's TestRevRedOvertakenBeforeDrop is a third read
+      point (readBeforeDrop) of queryDuringOvertakingFold, across all five
+      queries; TestRevRedSegRefsLookupBeforeSkips is a reader-level case
+      (lookup, re-run archives and folds into r's open segment, then
+      skips with the looked-up ref's seq). All earlier cases pass.
+    - Cost: a current segments lookup per key cost StatusDetails/10000
+      +36% (history in the open segment). skips(k, seq, segSeq) now skips
+      that lookup only where it provably repeats the caller's own: the
+      caller passes the seq of k's entry in r's segments (the ref it reads,
+      or for an overlay entry a lookup of r's segments), and while the
+      store's segment index is still r's and its open segment has had no
+      commit since r took it (histOpen.commits, counted under the open
+      segment's lock before each commit changes it), a lookup now would
+      read the same immutable or unchanged index, so newest is
+      max(history entry, segSeq); otherwise logState.newestComplete looks
+      the key up in the current index. This rests on immutability, not on
+      fold ordering.
+    - More tests: the oldest-page query groups by EndTime, so its counts
+      show which completion each counted (an unchecked offer survived
+      before); a reader-level case selects an oldest page, re-adds the job,
+      then decodes the selection, which must leave it out.
+    - A reader-level recent case folds another completion into the open
+      segment during the read, so the full lookup path runs, with the
+      job's own completion in that segment: it must still be answered.
+    - Red on HEAD with the final test file (the reader case using HEAD's
+      liveness check): 42 failures.
+    - Mutants (scratch copy, 21; 20 killed): live check dropped (8);
+      history-only and segments-only newest, on the full and the
+      unchanged-index path (2, 36, 1, 22); `!=` to newest < seq (41);
+      segRecent passing the endedSince ref, which has no seq (1, killed by
+      the recent read case); decodeSelected decoding without a check (1);
+      overlay entries ignoring their segment seq (9); segsUnchanged always
+      true (5) or ignoring commits (1); commits never counted (1); liveKey
+      back in each of segRecent, segRefs, offerArchived (both paths),
+      addStatus (both) and archivedJob (both). Survivor: segRecent decoding
+      by key (r.jobs) instead of the refs it checked; no seam lies between
+      its check and its decode, and a lookup there can only reach the same
+      record or a newer one folded into r's open segment meanwhile, never
+      an older one.
+    - Speed A/B vs HEAD, 6 alternating rounds, with the unchanged-index
+      path: StatusDetails -2.4..-0.4%, FullDetails -5.1..+1.7% (the full
+      lookup on every key had given StatusDetails/10000 +36%).
+    - Gates: go vet with the five tag sets clean; `make lint` 3 times, each
+      with a fresh cache, clean (go.sum unchanged); farmgate runs/p11rerun4
+      test PASS (1425), race PASS (1425), speed PASS.
+  - Review round 4: correctness PASS (premises verified, 600-iteration
+    seeded stress of fold, seal and checkpoint during queries), FAIL on
+    cost: whenever a fold committed to r's open segment during a query, as
+    one does about once a second in production, newestComplete looked the
+    key up across every sealed segment under s.mu. The reviewer's 41-segment
+    benchmark with a fold every 5ms measured status count +72% and status
+    details +70% over HEAD.
+    - Fix (O(1) segments per key): r's sealed segments never change, so
+      only these can hold anything newer than segSeq, which skips' new
+      segsNewest reads: while the store's index is still r's, r's open
+      segment, and only once a commit has changed it; once the index has
+      changed, the store's open segment and the segments numbered after
+      r's last sealed one (segment numbers only grow, and a seal publishes
+      r's open segment under its own number, so it is among them),
+      newest first, stopping at the first that holds k. takeSegs notes r's
+      last sealed number. logState.newestComplete is removed as unused.
+    - Benchmark: BenchmarkRepGroupStatusManySegments (status_summary_decode
+      _test.go, with the RepGroup benchmarks): a 10k-job rep group in the
+      oldest of 41 sealed segments, quiet and while another job folds every
+      5ms. A/B vs HEAD, 6 alternating rounds: quiet +0.1% / -0.8%, folding
+      +6.5% (count) / +2.5% (details); StatusDetails -0.0..+4.1%,
+      FullDetails -2.8..+2.0%. It is not in speed.sh's benchmark list.
+    - Tests: reader-level cases that change the segments after the read
+      takes its index, asserting which path runs (index unchanged with a
+      commit to its open segment; index changed by a seal), for the job's
+      own completion (in the open segment, then another folds; the segment
+      seals and another folds into a new one: answered exactly) and for a
+      re-run (folds into r's open segment; folds then seals; folds, seals
+      and another folds into a new one: never the first). The reviewer's
+      deterministic probes are added as query cases (fold, seal, another
+      folds; fold then checkpoint; checkpoint then fold); its timing-based
+      stress is not.
+    - The first mutant run let "sealed-since check dropped" survive: the
+      reads look the re-run up in r's open segment object, which still
+      holds it after the seal, so they never held the first's ref. Added
+      lookup-then-check reader cases (look up, re-run completes and folds,
+      the segment seals, optionally another folds into a new one; then
+      check the looked-up ref), which kill it.
+    - Mutants (scratch copy, 13; 12 killed; the segsNewest ones re-run after
+      gocognit split out sealedSinceSeq): r's open segment check dropped
+      (1); the store's open segment check dropped (5); the sealed-since
+      check dropped, so the changed-index path reads the open segment only
+      (2); the changed-index path returning segSeq (6); the sealed-since
+      scan stopping one segment early (2); commits ignored (1) or not
+      counted (6); live check dropped (8); history ignored (22); segments
+      ignored (56); newest < seq (41); overlay segSeq ignored (24).
+      Survivor: r's last sealed number never noted, so a changed index
+      scans every sealed segment: right answers, cost only.
+    - Gates: go vet with the five tag sets clean; `make lint` 3 times, each
+      with a fresh cache, clean (go.sum unchanged) after splitting
+      sealedSinceSeq out of segsNewest (gocognit) and a wsl fix; farmgate
+      runs/p11rerun5 test PASS (1425), race PASS (1425), speed PASS.

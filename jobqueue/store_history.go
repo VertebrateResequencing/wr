@@ -218,13 +218,13 @@ type histRef struct {
 	entry histKeyEntry
 }
 
-// segRefs returns segRef of each of keys that has one, skipping keys that are
-// live if notLive.
+// segRefs returns segRef of each of keys that has one, skipping keys r skips
+// (see historyRead.skips) with the entry it names if notLive.
 func (r *historyRead) segRefs(keys []logKey, notLive bool) []histRef {
 	var refs []histRef
 
 	for _, k := range keys {
-		if ref, ok := r.segRef(k); ok && (!notLive || !r.s.liveKey(k)) {
+		if ref, ok := r.segRef(k); ok && (!notLive || !r.segSkips(k, ref)) {
 			refs = append(refs, ref)
 		}
 	}
@@ -243,15 +243,19 @@ func (r *historyRead) segJob(ref histRef) (*Job, error) {
 }
 
 // segRecent returns the archived jobs of r's segments that ended at or after
-// cutoff, but those live, those r's overlay copy has an entry of, and those
-// whose entry a later segment outranks.
+// cutoff, but those r skips (see historyRead.skips) with their entry, those
+// r's overlay copy has an entry of, and those whose entry a later segment
+// outranks, reading the entries it checked.
 func (r *historyRead) segRecent(cutoff time.Time) ([]historyRecent, error) {
 	ends := make(map[logKey]int64)
+
+	var refs []histRef
 
 	err := r.segs.endedSince(cutoff, func(ref histRef, end int64) {
 		k := ref.entry.key
 
-		if cur, ok := r.segRef(k); ok && sameHistRecord(cur, ref) && !r.s.liveKey(k) {
+		if cur, ok := r.segRef(k); ok && sameHistRecord(cur, ref) && !r.segSkips(k, cur) {
+			refs = append(refs, cur)
 			ends[k] = end
 		}
 	})
@@ -259,10 +263,8 @@ func (r *historyRead) segRecent(cutoff time.Time) ([]historyRecent, error) {
 		return nil, err
 	}
 
-	keys := slices.Collect(maps.Keys(ends))
-
-	jobs, err := r.jobs(keys)
-	if err != nil {
+	jobs := make(map[logKey]*Job, len(refs))
+	if err = r.segJobs(refs, jobs); err != nil {
 		return nil, err
 	}
 
