@@ -173,7 +173,10 @@ Deploy creates all the necessary cloud resources (networks, keys, security
 profiles etc.) and starts a cloud server, on which 'wr manager' is run. In a
 production deployment the remote manager will use a copy of the latest version
 of the wr database, taken from your S3 db backup location, or if you don't use
-S3, from your local filesystem.
+S3, from your local filesystem. In that case deploy first writes the database
+directory to a temporary file beside it, removed once uploaded, so it needs
+write access to the directory holding it and free disk there about the size
+of the database.
 
 Deploy then sets up ssh forwarding in the background that lets you use the
 normal wr command line utilities such as 'wr add' and view the wr website

@@ -48,6 +48,8 @@ import (
 
 	jqs "github.com/VertebrateResequencing/wr/jobqueue/scheduler"
 	. "github.com/smartystreets/goconvey/convey"
+	"github.com/ugorji/go/codec"
+	"go.nanomsg.org/mangos/v3"
 )
 
 const (
@@ -203,6 +205,21 @@ func TestBackupStreamLifecycle(t *testing.T) {
 			"towards maxBackupStreams", func() {
 			So(jq.fetchBackup(backupStreamFailingWriter{err: errBackupStreamTestWrite}), ShouldEqual,
 				errBackupStreamTestWrite)
+
+			backupStreamAssertNoneHeld(jq)
+		})
+
+		Convey("a backup whose chunk request fails, as one whose reply times out does, fails "+
+			"Client.BackupDB with that error and is ended at once, so it no longer counts "+
+			"towards maxBackupStreams", func() {
+			realSock := jq.sock
+			jq.sock = &backupStreamChunkTimeoutSocket{Socket: realSock, ch: jq.ch}
+
+			err := jq.BackupDB(path)
+
+			jq.sock = realSock
+
+			So(errors.Is(err, mangos.ErrRecvTimeout), ShouldBeTrue)
 
 			backupStreamAssertNoneHeld(jq)
 		})
@@ -473,6 +490,42 @@ func backupStreamHoldProducer() func() {
 	backupProduceHook.Store(&produce)
 
 	return release
+}
+
+// backupStreamChunkTimeoutSocket is the socket it wraps, except that the reply
+// to the first request for a chunk of a started backup fails with
+// mangos.ErrRecvTimeout, as it does when the manager answers too slowly. The
+// request itself still reaches the manager.
+type backupStreamChunkTimeoutSocket struct {
+	mangos.Socket
+
+	ch     codec.Handle
+	armed  bool
+	failed bool
+}
+
+func (s *backupStreamChunkTimeoutSocket) Send(msg []byte) error {
+	cr := &clientRequest{}
+	if err := codec.NewDecoderBytes(msg, s.ch).Decode(cr); err != nil {
+		return err
+	}
+
+	if !s.failed && cr.Method == requestMethodBackupChunk && cr.BackupID != "" && !cr.BackupCancel {
+		s.armed = true
+		s.failed = true
+	}
+
+	return s.Socket.Send(msg)
+}
+
+func (s *backupStreamChunkTimeoutSocket) Recv() ([]byte, error) {
+	if s.armed {
+		s.armed = false
+
+		return nil, mangos.ErrRecvTimeout
+	}
+
+	return s.Socket.Recv()
 }
 
 // backupStreamSignalAfterWriter closes ch once n bytes have been written

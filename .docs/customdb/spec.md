@@ -4320,14 +4320,17 @@ unfetched for `backupStreamIdleTimeout` (twice `ClientMinRequestTimeout`,
 so 120s, as it counts a reply's transfer too) is abandoned, as are all of
 them when the manager stops, before its readers stop, so the store's backup
 ends and a waiting chunk request is told the manager is stopping. A client
-that fails to write a chunk asks the manager to end the backup at once. At
-most `maxBackupStreams` (4) run at once. The store's backup stays open for
-the whole fetch: on the log store it holds `ckptMu`, so checkpoints and E4
-backup ticks wait for it and concurrent backups run one after another. A
-store backup that fails, even with an error wrapping `io.EOF`, fails
-`Client.BackupDB`, which leaves no file. The file the client writes is
-byte-for-byte what `backup(w)` wrote. A client and manager of different
-versions fail the backup with an error rather than write part of one.
+that fails to write a chunk asks the manager to end the backup at once.
+Amended 2026-12-08 (PR review pass 11, A8): so does one whose request for
+a chunk fails, as when its reply times out, returning the request's error
+whether or not the manager hears it. At most `maxBackupStreams` (4) run
+at once. The store's backup stays open for the whole fetch: on the log
+store it holds `ckptMu`, so checkpoints and E4 backup ticks wait for it
+and concurrent backups run one after another. A store backup that
+fails, even with an error wrapping `io.EOF`, fails `Client.BackupDB`,
+which leaves no file. The file the client writes is byte-for-byte what
+`backup(w)` wrote. A client and manager of different versions fail the
+backup with an error rather than write part of one.
 
 **Package:** `jobqueue/`
 **File:** `jobqueue/store_backup.go`

@@ -40,6 +40,10 @@ project adheres to [Semantic Versioning](http://semver.org/).
   most every 30 seconds. Completed commands' output, which wr 0.37.0 to
   0.37.2 kept in the database, is not converted, so a database from those
   versions no longer needs `wr manager compact` before the manager starts.
+  `wr cloud deploy` without an S3 backup location now uploads the database
+  directory by first writing it to a temporary file beside it, removed once
+  uploaded, so it needs write access to the directory holding
+  `managerdbfile` and free disk there about the size of the database.
 - To go back to an older wr after the conversion: stop the manager, remove
   the `db` and `db_bk` directories, rename `db.bolt-pre-<version>` to `db`
   and, if present, `db_bk.bolt-pre-<version>` to `db_bk` (for an S3 backup,

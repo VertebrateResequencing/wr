@@ -1858,13 +1858,18 @@ func (c *Client) fetchBackup(w io.Writer) error {
 }
 
 // fetchBackupChunks writes each chunk of backup id to w in turn, until the
-// last. A chunk it fails to write ends the backup.
+// last. A chunk it fails to fetch or write ends the backup, so that the manager
+// does not keep its store's backup open until the idle timeout; a chunk request
+// the manager itself failed had already ended it, and ending it again is
+// harmless.
 func (c *Client) fetchBackupChunks(w io.Writer, id string) error {
 	var offset int64
 
 	for {
 		resp, err := c.request(&clientRequest{Method: requestMethodBackupChunk, BackupID: id, BackupOffset: offset})
 		if err != nil {
+			c.cancelBackup(id)
+
 			return err
 		}
 

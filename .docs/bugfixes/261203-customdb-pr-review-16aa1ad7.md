@@ -9537,18 +9537,45 @@
 
 ## Pass 11, area A8 (server + client), 2026-12-08
 
-- [ ] A failed backup chunk request (eg. a client timeout) returns without
+- [x] A failed backup chunk request (eg. a client timeout) returns without
   cancelling the stream (jobqueue/client.go:1866-1868; only a failed
   w.Write calls c.cancelBackup), so the manager keeps the store's backup
   open, on the log store holding ckptMu, until backupStreamIdleTimeout
   (120s) ends it: checkpoints, E4 backup ticks and other backups wait
   meanwhile. Cancel (best effort) on a chunk request error too.
+  - Red: `CGO_ENABLED=1 go test -tags netgo --count 1 ./jobqueue -run
+    'TestBackupStreamLifecycle'` failed at backup_stream_test.go:318 with
+    `Actual: 'jobqueue backupchunk(): too many backups are being fetched
+    from the manager; try again once one has finished'`: after the chunk
+    request failed the stream was still held.
+  - Approach: new TestBackupStreamLifecycle case drives the real
+    `Client.BackupDB` against a test manager through a socket wrapper
+    (backupStreamChunkTimeoutSocket) that fails the reply to the first chunk
+    request of a started backup with mangos.ErrRecvTimeout, then asserts the
+    error is that timeout and that maxBackupStreams backups can start (none
+    held; the idle timeout is 10 minutes, so no wait). fetchBackupChunks now
+    calls cancelBackup on a chunk request error too and returns the
+    request's own error (cancelBackup ignores its own). Spec E5 has a dated
+    2026-12-08 amendment. Mutant (drop the new cancel, scratch copy): the
+    test fails at line 318 as above.
 
 ## Pass 11, area A9 (cmd + tooling + docs), 2026-12-08
 
-- [ ] `wr cloud deploy` without S3 now writes the whole exported store to a
+- [x] `wr cloud deploy` without S3 now writes the whole exported store to a
   temporary file beside dbFile (cmd/cloud.go uploadExportedStore, via
   createExportFile) before uploading it, so it needs free disk about the
   size of the local database there and write access to that directory;
   develop uploaded the bbolt file directly. Neither the deploy help
   (cmd/cloud.go:170-176) nor the CHANGELOG says so.
+  - Red: none (docs only); the claim was checked in the code: only a
+    production deploy without an S3 `managerdbbkfile`
+    (bootstrapDBBackupLocation) uploads, and only a database directory is
+    exported (uploadLocalDB; a bbolt file still goes up as is). The export
+    is the store's backup tar, made by os.CreateTemp beside the resolved
+    database path and removed (defer os.Remove) once uploaded; a killed
+    deploy's leftovers are removed by the next (removeStaleExports).
+  - Approach: one sentence added to the CHANGELOG's Changed database-format
+    bullet and to the `wr cloud deploy` long help.
+  - Accepted on the orchestrator's check (A8/A9 round): red test recorded,
+    mutant (no cancel) killed, vet 5 tag sets and lint 3x clean, farmgate
+    runs/p11a89fix test PASS (1433), race PASS (1433).
