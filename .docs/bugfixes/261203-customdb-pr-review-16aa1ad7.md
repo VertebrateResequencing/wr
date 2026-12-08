@@ -9685,9 +9685,16 @@
   - Accepted on the orchestrator's check (small prescribed fix restoring
     develop's guard): red recorded, mutant killed, vet 5 tag sets and lint
     3x clean, farmgate runs/p12a4fix test PASS (1436), race PASS (1436).
-- [ ] countUndecodedJobs drops a group's undecoded count when the group has
+- [x] countUndecodedJobs drops a group's undecoded count when the group has
   no decoded member, so with limit 1, two complete jobs in a group, and the
   selected one re-added (live) before decode, the other complete job
   vanishes from `wr status` instead of showing as Similar. develop has the
   same `--` but could never reach it (a bolt View is a snapshot); here a
   concurrent re-add reaches it.
+  - No change (orchestrator's decision): it needs a re-add racing one
+    query's decode of the very job selected, and lasts for that one query;
+    the next query shows the group's remaining complete job again. Showing
+    it in the racing query would mean selecting and decoding a replacement,
+    re-entering the race. History reads are not snapshots on the log store
+    (spec, Folder and history), so one query racing a re-add may show
+    either side of it; this is that, not a lasting difference from develop.
