@@ -9653,3 +9653,16 @@
     vet 5 tag sets, lint 3x clean; farmgate runs/p12a1rev test PASS (1436),
     race PASS (1436), speed PASS. Reviewer mutants: 4 killed, 2 survived as
     equivalent (recovery-only backlog unlook; take-outside-lock window).
+
+## Pass 12, area A4 (history + fold), 2026-12-08
+
+- [ ] A candidate decodeSelected skips at decode time is still counted, so
+  `wr status` reports a phantom "Similar" complete job: decodeSelected
+  (jobqueue/store_history_read.go ~661-666) adds to page.fetched only for a
+  decoded job but never takes the skipped candidate out of page.counted, so
+  Server.oldestCompleteJobsByRepGroup's undecoded = counted - fetched counts
+  one complete job that does not exist (while the re-added job also shows
+  as live). develop's decodeArchivedJobs undid the count
+  (`page.counted[selected[i].group]--`). Reviewer red: logFrameReadHook
+  re-adds the rerun job during selectOldest; counted=1 fetched=0, expected
+  counted-fetched == 0.
