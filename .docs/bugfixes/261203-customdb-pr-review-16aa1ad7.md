@@ -10102,3 +10102,14 @@
 
   Both: fixed as decided; lint 0 issues, farmgate runs/p13a9fix test
   PASS. Accepted on the orchestrator's check.
+
+## Pass 14, area A1 (live log), 2026-12-09
+
+- [x] Smell: logStore.writing (store_log.go) is counted on every write and
+  change but read only by tests (flush/foldFlushed and the add, change,
+  held and backlog tests), with counted/uncounted flags on error paths to
+  keep it right. Decision, no change: an atomic add per write costs
+  nothing measurable; the count is what lets tests wait for every write,
+  queued change included, to finish without a sleep; moving it behind a
+  seam would duplicate the write paths' error handling it rides on. Not a
+  defect, so pass 14 A1 counts as clean.
