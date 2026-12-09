@@ -9892,3 +9892,22 @@
   stays untested, as reaching it needs over 2GiB of memory and a seam
   would change production code for a one-line guard. Farmgate
   runs/p12a6fix test and race PASS. Accepted on the orchestrator's check.
+
+## Pass 12, area A9 (cmd/tooling/docs), 2026-12-09
+
+- [ ] developers/soak/diskguard.sh logs db_mb and bk_mb with `stat -L -c %s`
+  of $SOAK_RUN/db and db_bk, which are now directories, so every soak's
+  disk.tsv logs db_mb=0 bk_mb=0 (the 1g.6 incidental fixed the same bug in
+  prodsim's sampler and wrdev.sh's restarts.tsv but missed this). Reviewer
+  red: a 5MiB file in each of run/db and run/db_bk logs db_mb=0 bk_mb=0.
+  Decision: measure with `du -sbL`, as wrdev.sh's prodsim_db_mb does.
+- [ ] CHANGELOG.md and DEVELOPERS.md (on-disk table, managerdbbkfile
+  paragraph) do not say that lost+found in a store directory at
+  managerdbfile holds nothing, so managerdbfile can be a new mount point,
+  nor that wr cannot replace a mount point there (restoring it from backup,
+  or putting back a teardown's .sync, fails with "could not remove it",
+  leaving it untouched). Decision: one CHANGELOG sentence beside the backup
+  directory one, and a matching DEVELOPERS.md sentence or table row.
+- [ ] DEVELOPERS.md's WR_STORE_REPLAY bullet does not say a replay now
+  fails on a recording damaged before its end (a torn last frame still ends
+  it cleanly). Decision: add half a sentence.
