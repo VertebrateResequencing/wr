@@ -370,8 +370,7 @@ func backupHoldsNothing(backup backupTarget, form backupForm) bool {
 }
 
 // dirHoldsNothing reports whether the directory at path can be read and
-// holds only subdirectories that hold no data (see holdsNoData), none under a
-// name a store backup writes, which a restore refuses (see dirTarget.list).
+// holds only subdirectories that hold no data (see holdsNoData).
 func dirHoldsNothing(path string) bool {
 	entries, err := os.ReadDir(path)
 	if err != nil {
@@ -379,7 +378,7 @@ func dirHoldsNothing(path string) bool {
 	}
 
 	for _, entry := range entries {
-		if isStoreNameTaken(entry) || !holdsNoData(path, entry) {
+		if !holdsNoData(path, entry) {
 			return false
 		}
 	}
@@ -392,9 +391,12 @@ func dirHoldsNothing(path string) bool {
 // isLostFound), which is not read, or one that is empty. A backup
 // location holding nothing else, as a new filesystem's mount point or a
 // directory made for the backup does, is a new backup, and each is left as it
-// is. A subdirectory that cannot be read is not known to hold nothing.
+// is. A subdirectory that cannot be read is not known to hold nothing, nor is
+// one under a name a store backup writes (see isStoreNameTaken), which every
+// tick and restore refuses (see dirTarget.readDir), so that a restore does
+// not take its backup for a new one, nor a development wipe leave it unnamed.
 func holdsNoData(dir string, entry fs.DirEntry) bool {
-	if !entry.IsDir() {
+	if !entry.IsDir() || isStoreNameTaken(entry) {
 		return false
 	}
 

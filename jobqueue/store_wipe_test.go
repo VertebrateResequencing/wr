@@ -2323,6 +2323,56 @@ func TestStoreDevWipeKeepsDirs(t *testing.T) {
 		})
 	})
 
+	Convey("Given a development log store holding a job, with a backup directory also holding an empty "+
+		"subdirectory under a name a store backup writes, and forced backups", t, func() {
+		withManualBackupTicks()
+
+		cfg := storeWipeSeeded(ctx, t)
+		cfg.wipeDevDB, cfg.forceBackups = true, true
+
+		const taken = "0000ffff.ckpt"
+
+		So(os.Mkdir(filepath.Join(cfg.dbBkFile, taken), dbUnreadableDirMode), ShouldBeNil)
+
+		Convey("a start wipes the store's files from both, keeps the subdirectory, warning that it did, and "+
+			"the first tick refuses the backup for holding it", func() {
+			capture := captureLogsAtLevel("warn")
+
+			Reset(clog.ToDefault)
+
+			result := openStoreBounded(ctx, cfg)
+			So(result.err, ShouldBeNil)
+			So(result.s, ShouldHaveSameTypeAs, &logStore{})
+
+			s := result.s.(*logStore) //nolint:forcetypeassert,errcheck // asserted just above
+			soStoreHoldsNoJobs(s)
+
+			So(capture.String(), ShouldContainSubstring, `msg="`+devWipeKeptLogMsg+`" path=`+cfg.dbBkFile+
+				` files=[`+taken+`]`)
+			So(dirNames(t, cfg.dbBkFile), ShouldResemble, []string{taken})
+
+			addIncTestJobs(ctx, s, "dev start keeps taken dir", 1)
+			So(s.backupTick(), ShouldWrap, errBackupNameTaken)
+			So(s.close(ctx), ShouldBeNil)
+		})
+
+		Convey("and nothing else, a start warns that it could not remove the backup, which holds the "+
+			"subdirectory and none of a store's files, keeps it, and creates an empty store", func() {
+			for _, name := range dirNames(t, cfg.dbBkFile) {
+				if name != taken {
+					So(os.Remove(filepath.Join(cfg.dbBkFile, name)), ShouldBeNil)
+				}
+			}
+
+			warnings := wipingOpenWarnings(ctx, cfg)
+
+			So(warnings, ShouldContainSubstring, `msg="Failed to remove database backup file" path=`+
+				cfg.dbBkFile)
+			So(warnings, ShouldContainSubstring, "holds "+taken+"/ and none of a store's files")
+			So(dirNames(t, cfg.dbBkFile), ShouldResemble, []string{taken})
+		})
+	})
+
 	conveyUnlessRoot("Given a development log store holding a job, whose db directory also holds an unreadable "+
 		"lost+found, as an ext4 mount point does, with a backup directory and forced backups", t, func() {
 		withManualBackupTicks()

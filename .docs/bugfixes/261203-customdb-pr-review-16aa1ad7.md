@@ -9986,7 +9986,7 @@
 
 ## Pass 13, area A5 (backup/compact/export), 2026-12-09
 
-- [ ] Since 5bca1be6 the dev wipe's storeDirFilesToRemove (store_wipe.go)
+- [x] Since 5bca1be6 the dev wipe's storeDirFilesToRemove (store_wipe.go)
   skips, unnamed, an empty subdirectory of a backup whose name a store
   backup writes (eg 0000ffff.ckpt/), because countsForNothing ->
   holdsNoData counts any empty subdirectory for nothing, though
@@ -9997,3 +9997,28 @@
   devWipeKeptLogMsg, tick fails. Decision: an entry under a name a store
   backup writes never counts for nothing, in the wipe as in
   dirHoldsNothing (one shared rule), so the wipe keeps and names it.
+  - Caller audit: holdsNoData is reached by countsForNothing's backup
+    branch (dirContentAt of a backup, only through refuseNotStoreBackup,
+    which only the dev wipe calls; storeDirFilesToRemove), by
+    dirHoldsNothing (restore's backupHoldsNothing) and by dirTarget.list,
+    whose readDir refuses every isStoreNameTaken entry first, so list,
+    ticks and restore are unchanged; restore's refuseRestoringOverForeign
+    and storeDirContentAt pass storeDir true, which never reaches
+    holdsNoData. The rule goes in holdsNoData, so dirHoldsNothing drops
+    its own isStoreNameTaken check.
+  - Red: `go test -tags netgo -count 1 ./jobqueue -run
+    TestStoreDevWipeKeepsDirs` (new Convey: seeded backup plus an empty
+    0000ffff.ckpt/; and that dir alone): FAIL at store_wipe_test.go:2350,
+    no `msg="development wipe left files no store writes" path=...bak
+    files=[0000ffff.ckpt]`, and at :2369, no "Failed to remove database
+    backup file" naming it (the wipe took the backup for a fresh one).
+  - Approach: holdsNoData returns false for an isStoreNameTaken entry. A
+    backup holding only such an empty directory is now refused by the
+    wipe (errNotABackup, logged at warn, naming 0000ffff.ckpt/), as one
+    holding the directory non-empty already was.
+
+  Fixed: holdsNoData never counts an isStoreNameTaken entry, and
+  dirHoldsNothing relies on it. A backup holding only such an empty dir is
+  now refused by the wipe as not a backup (warned, kept), as a non-empty
+  one already was; accepted as consistent. Mutants killed; farmgate
+  runs/p13a5fix test and race PASS. Accepted on the orchestrator's check.
