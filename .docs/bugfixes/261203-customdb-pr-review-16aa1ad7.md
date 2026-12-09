@@ -10412,3 +10412,22 @@
   only; foreignWarned doc updated. Four mutants killed (M3, store dirs
   too, killed by a new store_open_test case). Farmgate runs/p16a5fix test
   and race PASS. Accepted on the orchestrator's check.
+
+## Pass 16, area A7 (convert+glue), 2026-12-09
+
+- [ ] A bbolt file truncated below its meta's high-water mark passes the
+  conversion's step 0 (validate reads only meta pages and the root), is
+  set aside at step 3, then step 4 faults on an mmap page past EOF: a
+  SIGBUS fatal error recover() cannot catch, so every start (resuming from
+  .converting/SOURCE) dies the same way, dbFile stays empty and the
+  backup is never restored, against spec E1 "Corrupt source" ("a corrupt
+  bbolt file never loops on resume"). Reviewer red (TestP16A7BuildTruncated
+  / TestP16A7ConvertTruncated, scratch): "fatal error: fault [signal
+  SIGBUS ...] decodeStoredJob ... convertBoltDB", twice. Decision: step 0
+  refuses as corrupt (errConvertSourceRead -> errStoreCorrupt, renamed
+  back, backup restored) a source whose high-water mark (pgid x page
+  size) exceeds its file size; and the goroutine reading the source runs
+  with debug.SetPanicOnFault(true) (old value restored), with
+  recoverSourcePanic and storeBuild.recoverPanic classing a fault panic
+  (value with Addr() uintptr) as errConvertSourceRead, not
+  errConvertPanicked, so any other mmap fault fails the same way.
