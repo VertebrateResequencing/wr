@@ -195,6 +195,11 @@ Performance only.
   be written. For the database it now warns, as it now also does when the
   local database cannot be uploaded, and leaves the server's own database in
   place; for the key it stops, leaving the server as it was.
+- Cancelling the Go client's `AddAndWait` (or `client.Scheduler`'s
+  `SubmitJobsAndWait`) after its wait had given up on the manager being
+  unreachable now returns within about the client's timeout, with the jobs
+  that finished, instead of retrying for up to the manager's retry time (24h
+  by default).
 
 #### If `managerdbfile` is a symbolic link
 - `wr cloud teardown` now updates the database the link points to and keeps

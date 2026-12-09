@@ -10889,7 +10889,7 @@
 
 ## Pass 19, area A9 (cmd/tooling/docs), 2026-12-09
 
-- [ ] CHANGELOG.md has no Fixed entry for the AddAndWait cancel fix
+- [x] CHANGELOG.md has no Fixed entry for the AddAndWait cancel fix
   (96732a50, refined by 184fedbb): on v0.39.0/develop, an outage-riding
   client (client.Scheduler.SubmitJobsAndWait) whose wait gave up on an
   outage ignored a later cancel and retried for the whole RetryTime (24h
@@ -10898,3 +10898,8 @@
   group: cancelling AddAndWait or SubmitJobsAndWait after its wait gave up
   on an outage now returns within about the client's timeout, with the
   jobs that finished, instead of retrying for up to the retry time.
+  - Approach: one bullet last in that group (narrowest impact: Go client
+    callers only), checked against v0.39.0's fetchSeenTerminalJobs.
+
+  Fixed: bullet added; lint 0 issues, farmgate runs/p19docs test PASS.
+  Accepted on the orchestrator's check.
