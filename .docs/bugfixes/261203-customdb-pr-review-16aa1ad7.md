@@ -11282,3 +11282,13 @@
   the item). Three mutants killed; TestStoreCrash and farmgate
   runs/p23a2fix test and race PASS. Accepted on the orchestrator's
   check; pass 24 A1/A2 review it fresh.
+
+## Pass 23, area A5 (backup/compact/export), 2026-12-09
+
+- [ ] Spec wording: the Recovery step 4 2026-12-09 (pass 23) amendment
+  says the torn-note checkpoint is taken by "an open that serves writes
+  (a manager start)", but E2's recovery of `.restoring` (prepareRestore ->
+  openLogStore) goes through openBackedLogStore too and would take it.
+  Reachable only with a damaged backup, and harmless (the first tick then
+  starts the backup again). Decision: add "and E2's recovery of
+  .restoring" to the amendment. Doc only; batch with other pass 23 docs.
