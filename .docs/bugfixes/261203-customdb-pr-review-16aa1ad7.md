@@ -10022,3 +10022,19 @@
   now refused by the wipe as not a backup (warned, kept), as a non-empty
   one already was; accepted as consistent. Mutants killed; farmgate
   runs/p13a5fix test and race PASS. Accepted on the orchestrator's check.
+
+## Pass 13, area A6 (open/record/stats), 2026-12-09
+
+- [ ] The pass 12 replay fix (486d073c) still replays a recording damaged
+  in an earlier frame's length field as a whole one: a flipped length bit
+  that declares a valid length running past EOF makes wal.TornTail call
+  it a torn tail, so recording.scan (store_replay.go) returns nil and the
+  replay silently drops that frame and all after it. Reviewer red
+  (TestP13A6FirstFrameLengthDamaged, scratch: log[2] ^= 0x01 in a
+  three-call recording): calls=0 err=nil. Decision: recordingStore.close
+  appends an end-marker frame; a recording holding the marker must scan
+  exactly to it at the file's end, else errRecordingDamaged; only a
+  recording without one (cut short by a crash, or recorded before this)
+  may end in a torn tail, judged by TornTail as now. The marker is not a
+  call: replay and recordedWriteSpans skip it, and the documented gate
+  recording (no marker) still replays.
