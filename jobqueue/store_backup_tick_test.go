@@ -3963,6 +3963,137 @@ func TestLogStoreIncrementalBackupAfterUnswappedCheckpoint(t *testing.T) {
 	})
 }
 
+func TestLogStoreIncrementalBackupSkipsInvalidCheckpoint(t *testing.T) {
+	if runnermode || servermode {
+		return
+	}
+
+	ctx := context.Background()
+
+	Convey("Given a log store in production deployment at the target of a link at the db file, reopened from its "+
+		"newest checkpoint past a newer checkpoint file with no valid trailer", t, func() {
+		withManualBackupTicks()
+		pauseLogFolder()
+
+		logPath, logCtx := managerLogContext(t, ctx)
+		cfg := incBackupConfig(t, internal.Production)
+		target := filepath.Join(t.TempDir(), "target.db")
+		So(os.Symlink(target, cfg.dbFile), ShouldBeNil)
+
+		first, err := openLogStoreLocked(ctx, cfg)
+		So(err, ShouldBeNil)
+
+		addIncTestJobs(ctx, first, "inc invalid a", 5)
+		checkpointed(first)
+		So(first.backupTick(), ShouldBeNil)
+		addIncTestJobs(ctx, first, "inc invalid b", 5)
+
+		newest := checkpointed(first)
+		So(first.close(ctx), ShouldBeNil)
+
+		bad := checkpointPath(target, newest+1)
+		So(os.WriteFile(bad, []byte("not a checkpoint"), 0o600), ShouldBeNil)
+
+		s := openIncBackupStore(logCtx, cfg)
+		So(s.checkpointFrom(), ShouldEqual, newest)
+
+		jobs := addIncTestJobs(ctx, s, "inc invalid c", 5)
+
+		skipped := func() []string {
+			return logLinesContaining(readLogFile(t, logPath), checkpointInvalidSkippedLogMsg)
+		}
+
+		loggedOnce := func() {
+			lines := skipped()
+			So(lines, ShouldHaveLength, 1)
+			So(lines[0], ShouldContainSubstring, "lvl=warn")
+			So(logLineValue(lines[0], "file"), ShouldEqual, checkpointPath(cfg.dbFile, newest+1))
+		}
+
+		Convey("a checkpoint deletes it with the files before its cut, logging it at warn under the db file, "+
+			"and ticks succeed", func() {
+			So(s.checkpoint(), ShouldBeNil)
+			So(bad, shouldNotExist)
+			So(s.backupTick(), ShouldBeNil)
+			So(s.backupTick(), ShouldBeNil)
+
+			So(checkpointFiles(s.dir), ShouldResemble, []uint32{s.checkpointFrom()})
+			loggedOnce()
+		})
+
+		Convey("while a checkpoint that failed with Refs unswapped keeps it, ticks succeed and log it once, and "+
+			"the next checkpoint deletes it", func() {
+			undo := divergeLiveJob(ctx, s, jobs[0])
+
+			So(s.checkpoint(), ShouldWrap, errCheckpointRefsUnswapped)
+
+			for range 3 {
+				So(s.backupTick(), ShouldBeNil)
+			}
+
+			So(bad, shouldExist)
+			loggedOnce()
+
+			undo()
+
+			So(s.checkpoint(), ShouldBeNil)
+			So(bad, shouldNotExist)
+			So(s.backupTick(), ShouldBeNil)
+			So(checkpointFiles(s.dir), ShouldResemble, []uint32{s.checkpointFrom()})
+			loggedOnce()
+		})
+
+		Convey("one that cannot be read fails each tick with the error reading it, logging no skip", func() {
+			Reset(func() { So(os.Chmod(bad, 0o600), ShouldBeNil) })
+
+			So(os.Chmod(bad, 0), ShouldBeNil)
+
+			divergeLiveJob(ctx, s, jobs[0])
+
+			So(s.checkpoint(), ShouldWrap, errCheckpointRefsUnswapped)
+			So(s.backupTick(), ShouldWrap, fs.ErrPermission)
+			So(skipped(), ShouldBeEmpty)
+		})
+	})
+}
+
+// divergeLiveJob deletes job from s, then makes each checkpoint of s put its
+// live entry back in memory before swapping Refs, so that the checkpoint fails
+// with errCheckpointRefsUnswapped, until the returned func or the end of the
+// Convey block undoes it.
+func divergeLiveJob(ctx context.Context, s *logStore, job *Job) func() {
+	k, err := parseLogKey(job.Key())
+	So(err, ShouldBeNil)
+
+	s.mu.RLock()
+	stale := *s.state.live[k]
+	s.mu.RUnlock()
+
+	So(s.deleteLiveJobs(ctx, []string{job.Key()}), ShouldBeNil)
+
+	diverged := func() error { //nolint:unparam // a logCheckpointRenameHook, which can fail
+		s.mu.Lock()
+		s.state.live[k] = &stale
+		s.mu.Unlock()
+
+		return nil
+	}
+
+	logCheckpointRenameHook.Store(&diverged)
+
+	undo := func() {
+		logCheckpointRenameHook.CompareAndSwap(&diverged, nil)
+
+		s.mu.Lock()
+		delete(s.state.live, k)
+		s.mu.Unlock()
+	}
+
+	Reset(undo)
+
+	return undo
+}
+
 func TestLogStoreIncrementalBackupTicker(t *testing.T) {
 	if runnermode || servermode {
 		return

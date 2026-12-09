@@ -1675,14 +1675,17 @@ type logStore struct {
 	// newest but keeps the files its Refs still read. It also guards ckptNums,
 	// the numbers of the checkpoint files, ascending, which recovery lists and
 	// the store then keeps, as walNums. backup holds it so that no checkpoint
-	// deletes a file it copies. The checkpointer goroutine stops
+	// deletes a file it copies. It guards ckptInvalidWarned too, the
+	// checkpoints with no valid trailer already logged (see
+	// warnCheckpointInvalid). The checkpointer goroutine stops
 	// once ckptStop is closed, closing ckptExited as it ends.
-	ckptMu     sync.Mutex
-	ckptFrom   uint32
-	delFrom    uint32
-	ckptNums   []uint32
-	ckptStop   chan struct{}
-	ckptExited chan struct{}
+	ckptMu            sync.Mutex
+	ckptFrom          uint32
+	delFrom           uint32
+	ckptNums          []uint32
+	ckptInvalidWarned map[uint32]bool
+	ckptStop          chan struct{}
+	ckptExited        chan struct{}
 
 	// foldBacklog is the folder's note of the newest checkpoint's backlog,
 	// which only the folder, holding foldMu, reads and sets.

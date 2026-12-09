@@ -93,6 +93,13 @@ const (
 	checkpointFailedLogMsg   = "checkpoint failed"
 	checkpointFailedLogEvery = time.Minute
 
+	// checkpointInvalidSkippedLogMsg is logged at warn, once per file for the
+	// life of the store, for a checkpoint file with no valid trailer that the
+	// search for one an incremental backup can ship skips (see
+	// checkpointForBackup).
+	checkpointInvalidSkippedLogMsg = "incremental backup skipped a checkpoint file with no valid trailer, which it " +
+		"can never ship; the next checkpoint deletes it"
+
 	// checkpointHeaderLen is the length of a checkpoint's header record: its
 	// magic, walFrom, histFrom's file and offset, max seq, live jobs and
 	// records.
@@ -1453,7 +1460,11 @@ func (s *logStore) deleteRedundant(walFrom uint32) error {
 // seal, in the open segment, a backup can take this one instead (spec E4, step
 // 4), whose wal files from walFrom on it holds: the checkpoint made last before
 // a seal always qualifies, as no checkpoint's histFrom is past the folded
-// position, which the seal covers.
+// position, which the seal covers. It skips a checkpoint with no valid trailer,
+// as recovery does (see newestCheckpoint), since it can never be shipped,
+// logging it (see warnCheckpointInvalid), so that the checkpoint deleting older
+// ones deletes it too; an error reading one is returned, being no evidence of
+// damage. The caller holds ckptMu.
 func (s *logStore) checkpointForBackup(ckpts []uint32, walFrom uint32) (uint32, error) {
 	sealed := s.sealedFolded()
 
@@ -1463,6 +1474,12 @@ func (s *logStore) checkpointForBackup(ckpts []uint32, walFrom uint32) (uint32, 
 		}
 
 		histFrom, errh := checkpointHistFromOf(s.dir, n)
+		if errors.Is(errh, errCheckpointInvalid) {
+			s.warnCheckpointInvalid(n)
+
+			continue
+		}
+
 		if errh != nil {
 			return 0, errh
 		}
@@ -1473,6 +1490,23 @@ func (s *logStore) checkpointForBackup(ckpts []uint32, walFrom uint32) (uint32, 
 	}
 
 	return 0, nil
+}
+
+// warnCheckpointInvalid logs checkpointInvalidSkippedLogMsg at warn for
+// checkpoint n, naming its file under dbFile as configured, unless it already
+// did. The caller holds ckptMu.
+func (s *logStore) warnCheckpointInvalid(n uint32) {
+	if s.ckptInvalidWarned[n] {
+		return
+	}
+
+	if s.ckptInvalidWarned == nil {
+		s.ckptInvalidWarned = make(map[uint32]bool)
+	}
+
+	s.ckptInvalidWarned[n] = true
+
+	clog.Warn(s.ctx, checkpointInvalidSkippedLogMsg, "file", checkpointPath(s.name, n))
 }
 
 // keptForBackup is checkpointForBackup while incremental backups are made,

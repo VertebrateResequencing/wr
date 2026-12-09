@@ -10541,7 +10541,7 @@
 
 ## Pass 17, area A2 (wal/recovery), 2026-12-09
 
-- [ ] Recovery (newestCheckpoint) skips a checkpoint with no valid
+- [x] Recovery (newestCheckpoint) skips a checkpoint with no valid
   trailer and opens from an older one, but the skipped file stays in
   ckptNums and checkpointForBackup (store_checkpoint.go ~1465, via
   keptForBackup/deleteRedundant and holdCheckpoints) returns the bare
@@ -10555,3 +10555,54 @@
   newestCheckpoint does (it can never be shipped), still returning real
   read errors; the skip is logged once at warn naming the file under
   dbFile as configured.
+  - Red: `CGO_ENABLED=1 go test -tags netgo --count 1 ./jobqueue -run
+    TestLogStoreIncrementalBackupSkipsInvalidCheckpoint` (fix reverted,
+    the test's log constant inlined) fails:
+
+    ```text
+    Line 4015:
+    Expected: nil
+    Actual:   'checkpoint has no valid trailer'
+    Line 4031:
+    Expected: nil
+    Actual:   'checkpoint has no valid trailer'
+    --- FAIL: TestLogStoreIncrementalBackupSkipsInvalidCheckpoint (0.10s)
+    ```
+
+  - Approach: checkpointForBackup skips a checkpoint whose
+    checkpointHistFromOf is errCheckpointInvalid, as newestCheckpoint
+    does, returning any other error (a read error is no evidence of
+    damage). warnCheckpointInvalid logs checkpointInvalidSkippedLogMsg at
+    warn once per checkpoint number for the store's life (a set guarded
+    by ckptMu, which every caller holds), naming the file
+    checkpointPath(s.name, n), under dbFile as configured. Skipped, the
+    file is never deleteRedundant's `next`, so the checkpoint deletes it
+    with the other older ones. Spec Checkpoints gains a 2026-12-09
+    amendment.
+  - Other walkers: holdCheckpoints and versionCheckpointSealed walk
+    ckptNums through checkpointForBackup, so are fixed with it.
+    newestCheckpoint already skipped; previousMaxSeq and
+    checkpointMerge.eachInPrevious open s.ckptFrom, and shipNewCheckpoint
+    the ckptFrom or next holdCheckpoints returns, all valid; the full
+    backup copies ckptFrom. No other gap.
+  - Test: TestLogStoreIncrementalBackupSkipsInvalidCheckpoint
+    (store_backup_tick_test.go), a store at the target of a link at the
+    db file: a checkpoint deletes the bad file, leaving only its own
+    checkpoint, and ticks pass; with a checkpoint failing
+    errCheckpointRefsUnswapped (so the file stays in ckptNums), three
+    ticks pass, the warn is logged once naming the file under the db
+    file, and the next checkpoint deletes it; a mode-0 bad file fails
+    the tick with fs.ErrPermission and logs no skip.
+  - Mutants killed by that test: revert (lines 4015, 4031), skip every
+    error (4054, the permission tick), log every walk (4008, 3 lines),
+    name under the resolved dir (4010).
+  - Files: jobqueue/store_checkpoint.go, jobqueue/store_log.go,
+    jobqueue/store_backup_tick_test.go, .docs/customdb/spec.md.
+  - Gates: go vet (5 tag sets) clean; make lint 0 issues x3 (fresh
+    caches); local `TestStore|TestLogStore|TestBolt` ok; farmgate
+    runs/p17a2fix test PASS (1447 passed), race PASS (1447 passed).
+
+  Fixed: checkpointForBackup skips errCheckpointInvalid, warning once per
+  file (named under dbFile as configured); real read errors still fail.
+  Four mutants killed; farmgate runs/p17a2fix test and race PASS.
+  Accepted on the orchestrator's check.

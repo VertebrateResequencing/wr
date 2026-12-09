@@ -1086,6 +1086,17 @@ with every write. Before this, the checkpoint wrote through a symbolic link
 there, renamed the link into place as the `.ckpt` and deleted the wal files
 below the cut.
 
+Amended 2026-12-09 (PR review pass 17, A2): the search in step 4 for the
+checkpoint a backup can ship next, which ticks make too, skips a checkpoint
+with no valid trailer, as recovery does (Recovery), since no backup can ship
+it, and the checkpoint deletes it with the other older ones. It is logged
+as `checkpointInvalidSkippedLogMsg` at warn once per file for the life of
+the store, naming it under `dbFile` as configured. An error reading one
+still fails the checkpoint or tick, being no evidence of damage. Before
+this, such a file, left by recovery opening from an older checkpoint, made
+every checkpoint fail before deleting anything and every tick fail with
+`errCheckpointInvalid` naming no file, until a newer checkpoint qualified.
+
 ### Folder and history
 
 The folder is one background goroutine, never on a reply path. At least once
