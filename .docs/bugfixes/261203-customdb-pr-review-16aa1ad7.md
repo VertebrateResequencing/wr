@@ -10212,3 +10212,11 @@
   holding directory (with a kept .sync directory, in one warning). Mutants
   killed; farmgate runs/p14a5bp test and race PASS. Accepted on the
   orchestrator's check.
+
+## Pass 14, area A6 (open/record/stats), 2026-12-09
+
+- [ ] openLogStoreInOrder's doc comment (store_open.go ~760) says the open
+  always puts back or removes what an interrupted restore left beside
+  dbFile, but since 290834be openLogStoreAt skips that after a development
+  wipe. Decision: say "unless it made a development wipe (see
+  openLogStoreAt)". Doc only.
