@@ -10886,3 +10886,15 @@
   the 261126 bound. Three mutants killed (a broader errors.Is fallback
   survives by design). Farmgate runs/p19a8fix test and race PASS.
   Accepted on the orchestrator's check; pass 20 A8 reviews it fresh.
+
+## Pass 19, area A9 (cmd/tooling/docs), 2026-12-09
+
+- [ ] CHANGELOG.md has no Fixed entry for the AddAndWait cancel fix
+  (96732a50, refined by 184fedbb): on v0.39.0/develop, an outage-riding
+  client (client.Scheduler.SubmitJobsAndWait) whose wait gave up on an
+  outage ignored a later cancel and retried for the whole RetryTime (24h
+  default), against 0.39.0's "Cancel the context ... to give up sooner".
+  Decision: add one bullet to the "If the manager could not be reached"
+  group: cancelling AddAndWait or SubmitJobsAndWait after its wait gave up
+  on an outage now returns within about the client's timeout, with the
+  jobs that finished, instead of retrying for up to the retry time.
