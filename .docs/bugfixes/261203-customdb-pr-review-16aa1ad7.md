@@ -10312,3 +10312,10 @@
   wipe Convey's warning count went 1 -> 2 as its fixture's kept prefix is
   now named. Five mutants killed; farmgate runs/p15a5fix test and race
   PASS. Accepted on the orchestrator's check.
+
+## Pass 15, area A7 (convert+glue), 2026-12-09
+
+- [ ] store_log.go comments at ~1126, ~2501 and ~2892 name the deleted
+  rerunRecords without saying it was the bbolt store's (only the doc at
+  ~1072 does). Decision: say "the bbolt store's rerunRecords" at each.
+  Comment only.
