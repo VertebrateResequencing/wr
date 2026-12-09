@@ -1481,11 +1481,14 @@ func (s *logStore) deleteRedundant(walFrom uint32) error {
 // seal, in the open segment, a backup can take this one instead (spec E4, step
 // 4), whose wal files from walFrom on it holds: the checkpoint made last before
 // a seal always qualifies, as no checkpoint's histFrom is past the folded
-// position, which the seal covers. It skips a checkpoint with no valid trailer,
-// as recovery does (see newestCheckpoint), since it can never be shipped,
-// logging it (see warnCheckpointInvalid), so that the checkpoint deleting older
-// ones deletes it too; an error reading one is returned, being no evidence of
-// damage. The caller holds ckptMu.
+// position, which the seal covers. It skips a checkpoint other than the live
+// one (ckptFrom) with no valid trailer, as recovery does (see
+// newestCheckpoint), since it can never be shipped, logging it (see
+// warnCheckpointInvalid), so that the checkpoint deleting older ones deletes it
+// too; an error reading one is returned, being no evidence of damage. The live
+// one with no valid trailer is returned as errStoreCorrupt naming it (see
+// checkpointCorrupt), as every checkpoint fails reading it (see
+// previousMaxSeq), so none would delete it. The caller holds ckptMu.
 func (s *logStore) checkpointForBackup(ckpts []uint32, walFrom uint32) (uint32, error) {
 	sealed := s.sealedFolded()
 
@@ -1494,23 +1497,37 @@ func (s *logStore) checkpointForBackup(ckpts []uint32, walFrom uint32) (uint32, 
 			continue
 		}
 
-		histFrom, errh := checkpointHistFromOf(s.dir, n)
-		if errors.Is(errh, errCheckpointInvalid) {
-			s.warnCheckpointInvalid(n)
-
-			continue
+		histFrom, ok, err := s.backupHistFrom(n)
+		if err != nil {
+			return 0, err
 		}
 
-		if errh != nil {
-			return 0, errh
-		}
-
-		if !histFrom.after(sealed) {
+		if ok && !histFrom.after(sealed) {
 			return n, nil
 		}
 	}
 
 	return 0, nil
+}
+
+// backupHistFrom returns the histFrom of checkpoint n for checkpointForBackup,
+// with false if it skips n: one with no valid trailer other than the live one
+// (ckptFrom), which it logs (see warnCheckpointInvalid). The live one with no
+// valid trailer is errStoreCorrupt naming it (see checkpointCorrupt). The
+// caller holds ckptMu.
+func (s *logStore) backupHistFrom(n uint32) (historyPos, bool, error) {
+	histFrom, err := checkpointHistFromOf(s.dir, n)
+	if n == s.ckptFrom {
+		return histFrom, true, checkpointCorrupt(checkpointPath(s.name, n), err)
+	}
+
+	if errors.Is(err, errCheckpointInvalid) {
+		s.warnCheckpointInvalid(n)
+
+		return histFrom, false, nil
+	}
+
+	return histFrom, true, err
 }
 
 // warnCheckpointInvalid logs checkpointInvalidSkippedLogMsg at warn for

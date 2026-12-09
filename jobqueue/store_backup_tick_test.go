@@ -4152,6 +4152,47 @@ func TestLogStoreIncrementalBackupDamagedLiveCheckpoint(t *testing.T) {
 			soCorruptNaming(s.checkpoint(), wal.ErrBadRef)
 		})
 	})
+
+	Convey("Given a log store with incremental backups at the target of a link at the db file, whose backup "+
+		"lacks VERSION, with folded history in its open segment, and whose only checkpoint has its trailer "+
+		"damaged", t, func() {
+		withManualBackupTicks()
+		pauseLogFolder()
+
+		logPath, logCtx := managerLogContext(t, ctx)
+		cfg := incBackupConfig(t, internal.Production)
+		target := filepath.Join(t.TempDir(), "target.db")
+		So(os.Symlink(target, cfg.dbFile), ShouldBeNil)
+
+		s := openIncBackupStore(logCtx, cfg)
+
+		jobs := addIncTestJobs(ctx, s, "inc damaged live a", 5)
+		So(archiveConcurrently(s, jobs, segTestEnd), ShouldBeNil)
+		So(s.foldNow(), ShouldBeNil)
+
+		ckpt := checkpointed(s)
+		damageTrailerFrame(checkpointPath(target, ckpt))
+
+		sealed := sealedFolded(s)
+
+		Convey("each tick and checkpoint fails with errStoreCorrupt naming its file under the db file, sealing "+
+			"no history and logging no skip of it", func() {
+			for range 2 {
+				err := s.backupTick()
+				So(err, ShouldWrap, errStoreCorrupt)
+				So(err, ShouldWrap, errCheckpointInvalid)
+				So(err.Error(), ShouldContainSubstring, checkpointPath(cfg.dbFile, ckpt))
+
+				err = s.checkpoint()
+				So(err, ShouldWrap, errStoreCorrupt)
+				So(err.Error(), ShouldContainSubstring, checkpointPath(cfg.dbFile, ckpt))
+			}
+
+			So(checkpointPath(target, ckpt), shouldExist)
+			So(sealedFolded(s), ShouldResemble, sealed)
+			So(logLinesContaining(readLogFile(t, logPath), checkpointInvalidSkippedLogMsg), ShouldBeEmpty)
+		})
+	})
 }
 
 func TestLogStoreIncrementalBackupTicker(t *testing.T) {

@@ -10742,7 +10742,7 @@
 
 ## Pass 18, area A2 (wal/recovery), 2026-12-09
 
-- [ ] checkpointForBackup (ee9550f9) also skips and warns for the live
+- [x] checkpointForBackup (ee9550f9) also skips and warns for the live
   checkpoint (ckptFrom), which versionCheckpointSealed walks, so a damaged
   live checkpoint logs "the next checkpoint deletes it" though every
   checkpoint then fails at previousMaxSeq and the file stays. Reviewer red
@@ -10750,3 +10750,35 @@
   warn only for an invalid checkpoint other than ckptFrom; for ckptFrom
   return checkpointCorrupt(checkpointPath(s.name, n), errh), as
   shipNewCheckpoint and previousMaxSeq do.
+  - Red: `CGO_ENABLED=1 go test -tags netgo --count 1 ./jobqueue -run
+    TestLogStoreIncrementalBackupDamagedLiveCheckpoint` (new Convey, fix
+    not yet made) fails:
+
+    ```text
+    Line 4186:
+    Expected [... lvl=warn msg="incremental backup skipped a checkpoint
+    file with no valid trailer, which it can never ship; the next
+    checkpoint deletes it" file=.../006/queue.db/00000002.ckpt ...] to
+    be empty (but it wasn't)!
+    --- FAIL: TestLogStoreIncrementalBackupDamagedLiveCheckpoint (0.10s)
+    ```
+
+  - Approach: checkpointForBackup's new backupHistFrom (split out for
+    gocognit) returns checkpointCorrupt(checkpointPath(s.name, n), err)
+    for n == s.ckptFrom, and skips and warns only for another checkpoint
+    with no valid trailer. Only versionCheckpointSealed (walFrom
+    ckptFrom+1) reaches ckptFrom: its error fails sealForVersion, so the
+    tick fails before holdCheckpoints, holding and deleting nothing.
+    holdCheckpoints, deleteRedundantAtOpen (walFrom ckptFrom),
+    checkpointLocked (walFrom the new ckptFrom) and deleteShipped
+    (delFrom, at or below ckptFrom) pass a walFrom at or below ckptFrom,
+    so never reach it. The test also folds history into the open segment
+    and asserts the failing ticks seal none of it, so that skipping the
+    live checkpoint without the warning (which still fails the tick, later,
+    in shipNewCheckpoint, after sealing) is caught. Spec Checkpoints' pass
+    17 A2 amendment gains a dated note.
+
+  Fixed: backupHistFrom returns checkpointCorrupt for ckptFrom and skips
+  only older invalid checkpoints. Three mutants killed; farmgate
+  runs/p18a2fix2 test and race PASS (runs/p18a2fix was stopped before the
+  test change and is incomplete). Accepted on the orchestrator's check.

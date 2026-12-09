@@ -1096,6 +1096,13 @@ still fails the checkpoint or tick, being no evidence of damage. Before
 this, such a file, left by recovery opening from an older checkpoint, made
 every checkpoint fail before deleting anything and every tick fail with
 `errCheckpointInvalid` naming no file, until a newer checkpoint qualified.
+Amended 2026-12-09 (PR review pass 18, A2): the search never skips the
+newest checkpoint, the one the store recovered or last made, since every
+checkpoint fails reading it and none deletes it. With no valid trailer it
+fails the tick with `errStoreCorrupt` naming its file under `dbFile`, as
+shipping it does, and is not logged as skipped. Before this, a tick of a
+backup lacking `VERSION` logged it as skipped, saying the next checkpoint
+deletes it, though the file stayed.
 
 ### Folder and history
 
