@@ -10252,3 +10252,13 @@
 
   Both pass 14 doc items fixed as decided; lint 0 issues, farmgate
   runs/p14docs test PASS. Accepted on the orchestrator's check.
+
+## Pass 15, area A3 (segments), 2026-12-09
+
+- [x] Smell: histMinFoldLookupBytes (store_seal.go:72) is 18 but the
+  smallest rglookup entry appendLookupsAndJobs writes is 19 bytes, so
+  histCount's allocation guard is about 5% looser than its comment's "the
+  fewest bytes" claims (also noted in pass 14 A3). Decision, no change:
+  the guard stays safe (a lower bound below the true minimum only admits
+  a slightly larger count, still bounded by the frame's length), nothing
+  reads wrongly, and it is not a defect, so pass 15 A3 counts as clean.
