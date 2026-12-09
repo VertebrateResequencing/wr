@@ -9934,3 +9934,21 @@
 
   All three: docs and diskguard.sh fixed as decided; lint 0 issues,
   farmgate runs/p12a9fix test PASS. Accepted on the orchestrator's check.
+
+## Pass 13, area A2 (wal/recovery), 2026-12-09
+
+- [ ] wal.ParseNameNumber (jobqueue/wal/files.go) accepts 00000000, a
+  number wr never writes (wal files, checkpoints and history segments are
+  numbered from 1), so a planted 00000000.wal, .ckpt or .hist is taken for
+  a store file: without a checkpoint the open fails "wal file 00000001 is
+  missing", a .ckpt or .hist fails it as corrupt, and with a backup each
+  restores over a healthy store (losing jobs since the backup) and deletes
+  the planted file; with a checkpoint deleteRedundantAtOpen deletes a
+  planted 00000000.wal; recovery deletes 00000000.{wal,ckpt,hist}.tmp.
+  Reviewer red: TestP13A2ZeroNumberedName, TestP13A2ZeroWALDeletedWithCheckpoint,
+  TestP13A2ZeroTmpDeleted (scratch). Decision: number 0 is not a store
+  name anywhere ParseNameNumber decides (wal, ckpt, hist, their .tmp forms,
+  backup parts and previousSegment, after checking each caller never
+  writes 0), so such files are foreign, as the pass 10 A2 exact-name rule
+  has it; spec step 3's "any other NNNNNNNN.hist.tmp" means a name wr
+  writes, amended to say numbers start at 1.
