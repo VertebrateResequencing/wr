@@ -11133,3 +11133,18 @@
   store_history_read.go and store_history_page.go, which now hold the D3
   queries (the architecture list is already amended). Decision: dated
   notes on both File lines. Batch with other pass 22 doc items.
+
+## Pass 22, area A5 (backup/compact/export), 2026-12-09
+
+- [ ] A self-contained backup (`wr manager backup -p` tar) cut short at a
+  tar member boundary restores with no error: archive/tar's Next returns
+  plain io.EOF at a header boundary without the two zero blocks tw.Close
+  writes, extractTar (store_restore.go ~889) takes io.EOF as success, and
+  the only completeness check is that VERSION exists, so the store opens
+  missing every job after the cut (or empty, if cut after VERSION).
+  Reviewer red (TestP22A5TruncatedSelfContainedBackup, scratch): "10 of 33
+  jobs missing", and with the cut after VERSION "33 of 33 missing", both
+  with no error. Decision: restore requires the end-of-archive marker —
+  count the bytes the tar reader consumes and, on io.EOF, require the two
+  zero blocks tw.Close writes; anything else is errNotSelfContainedBackup
+  ("cut short"), leaving dbFile untouched. Add a dated E5 note.
