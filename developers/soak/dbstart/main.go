@@ -31,6 +31,10 @@
 // live job's line shows its latest durable run state. The columns are those
 // dbstart printed when the store was bbolt, named after its buckets.
 //
+// The lock sits beside the path given (<db dir>.lock), so give the manager's
+// managerdbfile as configured, not a symlink's target, or dbstart will not fail
+// while a manager runs on the store.
+//
 // usage: dbstart <db dir>
 package main
 

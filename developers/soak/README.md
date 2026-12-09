@@ -85,7 +85,7 @@ Build these with `go build -o <dir> ./developers/soak/<name>`. `run.sh` builds
 | directory | what it does |
 | --- | --- |
 | `psinspect/` | Prints state, exit code, attempts and fail reason of the jobs in the given rep groups (`inc:` for incomplete only, `key:` for one job) of the manager `WR_CONFIG_DIR` names. |
-| `dbstart/` | Reads a stopped manager's store directory, taking its lock (so it fails while a manager runs on it) and recovering the store in place as a manager start would, and prints each soak job's state, attempts, host, pid and start and end times. It reads no bbolt file. |
+| `dbstart/` | Reads a stopped manager's store directory, taking its lock and recovering the store in place as a manager start would, and prints each soak job's state, attempts, host, pid and start and end times. It reads no bbolt file. The lock sits beside the path it is given, so give it the manager's `managerdbfile` as configured (`$SOAK_ROOT/.wr-prod_production/db` for a soak, a link to `$SOAK_DBDIR/db`), not the link's target, or it will not fail while a manager runs on the store. |
 
 ### Isolated repros
 
@@ -224,7 +224,7 @@ python3 developers/soak/latency.py "$out" "$rl"
 python3 developers/soak/rundepcheck.py "$out"
 # needs the DB kept (WRDEV_PRODSIM_KEEP_DB=1) and the manager stopped
 go build -o "$SOAK_ROOT/dbstart" ./developers/soak/dbstart
-"$SOAK_ROOT/dbstart" "$SOAK_DBDIR/db" > "$out/dbstart.tsv"
+"$SOAK_ROOT/dbstart" "$SOAK_ROOT/.wr-prod_production/db" > "$out/dbstart.tsv"
 python3 developers/soak/starttimes.py "$out" "$out/dbstart.tsv" "$out/unacked.tsv"
 python3 developers/soak/relburycheck.py "$out" "$rl" "$out/dbstart.tsv"
 # the gate's counts; for a tree from wr before durable reservations, --source d1,

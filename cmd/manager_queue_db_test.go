@@ -387,8 +387,8 @@ type mqdbStoredJob struct {
 
 // readStoredJobs reads every job in the stopped manager's store at dbDir:
 // its live jobs, each with its latest durable run state, and its complete
-// jobs. raw is the job encoded as the store's records encode it, so a setting
-// anywhere in the job is in raw.
+// jobs. raw is the decoded job re-encoded with Binc, not the store's record
+// bytes, so a setting anywhere in the decoded job is in raw.
 func readStoredJobs(dbDir string) (live, complete []mqdbStoredJob) {
 	err := jobqueue.ReadStore(dbDir, func(isLive bool, job *jobqueue.Job) error {
 		var raw []byte

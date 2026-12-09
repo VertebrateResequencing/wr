@@ -10987,7 +10987,7 @@
 
 ## Pass 21, area A9 (cmd/tooling/docs), 2026-12-09
 
-- [ ] developers/soak/README.md says dbstart takes the store's lock "so it
+- [x] developers/soak/README.md says dbstart takes the store's lock "so it
   fails while a manager runs on it", but the lock sits beside the path as
   given and the soak manager is configured with the link $SOAK_RUN/db,
   while the README's recipe runs dbstart on the target $SOAK_DBDIR/db; so
@@ -11000,3 +11000,10 @@
   be managerdbfile as configured, and dbstart's doc comment says the
   same. Also reword cmd/manager_queue_db_test.go readStoredJobs' comment:
   raw is the decoded job re-encoded with Binc, not the store's record.
+  Approach: recipe and dbstart row use the configured
+  "$SOAK_ROOT/.wr-prod_production/db" (= $SOAK_RUN/db, the link), dbstart's
+  doc comment says the same, readStoredJobs' comment says raw is a Binc
+  re-encoding; no other dbstart/ReadStore call on a link target found.
+
+  Fixed (docs only); lint 0 issues, farmgate runs/p21docs test PASS.
+  Accepted on the orchestrator's check.
