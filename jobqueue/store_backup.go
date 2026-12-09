@@ -185,6 +185,21 @@ type backupEntry struct {
 	size int64
 }
 
+// backupNonFiles is what a directory backup holds besides regular files, none
+// of which a store writes: the names of its subdirectories but those that hold
+// no data (see holdsNoData), and of its other entries, such as symbolic links,
+// named pipes and sockets. wr never reads, follows or removes any of them, but
+// counts them in what the backup holds and names them in its warnings.
+type backupNonFiles struct {
+	dirs   []string
+	others []string
+}
+
+// empty reports whether n names nothing.
+func (n backupNonFiles) empty() bool {
+	return len(n.dirs) == 0 && len(n.others) == 0
+}
+
 // backupTarget is where a store's backup is kept: what reads it for a restore
 // (spec E2) and what writes it, a tick at a time (spec E4).
 //
@@ -193,9 +208,9 @@ type backupTarget interface {
 	// form says what the backup is, if there is one.
 	form() (backupForm, error)
 
-	// list returns the files of a store backup and, apart, the names of the
-	// subdirectories a directory backup holds, which no store writes.
-	list() ([]backupEntry, []string, error)
+	// list returns the files of a store backup and, apart, what else a
+	// directory backup holds, which no store writes (see backupNonFiles).
+	list() ([]backupEntry, backupNonFiles, error)
 
 	// put writes the file name of a store backup, replacing any there, with
 	// what write writes: locally through a .tmp file, paced by a
@@ -247,7 +262,8 @@ type backupTarget interface {
 	// DB keeps beside it, returning the names of the files in the backup it
 	// kept as no store writes them (see storeFilesRemoval), and the paths of
 	// the directories it kept beside the backup as not wr's (see
-	// boltPreSiblings).
+	// boltPreSiblings), or, on S3, the keys of the prefixes, each ending in
+	// "/", holding the objects it kept there (see s3Target.removeBoltPres).
 	removeAll() ([]string, []string, error)
 }
 
@@ -299,8 +315,9 @@ func (t s3Target) form() (backupForm, error) {
 }
 
 // list returns the objects under t.key + "/", their keys relative to it,
-// leaving out folder markers. It returns no subdirectories, as S3 has none.
-func (t s3Target) list() ([]backupEntry, []string, error) {
+// leaving out folder markers. It returns no backupNonFiles, as S3 has no
+// subdirectories, nor anything but objects.
+func (t s3Target) list() ([]backupEntry, backupNonFiles, error) {
 	prefix := t.key + "/"
 
 	var entries []backupEntry
@@ -313,7 +330,7 @@ func (t s3Target) list() ([]backupEntry, []string, error) {
 		return nil
 	})
 
-	return entries, nil, err
+	return entries, backupNonFiles{}, err
 }
 
 // put writes what write writes to a .tmp file in t.stage, the store's
@@ -562,20 +579,23 @@ func (t s3Target) location() string {
 // key, and the bbolt files E1 keeps beside it at key + ".bolt-pre-" + v. It
 // keeps, and returns the names under key + "/" of, the other objects there,
 // and keeps the folder markers there, which no store writes, as a directory
-// backup's wipe keeps the directory, naming none of them. Other objects whose
-// keys merely start with key are left. S3 has no directories, so it keeps
-// none beside the backup.
+// backup's wipe keeps the directory, naming none of them. It keeps too the
+// objects under a prefix named as such a bbolt file, key + ".bolt-pre-" + v +
+// "/", which no store writes, as a directory backup's wipe keeps a directory
+// of that name, and returns each such prefix once (see removeBoltPres). Other
+// objects whose keys merely start with key are left.
 func (t s3Target) removeAll() ([]string, []string, error) {
 	kept, err := t.removeStoreObjects(t.key + "/")
 	if err != nil {
 		return nil, nil, err
 	}
 
-	if err = t.removeBoltPres(t.key + storeBoltPreInfix); err != nil {
+	keptBeside, err := t.removeBoltPres(t.key + storeBoltPreInfix)
+	if err != nil {
 		return nil, nil, err
 	}
 
-	return kept, nil, t.objects.DeleteFile(t.key)
+	return kept, keptBeside, t.objects.DeleteFile(t.key)
 }
 
 // removeStoreObjects deletes the objects under prefix whose names under it
@@ -650,24 +670,32 @@ func (t s3Target) deleteObjects(keys []string) error {
 
 // removeBoltPres deletes the objects whose keys are prefix followed by a name
 // with no "/", as those of the bbolt files E1 keeps are, leaving those under
-// a deeper prefix, which no store writes.
-func (t s3Target) removeBoltPres(prefix string) error {
+// a deeper prefix, which no store writes, and returning, once each and in
+// listing order, the top-level prefixes holding them: prefix followed by a
+// name and "/".
+func (t s3Target) removeBoltPres(prefix string) ([]string, error) {
 	entries, err := t.objects.ListEntries(prefix)
 	if err != nil {
-		return err
+		return nil, err
 	}
 
+	var kept []string
+
 	for _, entry := range entries {
-		if strings.Contains(strings.TrimPrefix(entry.Name, prefix), "/") {
+		if name, _, deeper := strings.Cut(strings.TrimPrefix(entry.Name, prefix), "/"); deeper {
+			if under := prefix + name + "/"; !slices.Contains(kept, under) {
+				kept = append(kept, under)
+			}
+
 			continue
 		}
 
 		if err = t.objects.DeleteFile(entry.Name); err != nil {
-			return err
+			return nil, err
 		}
 	}
 
-	return nil
+	return kept, nil
 }
 
 // walkUnder calls fn with every object whose key starts with prefix,
@@ -737,38 +765,42 @@ func (t dirTarget) form() (backupForm, error) {
 // list returns the regular files in the directory t.path and, apart, the
 // names of its subdirectories but those that hold no data (see holdsNoData),
 // which it does not otherwise read: a store and its backup write no nested
-// names, and a subdirectory may be one wr cannot read. Anything that is not a
-// regular file under a name a store backup writes (see isStoreNameTaken),
-// such as a directory or a symbolic link, is errBackupNameTaken, naming each
-// under t.path, as configured, so that no tick or restore acts on the backup
-// as though that file were absent, nor reads, writes or removes through it.
-func (t dirTarget) list() ([]backupEntry, []string, error) {
+// names, and a subdirectory may be one wr cannot read; and the names of its
+// other entries, such as symbolic links, named pipes and sockets, which it
+// neither follows nor reads. Anything that is not a regular file under a name
+// a store backup writes (see isStoreNameTaken), such as a directory or a
+// symbolic link, is errBackupNameTaken, naming each under t.path, as
+// configured, so that no tick or restore acts on the backup as though that
+// file were absent, nor reads, writes or removes through it.
+func (t dirTarget) list() ([]backupEntry, backupNonFiles, error) {
 	dirEntries, err := t.readDir()
 	if err != nil {
-		return nil, nil, err
+		return nil, backupNonFiles{}, err
 	}
 
 	var (
 		entries []backupEntry
-		dirs    []string
+		non     backupNonFiles
 	)
 
 	for _, entry := range dirEntries {
 		switch {
 		case holdsNoData(t.path, entry):
 		case entry.IsDir():
-			dirs = append(dirs, entry.Name())
+			non.dirs = append(non.dirs, entry.Name())
 		case entry.Type().IsRegular():
 			info, err := entry.Info()
 			if err != nil {
-				return nil, nil, err
+				return nil, backupNonFiles{}, err
 			}
 
 			entries = append(entries, backupEntry{name: entry.Name(), size: info.Size()})
+		default:
+			non.others = append(non.others, entry.Name())
 		}
 	}
 
-	return entries, dirs, nil
+	return entries, non, nil
 }
 
 // readDir returns the entries of the directory t.path, or errBackupNameTaken,

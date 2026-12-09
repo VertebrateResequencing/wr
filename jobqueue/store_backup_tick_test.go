@@ -895,6 +895,73 @@ func TestLogStoreIncrementalBackup(t *testing.T) {
 		})
 	})
 
+	Convey("Given a log store in production deployment whose directory backup holds a symbolic link to a "+
+		"directory of another program's files", t, func() {
+		withManualBackupTicks()
+
+		cfg := incBackupConfig(t, internal.Production)
+		s := openIncBackupStore(ctx, cfg)
+
+		added := addIncTestJobs(ctx, s, "inc link beside 0", 10)
+		So(s.backupTick(), ShouldBeNil)
+		So(s.close(ctx), ShouldBeNil)
+
+		elsewhere := t.TempDir()
+		plantFileHolding(filepath.Join(elsewhere, "precious.txt"), "precious")
+
+		link := filepath.Join(cfg.dbBkFile, "notes")
+		So(os.Symlink(elsewhere, link), ShouldBeNil)
+
+		Convey("a reopened store's first tick succeeds, warning that it left the link, which it leaves as it "+
+			"was, and the backup restores every job live", func() {
+			capture := captureLogsAtLevel("warn")
+
+			Reset(clog.ToDefault)
+
+			reopened := openIncBackupStore(ctx, cfg)
+			added = append(added, addIncTestJobs(ctx, reopened, "inc link beside 1", 10)...)
+
+			So(reopened.backupTick(), ShouldBeNil)
+
+			kept := logLinesContaining(capture.String(), backupForeignTmpKeptLogMsg)
+			So(kept, ShouldHaveLength, 1)
+			So(kept[0], ShouldContainSubstring, "others=[notes]")
+
+			So(reopened.close(ctx), ShouldBeNil)
+			soLinkKept(link, elsewhere)
+
+			So(os.RemoveAll(cfg.dbFile), ShouldBeNil)
+			So(liveIn(openIncBackupStore(ctx, cfg), added), ShouldResemble, jobKeys(added))
+		})
+	})
+
+	Convey("Given a log store in production deployment that has made no backup tick, its backup directory "+
+		"holding only a symbolic link to a directory", t, func() {
+		withManualBackupTicks()
+
+		cfg := incBackupConfig(t, internal.Production)
+		s := openIncBackupStore(ctx, cfg)
+		addIncTestJobs(ctx, s, "inc link only", 5)
+
+		elsewhere := t.TempDir()
+		plantFileHolding(filepath.Join(elsewhere, "precious.txt"), "precious")
+
+		link := filepath.Join(cfg.dbBkFile, "notes")
+		So(os.MkdirAll(cfg.dbBkFile, logStoreDirPerm), ShouldBeNil)
+		So(os.Symlink(elsewhere, link), ShouldBeNil)
+
+		Convey("a tick refuses it as not a backup, as the development wipe does, naming the link, making no "+
+			"backup and leaving the link as it was", func() {
+			So(refuseNotStoreBackup(dirTarget{path: cfg.dbBkFile}), ShouldWrap, errNotABackup)
+
+			err := s.backupTick()
+			So(err, ShouldWrap, errNotABackup)
+			So(err.Error(), ShouldContainSubstring, "holds notes and none")
+			So(filepath.Join(cfg.dbBkFile, storeVersionFile), shouldNotExist)
+			soLinkKept(link, elsewhere)
+		})
+	})
+
 	Convey("Given a log store in production deployment whose backup holds a checkpoint and folded archives", t,
 		func() {
 			withManualBackupTicks()
@@ -1468,6 +1535,23 @@ func partFilesIn(dir string) []string {
 	}
 
 	return parts
+}
+
+// soLinkKept asserts that link is still a symbolic link to target, a
+// directory whose precious.txt still holds "precious", so that nothing
+// removed, replaced or wrote through the link.
+func soLinkKept(link, target string) {
+	got, err := os.Readlink(link)
+	So(err, ShouldBeNil)
+	So(got, ShouldEqual, target)
+
+	data, err := os.ReadFile(filepath.Join(target, "precious.txt"))
+	So(err, ShouldBeNil)
+	So(string(data), ShouldEqual, "precious")
+
+	entries, err := os.ReadDir(target)
+	So(err, ShouldBeNil)
+	So(entries, ShouldHaveLength, 1)
 }
 
 // jobWALFiles returns the wal files holding the spec records of jobs live in

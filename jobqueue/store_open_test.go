@@ -1940,6 +1940,35 @@ func TestStoreOpenRestore(t *testing.T) {
 				So(skipped[0], ShouldContainSubstring, "dirs=[sub]")
 			})
 
+			Convey("and the backup directory, also holding a file no store writes and a symbolic link to a "+
+				"directory, as its backup, an open restores it without them, warning that it left both, and "+
+				"leaves the link as it was", func() {
+				plantFile(filepath.Join(f.backupDir, "readme.txt"))
+
+				elsewhere := t.TempDir()
+				plantFileHolding(filepath.Join(elsewhere, "precious.txt"), "precious")
+
+				link := filepath.Join(f.backupDir, "notes")
+				So(os.Symlink(elsewhere, link), ShouldBeNil)
+
+				f.cfg.dbBkFile = f.backupDir
+				capture := captureLogsAtLevel("warn")
+
+				Reset(clog.ToDefault)
+
+				result := openRestoring(ctx, f.cfg)
+				soRestored(result, f.backup)
+
+				_, err := os.Lstat(filepath.Join(f.cfg.dbFile, "notes"))
+				So(err, ShouldWrap, fs.ErrNotExist)
+
+				skipped := logLinesContaining(capture.String(), restoreForeignSkippedLogMsg)
+				So(skipped, ShouldHaveLength, 1)
+				So(skipped[0], ShouldContainSubstring, "readme.txt")
+				So(skipped[0], ShouldContainSubstring, "others=[notes]")
+				soLinkKept(link, elsewhere)
+			})
+
 			Convey("and the backup directory, also holding one file no store writes, as its backup, an open "+
 				"restores it without that file, warning that it left it", func() {
 				plantFile(filepath.Join(f.backupDir, "precious.txt"))

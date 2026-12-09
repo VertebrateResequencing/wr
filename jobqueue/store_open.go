@@ -100,7 +100,8 @@ const (
 
 	// restoreForeignSkippedLogMsg is logged at warn, with the names, by a
 	// restore from a store backup holding files no store writes, or
-	// subdirectories, which it does not copy into the store (see
+	// subdirectories or other entries that are not regular files, such as
+	// symbolic links, which it does not copy into the store (see
 	// copyStoreBackup).
 	restoreForeignSkippedLogMsg = "restore left out files and directories no store writes in the backup"
 

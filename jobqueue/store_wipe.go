@@ -58,7 +58,9 @@ var wipeRemoveHook atomic.Pointer[func(name string) error] //nolint:gochecknoglo
 // teardown leaves, so is kept and logged at warn (see wipedLeftovers), the
 // bbolt files a conversion kept for rollback beside dbFile and the backup, but
 // not a directory named as one, which is kept and logged at warn likewise (see
-// boltPreSiblings), and the backup at cfg.dbBkFile (see wipeDevBackup). The
+// boltPreSiblings), nor, beside an S3 backup, the objects under a prefix named
+// as one, which are kept and their prefix logged likewise (see
+// s3Target.removeAll), and the backup at cfg.dbBkFile (see wipeDevBackup). The
 // ".upgrade" sidecar is left, as is the ".lock" file, which the caller holds.
 // Files no store writes in dbFile or the backup are kept, and logged at warn;
 // a dbFile directory left holding them is not a store, so the open then
@@ -410,19 +412,27 @@ func marksFirst(names []string) []string {
 
 // warnWipeKeptBeside logs at warn, as warnWipeKept does, the paths of what a
 // development wipe kept beside dbFile or the backup, once for each directory
-// holding them, naming them in it in their order.
+// holding them, naming them in it in their order. A path ending in "/", an S3
+// prefix's key (see s3Target.removeAll), is named with that "/", under the
+// key of the prefix holding it, "." for a bucket's top level.
 func warnWipeKeptBeside(ctx context.Context, kept []string) {
 	var dirs []string
 
 	names := make(map[string][]string)
 
 	for _, path := range kept {
-		dir := filepath.Dir(path)
+		trimmed, prefix := strings.CutSuffix(path, "/")
+
+		dir, name := filepath.Dir(trimmed), filepath.Base(trimmed)
+		if prefix {
+			name += "/"
+		}
+
 		if _, seen := names[dir]; !seen {
 			dirs = append(dirs, dir)
 		}
 
-		names[dir] = append(names[dir], filepath.Base(path))
+		names[dir] = append(names[dir], name)
 	}
 
 	for _, dir := range dirs {
@@ -440,9 +450,10 @@ func warnWipeKept(ctx context.Context, path string, kept []string) {
 
 // wipeDevBackup removes a development manager's backup at dbBkFile and the
 // bbolt files a conversion kept beside it, returning the names of the files
-// no store writes it kept in the backup, and the paths of the directories it
-// kept beside it (see backupTarget.removeAll). An S3 backup is removed only
-// when forceBackups, as a development manager otherwise makes none.
+// no store writes it kept in the backup, and the paths of the directories, or
+// the keys of the S3 prefixes, it kept beside it (see backupTarget.removeAll).
+// An S3 backup is removed only when forceBackups, as a development manager
+// otherwise makes none.
 func wipeDevBackup(dbBkFile string, forceBackups bool) ([]string, []string, error) {
 	if internal.InS3(dbBkFile) && !forceBackups {
 		return nil, nil, nil

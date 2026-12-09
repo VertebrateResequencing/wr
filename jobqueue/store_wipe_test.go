@@ -1154,10 +1154,40 @@ func TestStoreDevWipe(t *testing.T) {
 			}
 
 			kept := logLinesContaining(capture.String(), devWipeKeptLogMsg)
-			So(kept, ShouldHaveLength, 1)
+			So(kept, ShouldHaveLength, 2)
 			So(kept[0], ShouldContainSubstring, "path="+storeWipeS3Backup)
 			So(kept[0], ShouldContainSubstring, "sub/precious.txt")
 			So(kept[0], ShouldNotContainSubstring, "VERSION")
+			So(kept[0], ShouldNotContainSubstring, storeWipeBoltPreOld)
+			So(kept[1], ShouldContainSubstring, "path=wr ")
+			So(kept[1], ShouldContainSubstring, "files=[db_bk.development"+storeWipeBoltPreOld+"/]")
+		})
+
+		Convey("with objects only under a prefix named as a bbolt file E1 keeps beside the backup, an open "+
+			"keeps them and names that prefix once, as a local wipe names such a directory", func() {
+			precious := []string{
+				storeWipeS3Key + storeWipeBoltPreOld + "/",
+				storeWipeS3Key + storeWipeBoltPreOld + "/precious.txt",
+				storeWipeS3Key + storeWipeBoltPreOld + "/deeper/notes",
+			}
+			fake.put(precious...)
+
+			capture := captureLogsAtLevel("warn")
+
+			Reset(clog.ToDefault)
+
+			soStoreHoldsNoJobs(openStoreWiping(ctx, cfg))
+
+			for _, key := range precious {
+				So(fake.keys(), ShouldContain, key)
+			}
+
+			So(fake.keys(), ShouldNotContain, storeWipeS3Key+storeWipeBoltPreOld)
+
+			kept := logLinesContaining(capture.String(), devWipeKeptLogMsg)
+			So(kept, ShouldHaveLength, 1)
+			So(kept[0], ShouldContainSubstring, "path=wr ")
+			So(kept[0], ShouldContainSubstring, "files=[db_bk.development"+storeWipeBoltPreOld+"/]")
 		})
 
 		for _, name := range []string{storeIdentityFile, storeVersionFile} {

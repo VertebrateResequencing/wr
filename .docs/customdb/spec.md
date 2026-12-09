@@ -1655,6 +1655,17 @@ with `failures`; it never stops the manager.
   anything else, changing nothing; a later tick, which does not list the
   backup, fails the same way at such an entry where it reads, writes or
   deletes one (E2).
+  Amended 2026-12-09 (PR review pass 15, A5): a directory backup's entry
+  that is neither a subdirectory nor a regular file, such as a symbolic
+  link, a named pipe or a socket, under a name no store backup writes,
+  counts as a file no store writes when the tick judges the location, as
+  the development wipe counts it. So a location holding only such an
+  entry fails the tick with `errNotABackup`, naming it, and one beside a
+  backup's files is left and named in the tick's warning, as a
+  subdirectory is. A restore leaves it out and names it in its warning
+  too. Neither follows, reads nor removes it. Before this, the tick and
+  the restore passed over such an entry as though it were absent, so a
+  first tick made a backup in a location the wipe refused.
   Amended 2026-12-07 (PR review pass 9, store-local names): a store
   writes `backup-cuts`, `backup-merged` and a conversion's `SOURCE`, each
   also followed by `.tmp`, and the names it stages a backup's file under
@@ -4124,6 +4135,17 @@ as the path, as it names a directory at `.sync`. The directories kept
 beside `dbFile` are named in one warning, and those kept beside a local
 backup in another; S3 has no directories, so keeps none beside the
 backup. Before this, the wipe kept such a directory without naming it.
+
+Corrected 2026-12-09 (PR review pass 15, A5): the follow-up above is
+wrong that S3 keeps nothing beside the backup. An S3 wipe deletes only
+the objects named as a bbolt file E1 keeps (`<key>.bolt-pre-<v>`), and
+keeps every object under a deeper prefix, `<key>.bolt-pre-<v>/`, as no
+conversion writes one there, just as a local wipe keeps a directory of
+that name. The wipe now names each such prefix once, ending in `/`, in
+the `development wipe left files no store writes` warning, with the key
+of the prefix holding it as the path (`.` at a bucket's top level), in
+a warning apart from the one naming objects kept under `<key>/`. Before
+this, the S3 wipe kept those objects without naming them.
 
 ```go
 type backupTarget interface {

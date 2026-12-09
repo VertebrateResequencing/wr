@@ -10265,7 +10265,7 @@
 
 ## Pass 15, area A5 (backup/compact/export), 2026-12-09
 
-- [ ] dirTarget.list (store_backup.go ~756) silently drops a backup entry
+- [x] dirTarget.list (store_backup.go ~756) silently drops a backup entry
   that is neither a directory nor a regular file (symlink, FIFO, socket)
   unless store-named, so checkBackupFiles never sees it: a backup
   directory holding only a symlink is refused by the dev wipe
@@ -10279,7 +10279,17 @@
   warning and the restore's skipped warning count and name them, so the
   tick refuses a location the wipe refuses and the restore names what it
   leaves out. Nothing wr did not write is followed, read or removed.
-- [ ] The S3 dev wipe keeps every object under <key>.bolt-pre-<v>/
+  - Red (before the fix):
+    `go test -tags netgo --count 1 ./jobqueue -run
+    'TestLogStoreIncrementalBackup$|TestStoreOpenRestore'` failed:
+    `store_backup_tick_test.go` Line 927 (a symbolic link beside a
+    backup is named in no tick warning: `Expected collection to have
+    length equal to [1], but its length was [0]`), Line 958 (a location
+    holding only a symbolic link, refused by `refuseNotStoreBackup`, is
+    claimed by the tick: `you provided: '<nil>'`), and
+    `store_open_test.go` (restore warning `files=[readme.txt] dirs=[]`
+    `to contain substring 'others=[notes]' (but it didn't)`).
+- [x] The S3 dev wipe keeps every object under <key>.bolt-pre-<v>/
   (removeBoltPres skips keys with a "/" after the prefix) without naming
   them, though f72762a4 names a kept .bolt-pre-* directory locally, and
   E3's 2026-12-09 amendment and removeAll's doc wrongly say S3 keeps none
@@ -10287,3 +10297,18 @@
   no devWipeKeptLogMsg. Decision: removeBoltPres returns the top-level
   <key>.bolt-pre-<v>/ prefixes it keeps as keptBeside, so wipeDevStore
   names them as it does locally; fix the spec amendment and doc.
+  - Red (before the fix):
+    `go test -tags netgo --count 1 ./jobqueue -run 'TestStoreDevWipe$'`
+    failed at `store_wipe_test.go` Line 1157 (`Expected collection to
+    have length equal to [2], but its length was [1]`: only the
+    `path=s3://wrtest@bucket/wr/db_bk files="[a/00000001.ckpt
+    sub/precious.txt]"` warning) and Line 1188 (the kept
+    `<key>.bolt-pre-v0.38.0/` prefix named in no warning).
+
+  Both fixed: list returns backupNonFiles{dirs, others}; the tick's
+  judgement and warnings and the restore's warning count and name others;
+  S3 removeBoltPres returns kept <key>.bolt-pre-<v>/ prefixes, named by
+  warnWipeKeptBeside; spec E3 corrected and E4 noted. The existing S3
+  wipe Convey's warning count went 1 -> 2 as its fixture's kept prefix is
+  now named. Five mutants killed; farmgate runs/p15a5fix test and race
+  PASS. Accepted on the orchestrator's check.

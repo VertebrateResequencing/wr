@@ -689,9 +689,11 @@ func copyBackupInto(ctx context.Context, cfg storeConfig, restoring string, back
 // (see withForeignMark). Nor is a file whose whole name no store writes (see
 // isStoreWritten), which the backup's location held besides the backup: it is
 // left out, and its name logged at warn, so the restored store holds only a
-// store's files, as is a subdirectory, which no store writes: it is not read.
+// store's files, as is a subdirectory, which no store writes: it is not read,
+// and anything else that is not a regular file, such as a symbolic link: it
+// is neither followed nor read (see backupNonFiles).
 func copyStoreBackup(ctx context.Context, restoring string, backup backupTarget) error {
-	entries, dirs, err := backup.list()
+	entries, non, err := backup.list()
 	if err != nil {
 		return err
 	}
@@ -715,7 +717,7 @@ func copyStoreBackup(ctx context.Context, restoring string, backup backupTarget)
 		}
 	}
 
-	warnRestoreSkipped(ctx, backup, skipped, dirs)
+	warnRestoreSkipped(ctx, backup, skipped, non)
 
 	return assembleWALParts(restoring)
 }
@@ -792,17 +794,19 @@ func leaveOutForeignIdentity(ctx context.Context, restoring string, backup backu
 		return err
 	}
 
-	warnRestoreSkipped(ctx, backup, []string{storeIdentityFile}, nil)
+	warnRestoreSkipped(ctx, backup, []string{storeIdentityFile}, backupNonFiles{})
 
 	return nil
 }
 
 // warnRestoreSkipped logs at warn, if there are any, skipped, the names of the
-// files no store writes that a restore from backup left out, and dirs, the
-// names of the backup's subdirectories, which it did not read.
-func warnRestoreSkipped(ctx context.Context, backup backupTarget, skipped, dirs []string) {
-	if len(skipped) > 0 || len(dirs) > 0 {
-		clog.Warn(ctx, restoreForeignSkippedLogMsg, "backup", backup.describe(), "files", skipped, "dirs", dirs)
+// files no store writes that a restore from backup left out, and non, the
+// names of the backup's subdirectories and its other entries that are not
+// regular files, which it did not read.
+func warnRestoreSkipped(ctx context.Context, backup backupTarget, skipped []string, non backupNonFiles) {
+	if len(skipped) > 0 || !non.empty() {
+		clog.Warn(ctx, restoreForeignSkippedLogMsg, "backup", backup.describe(), "files", skipped, "dirs", non.dirs,
+			"others", non.others)
 	}
 }
 

@@ -156,26 +156,28 @@ func backupContent(backup backupTarget) (storeDirContent, string, error) {
 		return storeDirFresh, "", err
 	}
 
-	return backupContentOf(entries, nil, files)
+	return backupContentOf(entries, backupNonFiles{}, files)
 }
 
 // backupContentOf is storeDirContentOf the names of entries, a backup's
-// files, and of dirs, its subdirectories that may hold data (see
-// backupTarget.list), followed by "/" (see storeDirEntryName), owning those
-// only a store writes (see isStoreOnlyName) and a VERSION or IDENTITY whose
-// content in files (see backupStoreFiles) is a store's (see
-// isStoreFileContent), so that it says of a backup what dirContentAt says of
-// a directory holding the same files.
-func backupContentOf(entries []backupEntry, dirs []string, files map[string][]byte) (storeDirContent, string,
+// files, of non's dirs, its subdirectories that may hold data (see
+// backupTarget.list), followed by "/" (see storeDirEntryName), and of non's
+// others, such as its symbolic links, owning those only a store writes (see
+// isStoreOnlyName) and a VERSION or IDENTITY whose content in files (see
+// backupStoreFiles) is a store's (see isStoreFileContent), so that it says of
+// a backup what dirContentAt says of a directory holding the same files.
+func backupContentOf(entries []backupEntry, non backupNonFiles, files map[string][]byte) (storeDirContent, string,
 	error) {
-	names := make([]string, 0, len(entries)+len(dirs))
+	names := make([]string, 0, len(entries)+len(non.dirs)+len(non.others))
 	for _, entry := range entries {
 		names = append(names, entry.name)
 	}
 
-	for _, dir := range dirs {
+	for _, dir := range non.dirs {
 		names = append(names, dir+"/")
 	}
+
+	names = append(names, non.others...)
 
 	return storeDirContentOf(names, false, func(name string) (bool, error) {
 		data, ok := files[name]
@@ -364,9 +366,9 @@ func backupHoldsNothing(backup backupTarget, form backupForm) bool {
 		return dirHoldsNothing(dir.path)
 	}
 
-	entries, dirs, err := backup.list()
+	entries, non, err := backup.list()
 
-	return err == nil && len(entries) == 0 && len(dirs) == 0
+	return err == nil && len(entries) == 0 && non.empty()
 }
 
 // dirHoldsNothing reports whether the directory at path can be read and
