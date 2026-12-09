@@ -1123,7 +1123,7 @@ func jobLogKeys(jobs []*Job) ([]logKey, error) {
 }
 
 // addRerunLive adds to f job's spec and state records, as k's, as
-// rerunRecords' live record of it.
+// the bbolt store's rerunRecords' live record of it.
 func (s *logStore) addRerunLive(f *logFrames, job *Job, k logKey) error {
 	job.RLock()
 	defer job.RUnlock()
@@ -2498,7 +2498,7 @@ func (s *logStore) addStored(member []byte) bool {
 
 // addArchiveRecords adds an archive's records of k to f: its complete record of
 // rs and either its delete record or, if keepLive, a state record for it to
-// run again, as rerunRecords makes them.
+// run again, as the bbolt store's rerunRecords makes them.
 func (s *logStore) addArchiveRecords(f *logFrames, k logKey, rs *logRunState, keepLive bool) {
 	if !keepLive {
 		s.addState(f, logRecComplete, k, rs)
@@ -2889,10 +2889,11 @@ func (s *logStore) awaitAtRisk(atRisk func() []string) []string {
 	}
 }
 
-// addGuardPutBacks adds to f records putting back live, as rerunRecords' live
-// record of their history entries, each of keys that is not live but complete,
-// noting them in reviving for claim's write, and returns what it did: a key
-// another write in flight is making live is deferred (see putBack).
+// addGuardPutBacks adds to f records putting back live, as the bbolt store's
+// rerunRecords' live record of their history entries, each of keys that is not
+// live but complete, noting them in reviving for claim's write, and returns
+// what it did: a key another write in flight is making live is deferred (see
+// putBack).
 func (s *logStore) addGuardPutBacks(f *logFrames, keys []string, claim *logClaim) (logPutBacks, error) {
 	pb := logPutBacks{put: make(map[string]bool), deferred: make(map[string]chan struct{})}
 

@@ -10315,17 +10315,26 @@
 
 ## Pass 15, area A7 (convert+glue), 2026-12-09
 
-- [ ] store_log.go comments at ~1126, ~2501 and ~2892 name the deleted
+- [x] store_log.go comments at ~1126, ~2501 and ~2892 name the deleted
   rerunRecords without saying it was the bbolt store's (only the doc at
   ~1072 does). Decision: say "the bbolt store's rerunRecords" at each.
   Comment only.
+  - Approach: the three comments now say "the bbolt store's
+    rerunRecords", the addGuardPutBacks doc rewrapped within 80 columns.
 
 ## Pass 15, area A9 (cmd/tooling/docs), 2026-12-09
 
-- [ ] wrdev.sh dep_granularity_run (~3441) copies the fixture with
+- [x] wrdev.sh dep_granularity_run (~3441) copies the fixture with
   `cp -R`, which copies a symlink as a link (develop's plain cp followed
   it), so a WRDEV_DEPGRAN_DB symlink to a bbolt fixture leaves
   $PROD_RUN/db pointing at the user's fixture, and the prod manager
   converts the fixture in place, breaking the A/B its header describes.
   Reviewer red (TestP15A9DepGranCopyKeepsFixture, scratch). Decision: use
   `cp -RL`, as every other copy site in wrdev.sh does.
+  - Verified (scratch): with a fixture file and a symlink to it, the old
+    `cp -R link old_db` made old_db a symlink to the fixture; the new
+    `cp -RL link new_db` made new_db a regular file, and appending to it
+    left the fixture unchanged. `bash -n developers/wrdev.sh` passes.
+
+  Both pass 15 small items fixed as decided; lint 0 issues, farmgate
+  runs/p15small test PASS. Accepted on the orchestrator's check.

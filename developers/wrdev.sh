@@ -3438,7 +3438,7 @@ dep_granularity_run() {
   safe_kill "$(mgr_pid "$PROD_RUN")" >/dev/null 2>&1
   dep_granularity_sweep
   rm -rf "$PROD_RUN" 2>/dev/null; mkdir -p "$PROD_RUN"
-  cp -R "$fixture" "$PROD_RUN/db" || { echo "FAIL (NOT MEASURED): could not copy the fixture"; return 1; }
+  cp -RL "$fixture" "$PROD_RUN/db" || { echo "FAIL (NOT MEASURED): could not copy the fixture"; return 1; }
 
   echo "=== starting the isolated prod-mode manager on a copy of it ==="
   : > "$mgrout"
