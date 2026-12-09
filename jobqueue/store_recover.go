@@ -858,9 +858,15 @@ func (s *logStore) walFromAbsent(err error, files []uint32, from uint32) bool {
 		return false
 	}
 
-	cut, noted := s.recoveryCuts[from]
+	return !s.state.folded.after(historyPos{file: from}) && s.removedAsTorn(from)
+}
 
-	return !s.state.folded.after(historyPos{file: from}) && noted && cut == 0
+// removedAsTorn reports whether backup-cuts notes that a recovery removed wal
+// file n as torn (a cut at 0, see noteRecoveryCut).
+func (s *logStore) removedAsTorn(n uint32) bool {
+	cut, noted := s.recoveryCuts[n]
+
+	return noted && cut == 0
 }
 
 // replayAt is replayFile of files[i], valid up to the end a later file's

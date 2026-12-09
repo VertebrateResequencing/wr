@@ -987,6 +987,20 @@ whether `openStore` (including E2's recovery of `.restoring`), E6 compact,
    backlog, so a store that had lost every wal file from `walFrom` on opened
    with only the checkpoint's state, losing every write since it, and the
    warning said a torn header was removed.
+   Amended 2026-12-09 (PR review pass 23, A2): the note excuses the missing
+   file only until the writer makes it again. Only a backup tick deletes
+   `backup-cuts`, and a store with no backup never makes one. So an open that
+   serves writes (a manager start) whose `backup-cuts` notes the checkpoint's
+   `walFrom` removed as torn makes a checkpoint before it serves, once the
+   writer has made `walFrom` again, so the checkpoint's `walFrom` moves past
+   the noted file. This holds whether its own recovery removed the file or
+   an earlier `ReadStore` or `ExportStore` open did, as those make no
+   checkpoint, write no records, and leave the note for the next open. A
+   compaction makes a checkpoint anyway. The note itself stays until a backup
+   tick, which needs it to replace the backup's torn parts. Before this, the
+   note excused `walFrom` going missing at any later open: a reopen after the
+   removal wrote acknowledged jobs into the remade `walFrom`, and losing it
+   before a newer checkpoint opened silently without those jobs.
    Amended 2026-12-05 (PR review pass 6, A2): with no checkpoint and no
    wal file at all, F past file 1's start is a missing file number, so
    `errStoreCorrupt`: history folded records of a file 1 that is gone,

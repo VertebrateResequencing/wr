@@ -693,6 +693,77 @@ func TestRemoveTmpEntryLeavesSymlink(t *testing.T) {
 	})
 }
 
+// TestLogStoreTornWALFromNoteOutlived checks that the backup-cuts note of a
+// torn walFrom wal file an earlier recovery removed does not excuse losing the
+// wal files that hold writes acknowledged after the writer made that file
+// again: an open that serves writes moves the checkpoint past the noted file
+// before it serves, whether its own recovery or an earlier read-only one
+// (ReadStore) removed it.
+func TestLogStoreTornWALFromNoteOutlived(t *testing.T) {
+	if runnermode || servermode {
+		return
+	}
+
+	ctx := context.Background()
+
+	for _, folder := range []string{"paused", "running"} {
+		for _, remover := range []string{"the reopen's recovery", "an earlier ReadStore"} {
+			Convey("Given a closed log store whose checkpoint's walFrom, its last wal file, has a torn header, "+
+				"its folder "+folder+", removed by "+remover, t, func() {
+				logPath, logCtx := managerLogContext(t, ctx)
+				s, dir := openTestLogStore(t, logCtx)
+
+				_, err := s.storeNewJobsGuarded(ctx, testLogJobs("before", "torn", 3), false, nil)
+				So(err, ShouldBeNil)
+				So(s.checkpoint(), ShouldBeNil)
+
+				walFrom := s.checkpointFrom()
+				So(s.close(ctx), ShouldBeNil)
+				So(os.Truncate(wal.SegmentPath(dir, walFrom), int64(wal.LenFlagsLen+1)), ShouldBeNil)
+
+				if folder == "paused" {
+					pauseLogFolder()
+				}
+
+				if remover == "an earlier ReadStore" {
+					So(ReadStore(dir, func(bool, *Job) error { return nil }), ShouldBeNil)
+					So(wal.SegmentPath(dir, walFrom), shouldExist)
+				}
+
+				Convey("losing every wal file from the checkpoint's walFrom on, after a reopen made "+
+					"acknowledged writes, makes the next open errStoreCorrupt", func() {
+					reopened := openLogStoreIn(logCtx, dir)
+					_, err = reopened.storeNewJobsGuarded(ctx,
+						testLogJobs("acknowledged after the torn walFrom", "torn", 3), false, nil)
+					So(err, ShouldBeNil)
+					So(inspectedCount(reopened, kindLive), ShouldEqual, 6)
+
+					from := reopened.checkpointFrom()
+					So(reopened.close(ctx), ShouldBeNil)
+
+					files, errw := walFilesFrom(dir, from)
+					So(errw, ShouldBeNil)
+					So(files, ShouldNotBeEmpty)
+
+					for _, n := range files {
+						So(os.Remove(wal.SegmentPath(dir, n)), ShouldBeNil)
+					}
+
+					before := len(logLinesContaining(readLogFile(t, logPath), walFromAbsentLogMsg))
+
+					broken, erro := openLogStore(logCtx, dir)
+					if broken != nil {
+						Reset(func() { So(broken.close(ctx), ShouldBeNil) })
+					}
+
+					So(erro, ShouldWrap, errStoreCorrupt)
+					So(logLinesContaining(readLogFile(t, logPath), walFromAbsentLogMsg), ShouldHaveLength, before)
+				})
+			})
+		}
+	}
+}
+
 // TestLogStoreRecoverReopenedRelease covers spec C5 test 8: a release made
 // after a reopen outranks the reservation recovered by it at the next reopen,
 // with or without a checkpoint between the two reopens, and when the first
@@ -1192,11 +1263,12 @@ func TestLogStoreTornWALFromReopen(t *testing.T) {
 
 				So(inspectedCount(reopened, kindLive), ShouldEqual, len(jobs))
 				So(logLinesContaining(readLogFile(t, logPath), walFromAbsentLogMsg), ShouldHaveLength, 1)
-				So(wal.SegmentPath(dir, walFrom), shouldExist)
+				So(reopened.checkpointFrom(), ShouldBeGreaterThan, walFrom)
+				So(wal.SegmentPath(dir, reopened.checkpointFrom()), shouldExist)
 			})
 
-			Convey("cut inside its header and reused by a reopen, then missing while a later wal file exists, "+
-				"the next open is errStoreCorrupt", func() {
+			Convey("cut inside its header and reused by a reopen, then the reopen's walFrom missing while a "+
+				"later wal file exists, the next open is errStoreCorrupt", func() {
 				So(os.Truncate(wal.SegmentPath(dir, walFrom), int64(wal.LenFlagsLen+1)), ShouldBeNil)
 
 				pauseLogFolder()
@@ -1212,12 +1284,14 @@ func TestLogStoreTornWALFromReopen(t *testing.T) {
 
 				_, err = reopened.storeNewJobsGuarded(ctx, testLogJobs("torn walFrom later", "torn", 3), false, nil)
 				So(err, ShouldBeNil)
+
+				reusedFrom := reopened.checkpointFrom()
 				So(reopened.close(ctx), ShouldBeNil)
 
 				files, err = walFileNumbers(dir)
 				So(err, ShouldBeNil)
-				So(files, ShouldContain, walFrom+1)
-				So(os.Remove(wal.SegmentPath(dir, walFrom)), ShouldBeNil)
+				So(files, ShouldContain, reusedFrom+1)
+				So(os.Remove(wal.SegmentPath(dir, reusedFrom)), ShouldBeNil)
 
 				broken, err := openLogStore(logCtx, dir)
 				if broken != nil {

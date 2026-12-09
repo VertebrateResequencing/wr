@@ -11208,7 +11208,7 @@
 
 ## Pass 23, area A2 (wal/recovery), 2026-12-09
 
-- [ ] The backup-cuts note `walFrom 0` that excuses a missing walFrom
+- [x] The backup-cuts note `walFrom 0` that excuses a missing walFrom
   (653084df) outlives the writer re-creating walFrom: only a backup tick
   clears it (never without managerdbbkfile). So after a torn walFrom is
   removed and noted, the writer remakes it and acknowledged writes go in;
@@ -11225,3 +11225,60 @@
   costly, instead keep a durable marker meaning "walFrom removed as torn,
   not yet re-created", deleted once the writer re-creates it. Keep the
   backup-cuts note (replaceTornParts needs it). Amend spec Recovery step 4.
+
+  Approach (the preferred option): openBackedLogStore, the open that serves
+  writes, reads before starting the background goroutines whether
+  backup-cuts notes the checkpoint's walFrom removed as torn (a cut at 0,
+  new helper removedAsTorn, which walFromAbsent now uses too). If so it
+  makes a checkpoint (ckptMu taken as for any checkpoint) before returning
+  the store, by then the writer has made walFrom again durably
+  (wal.openSegment syncs header and directory), so the checkpoint's walFrom
+  moves past the noted file. The check is on the note, not on this open
+  having removed the file, so a walFrom an earlier ReadStore or ExportStore
+  open removed and remade is covered at the next manager start: those
+  stopped-store opens make no checkpoint and write no records into the
+  remade file. compactStoreDir checkpoints anyway (compactLog). The cost is
+  one checkpoint, only in the torn case. The backup-cuts note is kept for
+  replaceTornParts. Spec Recovery step 4 has a dated 2026-12-09 amendment.
+
+  Red command (scratch HOME, every OS_ var unset; the reviewer's red
+  adapted as TestLogStoreTornWALFromNoteOutlived in store_recover_test.go,
+  folder paused and running, the torn walFrom removed by the reopen's
+  recovery or by an earlier ReadStore):
+  `CGO_ENABLED=1 go test -tags netgo --count 1 ./jobqueue -run
+  '^TestLogStoreTornWALFromNoteOutlived$'` on the unfixed code: FAIL in
+  all four cases at the `So(erro, ShouldWrap, errStoreCorrupt)` line:
+  "The first and last arguments to this assertion must both be error
+  values (you provided: '<nil>' and '*errors.errorString')", that is the
+  open after losing every wal file from walFrom on returned no error.
+
+  Tests adjusted, as the open's checkpoint legitimately moves walFrom past
+  the noted file and deletes it as redundant: TestLogStoreTornWALFromReopen
+  now asserts the reopen's walFrom is past the removed one and exists, and
+  its second case removes the reopen's walFrom (with a later file present)
+  rather than the old one, which the checkpoint deleted.
+  TestLogStoreIncrementalBackupKeepsCheckpoint keeps its warn case as a
+  tick in the window before the open's checkpoint (recoverLogStore and
+  startBackground, as openBackedLogStore does), and gains a case that the
+  open's checkpoint is shipped by a tick with no warning. Mutants (scratch
+  copy): no checkpoint at open, killed by TestLogStoreTornWALFromNoteOutlived,
+  TestLogStoreTornWALFromReopen and
+  TestLogStoreIncrementalBackupKeepsCheckpoint; the note cleared once the
+  torn file is removed, before the writer makes it again, killed by
+  TestLogStoreTornWALFromReopen, TestStoreOpenSymlinkedDBFileErrors and
+  TestLogStoreIncrementalBackupKeepsCheckpoint; a checkpoint only when this
+  open itself removed the file, killed by the ReadStore cases of
+  TestLogStoreTornWALFromNoteOutlived.
+
+  Gates: go vet (5 tag sets) clean; make lint x3 0 issues; local
+  `-run 'TestStore|TestLogStore|TestBolt|WALFrom|Torn|Recover'` and
+  TestStoreCrash ok; farmgate runs/p23a2fix test and race PASS.
+
+  Fixed: openBackedLogStore takes a checkpoint before returning when
+  backup-cuts notes the checkpoint's walFrom removed as torn
+  (removedAsTorn), after the writer has re-created it; read-only opens
+  write nothing, and the next manager start checkpoints past the note.
+  Two existing tests adjusted for the open's checkpoint (justified under
+  the item). Three mutants killed; TestStoreCrash and farmgate
+  runs/p23a2fix test and race PASS. Accepted on the orchestrator's
+  check; pass 24 A1/A2 review it fresh.

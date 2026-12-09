@@ -529,13 +529,29 @@ func jobOfFlat(spec, state []byte, ch codec.Handle) (*Job, error) {
 // incremental backups (spec E4) from before recovery, so that recovery keeps
 // the wal files the backup may still need, and its ticker started if periodic,
 // and with errors naming dir as name (see prepareStoreDir).
+//
+// If backup-cuts notes the checkpoint's walFrom removed as torn, which the
+// writer has now made again, it makes a checkpoint before it returns, so that
+// the note no longer names the checkpoint's walFrom: else it would excuse
+// losing every wal file from walFrom on, with the writes they hold, as the
+// absent file a torn header's removal leaves (see walFromAbsent), until a
+// backup tick forgets it, which a store with no backup never makes.
 func openBackedLogStore(ctx context.Context, dir, name string, inc *incBackup) (*logStore, error) {
 	s, err := recoverLogStore(ctx, dir, name, inc, deleteRedundantFiles)
 	if err != nil {
 		return nil, err
 	}
 
+	// read before the backup ticker starts, as a tick may forget the cuts.
+	tornNoted := s.removedAsTorn(s.ckptFrom)
+
 	s.startBackground()
+
+	if tornNoted {
+		if err = s.checkpoint(); err != nil {
+			return nil, namedUnder(errors.Join(err, s.close(ctx)), dir, name)
+		}
+	}
 
 	return s, nil
 }

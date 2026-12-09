@@ -3869,11 +3869,22 @@ func TestLogStoreIncrementalBackupKeepsCheckpoint(t *testing.T) {
 			So(os.RemoveAll(cfg.dbBkFile), ShouldBeNil)
 			So(os.Truncate(wal.SegmentPath(cfg.dbFile, walFrom), int64(wal.LenFlagsLen+1)), ShouldBeNil)
 
-			s := openIncBackupStore(logCtx, cfg)
+			Convey("a tick before the open's checkpoint past the removed walFrom ships no checkpoint, and logs "+
+				"at warn why", func() {
+				// recovered and started as openBackedLogStore does, up to the
+				// checkpoint it then makes: a periodic tick may run first.
+				inc, errn := newIncBackup(cfg)
+				So(errn, ShouldBeNil)
 
-			So(checkpointHistFrom(s.dir, walFrom).after(s.segs().folded), ShouldBeTrue)
+				s, errr := recoverLogStore(logCtx, cfg.dbFile, cfg.configuredDBFile, inc, deleteRedundantFiles)
+				So(errr, ShouldBeNil)
 
-			Convey("a tick ships no checkpoint, and logs at warn why", func() {
+				s.startBackground()
+
+				Reset(func() { So(s.close(ctx), ShouldBeNil) })
+
+				So(checkpointHistFrom(s.dir, walFrom).after(s.segs().folded), ShouldBeTrue)
+
 				So(s.backupTick(), ShouldBeNil)
 				So(backupCheckpoints(cfg.dbBkFile), ShouldBeEmpty)
 
@@ -3883,6 +3894,21 @@ func TestLogStoreIncrementalBackupKeepsCheckpoint(t *testing.T) {
 
 				_, _, err = openLogBackupFileInspector(cfg.dbBkFile)
 				So(err, ShouldWrap, errNotABackup)
+			})
+
+			Convey("the open's checkpoint past the removed walFrom is one a tick ships, with no warning", func() {
+				s := openIncBackupStore(logCtx, cfg)
+
+				So(s.checkpointFrom(), ShouldBeGreaterThan, walFrom)
+				So(checkpointHistFrom(s.dir, s.checkpointFrom()).after(s.segs().folded), ShouldBeFalse)
+
+				So(s.backupTick(), ShouldBeNil)
+				So(backupCheckpoints(cfg.dbBkFile), ShouldResemble, []uint32{s.checkpointFrom()})
+				So(logLinesContaining(readLogFile(t, logPath), backupCheckpointKeptLogMsg), ShouldBeEmpty)
+
+				_, closeInspector, errb := openLogBackupFileInspector(cfg.dbBkFile)
+				So(errb, ShouldBeNil)
+				So(closeInspector(), ShouldBeNil)
 			})
 		})
 }
