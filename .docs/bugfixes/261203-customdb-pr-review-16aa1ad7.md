@@ -10220,3 +10220,14 @@
   dbFile, but since 290834be openLogStoreAt skips that after a development
   wipe. Decision: say "unless it made a development wipe (see
   openLogStoreAt)". Doc only.
+
+## Pass 14, area A9 (cmd/tooling/docs), 2026-12-09
+
+- [ ] DEVELOPERS.md (~629-633) lists the files beside the store directory
+  as if complete but leaves out db.restoring, db.corrupt and db.sync.
+  Decision: add one sentence: a restore leaves db.restoring (the store
+  being built) and db.corrupt (a damaged store set aside), which an open
+  puts back or removes; a teardown leaves db.sync, the file an open takes
+  as dbFile when there is none; only a regular file at .sync is wr's (an
+  open refuses a directory there, and the development wipe keeps and
+  names it).
