@@ -11125,3 +11125,11 @@
   parseHistFoldFrame say they alias their records until the builder
   clones them. Decision: correct both comments. Comment only; batch with
   other pass 22 doc items.
+
+## Pass 22, area A4 (history+fold), 2026-12-09
+
+- [ ] Spec File lines drift: D1's File line (~2817) names
+  store_history_bolt.go, deleted in 2d.1; D3's (~3095) omits
+  store_history_read.go and store_history_page.go, which now hold the D3
+  queries (the architecture list is already amended). Decision: dated
+  notes on both File lines. Batch with other pass 22 doc items.
