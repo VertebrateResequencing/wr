@@ -179,9 +179,10 @@ Performance only.
 #### If the database file was damaged
 - A database file cut short, which made every `wr manager start` crash, is
   now taken as damaged and restored from the backup when this wr first
-  converts it. A page of the old database file that cannot be read while
-  converting now fails the start with an error saying to start wr again,
-  instead of crashing.
+  converts it; with no backup, the start fails, leaving the file in place. A
+  page of the old database file that cannot be read while converting now
+  fails the start with an error saying to start wr again, instead of
+  crashing.
 
 #### If the manager could not be reached
 - A request to the manager (from `wr` commands, runners or the Go client)

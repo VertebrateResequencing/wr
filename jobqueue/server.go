@@ -2752,15 +2752,15 @@ func (s *Server) rescheduleReadyAfterRecovery(ctx context.Context) {
 }
 
 // stopBackgroundStartupTasks cancels and then waits for the background startup
-// goroutines (prior-state recovery and the one-time complete-counter backfill)
-// registered on s.bgWG. It is called early in shutdown, before scheduler
-// cleanup, DB close and queue destroy, so those goroutines finish (or abort on
-// the cancellation) before the resources they use are torn down. bgCancel fires
-// first and both goroutines check for cancellation at safe points, so they
-// return promptly; ServerShutdownWaitTime is only the threshold after which
-// bgWG.Wait logs any still-outstanding tasks (the wait itself does not time
-// out). It holds no server locks, so waiting cannot deadlock against the
-// goroutines' own lock acquisitions (queue mutex, ssmutex, db locks).
+// goroutines (prior-state recovery, the one-time complete-counter backfill and
+// waitStatsReporter) registered on s.bgWG. It is called early in shutdown,
+// before scheduler cleanup, DB close and queue destroy, so those goroutines
+// finish (or abort on the cancellation) before the resources they use are torn
+// down. bgCancel fires first and each goroutine checks for cancellation at safe
+// points, so they return promptly; ServerShutdownWaitTime is only the threshold
+// after which bgWG.Wait logs any still-outstanding tasks (the wait itself does
+// not time out). It holds no server locks, so waiting cannot deadlock against
+// the goroutines' own lock acquisitions (queue mutex, ssmutex, db locks).
 func (s *Server) stopBackgroundStartupTasks() {
 	if s.bgCancel != nil {
 		s.bgCancel()

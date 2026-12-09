@@ -403,6 +403,30 @@ func damageHistTrailer(path string) func() {
 	return flip
 }
 
+// soTruncatedBackupRefused asserts that, with no db file at dbFile, the bbolt
+// file there, moved to its backup at dbFile + ".bk" and cut to cut bytes, is
+// refused by every start, naming the backup, which is left as it was, and
+// that nothing is restored.
+func soTruncatedBackupRefused(ctx context.Context, dbFile string, cut int64) {
+	backup := dbFile + ".bk"
+	So(os.Rename(dbFile, backup), ShouldBeNil)
+	So(os.Truncate(backup, cut), ShouldBeNil)
+
+	short := sha256Of(backup)
+	refusal := fmt.Sprintf("%s: %s: %s: it is %d bytes, its meta says %d", errConvertSourceRead, backup,
+		errBoltTruncated, cut, cut+convertFaultCutPages*int64(os.Getpagesize()))
+
+	for range 2 {
+		s, _, err := openStore(ctx, convertStoreConfig(dbFile))
+		So(s, ShouldBeNil)
+		So(err, ShouldWrap, errBoltTruncated)
+		So(errors.Is(err, ErrDBUnreadable), ShouldBeFalse)
+		So(err.Error(), ShouldEqual, refusal)
+		So(sha256Of(backup), ShouldEqual, short)
+		So(besideDBFile(dbFile), ShouldResemble, []string{convertDBName + ".bk", convertLockName})
+	}
+}
+
 // dirNames returns the names of dir's entries, in order.
 func dirNames(t *testing.T, dir string) []string {
 	t.Helper()
@@ -2844,6 +2868,44 @@ func TestStoreOpenRestoreBoltDBFile(t *testing.T) {
 				So(sha256Of(boltBackup), ShouldEqual, before)
 			})
 		}
+
+		Convey("and no db file, a bbolt backup cut short of its meta's high-water mark is refused naming the "+
+			"backup, without crashing, restoring nothing", func() {
+			So(runConvertFaultChild(t, convertFaultTruncatedBackup), ShouldBeEmpty)
+		})
+
+		Convey("and no db file, when a read of a page of the bbolt backup faults, as paging in a page it holds "+
+			"fails with EIO over NFS, an open fails with ErrDBUnreadable naming the backup, restoring nothing, and "+
+			"the next open restores it", func() {
+			f.cfg.dbBkFile = boltBackup
+			before := sha256Of(boltBackup)
+
+			setConvertHook(func(at convertPoint) error {
+				if at == convertAtCounted {
+					panic(fakePageFaultError{})
+				}
+
+				return nil
+			})
+
+			result := openRestoring(ctx, f.cfg)
+			So(result.s, ShouldBeNil)
+			So(result.err, ShouldWrap, ErrDBUnreadable)
+			So(result.err, ShouldWrap, errConvertSourceRead)
+			So(result.err, ShouldWrap, errBoltPageFault)
+			So(errors.Is(result.err, errConvertPanicked), ShouldBeFalse)
+			So(errors.Is(result.err, errStoreCorrupt), ShouldBeFalse)
+			So(result.err.Error(), ShouldStartWith, ErrDBUnreadable.Error()+" "+boltBackup+" (")
+			So(f.cfg.dbFile, shouldNotExist)
+			soNoRestoreLeftovers(f.cfg.dbFile)
+			So(sha256Of(boltBackup), ShouldEqual, before)
+
+			logConvertHook.Store(nil)
+
+			again := openRestoring(ctx, f.cfg)
+			soRestored(again, boltWant)
+			So(again.msg, ShouldEqual, "recreated missing db file "+f.cfg.dbFile+" from backup file "+boltBackup)
+		})
 
 		Convey("with a bbolt db file whose meta page checksums are both damaged", func() {
 			writeProgressFixture(f.cfg.dbFile)

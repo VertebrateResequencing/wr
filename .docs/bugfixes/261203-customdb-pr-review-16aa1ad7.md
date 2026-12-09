@@ -10645,24 +10645,47 @@
 
 ## Pass 17, area A7 (convert+glue), 2026-12-09
 
-- [ ] No test covers spec E1's 2026-12-09 note for a bbolt backup restore
+- [x] No test covers spec E1's 2026-12-09 note for a bbolt backup restore
   (a truncated bbolt backup refused; a fault while reading it an
   unreadable, resumable error), though the reviewer ran both in a scratch
   TestP17A7RestoreBolt and they behave correctly; and the message for a
   truncated backup says "bbolt database being converted". Decision: add
   both cases to TestStoreOpenRestoreBoltDBFile, and word the message for
   the restore path without "being converted" if that is a small change.
+  Approach: two cases in TestStoreOpenRestoreBoltDBFile, with no db file.
+  A truncated bbolt backup runs as a new child scenario of
+  TestStoreConvertTruncatedBoltChild (`truncated-backup`, reusing
+  writeTruncatableBolt), as a regression would read past the file's end
+  and could kill the test binary: two starts each fail with the exact
+  errBoltTruncated refusal naming the backup, not ErrDBUnreadable, leaving
+  the backup unchanged and nothing beside dbFile but it and the lock. A
+  fault at convertAtCounted reading the backup fails with ErrDBUnreadable
+  (errConvertSourceRead, errBoltPageFault, not errConvertPanicked or
+  errStoreCorrupt) naming the backup, leaving no dbFile or restore
+  leftovers and the backup unchanged; the next start restores it. Both
+  pass before any code change, so they are coverage; mutants (in a scratch
+  copy) dropping checkBoltLength from openBoltSource, and dropping the
+  unreadableError mapping in copyBackupInto, each fail the test. The
+  message is left as is: restoring a bbolt backup converts it (its
+  free-space refusal already says "converting <backup>"), so "being
+  converted" is accurate, and errConvertSourceRead is formatted in about
+  ten places (openBoltFile, checkBoltLength, sourcePanicError,
+  sourceReadError and the build's reads), so saying "bbolt backup" means
+  threading the role through all of them or rewriting the message text.
 
 ## Pass 17, area A8 (server+client), 2026-12-09
 
-- [ ] stopBackgroundStartupTasks' doc (server.go ~2754) lists two
+- [x] stopBackgroundStartupTasks' doc (server.go ~2754) lists two
   background goroutines and says "both", but waitStatsReporter is also
   registered on bgWG. Decision: name it and say "each". Comment only;
-  fix with the pass 17 A7 item.
+  fix with the pass 17 A7 item. Approach: the doc lists the three
+  goroutines (prior-state recovery, the one-time complete-counter backfill
+  and waitStatsReporter), as bgWG's field doc does, and says each checks
+  for cancellation.
 
 ## Pass 17, area A9 (cmd/tooling/docs), 2026-12-09
 
-- [ ] DEVELOPERS.md's row (~625, from 296a4ab0) says the development wipe
+- [x] DEVELOPERS.md's row (~625, from 296a4ab0) says the development wipe
   keeps a non-regular entry under a store file's name, but it keeps only a
   directory: a link, pipe or socket there is removed (only a link, not its
   target; settled in pass 6 A3). Reviewer red
@@ -10673,3 +10696,18 @@
   backup-mark paragraph says the wipe's keeping applies to the mark names;
   and the CHANGELOG "If the database file was damaged" bullet adds that
   with no backup the start fails, leaving the file in place.
+  Approach: probed storeDirFilesToRemove (scratch) with links at store
+  names and a directory: in a store's directory it removes the links and
+  keeps the directory; in a backup it also keeps a link at backup-mark or
+  backup-mark.tmp. The row now says the wipe keeps a directory, naming it
+  in a warning, and removes anything else (only a link, not its target).
+  The paragraph now says the wipe keeps anything but a regular file at the
+  two mark names, and at any other name a backup writes keeps a directory
+  and removes anything else. The CHANGELOG bullet adds "with no backup,
+  the start fails, leaving the file in place", per E2 order step 8 and
+  soTruncatedRefusedInStep0 (errStoreCorrupt, file unchanged).
+
+  Pass 17 A7, A8 and A9 items done (tests, one comment, docs; no
+  production code). Message wording kept: restoring a bbolt backup is a
+  conversion. Farmgate runs/p17small test and race PASS. Accepted on the
+  orchestrator's check.

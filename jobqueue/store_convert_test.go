@@ -274,6 +274,10 @@ const (
 	// its end that step 4 reads is a bucket's, read by bbolt's own code.
 	convertFaultTruncatedBucketInBuild = "truncated-bucket-in-build"
 
+	// convertFaultTruncatedBackup is a bbolt backup at dbFile + ".bk", with
+	// no dbFile, cut short of its meta's high-water mark.
+	convertFaultTruncatedBackup = "truncated-backup"
+
 	// convertFaultCutPages is how many pages short of its high-water mark a
 	// truncated bbolt file is cut.
 	convertFaultCutPages = 10
@@ -4322,7 +4326,8 @@ func convertFaultChildReport(out []byte) []byte {
 }
 
 // TestStoreConvertTruncatedBoltChild is the child half of
-// TestStoreConvertTruncatedBolt: it starts a manager on the scenario
+// TestStoreConvertTruncatedBolt, and of TestStoreOpenRestoreBoltDBFile's
+// truncated bbolt backup: it starts a manager on the scenario
 // envConvertFaultChild names.
 func TestStoreConvertTruncatedBoltChild(t *testing.T) {
 	scenario := os.Getenv(envConvertFaultChild)
@@ -4350,9 +4355,11 @@ func TestStoreConvertTruncatedBoltChild(t *testing.T) {
 			soTruncatedAsideRestored(ctx, dbFile, cut)
 		case convertFaultTruncatedInBuild, convertFaultTruncatedBucketInBuild:
 			soTruncatedInBuildResumed(ctx, dbFile, cut)
+		case convertFaultTruncatedBackup:
+			soTruncatedBackupRefused(ctx, dbFile, cut)
 		default:
 			So(scenario, ShouldBeIn, []string{convertFaultTruncated, convertFaultTruncatedAside,
-				convertFaultTruncatedInBuild, convertFaultTruncatedBucketInBuild})
+				convertFaultTruncatedInBuild, convertFaultTruncatedBucketInBuild, convertFaultTruncatedBackup})
 		}
 	})
 }
