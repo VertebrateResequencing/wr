@@ -11187,7 +11187,7 @@
 
 ## Pass 23, area A1 (live log), 2026-12-09
 
-- [ ] Spec drift (Rerun guard, ~709-713): it says a guarded add holds
+- [x] Spec drift (Rerun guard, ~709-713): it says a guarded add holds
   guardMu from atRiskKeys through building its spec, state and put-back
   records, and lists only registerRerunGuard, archives and guarded adds
   as holders; the code builds the add's spec and state records (and
@@ -11195,8 +11195,13 @@
   appendRemoval (deletes, modifies) and putBackDeferred's further blocks
   also hold it (the Claims bullet ~620 already says so). Decision: dated
   amendment saying so.
-- [ ] Spec drift (Write path queueJobChange bullet, ~575-580): close is
+  Approach: dated sub-bullet after the guardMu holders sub-bullet.
+- [x] Spec drift (Write path queueJobChange bullet, ~575-580): close is
   said only to wait for the drain before setting closed; since pass 12
   close also, under closeMu's write lock and one hold of the queue lock,
   sets closed and appends the records still queued (closeChanges), and a
   later push is failed. Decision: dated amendment saying so.
+  Approach: dated note appended to the queueJobChange bullet.
+
+  Both spec amendments added (docs only). Accepted on the orchestrator's
+  check.

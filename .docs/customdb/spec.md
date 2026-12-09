@@ -580,6 +580,14 @@ checkpoint:
   `close` too. Every other write first appends the changes queued before it, so
   a write made after a change is durable no earlier than the change. A panic
   appending one is logged and loses only that record, as a failed write does.
+  Amended 2026-12-09 (PR review pass 23, A1): after waiting for the drain,
+  `close` takes `closeMu`'s write lock and calls `closeChanges`, which in one
+  hold of the queue's lock sets the closed flag and takes the records still
+  queued, then appends them (`appendChanges`). So a change pushed after the
+  drain finished but before the flag was set (a server queue callback can
+  change a job as the store closes) is durable after `close` too, and a push
+  after the flag was set is failed by the drain it starts, which finds the
+  store closed.
 - Reservation (C3): wait at most `reserveDurableWait()`
   (`min(10s, ClientMinRequestTimeout/4)`, today's bound); on timeout or any
   error, return the job to the ready queue, record a release state record
@@ -712,6 +720,15 @@ checkpoint:
     through building its block (spec, state and put-back records) and
     `AppendBlock`. Seq order therefore equals decision order. Waits are
     made with `guardMu` released.
+  - Amended 2026-12-09 (PR review pass 23, A1): a guarded add builds its
+    jobs' spec and state records, and takes their seqs, earlier, under
+    `stateMu` (`planAdd`, `planAddJob`). Under `guardMu`
+    (`appendGuardedAdd`) it only waits for at-risk archives
+    (`awaitAtRisk`), decides and builds its put-back records, taking their
+    seqs, and appends. `guardMu` is also held by each delete and modify
+    from building its block through appending it (`appendRemoval`), and
+    by each further block of `putBackDeferred`, which appends through
+    `appendGuardedAdd`, as the Claims bullet above says.
   - `inFlight` maps the key of each archive appended under `guardMu` to its
     `Commit`; `registerRerunGuard` seeds the new guard's archived set with
     those whose `WaitWithin(0)` is not done (bbolt's `scanKeys`). Entries
