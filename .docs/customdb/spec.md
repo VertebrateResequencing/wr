@@ -4115,6 +4115,16 @@ fail the start, which goes on to create an empty store. Before this,
 the wipe removed a directory at `.sync` with everything in it, though
 wr never writes one there.
 
+Amended 2026-12-09 (PR review pass 14, A5 follow-up): the wipe already
+kept a directory named as a bbolt file E1 keeps (`<dbFile>.bolt-pre-*`
+or `<dbBkFile>.bolt-pre-*`) untouched, with its contents, as no
+conversion writes one there; it now names it in the `development wipe
+left files no store writes` warning too, with the directory holding it
+as the path, as it names a directory at `.sync`. The directories kept
+beside `dbFile` are named in one warning, and those kept beside a local
+backup in another; S3 has no directories, so keeps none beside the
+backup. Before this, the wipe kept such a directory without naming it.
+
 ```go
 type backupTarget interface {
 	list() ([]string, error)

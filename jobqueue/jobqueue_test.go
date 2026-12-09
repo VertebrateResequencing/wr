@@ -506,7 +506,7 @@ func removeStoreBackup(dbBkFile string) error {
 		return err
 	}
 
-	_, err = target.removeAll()
+	_, _, err = target.removeAll()
 
 	return err
 }

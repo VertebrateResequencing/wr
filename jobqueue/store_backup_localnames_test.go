@@ -284,7 +284,7 @@ func TestStoreBackupLocalNames(t *testing.T) {
 				So(s.backupTick(), ShouldBeNil)
 				putAllLocalNames(b)
 
-				kept, err := wipeDevBackup(b.cfg.dbBkFile, true)
+				kept, _, err := wipeDevBackup(b.cfg.dbBkFile, true)
 				So(err, ShouldBeNil)
 
 				slices.Sort(kept)
@@ -304,7 +304,7 @@ func TestStoreBackupLocalNames(t *testing.T) {
 
 					before := b.held()
 
-					_, err := wipeDevBackup(b.cfg.dbBkFile, true)
+					_, _, err := wipeDevBackup(b.cfg.dbBkFile, true)
 					So(err, ShouldWrap, errNotABackup)
 					So(err.Error(), ShouldContainSubstring, b.location+" holds "+name+" and none of a store's files")
 					So(b.held(), ShouldResemble, before)

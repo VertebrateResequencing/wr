@@ -245,8 +245,10 @@ type backupTarget interface {
 
 	// removeAll deletes the backup's files a store writes, and everything the
 	// DB keeps beside it, returning the names of the files in the backup it
-	// kept as no store writes them (see storeFilesRemoval).
-	removeAll() ([]string, error)
+	// kept as no store writes them (see storeFilesRemoval), and the paths of
+	// the directories it kept beside the backup as not wr's (see
+	// boltPreSiblings).
+	removeAll() ([]string, []string, error)
 }
 
 // backupTargetAt returns the backupTarget of dbBkFile, a local path or an S3
@@ -561,18 +563,19 @@ func (t s3Target) location() string {
 // keeps, and returns the names under key + "/" of, the other objects there,
 // and keeps the folder markers there, which no store writes, as a directory
 // backup's wipe keeps the directory, naming none of them. Other objects whose
-// keys merely start with key are left.
-func (t s3Target) removeAll() ([]string, error) {
+// keys merely start with key are left. S3 has no directories, so it keeps
+// none beside the backup.
+func (t s3Target) removeAll() ([]string, []string, error) {
 	kept, err := t.removeStoreObjects(t.key + "/")
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
 	if err = t.removeBoltPres(t.key + storeBoltPreInfix); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
-	return kept, t.objects.DeleteFile(t.key)
+	return kept, nil, t.objects.DeleteFile(t.key)
 }
 
 // removeStoreObjects deletes the objects under prefix whose names under it
@@ -700,8 +703,10 @@ type dirTarget struct {
 
 // removeAll removes the backup at t.path, a file, or a directory's files a
 // store writes (see storeFilesRemoval), and the bbolt files E1 keeps beside it
-// at path + ".bolt-pre-" + v, returning the names of the files it kept.
-func (t dirTarget) removeAll() ([]string, error) {
+// at path + ".bolt-pre-" + v, returning the names of the files it kept, and
+// the paths of the directories of such a name it kept beside it (see
+// removeOwned).
+func (t dirTarget) removeAll() ([]string, []string, error) {
 	return removeOwned(t.path, t.path, false)
 }
 

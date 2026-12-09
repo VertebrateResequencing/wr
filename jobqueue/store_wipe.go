@@ -56,19 +56,21 @@ var wipeRemoveHook atomic.Pointer[func(name string) error] //nolint:gochecknoglo
 // beside it, the ".sync" file a cloud teardown left beside it (which an open
 // would otherwise put back as dbFile), but not a directory there, which no
 // teardown leaves, so is kept and logged at warn (see wipedLeftovers), the
-// bbolt files a conversion kept for rollback, and the backup at cfg.dbBkFile
-// (see wipeDevBackup). The ".upgrade" sidecar is left, as is the ".lock" file,
-// which the caller holds. Files no store writes in dbFile or the backup are
-// kept, and logged at warn; a dbFile directory left holding them is not a
-// store, so the open then refuses it, naming one. A dbFile it cannot remove
-// fails the wipe, as an open of a half-removed store would be worse, and so
-// does one that is a directory holding files no store writes and none of a
-// store's, which it leaves untouched (see storeDirContentOf), and one, or a
-// leftover or bbolt file beside it, that is neither a directory, a regular file
-// nor a symbolic link, of which only the link is removed (see
-// refuseNotRemovable), which it refuses before removing anything. A backup it
-// cannot remove is logged at warn, as develop's wipe logged it, and left: the
-// open then starts from an empty DB all the same (see restoresFrom).
+// bbolt files a conversion kept for rollback beside dbFile and the backup, but
+// not a directory named as one, which is kept and logged at warn likewise (see
+// boltPreSiblings), and the backup at cfg.dbBkFile (see wipeDevBackup). The
+// ".upgrade" sidecar is left, as is the ".lock" file, which the caller holds.
+// Files no store writes in dbFile or the backup are kept, and logged at warn;
+// a dbFile directory left holding them is not a store, so the open then
+// refuses it, naming one. A dbFile it cannot remove fails the wipe, as an open
+// of a half-removed store would be worse, and so does one that is a directory
+// holding files no store writes and none of a store's, which it leaves
+// untouched (see storeDirContentOf), and one, or a leftover or bbolt file
+// beside it, that is neither a directory, a regular file nor a symbolic link,
+// of which only the link is removed (see refuseNotRemovable), which it refuses
+// before removing anything. A backup it cannot remove is logged at warn, as
+// develop's wipe logged it, and left: the open then starts from an empty DB
+// all the same (see restoresFrom).
 func wipeDevStore(ctx context.Context, cfg storeConfig) error {
 	if !wipesDevStore(cfg) {
 		return nil
@@ -78,12 +80,13 @@ func wipeDevStore(ctx context.Context, cfg storeConfig) error {
 		return fmt.Errorf("wipe development db %s: %w", cfg.configuredDBFile, err)
 	}
 
-	kept, err := wipeDevBackup(cfg.dbBkFile, cfg.forceBackups)
+	kept, keptBeside, err := wipeDevBackup(cfg.dbBkFile, cfg.forceBackups)
 	if err != nil {
 		clog.Warn(ctx, "Failed to remove database backup file", "path", cfg.dbBkFile, "err", err)
 	}
 
 	warnWipeKept(ctx, cfg.dbBkFile, kept)
+	warnWipeKeptBeside(ctx, keptBeside)
 
 	return nil
 }
@@ -95,8 +98,9 @@ func wipesDevStore(cfg storeConfig) bool {
 
 // wipeDevDBFile is wipeDevStore's wipe of cfg.dbFile and the leftovers beside
 // it (see removeOwned), logging at warn the files no store writes it kept in a
-// dbFile directory, and, each under the directory holding it, the leftovers
-// it kept (see wipedLeftovers).
+// dbFile directory, and, under the directory holding them, the leftovers it
+// kept (see wipedLeftovers) and the directories named as bbolt files E1 keeps
+// (see boltPreSiblings).
 func wipeDevDBFile(ctx context.Context, cfg storeConfig) error {
 	if err := refuseNotStoreDir(cfg.dbFile, cfg.configuredDBFile); err != nil {
 		return err
@@ -107,16 +111,13 @@ func wipeDevDBFile(ctx context.Context, cfg storeConfig) error {
 		return err
 	}
 
-	kept, err := removeOwned(cfg.dbFile, cfg.configuredDBFile, true, suffixes...)
+	kept, keptBeside, err := removeOwned(cfg.dbFile, cfg.configuredDBFile, true, suffixes...)
 	if err != nil {
 		return err
 	}
 
 	warnWipeKept(ctx, cfg.configuredDBFile, kept)
-
-	for _, leftover := range keptLeftovers {
-		warnWipeKept(ctx, filepath.Dir(leftover), []string{filepath.Base(leftover)})
-	}
+	warnWipeKeptBeside(ctx, append(keptLeftovers, keptBeside...))
 
 	return nil
 }
@@ -163,7 +164,8 @@ func wipedLeftovers(dbFile string) ([]string, []string, error) {
 // name is path's followed by storeBoltPreInfix, then path (see
 // storeFilesRemoval, with storeDir saying whether path is a store's directory
 // rather than a backup's), returning the names of the files it kept in a path
-// that is a directory. An empty path owns nothing, so nothing is removed. The
+// that is a directory, and the paths of the directories beside path it kept
+// (see boltPreSiblings). An empty path owns nothing, so nothing is removed. The
 // suffixed paths go first, so that a crash part way never leaves a
 // ".converting" whose SOURCE names a bbolt file already removed. Before
 // removing any of them, it refuses them all if any is not wr's to remove (see
@@ -172,40 +174,43 @@ func wipedLeftovers(dbFile string) ([]string, []string, error) {
 // so a refusal never leaves a half-wiped store. It judges path's files (see
 // storeFilesRemoval) before removing anything too, so a file there it cannot
 // read fails it with nothing removed.
-func removeOwned(path, name string, storeDir bool, suffixes ...string) ([]string, error) {
+func removeOwned(path, name string, storeDir bool, suffixes ...string) ([]string, []string, error) {
 	if path == "" {
-		return nil, nil
+		return nil, nil, nil
 	}
 
-	paths, err := leftoverPaths(path, suffixes)
+	paths, keptBeside, err := leftoverPaths(path, suffixes)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
 	if err = refuseAnyNotRemovable(path, name, storeDir, paths); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
 	removeFiles, err := storeFilesRemoval(path, storeDir)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
 	for _, p := range paths {
 		if err = os.RemoveAll(p); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 	}
 
-	return removeFiles()
+	kept, err := removeFiles()
+
+	return kept, keptBeside, err
 }
 
 // leftoverPaths returns path + each of suffixes, then every sibling of path
-// whose name is path's followed by storeBoltPreInfix (see boltPreSiblings).
-func leftoverPaths(path string, suffixes []string) ([]string, error) {
-	siblings, err := boltPreSiblings(path)
+// whose name is path's followed by storeBoltPreInfix, and, apart, the paths of
+// the directories of such a name, which are kept (see boltPreSiblings).
+func leftoverPaths(path string, suffixes []string) ([]string, []string, error) {
+	siblings, kept, err := boltPreSiblings(path)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
 	paths := make([]string, 0, len(suffixes)+len(siblings))
@@ -213,31 +218,40 @@ func leftoverPaths(path string, suffixes []string) ([]string, error) {
 		paths = append(paths, path+suffix)
 	}
 
-	return append(paths, siblings...), nil
+	return append(paths, siblings...), kept, nil
 }
 
 // boltPreSiblings returns the paths beside path whose names are path's
-// followed by storeBoltPreInfix, but for directories: E1 keeps a bbolt file
-// there, so a directory of such a name is not wr's.
-func boltPreSiblings(path string) ([]string, error) {
+// followed by storeBoltPreInfix, and, apart, those that are directories: E1
+// keeps a bbolt file there, so a directory of such a name is not wr's, and is
+// kept.
+func boltPreSiblings(path string) ([]string, []string, error) {
 	dir := filepath.Dir(path)
 
 	entries, err := os.ReadDir(dir)
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return nil, err
+		return nil, nil, err
 	}
 
 	pre := filepath.Base(path) + storeBoltPreInfix
 
-	var paths []string
+	var paths, dirs []string
 
 	for _, entry := range entries {
-		if strings.HasPrefix(entry.Name(), pre) && !entry.IsDir() {
-			paths = append(paths, filepath.Join(dir, entry.Name()))
+		if !strings.HasPrefix(entry.Name(), pre) {
+			continue
+		}
+
+		sibling := filepath.Join(dir, entry.Name())
+
+		if entry.IsDir() {
+			dirs = append(dirs, sibling)
+		} else {
+			paths = append(paths, sibling)
 		}
 	}
 
-	return paths, nil
+	return paths, dirs, nil
 }
 
 // refuseAnyNotRemovable is the first error of refuseNotRemovable of path,
@@ -394,6 +408,28 @@ func marksFirst(names []string) []string {
 	return append(marks, slices.DeleteFunc(slices.Clone(names), isMark)...)
 }
 
+// warnWipeKeptBeside logs at warn, as warnWipeKept does, the paths of what a
+// development wipe kept beside dbFile or the backup, once for each directory
+// holding them, naming them in it in their order.
+func warnWipeKeptBeside(ctx context.Context, kept []string) {
+	var dirs []string
+
+	names := make(map[string][]string)
+
+	for _, path := range kept {
+		dir := filepath.Dir(path)
+		if _, seen := names[dir]; !seen {
+			dirs = append(dirs, dir)
+		}
+
+		names[dir] = append(names[dir], filepath.Base(path))
+	}
+
+	for _, dir := range dirs {
+		warnWipeKept(ctx, dir, names[dir])
+	}
+}
+
 // warnWipeKept logs at warn, if there are any, the names of the files no store
 // writes that a development wipe kept in the directory or S3 prefix path.
 func warnWipeKept(ctx context.Context, path string, kept []string) {
@@ -404,21 +440,21 @@ func warnWipeKept(ctx context.Context, path string, kept []string) {
 
 // wipeDevBackup removes a development manager's backup at dbBkFile and the
 // bbolt files a conversion kept beside it, returning the names of the files
-// no store writes it kept in the backup (see backupTarget.removeAll). An S3
-// backup is removed only when forceBackups, as a development manager
-// otherwise makes none.
-func wipeDevBackup(dbBkFile string, forceBackups bool) ([]string, error) {
+// no store writes it kept in the backup, and the paths of the directories it
+// kept beside it (see backupTarget.removeAll). An S3 backup is removed only
+// when forceBackups, as a development manager otherwise makes none.
+func wipeDevBackup(dbBkFile string, forceBackups bool) ([]string, []string, error) {
 	if internal.InS3(dbBkFile) && !forceBackups {
-		return nil, nil
+		return nil, nil, nil
 	}
 
 	backup, err := backupTargetAt(dbBkFile, internal.Development)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
 	if err = refuseNotStoreBackup(backup); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
 	return backup.removeAll()

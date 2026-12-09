@@ -620,22 +620,55 @@ func TestStoreDevWipe(t *testing.T) {
 		})
 
 		Convey("with directories named as bbolt files a conversion keeps, beside the db and backup, each "+
-			"holding a file no store writes, an open keeps them", func() {
-			precious := make([]string, 0, 2)
+			"holding a file no store writes, an open keeps them, warning that it did for each", func() {
+			beside := []string{cfg.dbFile + storeWipeBoltPreOld, cfg.dbBkFile + storeWipeBoltPreOld}
+			precious := make([]string, 0, len(beside))
 
-			for _, path := range []string{cfg.dbFile, cfg.dbBkFile} {
-				precious = append(precious, filepath.Join(path+storeWipeBoltPreOld, "precious.txt"))
+			for _, dir := range beside {
+				precious = append(precious, filepath.Join(dir, "precious.txt"))
 			}
 
 			for _, path := range precious {
 				plantFile(path)
 			}
 
+			capture := captureLogsAtLevel("warn")
+
+			Reset(clog.ToDefault)
+
 			soStoreHoldsNoJobs(openStoreWiping(ctx, cfg))
 
 			for _, path := range precious {
 				So(path, shouldExist)
 			}
+
+			kept := logLinesContaining(capture.String(), devWipeKeptLogMsg)
+			So(kept, ShouldHaveLength, len(beside))
+
+			for i, dir := range beside {
+				So(kept[i], ShouldContainSubstring, "path="+filepath.Dir(dir)+" ")
+				So(kept[i], ShouldContainSubstring, "files=["+filepath.Base(dir)+"]")
+			}
+		})
+
+		Convey("with directories at .sync and named as a bbolt file a conversion keeps, beside the db, an open "+
+			"keeps both, naming them in one warning", func() {
+			synced, pre := cfg.dbFile+SyncedDBSuffix, cfg.dbFile+storeWipeBoltPreOld
+
+			for _, dir := range []string{synced, pre} {
+				plantFile(filepath.Join(dir, "precious.txt"))
+			}
+
+			capture := captureLogsAtLevel("warn")
+
+			Reset(clog.ToDefault)
+
+			soStoreHoldsNoJobs(openStoreWiping(ctx, cfg))
+
+			kept := logLinesContaining(capture.String(), devWipeKeptLogMsg)
+			So(kept, ShouldHaveLength, 1)
+			So(kept[0], ShouldContainSubstring, "path="+filepath.Dir(cfg.dbFile)+" ")
+			So(kept[0], ShouldContainSubstring, "files=\"["+filepath.Base(synced)+" "+filepath.Base(pre)+"]\"")
 		})
 
 		Convey("with a self-contained backup holding a job at .sync, as a cloud teardown leaves it, an open "+

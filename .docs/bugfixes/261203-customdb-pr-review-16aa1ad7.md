@@ -10172,9 +10172,43 @@
   Four mutants killed; farmgate runs/p14a5fix test and race PASS.
   Accepted on the orchestrator's check.
 
-- [ ] The development wipe keeps a directory named as a .bolt-pre-*
+- [x] The development wipe keeps a directory named as a .bolt-pre-*
   sibling (boltPreSiblings skips it) without naming it in its kept-files
   warning, though the CHANGELOG says the wipe names what it keeps and a
   .sync directory is now named. Found by the pass 14 A5 fix's
   implementor. Decision: name it in the same warning, as the .sync
   directory is.
+  - Red: `go test -tags netgo -count 1 ./jobqueue -run
+    'TestStoreDevWipe$'` (the existing "directories named as bbolt files
+    a conversion keeps, beside the db and backup" Convey now captures warn
+    logs; a new Convey plants directories at queue.db.sync and
+    queue.db.bolt-pre-v0.38.0 beside dbFile; both through
+    openStoreWiping): FAIL, 2 failures; store_wipe_test.go:646 "Expected
+    collection to have length equal to [2], but its length was [0]", and
+    :671 the one warning held `files=[queue.db.sync]`, not
+    `files="[queue.db.sync queue.db.bolt-pre-v0.38.0]"`.
+  Approach: boltPreSiblings returns the directories of a .bolt-pre-*
+  name apart from the paths it removes; leftoverPaths and removeOwned
+  pass them up as the paths kept beside path, and backupTarget.removeAll
+  and wipeDevBackup return them too (s3Target none, S3 having no
+  directories; its removeBoltPres already skips keys holding a "/").
+  A new warnWipeKeptBeside logs devWipeKeptLogMsg once per directory
+  holding the kept paths, path that directory and files their base
+  names: wipeDevDBFile passes the kept .sync directory and the kept
+  .bolt-pre-* directories together, so both are named in one warning;
+  wipeDevStore passes those kept beside the backup after its in-backup
+  warning. Nothing removed changes. E3 amended 2026-12-09.
+  Verification: TestStoreDevWipe green. Mutants (scratch copies, run on
+  `-run 'TestStore|TestLogStore|TestBolt'`, only TestStoreDevWipe failed
+  in each): revert (tests only) killed at :646 and :671; directories
+  removed instead of kept killed at :642 (precious.txt gone) and :671.
+  Gates: go vet (5 tag sets) clean; make lint x3 (fresh caches) 0
+  issues; local `-run 'TestStore|TestLogStore|TestBolt'` ok 270.0s;
+  farmgate runs/p14a5bp test PASS (1444 passed) and race PASS (1444
+  passed).
+
+  Fixed: boltPreSiblings returns kept directories; removeOwned and
+  backupTarget.removeAll pass them up; warnWipeKeptBeside names them per
+  holding directory (with a kept .sync directory, in one warning). Mutants
+  killed; farmgate runs/p14a5bp test and race PASS. Accepted on the
+  orchestrator's check.
