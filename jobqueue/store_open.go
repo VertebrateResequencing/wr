@@ -287,8 +287,9 @@ func openDBFileForm(ctx context.Context, cfg storeConfig, converted bool) (*logS
 
 // isFreshStoreDir reports whether the store directory dir, named as name,
 // holds no store: no VERSION, and nothing else but files a store was writing
-// (see storeDirContentAt), as an operator's mkdir or a store made new and cut
-// short leaves it. A VERSION that cannot be looked up is not known to be
+// and what counts for nothing (see storeDirContentAt), as an operator's mkdir,
+// a mount point holding only lost+found, or a store made new and cut short
+// leaves it. A VERSION that cannot be looked up is not known to be
 // absent, so dir is not fresh, and the store's open reports what it cannot
 // read, as it did before this check. A dir with no VERSION that holds
 // anything other than a regular file under a name a store writes is refused
@@ -413,19 +414,20 @@ func removeFreshEntry(dir string, entry fs.DirEntry) error {
 
 // removeFreshDir removes the directory dir, which removeFreshEntries has
 // emptied of what a store was writing, to replace it with replacement: one
-// still holding anything was written to since, by something that does not
-// take the store lock, which is errDBFileChanged, and it is left. Any other
-// failure, such as EACCES or a mount point's EBUSY, is ErrDBUnreadable
-// wrapping it, saying wr was replacing dir with replacement but could not
-// remove it (see dbUnreadableError). Both name dir, and the paths in it, as
-// name.
+// still holding anything but a lost+found, which wr leaves (see isLostFound),
+// was written to since, by something that does not take the store lock, which
+// is errDBFileChanged, and it is left. Any other failure, such as EACCES, a
+// mount point's EBUSY, or a lost+found that keeps dir from being removed, is
+// ErrDBUnreadable wrapping it, saying wr was replacing dir with replacement
+// but could not remove it (see dbUnreadableError). Both name dir, and the
+// paths in it, as name.
 func removeFreshDir(dir, name, replacement string) error {
 	err := os.Remove(dir)
 
 	switch {
 	case err == nil:
 		return nil
-	case errors.Is(err, syscall.ENOTEMPTY), errors.Is(err, fs.ErrExist):
+	case (errors.Is(err, syscall.ENOTEMPTY) || errors.Is(err, fs.ErrExist)) && !holdsOnlyLostFound(dir):
 		return fmt.Errorf("%w: %s was a directory holding no store, but was written to by something other "+
 			"than wr before wr replaced it with %s; what it holds has been left", errDBFileChanged, name,
 			replacement)
@@ -433,6 +435,14 @@ func removeFreshDir(dir, name, replacement string) error {
 		return &dbUnreadableError{name: name, err: namedUnder(err, dir, name), done: "it holds no store, and wr " +
 			"was replacing it with " + replacement + ", but could not remove it"}
 	}
+}
+
+// holdsOnlyLostFound reports whether the directory dir can be read and holds
+// nothing but a lost+found (see isLostFound).
+func holdsOnlyLostFound(dir string) bool {
+	entries, err := os.ReadDir(dir)
+
+	return err == nil && len(entries) == 1 && isLostFound(entries[0])
 }
 
 // restoreMissingLogStore restores the log store at the absent cfg.dbFile from

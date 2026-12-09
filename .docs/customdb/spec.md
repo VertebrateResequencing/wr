@@ -3807,6 +3807,23 @@ replaced that might be the only copy of data:
   failed on a directory. Also amended again 2026-12-08 (review
   follow-up): before, a `.sync` beside such a directory was ignored, the
   older backup restored and the `.sync` left beside the store for good.
+- Amended 2026-12-08 (PR review pass 12, A5 follow-up): in a store
+  directory at `dbFile`, a subdirectory named `lost+found`, which every
+  ext4 mount point holds, counts for nothing, as in a backup directory
+  (E2 2026-12-05): a directory holding only it, besides files a store was
+  writing and the backup stage, holds no store, and an existing store
+  holding it opens and replays as before. wr never reads, writes or
+  removes it, as it is often root's and unreadable, and a backup leaves
+  it out. With no `.sync` and no backup, the open makes the store in the
+  directory ("created new empty db file <dbFile>"). To put a `.sync`
+  back, or with a backup, the `rmdir` fails, as at any mount point
+  (`EBUSY`), or with `ENOTEMPTY` where `lost+found` alone remains, and
+  the open fails with `ErrDBUnreadable` saying wr could not remove the
+  directory, never `errDBFileChanged`. Only `lost+found` counts for
+  nothing: any other subdirectory, empty included, and a `lost+found`
+  that is not a directory, are files no store writes, so the directory
+  is still refused (`errNotStoreOrFile`). Before this, a store directory
+  at an ext4 mount point was refused as not a store's.
 
 **Package:** `jobqueue/`
 **File:** `jobqueue/store_open.go`, `jobqueue/store_restore.go`,
@@ -4046,6 +4063,12 @@ be removed logged `Failed to remove database backup file` at every
 start, a backup's `lost+found` was named as kept at every start, and the
 S3 folder markers were deleted when nothing else was kept. A one-file
 `dbFile` or backup, the bbolt file wr wrote, is still removed whole.
+
+Amended 2026-12-08 (PR review pass 12, A5 follow-up): in the directory
+at `dbFile`, a `lost+found` subdirectory likewise counts for nothing
+(E2 2026-12-08): the wipe neither removes nor names it, and the next
+open makes a store beside it. Before this, the wipe named it as kept at
+every start, and the open then refused the directory as not a store's.
 
 ```go
 type backupTarget interface {

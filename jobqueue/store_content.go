@@ -46,7 +46,7 @@ import (
 var errNotRegularFile = errors.New("not a regular file")
 
 // lostFoundName is the directory at the root of a filesystem in which fsck
-// puts the files it finds no name for (see holdsNoData).
+// puts the files it finds no name for (see isLostFound).
 const lostFoundName = "lost+found"
 
 // storeDirContent is what a directory holds, as the names of its files tell
@@ -60,8 +60,8 @@ const (
 )
 
 // storeDirContentAt is dirContentAt of dir, a store's directory, where a
-// backup stage (see isBackupStage) is the store's leftover, so counts for
-// nothing.
+// backup stage (see isBackupStage) is the store's leftover, and a lost+found
+// (see isLostFound) a mount point's, so each counts for nothing.
 func storeDirContentAt(dir string) (storeDirContent, string, error) {
 	return dirContentAt(dir, true)
 }
@@ -336,11 +336,14 @@ func isBackupMark(data []byte) bool {
 
 // countsForNothing reports whether entry, of the directory dir, counts for
 // nothing in what dir holds: if storeDir, as dir is a store's directory, the
-// only place a store makes one, its backup stage (see isBackupStage), else,
-// as dir is a backup's, a subdirectory that holds no data (see holdsNoData).
+// only place a store makes one, its backup stage (see isBackupStage), or a
+// filesystem's lost+found (see isLostFound), as a store directory that is a
+// mount point holds, else, as dir is a backup's, a subdirectory that holds no
+// data (see holdsNoData). An empty subdirectory of any other name counts in a
+// store's directory, which a store never makes.
 func countsForNothing(dir string, entry fs.DirEntry, storeDir bool) bool {
 	if storeDir {
-		return isBackupStage(entry)
+		return isBackupStage(entry) || isLostFound(entry)
 	}
 
 	return holdsNoData(dir, entry)
@@ -385,8 +388,8 @@ func dirHoldsNothing(path string) bool {
 }
 
 // holdsNoData reports whether entry, of the directory dir, a backup's, is a
-// subdirectory that holds no data: a filesystem's lost+found, which is not
-// read, as it is often root's and unreadable, or one that is empty. A backup
+// subdirectory that holds no data: a filesystem's lost+found (see
+// isLostFound), which is not read, or one that is empty. A backup
 // location holding nothing else, as a new filesystem's mount point or a
 // directory made for the backup does, is a new backup, and each is left as it
 // is. A subdirectory that cannot be read is not known to hold nothing.
@@ -395,11 +398,14 @@ func holdsNoData(dir string, entry fs.DirEntry) bool {
 		return false
 	}
 
-	if entry.Name() == lostFoundName {
-		return true
-	}
+	return isLostFound(entry) || isEmptyDir(filepath.Join(dir, entry.Name()))
+}
 
-	return isEmptyDir(filepath.Join(dir, entry.Name()))
+// isLostFound reports whether entry is a filesystem's lost+found: a
+// subdirectory named lostFoundName. wr never reads, writes or removes it, as it
+// is often root's and unreadable.
+func isLostFound(entry fs.DirEntry) bool {
+	return entry.IsDir() && entry.Name() == lostFoundName
 }
 
 // isEmptyDir reports whether the directory at path can be read and holds

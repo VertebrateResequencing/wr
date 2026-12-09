@@ -261,7 +261,7 @@ func storeFilesRemoval(path string, storeDir bool) (func() ([]string, error), er
 // storeDirFilesToRemove returns the names of the entries in the directory dir
 // that a development wipe removes, and of those it keeps: each it wipes (see
 // isWipedIn) is removed; one that counts for nothing in what dir holds (see
-// countsForNothing), as a backup's lost+found does, is neither; any other is
+// countsForNothing), as a lost+found does, is neither; any other is
 // kept, such as a subdirectory named as a store's file, or an IDENTITY, or a
 // backup's VERSION, holding no store's.
 func storeDirFilesToRemove(dir string, storeDir bool) ([]string, []string, error) {

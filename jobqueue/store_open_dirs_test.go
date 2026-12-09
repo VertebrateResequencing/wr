@@ -26,16 +26,20 @@
 package jobqueue
 
 import (
+	"archive/tar"
 	"context"
 	"errors"
 	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"syscall"
 	"testing"
 
 	"github.com/VertebrateResequencing/wr/clog"
+	"github.com/VertebrateResequencing/wr/internal"
 	. "github.com/smartystreets/goconvey/convey"
 )
 
@@ -554,4 +558,186 @@ func TestStoreRemoveFreshDirErrors(t *testing.T) {
 			So(err.Error(), ShouldNotContainSubstring, target)
 		})
 	})
+}
+
+func TestStoreOpenDirectoryHoldingLostFound(t *testing.T) {
+	if runnermode || servermode {
+		return
+	}
+
+	ctx := context.Background()
+
+	conveyUnlessRoot("Given a log store's backups, and a directory at its db file holding only an unreadable "+
+		"lost+found, as an ext4 mount point does", t, func() {
+		f := newRestoreFixture(ctx, t)
+		So(os.RemoveAll(f.cfg.dbFile), ShouldBeNil)
+		So(os.Mkdir(f.cfg.dbFile, logStoreDirPerm), ShouldBeNil)
+
+		lostFound := plantUnreadableLostFound(f.cfg.dbFile)
+
+		Convey("with no backup, an open makes a new empty store in it, whose backups leave lost+found out and "+
+			"restore its jobs, and which reopens with them, leaving lost+found as it is", func() {
+			withManualBackupTicks()
+
+			ticked := filepath.Join(f.dir, "ticked")
+			f.cfg.dbBkFile, f.cfg.forceBackups = ticked, true
+
+			want := soNewStoreAtLostFound(ctx, t, f.cfg)
+			tarred := filepath.Join(f.dir, "lostfound.tar")
+			soBackupLeavesOutLostFound(ctx, f.cfg, tarred)
+
+			reopened := openStoreBounded(ctx, f.cfg)
+			So(reopened.err, ShouldBeNil)
+			So(snapshotOf(reopened.s), ShouldResemble, want)
+			So(reopened.s.close(ctx), ShouldBeNil)
+
+			for _, backup := range []string{ticked, tarred} {
+				restored := storeConfig{
+					dbFile: filepath.Join(f.dir, filepath.Base(backup)+".restored"), dbBkFile: backup,
+					deployment: internal.Development,
+				}
+
+				soRestored(openRestoring(ctx, restored), want)
+				So(dirNames(t, restored.dbFile), ShouldNotContain, lostFoundName)
+			}
+
+			So(dirNames(t, ticked), ShouldNotContain, lostFoundName)
+			soLostFoundKept(lostFound)
+		})
+
+		for name, keepSync := range map[string]bool{freshReplacedBySynced: true, freshReplacedByBackup: false} {
+			Convey("replacing it with "+name+", an open fails saying it could not remove the directory, as at "+
+				"a mount point, leaving lost+found", func() {
+				f.cfg.dbBkFile = f.backupDir
+				synced := f.cfg.dbFile + SyncedDBSuffix
+
+				if keepSync {
+					So(os.Rename(f.backupTar, synced), ShouldBeNil)
+				}
+
+				result := openRestoring(ctx, f.cfg)
+				So(result.err, ShouldWrap, ErrDBUnreadable)
+				So(errors.Is(result.err, errDBFileChanged), ShouldBeFalse)
+				So(result.err.Error(), ShouldContainSubstring, "it holds no store, and wr was replacing it with "+
+					name+", but could not remove it")
+				So(dirNames(t, f.cfg.dbFile), ShouldResemble, []string{lostFoundName})
+				soLostFoundKept(lostFound)
+
+				if keepSync {
+					So(synced, shouldExist)
+				}
+			})
+		}
+	})
+
+	conveyUnlessRoot("Given a closed log store holding jobs, whose directory also holds an unreadable "+
+		"lost+found", t, func() {
+		f := newRestoreFixture(ctx, t)
+
+		before := openStoreBounded(ctx, f.cfg)
+		So(before.err, ShouldBeNil)
+		want := snapshotOf(before.s)
+		So(before.s.close(ctx), ShouldBeNil)
+		So(want, ShouldNotResemble, f.backup)
+
+		lostFound := plantUnreadableLostFound(f.cfg.dbFile)
+
+		Convey("an open, with a backup or none, replays its own jobs, leaving lost+found", func() {
+			for _, backup := range []string{"", f.backupDir} {
+				f.cfg.dbBkFile = backup
+
+				result := openStoreBounded(ctx, f.cfg)
+				So(result.err, ShouldBeNil)
+				So(snapshotOf(result.s), ShouldResemble, want)
+				So(result.s.close(ctx), ShouldBeNil)
+			}
+
+			soLostFoundKept(lostFound)
+		})
+	})
+
+	Convey("Given a directory at a log store's db file", t, func() {
+		f := newRestoreFixture(ctx, t)
+		So(os.RemoveAll(f.cfg.dbFile), ShouldBeNil)
+
+		for name, plant := range map[string]func(){
+			"a regular file named lost+found": func() {
+				plantFileHolding(filepath.Join(f.cfg.dbFile, lostFoundName), "not a directory")
+			},
+			"an empty subdirectory": func() {
+				So(os.MkdirAll(filepath.Join(f.cfg.dbFile, "empty"), logStoreDirPerm), ShouldBeNil)
+			},
+		} {
+			Convey("holding only "+name+", an open refuses it as not a store's, leaving it", func() {
+				plant()
+
+				before := dirNames(t, f.cfg.dbFile)
+
+				result := openRestoring(ctx, f.cfg)
+				So(result.err, ShouldWrap, errNotStoreOrFile)
+				So(dirNames(t, f.cfg.dbFile), ShouldResemble, before)
+			})
+		}
+	})
+}
+
+// soNewStoreAtLostFound asserts that an open of cfg makes a new empty store at
+// its db file, a directory holding a lost+found, then seeds jobs in it, ticks
+// its backup and closes it, returning its snapshot.
+func soNewStoreAtLostFound(ctx context.Context, t *testing.T, cfg storeConfig) storeSnapshot {
+	t.Helper()
+
+	result := openStoreBounded(ctx, cfg)
+	So(result.err, ShouldBeNil)
+	So(result.msg, ShouldEqual, "created new empty db file "+cfg.dbFile)
+	So(result.s, ShouldHaveSameTypeAs, &logStore{})
+
+	s := result.s.(*logStore) //nolint:forcetypeassert,errcheck // asserted just above
+
+	Reset(func() { _ = s.close(ctx) })
+
+	seedRestoreJobs(ctx, s, "at a mount point")
+	So(s.backupTick(), ShouldBeNil)
+
+	want := snapshotOf(s)
+	So(s.close(ctx), ShouldBeNil)
+
+	return want
+}
+
+// soBackupLeavesOutLostFound asserts that the self-contained backup of the
+// store cfg names, written to path, holds no lost+found.
+func soBackupLeavesOutLostFound(ctx context.Context, cfg storeConfig, path string) {
+	result := openStoreBounded(ctx, cfg)
+	So(result.err, ShouldBeNil)
+
+	out, err := os.Create(path)
+	So(err, ShouldBeNil)
+	So(result.s.backup(out), ShouldBeNil)
+	So(out.Close(), ShouldBeNil)
+	So(result.s.close(ctx), ShouldBeNil)
+
+	in, err := os.Open(path)
+	So(err, ShouldBeNil)
+
+	defer in.Close()
+
+	tr := tar.NewReader(in)
+
+	var names []string
+
+	for {
+		hdr, errn := tr.Next()
+		if errors.Is(errn, io.EOF) {
+			break
+		}
+
+		So(errn, ShouldBeNil)
+
+		names = append(names, hdr.Name)
+	}
+
+	So(names, ShouldNotBeEmpty)
+	So(slices.ContainsFunc(names, func(name string) bool { return strings.Contains(name, lostFoundName) }),
+		ShouldBeFalse)
 }

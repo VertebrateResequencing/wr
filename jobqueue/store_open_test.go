@@ -5107,8 +5107,8 @@ func TestStoreOpenDirectoryWithoutVersion(t *testing.T) {
 		So(filepath.Join(cfg.dbFile, backupStageName), shouldNotExist)
 	})
 
-	Convey("Given a good backup and a directory at the db file holding only an empty subdirectory and a "+
-		"lost+found, which count for nothing only in a backup", t, func() {
+	Convey("Given a good backup and a directory at the db file holding only an empty subdirectory, which "+
+		"counts for nothing only in a backup, and a lost+found", t, func() {
 		_, cfg := storeLockSeeded(ctx, t)
 
 		So(os.RemoveAll(cfg.dbFile), ShouldBeNil)
@@ -5128,11 +5128,23 @@ func TestStoreOpenDirectoryWithoutVersion(t *testing.T) {
 		So(os.RemoveAll(cfg.dbFile), ShouldBeNil)
 		plantFile(filepath.Join(cfg.dbFile, "lost+found", "orphan"))
 
-		Convey("an open fails saying it is not a store directory, naming the lost+found, leaving it untouched",
-			func() {
-				soOpenRefusedAsNotStore(ctx, t, cfg, "lost+found/")
-				So(filepath.Join(cfg.dbFile, "lost+found", "orphan"), shouldExist)
-			})
+		Convey("an open takes it for a directory holding no store, but fails saying it could not remove it to "+
+			"restore the backup, as at a mount point, leaving it and the backup untouched", func() {
+			before := storeDirIdentity(t, cfg.dbFile)
+			backup := sha256Of(cfg.dbBkFile)
+
+			result := openStoreBounded(ctx, cfg)
+			closeOpenResult(ctx, result)
+
+			So(result.s, ShouldBeNil)
+			So(result.err, ShouldWrap, ErrDBUnreadable)
+			So(errors.Is(result.err, errNotStoreOrFile), ShouldBeFalse)
+			So(result.err.Error(), ShouldContainSubstring, "it holds no store, and wr was replacing it with "+
+				freshReplacedByBackup+", but could not remove it")
+			So(storeDirIdentity(t, cfg.dbFile), ShouldResemble, before)
+			So(sha256Of(cfg.dbBkFile), ShouldEqual, backup)
+			soNoRestoreLeftovers(cfg.dbFile)
+		})
 	})
 }
 

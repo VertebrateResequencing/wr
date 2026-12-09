@@ -2322,6 +2322,25 @@ func TestStoreDevWipeKeepsDirs(t *testing.T) {
 			soLostFoundKept(lostFound)
 		})
 	})
+
+	conveyUnlessRoot("Given a development log store holding a job, whose db directory also holds an unreadable "+
+		"lost+found, as an ext4 mount point does, with a backup directory and forced backups", t, func() {
+		withManualBackupTicks()
+
+		cfg := storeWipeSeeded(ctx, t)
+		cfg.wipeDevDB, cfg.forceBackups = true, true
+
+		lostFound := plantUnreadableLostFound(cfg.dbFile)
+
+		Convey("each of two starts wipes the store's files, leaving lost+found and naming nothing as kept, "+
+			"and makes a new store in the db directory", func() {
+			for range 2 {
+				soDevStartKeepsDirs(ctx, t, cfg, nil)
+			}
+
+			soLostFoundKept(lostFound)
+		})
+	})
 }
 
 // unwritableUntilEnd makes the directory dir one wr cannot write, so that no

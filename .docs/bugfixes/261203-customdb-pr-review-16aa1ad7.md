@@ -9754,7 +9754,7 @@
   (p12a5fix2 race failed only on the deferred TestFuseMountReaping flake,
   delivery-queue row 23). Accepted on the orchestrator's check.
 
-- [ ] A store directory at dbFile that holds lost+found (as every ext4
+- [x] A store directory at dbFile that holds lost+found (as every ext4
   mount point does) is refused by the open as not a store's, and the
   development wipe keeps and names it, because countsForNothing with
   storeDir true covers only the backup stage, so the mount point at
@@ -9762,3 +9762,59 @@
   Found by the A5 fix's implementor. Decision: in a store directory,
   lost+found counts for nothing, as in a backup directory, for the open's
   content check and the wipe alike; nothing else changes.
+
+  Red (2026-12-08, before the fix, the new
+  `TestStoreOpenDirectoryHoldingLostFound` and the new lost+found case of
+  `TestStoreDevWipeKeepsDirs`):
+  `go test -tags netgo -count 1 ./jobqueue -run 'TestStoreOpenDirectoryHoldingLostFound|TestStoreDevWipeKeepsDirs'`
+
+  ```text
+  Line 691: Expected: nil
+  Actual: 'the db file cannot be opened as a store: .../001/queue.db is not a
+    store directory: it holds lost+found/ and none of a store's files; it has
+    been left untouched; ...'
+  Line 619: Expected error("... .../002/queue.db is not a store directory: it
+    holds lost+found/ and none of a store's files; ...") to wrap error("could
+    not open the database") but it didn't.
+  (likewise .../003)
+  --- FAIL: TestStoreOpenDirectoryHoldingLostFound (0.14s)
+  Line 2368: Expected: nil
+  Actual: 'the db file cannot be opened as a store: .../005/queue.db is not a
+    store directory: it holds lost+found/ and none of a store's files; ...'
+  --- FAIL: TestStoreDevWipeKeepsDirs (0.08s)
+  ```
+
+  Fixed (not yet accepted): countsForNothing, with storeDir, now also
+  counts a lost+found subdirectory (new isLostFound) for nothing, so the
+  open's content check and the wipe both ignore it; holdsNoData reuses
+  isLostFound. removeFreshDir no longer reports errDBFileChanged when only
+  a lost+found keeps the rmdir from succeeding (ENOTEMPTY off a mount
+  point); that is ErrDBUnreadable "could not remove it", as EBUSY at a
+  mount point is. Files: jobqueue/store_content.go, jobqueue/store_open.go,
+  jobqueue/store_wipe.go (doc), jobqueue/store_open_dirs_test.go
+  (TestStoreOpenDirectoryHoldingLostFound), jobqueue/store_wipe_test.go
+  (lost+found case of TestStoreDevWipeKeepsDirs),
+  jobqueue/store_open_test.go (TestStoreOpenDirectoryWithoutVersion's
+  lost+found case asserted the old refusal; now asserts the decided
+  rule), .docs/customdb/spec.md (E2 and E3 amendments 2026-12-08).
+  Mutants (revert the countsForNothing change; count any empty subdir of
+  a store dir for nothing; keep lost+found in the wipe's listing; drop
+  the holdsOnlyLostFound guard in removeFreshDir) all killed. Gates: vet
+  5 tag sets, lint 3x, local TestStore|TestLogStore|TestBolt, farmgate
+  p12a5lf2 test and race PASS (p12a5lf failed only on the pre-update
+  TestStoreOpenDirectoryWithoutVersion case).
+
+  Accepted on the orchestrator's check (gates green in farmgate
+  runs/p12a5lf2, four mutants killed).
+
+- [ ] Restoring over a damaged store at dbFile that holds lost+found (an
+  ext4 mount point) is refused by refuseRestoringOverForeign
+  (store_restore.go) with errDamagedStoreHoldsForeign, advising the
+  operator to move lost+found out, which cannot be done. Found by the
+  lost+found fix's implementor. Decision: lost+found counts for nothing
+  there too (countsForNothing in a store dir), so the restore goes on to
+  replace dbFile and, at a mount point, fails as a fresh store dir does,
+  with ErrDBUnreadable "could not remove it", lost+found untouched.
+  Replacing a mount point by rename is not supported (decision, no change:
+  the open and restore replace dbFile by rename, which a mount point
+  cannot take; the refusal names dbFile and leaves everything intact).
