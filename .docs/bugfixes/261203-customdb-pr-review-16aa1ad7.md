@@ -11205,3 +11205,23 @@
 
   Both spec amendments added (docs only). Accepted on the orchestrator's
   check.
+
+## Pass 23, area A2 (wal/recovery), 2026-12-09
+
+- [ ] The backup-cuts note `walFrom 0` that excuses a missing walFrom
+  (653084df) outlives the writer re-creating walFrom: only a backup tick
+  clears it (never without managerdbbkfile). So after a torn walFrom is
+  removed and noted, the writer remakes it and acknowledged writes go in;
+  if it is then lost before the folder passes its start and before a
+  newer checkpoint, the next open passes walFromAbsent and silently opens
+  with only the checkpoint's state (no restore). Low likelihood (needs a
+  torn walFrom, then loss of the remade file within the fold lag).
+  Reviewer red (TestP23A2StaleTornNoteHidesLostWALFrom, scratch: 3 of 6
+  jobs lost, no error). Decision: the excuse must hold only until walFrom
+  is made again. Preferred: once recovery has removed a torn walFrom and
+  the writer has durably re-created it, the open takes a checkpoint before
+  serving, so the checkpoint's walFrom moves past the noted file and the
+  stale note no longer applies; if a checkpoint at open is unsafe or too
+  costly, instead keep a durable marker meaning "walFrom removed as torn,
+  not yet re-created", deleted once the writer re-creates it. Keep the
+  backup-cuts note (replaceTornParts needs it). Amend spec Recovery step 4.
