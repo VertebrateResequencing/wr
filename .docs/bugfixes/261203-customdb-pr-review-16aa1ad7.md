@@ -10346,3 +10346,12 @@
   a five-line locking wrapper of a production function, not a serious
   smell under the review brief; moving it gains nothing. Pass 16 A1
   counts as clean.
+
+## Pass 16, area A3 (segments), 2026-12-09
+
+- [x] Smells: loadHistOpen (store_seal.go ~600) opens the .tmp only for
+  reset to close and reopen it (also noted in pass 14 A3); and
+  histSegmentWriter's lookup write (store_segment.go ~903-914) repeats
+  addRecord's add-then-count body. Decision, no change: one extra
+  open/close per store open, and a three-line repetition, neither a
+  defect nor a serious smell under the brief. Pass 16 A3 counts as clean.
