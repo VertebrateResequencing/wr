@@ -10215,15 +10215,21 @@
 
 ## Pass 14, area A6 (open/record/stats), 2026-12-09
 
-- [ ] openLogStoreInOrder's doc comment (store_open.go ~760) says the open
+- [x] openLogStoreInOrder's doc comment (store_open.go ~760) says the open
   always puts back or removes what an interrupted restore left beside
   dbFile, but since 290834be openLogStoreAt skips that after a development
   wipe. Decision: say "unless it made a development wipe (see
   openLogStoreAt)". Doc only.
 
+  Approach: the comment now says it puts back or removes the restore's
+  leftovers "unless a development wipe was made (see openLogStoreAt)";
+  the wipe is openStoreUnwrapped's, so the passive form keeps the subject
+  right. Checked against openLogStoreAt (skips undoRestoreLeftovers when
+  wipesDevStore). No code change.
+
 ## Pass 14, area A9 (cmd/tooling/docs), 2026-12-09
 
-- [ ] DEVELOPERS.md (~629-633) lists the files beside the store directory
+- [x] DEVELOPERS.md (~629-633) lists the files beside the store directory
   as if complete but leaves out db.restoring, db.corrupt and db.sync.
   Decision: add one sentence: a restore leaves db.restoring (the store
   being built) and db.corrupt (a damaged store set aside), which an open
@@ -10231,3 +10237,18 @@
   as dbFile when there is none; only a regular file at .sync is wr's (an
   open refuses a directory there, and the development wipe keeps and
   names it).
+
+  Approach: one semicolon-joined sentence after the db.bolt-pre-<version>
+  sentence, each claim checked against the code. db.restoring is removed
+  and db.corrupt put back (no db) or removed (beside a store) by
+  undoRestoreLeftovers. cmd/cloud.go syncLocalDB writes db.sync and
+  renames it to db; putBack takes it as db when there is none, and a
+  manager start (overEmpty) also over an empty file or a directory
+  holding no store (putBackOverNoStore), which the text adds. "Refuses a
+  directory" is narrowed to "refuses to put back anything else": putBack
+  refuses any non-regular .sync with errLeftoverNotWrs only when it would
+  put it back, and ignores one beside a store. wipedLeftovers keeps a
+  directory at .sync and warnWipeKeptBeside names it.
+
+  Both pass 14 doc items fixed as decided; lint 0 issues, farmgate
+  runs/p14docs test PASS. Accepted on the orchestrator's check.

@@ -630,7 +630,14 @@ Beside the directory are `db.lock` (the `flock` every manager and
 `wr manager compact` take first), `db.upgrade` (the startup progress
 `wr manager start` and `wr manager status` read), `db.converting` while a
 conversion builds a store, and `db.bolt-pre-<version>`, the bbolt file a
-conversion kept for rollback. `managerdbbkfile` (default `db_bk`) is a
+conversion kept for rollback. A restore leaves `db.restoring` (the store
+it builds) and `db.corrupt` (the damaged db it set aside), which an open
+puts back or removes; a cloud teardown leaves `db.sync`, the file an open
+takes as `db` when there is none (a manager start also does so over an
+empty file or a directory holding no store); only a regular file at
+`db.sync` is wr's (an open refuses to put back anything else, and the
+development wipe keeps a directory there and names it in a warning).
+`managerdbbkfile` (default `db_bk`) is a
 directory or S3 prefix holding `VERSION`, `IDENTITY`, the sealed segments,
 one checkpoint and the log as parts named `NNNNNNNN.wal.<16-hex offset>`; a
 tick every 30 seconds at most ships what changed. A tick that changed the
