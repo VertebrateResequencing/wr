@@ -11184,3 +11184,19 @@
 
   Pass 22 A3, A4 and A7 doc items fixed; lint 0 issues, farmgate
   runs/p22docs test PASS. Accepted on the orchestrator's check.
+
+## Pass 23, area A1 (live log), 2026-12-09
+
+- [ ] Spec drift (Rerun guard, ~709-713): it says a guarded add holds
+  guardMu from atRiskKeys through building its spec, state and put-back
+  records, and lists only registerRerunGuard, archives and guarded adds
+  as holders; the code builds the add's spec and state records (and
+  seqs) earlier under stateMu, builds only put-backs under guardMu, and
+  appendRemoval (deletes, modifies) and putBackDeferred's further blocks
+  also hold it (the Claims bullet ~620 already says so). Decision: dated
+  amendment saying so.
+- [ ] Spec drift (Write path queueJobChange bullet, ~575-580): close is
+  said only to wait for the drain before setting closed; since pass 12
+  close also, under closeMu's write lock and one hold of the queue lock,
+  sets closed and appends the records still queued (closeChanges), and a
+  later push is failed. Decision: dated amendment saying so.
