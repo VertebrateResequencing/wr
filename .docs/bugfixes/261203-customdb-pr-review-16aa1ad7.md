@@ -10319,3 +10319,13 @@
   rerunRecords without saying it was the bbolt store's (only the doc at
   ~1072 does). Decision: say "the bbolt store's rerunRecords" at each.
   Comment only.
+
+## Pass 15, area A9 (cmd/tooling/docs), 2026-12-09
+
+- [ ] wrdev.sh dep_granularity_run (~3441) copies the fixture with
+  `cp -R`, which copies a symlink as a link (develop's plain cp followed
+  it), so a WRDEV_DEPGRAN_DB symlink to a bbolt fixture leaves
+  $PROD_RUN/db pointing at the user's fixture, and the prod manager
+  converts the fixture in place, breaking the A/B its header describes.
+  Reviewer red (TestP15A9DepGranCopyKeepsFixture, scratch). Decision: use
+  `cp -RL`, as every other copy site in wrdev.sh does.
