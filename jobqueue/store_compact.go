@@ -649,7 +649,7 @@ func storeFilesBytes(dir string) (int64, error) {
 // startBackupAgain), shipping every sealed segment again. The next start's
 // ticks ship what is new and delete them (see deleteShipped), and replace the
 // backup's copies of the segments a merge replaced, which it notes in
-// mergedSegmentsFile (see shipSegments).
+// mergedSegmentsFile (see shipSegments), a backup started again included.
 func compactStoreDir(ctx context.Context, cfg storeConfig) error {
 	if err := checkStoreDir(cfg.dbFile, cfg.configuredDBFile); err != nil {
 		return err

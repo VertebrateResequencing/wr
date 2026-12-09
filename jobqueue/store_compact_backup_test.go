@@ -28,6 +28,7 @@ package jobqueue
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"maps"
 	"os"
 	"path/filepath"
@@ -248,6 +249,139 @@ func TestCompactThenBackupTickReshipsOnlyMerged(t *testing.T) {
 	})
 }
 
+func TestCompactThenRunWithoutBackupsThenBackupTick(t *testing.T) {
+	if runnermode || servermode {
+		return
+	}
+
+	ctx := context.Background()
+
+	Convey("Given a closed production store whose directory backup holds sealed segments 1 and 2, compacted "+
+		"into 2, then run without backups, which deletes the wal files the backup needs", t, func() {
+		pauseLogFolder()
+		withManualBackupTicks()
+
+		cfg := incBackupConfig(t, internal.Production)
+		done := compactedThenRunWithoutBackups(ctx, cfg)
+		So(histNumbers(cfg.dbBkFile), ShouldResemble, []uint32{1, 2})
+
+		merged := filepath.Join(cfg.dbFile, mergedSegmentsFile)
+
+		Convey("the next start's tick starts the backup again, ships every store segment and only then "+
+			"deletes the backup's 1 and "+mergedSegmentsFile+", so a later start's tick warns of no kept "+
+			"segment, and the backup restores every completion", func() {
+			capture := captureLogsAtLevel("warn")
+
+			s, err := openLogStoreLocked(ctx, cfg)
+			So(err, ShouldBeNil)
+
+			rec := recordBackupOps(s)
+			So(s.backupTick(), ShouldBeNil)
+			So(s.close(ctx), ShouldBeNil)
+
+			ops := rec.recorded()
+
+			So(capture.String(), ShouldContainSubstring, backupStartedAgainLogMsg)
+			So(opsNamed(ops, "put", isHistName), ShouldResemble, histNames(histNumbers(cfg.dbFile)))
+			So(opsNamed(ops, "remove", isHistName), ShouldResemble, []string{histName(1)})
+			So(slices.Index(ops, "put "+histName(2)), ShouldBeLessThan, slices.Index(ops, "remove "+histName(1)))
+			So(histNumbers(cfg.dbBkFile), ShouldResemble, histNumbers(cfg.dbFile))
+			So(merged, shouldNotExist)
+
+			reopened := openIncBackupStore(ctx, cfg)
+			So(reopened.backupTick(), ShouldBeNil)
+			So(capture.String(), ShouldNotContainSubstring, backupSegmentsKeptLogMsg)
+			So(histNumbers(cfg.dbBkFile), ShouldResemble, histNumbers(cfg.dbFile))
+
+			restored := restoredBackup(cfg.dbBkFile)
+			So(completeWithCmd(restored, done), ShouldResemble, jobKeys(done))
+		})
+
+		Convey("the next start's tick failing at any op keeps "+mergedSegmentsFile+" until it has deleted the "+
+			"backup's 1, and the tick after it ships every store segment again if the history step had not "+
+			"run, deletes the backup's 1 and the notes, and leaves a backup that restores every completion",
+			func() {
+				fails := failEachFirstTickOpThenTick(ctx, t, cfg, func(kc storeConfig, failed []string) {
+					if !slices.Contains(failed, "remove "+histName(1)) {
+						So(filepath.Join(kc.dbFile, mergedSegmentsFile), shouldExist)
+					}
+				}, func(kc storeConfig, failed, retry []string) {
+					if !historyStepRan(failed) {
+						So(opsNamed(retry, "put", isHistName), ShouldResemble, histNames(histNumbers(kc.dbFile)))
+					}
+
+					So(histNumbers(kc.dbBkFile), ShouldResemble, histNumbers(kc.dbFile))
+					So(filepath.Join(kc.dbFile, mergedSegmentsFile), shouldNotExist)
+
+					restored := restoredBackup(kc.dbBkFile)
+					So(completeWithCmd(restored, done), ShouldResemble, jobKeys(done))
+				})
+				So(fails, ShouldBeGreaterThan, 0)
+			})
+	})
+
+	Convey("Given a closed production store whose S3 backup holds sealed segments 1 and 2, compacted into 2, "+
+		"then run without backups", t, func() {
+		pauseLogFolder()
+		withManualBackupTicks()
+
+		fake := withFakeS3Objects()
+		cfg := incBackupConfig(t, internal.Production)
+		cfg.dbBkFile = storeWipeS3Backup
+		done := compactedThenRunWithoutBackups(ctx, cfg)
+
+		Convey("the next start's tick starts the backup again, ships every store segment, deletes the "+
+			"backup's 1 and "+mergedSegmentsFile+", and the backup restores every completion", func() {
+			capture := captureLogsAtLevel("warn")
+			reopened := openIncBackupStore(ctx, cfg)
+			rec := recordBackupOps(reopened)
+
+			So(reopened.backupTick(), ShouldBeNil)
+
+			ops := rec.recorded()
+
+			So(capture.String(), ShouldContainSubstring, backupStartedAgainLogMsg)
+			So(opsNamed(ops, "put", isHistName), ShouldResemble, histNames(histNumbers(cfg.dbFile)))
+			So(opsNamed(ops, "remove", isHistName), ShouldResemble, []string{histName(1)})
+			So(s3HistKeys(fake), ShouldResemble, histNames(histNumbers(cfg.dbFile)))
+			So(filepath.Join(cfg.dbFile, mergedSegmentsFile), shouldNotExist)
+
+			restored := restoredBackup(s3BackupAsDir(t, fake))
+			So(completeWithCmd(restored, done), ShouldResemble, jobKeys(done))
+		})
+	})
+}
+
+// compactedThenRunWithoutBackups makes the store cfg names, whose folder is
+// paused, with a backup holding its sealed segments 1 and 2 (see
+// closedBackedStoreOfSegments), compacts it, so that mergedSegmentsFile notes
+// 1 merged into 2, then runs it without backups, completing more jobs and
+// checkpointing twice, which deletes the wal files the backup needs. It
+// returns every job it completed.
+func compactedThenRunWithoutBackups(ctx context.Context, cfg storeConfig) []*Job {
+	done := closedBackedStoreOfSegments(ctx, cfg, 2)
+
+	_, err := CompactDBFileStats(cfg.dbFile, cfg.dbBkFile)
+	So(err, ShouldBeNil)
+	So(histNumbers(cfg.dbFile), ShouldResemble, []uint32{2})
+
+	unbacked := cfg
+	unbacked.dbBkFile = ""
+
+	s, err := openLogStoreLocked(ctx, unbacked)
+	So(err, ShouldBeNil)
+
+	more := addIncTestJobs(ctx, s, "compact then unbacked", 5)
+	archiveIncTestJobs(s, more)
+	So(s.checkpoint(), ShouldBeNil)
+	So(s.checkpoint(), ShouldBeNil)
+	So(s.close(ctx), ShouldBeNil)
+
+	So(filepath.Join(cfg.dbFile, mergedSegmentsFile), shouldExist)
+
+	return append(done, more...)
+}
+
 // partEnds returns, by wal file number, the offset just after the last byte
 // the backup directory dir holds of each wal file.
 func partEnds(dir string) map[uint32]int64 {
@@ -298,6 +432,68 @@ func segmentContents(dir string) map[uint32][]byte {
 	}
 
 	return contents
+}
+
+// failEachFirstTickOpThenTick copies the closed store cfg names, and its
+// directory backup, once for each op of a first tick: it opens the copy and
+// ticks, failing that op and every later one, calls afterFail with the copy's
+// config and the ops the tick made, then ticks again, failing none, and calls
+// check with the copy's config, the ops the failing tick made and those the
+// next made. It stops once the first tick completes, returning how many
+// failed.
+func failEachFirstTickOpThenTick(ctx context.Context, t *testing.T, cfg storeConfig,
+	afterFail func(kc storeConfig, failed []string), check func(kc storeConfig, failed, retry []string),
+) int {
+	t.Helper()
+
+	base := t.TempDir()
+
+	for k := range incTestCrashPoints {
+		kc := cfg
+		kc.dbFile = filepath.Join(base, fmt.Sprintf("store%d", k))
+		kc.dbBkFile = filepath.Join(base, fmt.Sprintf("backup%d", k))
+		So(os.CopyFS(kc.dbFile, os.DirFS(cfg.dbFile)), ShouldBeNil)
+		So(os.CopyFS(kc.dbBkFile, os.DirFS(cfg.dbBkFile)), ShouldBeNil)
+
+		s, err := openLogStoreLocked(ctx, kc)
+		So(err, ShouldBeNil)
+
+		rec := newRecordingTarget(dirTarget{path: kc.dbBkFile}, k)
+		retargetBackup(s, rec)
+
+		errt := s.backupTick()
+		if errt == nil {
+			So(s.close(ctx), ShouldBeNil)
+
+			return k
+		}
+
+		So(errt, ShouldWrap, errIncTestCrash)
+
+		failed := rec.recorded()
+		afterFail(kc, failed)
+
+		rec.mu.Lock()
+		rec.failAt = -1
+		rec.mu.Unlock()
+
+		So(s.backupTick(), ShouldBeNil)
+		check(kc, failed, rec.recorded())
+		So(s.close(ctx), ShouldBeNil)
+	}
+
+	So(fmt.Sprintf("no tick completed in %d tries", incTestCrashPoints), ShouldBeEmpty)
+
+	return incTestCrashPoints
+}
+
+// historyStepRan reports whether ops, a tick's after it started the backup of
+// compactedThenRunWithoutBackups again, include its history step's last op
+// on the backup: the sync after it deleted the backup's segment 1.
+func historyStepRan(ops []string) bool {
+	i := slices.Index(ops, "remove "+histName(1))
+
+	return i >= 0 && i < len(ops)-1
 }
 
 // histName returns the file name of sealed segment n.

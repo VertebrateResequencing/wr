@@ -284,7 +284,10 @@ func (b *incBackup) removeDurably(names ...string) error {
 // history, wal part or mark, so that it needs every byte of each local wal
 // file, and gets VERSION only once it holds a checkpoint whose walFrom is at
 // or past first, the store's first local wal file, as it can hold no file
-// before that (see shipVersion). The caller holds tickMu.
+// before that (see shipVersion). It keeps reshipAll, so that a backup started
+// again whose tick failed before its history step ran still gets every
+// sealed segment again when a later tick reads it afresh. The caller holds
+// tickMu.
 func (b *incBackup) forgetContents(first uint32) {
 	b.ckpts, b.parts, b.hists = nil, make(map[uint32][]backupPart), make(map[uint32]bool)
 	b.versionPending, b.versionFrom, b.histShipped, b.segShipped = true, first, false, false
@@ -404,6 +407,14 @@ func (b *incBackup) remove(name string) error {
 // backup's other files make it a store's. On S3 no store writes one.
 func (b *incBackup) isMarkTmp(name string) bool {
 	return name == backupMarkTmpName && b.target.putsThroughTmp()
+}
+
+// needsSegment reports whether the history step must ship sealed segment n:
+// the backup lacks it, or into, as replacedSegments gives, names it as a
+// segment a merge merged others into, or the backup was started again (see
+// reshipAll).
+func (b *incBackup) needsSegment(n uint32, into map[uint32]bool) bool {
+	return !b.hists[n] || into[n] || b.reshipAll
 }
 
 // foreignStoreFile returns the name of the first file of entries, a backup's,
@@ -834,7 +845,10 @@ type incBackup struct {
 	// since the backup was started (histShipped), the sealed history segments
 	// it holds (hists) and, once a tick has shipped every sealed segment
 	// (segShipped),
-	// the folded position the last covers (segFolded), and the parts of each
+	// the folded position the last covers (segFolded), whether the history
+	// step must ship every sealed segment again, as one the backup holds may
+	// be another history's of the same number (reshipAll, see
+	// startBackupAgain), and the parts of each
 	// wal file, which tile it from 0. sealedEnds caches the durable end of each
 	// sealed local wal file. A store reads what the backup holds before it
 	// ships anything, so shippedWAL is false then, and again if a later tick
@@ -850,6 +864,7 @@ type incBackup struct {
 	ckpts          []uint32
 	histShipped    bool
 	hists          map[uint32]bool
+	reshipAll      bool
 	segShipped     bool
 	segFolded      historyPos
 	parts          map[uint32][]backupPart
@@ -1992,8 +2007,12 @@ func (s *logStore) checkBackupFiles(entries []backupEntry, non backupNonFiles) (
 // parts of the wal files before first (see shipVersion). The next tick ships
 // every sealed segment again too, once, as a segment the backup holds can be
 // another history's of the same number, as after a restore from an older point
-// and a run without backups that sealed past it. It suits any backup the
-// store's local wal files no longer continue, whatever deleted them.
+// and a run without backups that sealed past it (see reshipAll), until a
+// history step has run; hists still says what the backup holds, so that the
+// step still deletes the backup's copies of segments a merge replaced, and
+// keeps the notes proving that until it has (see replacedSegments). It suits
+// any backup the store's local wal files no longer continue, whatever deleted
+// them.
 func (s *logStore) startBackupAgain(first uint32) error {
 	b := s.inc
 
@@ -2007,8 +2026,7 @@ func (s *logStore) startBackupAgain(first uint32) error {
 		return err
 	}
 
-	b.versionPending, b.versionFrom, b.histShipped = true, first, false
-	clear(b.hists)
+	b.versionPending, b.versionFrom, b.histShipped, b.reshipAll = true, first, false, true
 
 	return nil
 }
@@ -2247,14 +2265,16 @@ func (s *logStore) histAhead() (uint32, bool) {
 }
 
 // shipHistory is a tick's history step (spec E4, step 2): it ships every
-// sealed segment the backup lacks, once each (see shipSegments), noting that
-// the step has run.
+// sealed segment the backup lacks, once each, or every one if the backup was
+// started again (see shipSegments), noting that the step has run, which ends
+// that reship: a step that fails leaves reshipAll set, so the next tick's step
+// ships every segment again.
 func (s *logStore) shipHistory() error {
 	if err := s.shipSegments(); err != nil {
 		return err
 	}
 
-	s.inc.histShipped = true
+	s.inc.histShipped, s.inc.reshipAll = true, false
 
 	return nil
 }
@@ -2271,7 +2291,8 @@ func (s *logStore) shipHistory() error {
 // so the backup always holds every record (see replacedSegments). Only the
 // segments mergedSegmentsFile proves a merge replaced, naming the segment it
 // merged them into, count: a segment the store lost any other way, or whose
-// merge it does not prove, is kept in the backup, and logged.
+// merge it does not prove, is kept in the backup, and logged. While reshipAll
+// is set it ships every segment, whatever the backup holds of its number.
 func (s *logStore) shipSegments() error {
 	b := s.inc
 	segs := s.segs()
@@ -2279,7 +2300,7 @@ func (s *logStore) shipSegments() error {
 	s.warnSegmentsKept(unproven)
 
 	for _, seg := range segs.segs {
-		if b.hists[seg.n] && !into[seg.n] {
+		if !b.needsSegment(seg.n, into) {
 			continue
 		}
 

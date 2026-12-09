@@ -4294,6 +4294,20 @@ segments the backup keeps), `TestCompactOntoLeftoverInputThenBackupTick`
 merged into it) and `TestCompactBackupMergedNotes` (malformed and
 one-number lines).
 
+Amended 2026-12-09 (PR review pass 20, A5): a tick that starts the
+backup again (a run without backups deleted the wal files it needs)
+still knows which sealed segments the backup holds. It ships every
+store segment again, as before, but the history step still deletes the
+backup's copies of the segments `backup-merged` proves replaced, after
+that ship, and drops a note only once neither the store nor the backup
+holds its segment. Before this, such a tick forgot what the backup held,
+so it dropped the notes without deleting the replaced copies, which the
+backup then kept forever and a later tick warned might hold their only
+copy. The reship of every segment ends only once a history step has run;
+a tick that fails before then leaves the next tick to reship them all.
+Test: `TestCompactThenRunWithoutBackupsThenBackupTick` (directory and
+fake S3 backups, and a tick failing at each op, then the next).
+
 Amended 2026-12-08 (PR review pass 11, A5): a later tick confirms the
 backup is the one its notes describe, not only that it holds this
 store's `IDENTITY`. An older copy of the backup put back under the same

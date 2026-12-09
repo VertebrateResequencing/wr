@@ -10906,7 +10906,7 @@
 
 ## Pass 20, area A5 (backup/compact/export), 2026-12-09
 
-- [ ] startBackupAgain (store_backup_tick.go ~2010) clears b.hists, so in
+- [x] startBackupAgain (store_backup_tick.go ~2010) clears b.hists, so in
   that tick replacedSegments sees none of the backup's segments and never
   deletes a copy backup-merged proves replaced, and forgetMergedSegments
   takes "not in b.hists" for "not in the backup", drops the proof and
@@ -10920,3 +10920,31 @@
   segment once while it is set, replacedSegments and forgetMergedSegments
   see the backup's real segments, and the flag clears once the history
   step has run.
+  - Red (before the fix):
+    `go test -tags netgo -count 1 ./jobqueue -run 'TestCompactThenRunWithoutBackupsThenBackupTick'`
+
+    ```text
+    Line 285:
+    Expected: []string{"00000001.hist"}
+    Actual:   []string(nil)
+    Line 312:
+    Expected: []uint32{2}
+    Actual:   []uint32{1, 2}
+    Line 343:
+    Expected: []string{"00000001.hist"}
+    Actual:   []string(nil)
+    --- FAIL: TestCompactThenRunWithoutBackupsThenBackupTick (0.25s)
+    ```
+
+  - Approach: incBackup gains reshipAll. startBackupAgain sets it and
+    keeps b.hists; shipSegments ships every store segment while it is
+    set, so replacedSegments and forgetMergedSegments see the backup's
+    real segments; shipHistory clears it only once the step succeeds.
+    forgetContents (a read afresh) keeps it.
+
+  Fixed: startBackupAgain sets incBackup.reshipAll instead of clearing
+  b.hists; shipSegments reships all while it is set; shipHistory clears
+  it on success. Three mutants killed (clearing the flag on failure
+  survives as equivalent: the next tick starts again). Farmgate
+  runs/p20a5fix2 test and race PASS (runs/p20a5fix aborted). Accepted on
+  the orchestrator's check.
