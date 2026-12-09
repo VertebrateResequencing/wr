@@ -10492,3 +10492,28 @@
   crashed there too. Five mutants killed; farmgate runs/p16a7fix test
   and race PASS; conversion speed unchanged. Accepted on the
   orchestrator's check; pass 17 A7 reviews it fresh.
+
+## Pass 16, area A9 (cmd/tooling/docs), 2026-12-09
+
+- [ ] DEVELOPERS.md's on-disk table row "any other subdirectory | not the
+  store's, whatever its name; an open keeps it, warning of one named .tmp
+  or SOURCE" (~625) contradicts the pass 6 rule: an open refuses a
+  non-regular entry under any name a store writes (refuseStoreNamesTaken).
+  The backup-mark paragraph (~644-651) omits b1be4881, and the CHANGELOG's
+  "deletes or overwrites only files it wrote" bullet covers neither the
+  store-dir nor the backup refusal. Decision: add a table row for a
+  directory or link under a store file's name (other than the backup
+  stage: an open refuses, naming it, and leaves it); narrow the "any other
+  subdirectory" row to names a store never writes; add to the backup-mark
+  paragraph that a non-regular backup-mark/backup-mark.tmp in a backup
+  makes ticks and restores refuse; add one CHANGELOG clause that a
+  directory or link at a database file's name, in managerdbfile or its
+  backup, makes the start, every backup, or a restore fail naming it,
+  leaving it in place.
+- [ ] The CHANGELOG has no Fixed entry for a cut-short bbolt database
+  file, which crashed every develop `wr manager start` with SIGBUS
+  (reviewer reproduced with bbolt v1.4.3 and develop's open options) and
+  is now refused as corrupt and restored from backup at conversion.
+  Decision: add a Fixed bullet saying so, and that a page that cannot be
+  read in while converting now fails the start with a clear error instead
+  of crashing.
