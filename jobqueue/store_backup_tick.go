@@ -863,7 +863,8 @@ type incBackup struct {
 	keptWarned []uint32
 
 	// foreignWarned, which tickMu guards, holds the names warnForeignKept
-	// last logged: the foreign .tmp files, "/", then the subdirectories.
+	// last logged: the foreign .tmp files, "/", the subdirectories, "/",
+	// then the other entries (see backupNonFiles).
 	foreignWarned []string
 
 	// mark, which tickMu guards, is what the backup's backupMarkFile holds

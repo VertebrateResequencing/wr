@@ -3621,6 +3621,25 @@ replaced that might be the only copy of data:
   directory it has just made, through an `os.Root`. This replaces, for a
   subdirectory under a name a store backup writes, the pass 5 incidental
   amendment's rule that a tick counts it as not a store's.
+- Amended 2026-12-09 (PR review pass 16, A5): in a directory backup, the
+  mark's names, `backup-mark` and `backup-mark.tmp`, are names a store
+  backup writes too, as a tick puts the mark last, through its `.tmp`. So
+  anything but a regular file at either, such as a directory, empty or
+  not, or a symbolic link, is refused as above: listing the backup fails
+  with `errBackupNameTaken`, so a store's first tick changes nothing in
+  the backup and every restore restores nothing. An empty directory at
+  either name never counts for nothing, so the development wipe keeps it
+  and names it in its `development wipe left files no store writes`
+  warning, as it does one under any other such name, and a backup holding
+  only it is not one holding nothing. A store directory never holds the
+  mark, so there neither name is taken: Recovery step 1 is unchanged. S3
+  is unchanged too: it has no directories or links, and keys under
+  `backup-mark/` sit beside the mark's object without blocking its put.
+  Before this, an empty directory at either name counted for nothing, so
+  the wipe kept it unnamed, and a first tick shipped the store's files
+  into the backup before failing at the mark's put; a non-empty directory
+  or a symbolic link there likewise let the tick change the backup first,
+  and a restore passed over it.
 - Amended 2026-12-05 (PR review pass 4, A5): the `errNotStoreOrFile` of a
   directory that is not a store's names it and its first such file and
   says it has been left untouched, with no advice. Only a manager start

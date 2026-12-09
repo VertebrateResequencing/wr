@@ -394,11 +394,11 @@ func dirHoldsNothing(path string) bool {
 // location holding nothing else, as a new filesystem's mount point or a
 // directory made for the backup does, is a new backup, and each is left as it
 // is. A subdirectory that cannot be read is not known to hold nothing, nor is
-// one under a name a store backup writes (see isStoreNameTaken), which every
+// one under a name a store backup writes (see isBackupNameTaken), which every
 // tick and restore refuses (see dirTarget.readDir), so that a restore does
 // not take its backup for a new one, nor a development wipe leave it unnamed.
 func holdsNoData(dir string, entry fs.DirEntry) bool {
-	if !entry.IsDir() || isStoreNameTaken(entry) {
+	if !entry.IsDir() || isBackupNameTaken(entry) {
 		return false
 	}
 

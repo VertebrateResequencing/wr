@@ -768,7 +768,7 @@ func (t dirTarget) form() (backupForm, error) {
 // names, and a subdirectory may be one wr cannot read; and the names of its
 // other entries, such as symbolic links, named pipes and sockets, which it
 // neither follows nor reads. Anything that is not a regular file under a name
-// a store backup writes (see isStoreNameTaken), such as a directory or a
+// a store backup writes (see isBackupNameTaken), such as a directory or a
 // symbolic link, is errBackupNameTaken, naming each under t.path, as
 // configured, so that no tick or restore acts on the backup as though that
 // file were absent, nor reads, writes or removes through it.
@@ -805,7 +805,7 @@ func (t dirTarget) list() ([]backupEntry, backupNonFiles, error) {
 
 // readDir returns the entries of the directory t.path, or errBackupNameTaken,
 // naming each under t.path, if any is not a regular file but is under a name a
-// store backup writes (see isStoreNameTaken).
+// store backup writes (see isBackupNameTaken).
 func (t dirTarget) readDir() ([]fs.DirEntry, error) {
 	dirEntries, err := os.ReadDir(t.path)
 	if err != nil {
@@ -815,7 +815,7 @@ func (t dirTarget) readDir() ([]fs.DirEntry, error) {
 	var taken []string
 
 	for _, entry := range dirEntries {
-		if isStoreNameTaken(entry) {
+		if isBackupNameTaken(entry) {
 			taken = append(taken, filepath.Join(t.path, entry.Name()))
 		}
 	}
@@ -825,6 +825,15 @@ func (t dirTarget) readDir() ([]fs.DirEntry, error) {
 	}
 
 	return nil, fmt.Errorf("%w: %s; move them aside", errBackupNameTaken, strings.Join(taken, ", "))
+}
+
+// isBackupNameTaken reports whether entry, of a directory backup, is not a
+// regular file but is named as a file a store backup writes: one a store
+// writes (see isStoreNameTaken), or the backup's mark or the name a put of it
+// writes through (see isBackupMarkName), which a store's directory never
+// holds, so that there neither name is taken (see refuseStoreNamesTaken).
+func isBackupNameTaken(entry fs.DirEntry) bool {
+	return isStoreNameTaken(entry) || (isBackupMarkName(entry.Name()) && !entry.Type().IsRegular())
 }
 
 // put writes name under t.path through name + ".tmp", paced by a
@@ -1090,6 +1099,12 @@ func (w *backupCopyWriter) Write(p []byte) (int, error) {
 	}
 
 	return total, nil
+}
+
+// isBackupMarkName reports whether name is backupMarkFile or
+// backupMarkTmpName.
+func isBackupMarkName(name string) bool {
+	return name == backupMarkFile || name == backupMarkTmpName
 }
 
 // fileSum returns the sha256 of the file at path.

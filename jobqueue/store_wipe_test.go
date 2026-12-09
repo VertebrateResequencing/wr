@@ -43,6 +43,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -2416,55 +2417,65 @@ func TestStoreDevWipeKeepsDirs(t *testing.T) {
 		})
 	})
 
-	Convey("Given a development log store holding a job, with a backup directory also holding an empty "+
-		"subdirectory under a name a store backup writes, and forced backups", t, func() {
-		withManualBackupTicks()
+	for _, taken := range []string{"0000ffff.ckpt", backupMarkFile, backupMarkTmpName} {
+		Convey("Given a development log store holding a job, with a backup directory also holding an empty "+
+			"subdirectory named "+taken+", a name a store backup writes, and forced backups", t, func() {
+			withManualBackupTicks()
 
-		cfg := storeWipeSeeded(ctx, t)
-		cfg.wipeDevDB, cfg.forceBackups = true, true
+			cfg := storeWipeSeeded(ctx, t)
+			cfg.wipeDevDB, cfg.forceBackups = true, true
 
-		const taken = "0000ffff.ckpt"
+			So(os.Mkdir(filepath.Join(cfg.dbBkFile, taken), dbUnreadableDirMode), ShouldBeNil)
 
-		So(os.Mkdir(filepath.Join(cfg.dbBkFile, taken), dbUnreadableDirMode), ShouldBeNil)
+			Convey("a start wipes the store's files from both, keeps the subdirectory, warning that it did, "+
+				"and the first tick refuses the backup for holding it, changing nothing in it", func() {
+				soDevStartKeepsTakenTickRefuses(ctx, t, cfg, taken)
+			})
 
-		Convey("a start wipes the store's files from both, keeps the subdirectory, warning that it did, and "+
-			"the first tick refuses the backup for holding it", func() {
-			capture := captureLogsAtLevel("warn")
-
-			Reset(clog.ToDefault)
-
-			result := openStoreBounded(ctx, cfg)
-			So(result.err, ShouldBeNil)
-			So(result.s, ShouldHaveSameTypeAs, &logStore{})
-
-			s := result.s.(*logStore) //nolint:forcetypeassert,errcheck // asserted just above
-			soStoreHoldsNoJobs(s)
-
-			So(capture.String(), ShouldContainSubstring, `msg="`+devWipeKeptLogMsg+`" path=`+cfg.dbBkFile+
-				` files=[`+taken+`]`)
-			So(dirNames(t, cfg.dbBkFile), ShouldResemble, []string{taken})
-
-			addIncTestJobs(ctx, s, "dev start keeps taken dir", 1)
-			So(s.backupTick(), ShouldWrap, errBackupNameTaken)
-			So(s.close(ctx), ShouldBeNil)
-		})
-
-		Convey("and nothing else, a start warns that it could not remove the backup, which holds the "+
-			"subdirectory and none of a store's files, keeps it, and creates an empty store", func() {
-			for _, name := range dirNames(t, cfg.dbBkFile) {
-				if name != taken {
-					So(os.Remove(filepath.Join(cfg.dbBkFile, name)), ShouldBeNil)
+			Convey("and nothing else, a start warns that it could not remove the backup, which holds the "+
+				"subdirectory and none of a store's files, keeps it, and creates an empty store", func() {
+				for _, name := range dirNames(t, cfg.dbBkFile) {
+					if name != taken {
+						So(os.Remove(filepath.Join(cfg.dbBkFile, name)), ShouldBeNil)
+					}
 				}
-			}
 
-			warnings := wipingOpenWarnings(ctx, cfg)
+				warnings := wipingOpenWarnings(ctx, cfg)
 
-			So(warnings, ShouldContainSubstring, `msg="Failed to remove database backup file" path=`+
-				cfg.dbBkFile)
-			So(warnings, ShouldContainSubstring, "holds "+taken+"/ and none of a store's files")
-			So(dirNames(t, cfg.dbBkFile), ShouldResemble, []string{taken})
+				So(warnings, ShouldContainSubstring, `msg="Failed to remove database backup file" path=`+
+					cfg.dbBkFile)
+				So(warnings, ShouldContainSubstring, "holds "+taken+"/ and none of a store's files")
+				So(dirNames(t, cfg.dbBkFile), ShouldResemble, []string{taken})
+			})
 		})
-	})
+	}
+
+	for _, taken := range []string{backupMarkFile, backupMarkTmpName} {
+		for _, kind := range []string{"non-empty subdirectory", "symbolic link"} {
+			Convey("Given a development log store holding a job, with a backup directory also holding a "+kind+
+				" named "+taken+", a name a store backup writes, and forced backups", t, func() {
+				withManualBackupTicks()
+
+				cfg := storeWipeSeeded(ctx, t)
+				cfg.wipeDevDB, cfg.forceBackups = true, true
+
+				path := filepath.Join(cfg.dbBkFile, taken)
+
+				if kind == "symbolic link" {
+					target := filepath.Join(t.TempDir(), "target")
+					plantFileHolding(target, "not wr's")
+					So(os.Symlink(target, path), ShouldBeNil)
+				} else {
+					plantFileHolding(filepath.Join(path, "inner"), "not wr's")
+				}
+
+				Convey("a start wipes the store's files from both, keeps it, warning that it did, and the first "+
+					"tick refuses the backup for holding it, changing nothing in it", func() {
+					soDevStartKeepsTakenTickRefuses(ctx, t, cfg, taken)
+				})
+			})
+		}
+	}
 
 	conveyUnlessRoot("Given a development log store holding a job, whose db directory also holds an unreadable "+
 		"lost+found, as an ext4 mount point does, with a backup directory and forced backups", t, func() {
@@ -2532,4 +2543,78 @@ func soDevStartKeepsDirs(ctx context.Context, t *testing.T, cfg storeConfig, hel
 	So(s.close(ctx), ShouldBeNil)
 
 	So(dirNames(t, cfg.dbBkFile), ShouldContain, storeVersionFile)
+}
+
+// soDevStartKeepsTakenTickRefuses asserts that a wiping open of cfg, a
+// development store with forced backups and its backup at a directory holding
+// something other than a regular file under taken, a name a store backup
+// writes, makes a new empty store, keeps taken alone in the backup, warning
+// that it did, and that the store's first tick is errBackupNameTaken, leaving
+// everything in the backup as it was.
+func soDevStartKeepsTakenTickRefuses(ctx context.Context, t *testing.T, cfg storeConfig, taken string) {
+	t.Helper()
+
+	capture := captureLogsAtLevel("warn")
+
+	Reset(clog.ToDefault)
+
+	result := openStoreBounded(ctx, cfg)
+	So(result.err, ShouldBeNil)
+	So(result.s, ShouldHaveSameTypeAs, &logStore{})
+
+	s := result.s.(*logStore) //nolint:forcetypeassert,errcheck // asserted just above
+	soStoreHoldsNoJobs(s)
+
+	So(capture.String(), ShouldContainSubstring, `msg="`+devWipeKeptLogMsg+`" path=`+cfg.dbBkFile+
+		` files=[`+taken+`]`)
+	So(dirNames(t, cfg.dbBkFile), ShouldResemble, []string{taken})
+
+	before := dirTree(t, cfg.dbBkFile)
+
+	addIncTestJobs(ctx, s, "dev start keeps taken entry", 1)
+	So(s.backupTick(), ShouldWrap, errBackupNameTaken)
+	So(dirTree(t, cfg.dbBkFile), ShouldResemble, before)
+	So(s.close(ctx), ShouldBeNil)
+}
+
+// dirTree returns, for each entry under the directory dir, not following
+// symbolic links, its path relative to dir, its type, and a regular file's
+// size or a symbolic link's target.
+func dirTree(t *testing.T, dir string) []string {
+	t.Helper()
+
+	var tree []string
+
+	So(filepath.WalkDir(dir, func(path string, entry fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+
+		rel, err := filepath.Rel(dir, path)
+		if err != nil {
+			return err
+		}
+
+		var detail string
+
+		switch {
+		case entry.Type().IsRegular():
+			info, erri := entry.Info()
+			if erri != nil {
+				return erri
+			}
+
+			detail = strconv.FormatInt(info.Size(), 10)
+		case entry.Type()&fs.ModeSymlink != 0:
+			if detail, err = os.Readlink(path); err != nil {
+				return err
+			}
+		}
+
+		tree = append(tree, fmt.Sprintf("%s %s %s", rel, entry.Type(), detail))
+
+		return nil
+	}), ShouldBeNil)
+
+	return tree
 }

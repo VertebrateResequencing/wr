@@ -3963,11 +3963,12 @@ func TestStoreOpenKeepsDirectoriesNamedAsStoreFiles(t *testing.T) {
 		{"each empty", true},
 	} {
 		Convey("Given a closed log store with a backup, holding directories named as files a store writes or "+
-			"was writing, "+variant.name+", and a file named as its backup stage", t, func() {
+			"was writing, "+variant.name+", a file named as its backup stage, and directories named as a "+
+			"backup's mark, which a store directory never holds", t, func() {
 			cfg, _ := logStoreOpenConfig(t)
 			closedLogStoreWithBackup(ctx, cfg)
 
-			kept := make([]string, 0, 4)
+			kept := make([]string, 0, 6)
 
 			for _, name := range []string{
 				storeVersionFile + storeTmpExt, "00000005" + histFileExt + storeTmpExt, storeConvertSourceFile,
@@ -3982,11 +3983,20 @@ func TestStoreOpenKeepsDirectoriesNamedAsStoreFiles(t *testing.T) {
 				kept = append(kept, dir)
 			}
 
+			taken := slices.Clone(kept)
+
 			stage := filepath.Join(cfg.dbFile, backupStageName)
 			plantFileHolding(stage, "precious")
 			kept = append(kept, stage)
 
-			Convey("an open fails naming each directory, restoring nothing and keeping them all", func() {
+			for _, name := range []string{backupMarkFile, backupMarkTmpName} {
+				mark := filepath.Join(cfg.dbFile, name)
+				So(os.Mkdir(mark, logStoreDirPerm), ShouldBeNil)
+				kept = append(kept, mark)
+			}
+
+			Convey("an open fails naming each directory named as a store's file, restoring nothing and keeping "+
+				"them all", func() {
 				result := openStoreBounded(ctx, cfg)
 				closeOpenResult(ctx, result)
 
@@ -3994,11 +4004,13 @@ func TestStoreOpenKeepsDirectoriesNamedAsStoreFiles(t *testing.T) {
 				So(errors.Is(result.err, errStoreCorrupt), ShouldBeFalse)
 				soNoneMissing(kept)
 
-				for _, path := range kept[:len(kept)-1] {
+				for _, path := range taken {
 					So(result.err.Error(), ShouldContainSubstring, path)
 				}
 
-				So(result.err.Error(), ShouldNotContainSubstring, stage)
+				for _, path := range kept[len(taken):] {
+					So(result.err.Error(), ShouldNotContainSubstring, path)
+				}
 
 				data, err := os.ReadFile(stage)
 				So(err, ShouldBeNil)

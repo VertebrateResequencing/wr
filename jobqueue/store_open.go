@@ -907,7 +907,8 @@ func refuseStoreNamesTaken(dir, name string) error {
 // isStoreNameTaken reports whether entry, of a store directory or a directory
 // backup, is not a regular file but is named as a file a store, or its
 // backup, writes (see isStoreWritten). The backup stage directory,
-// backupStageName, is not such a name, so it is never refused.
+// backupStageName, is not such a name, so it is never refused. A directory
+// backup also takes its mark's names (see isBackupNameTaken).
 func isStoreNameTaken(entry fs.DirEntry) bool {
 	return isStoreWritten(entry.Name()) && !entry.Type().IsRegular()
 }

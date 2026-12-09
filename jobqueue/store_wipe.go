@@ -399,11 +399,7 @@ func removeJudged(dir string, removed, kept []string) ([]string, error) {
 // only wr's mark, which no later wipe or tick takes for a store's backup, as
 // the mark never makes a location a store's on its own (see judgeStoreName).
 func marksFirst(names []string) []string {
-	isMark := func(name string) bool {
-		base := path.Base(name)
-
-		return base == backupMarkFile || base == backupMarkTmpName
-	}
+	isMark := func(name string) bool { return isBackupMarkName(path.Base(name)) }
 
 	marks := slices.DeleteFunc(slices.Clone(names), func(name string) bool { return !isMark(name) })
 

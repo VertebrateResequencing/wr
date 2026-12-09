@@ -45,7 +45,7 @@ import (
 
 // bkNamesCount is how many names bkNamesRepresentative returns, so that the
 // tests of each can be made before a backup exists.
-const bkNamesCount = 6
+const bkNamesCount = 8
 
 // bkNamesPrecious is what the file outside the backup that a planted symbolic
 // link points at holds, when the link's name is not one the backup holds.
@@ -58,7 +58,8 @@ type bkNamesKind struct {
 }
 
 // bkNamesKinds are the kinds of entry the tests plant: a symbolic link to a
-// file outside the backup, an empty directory, and a dangling symbolic link.
+// file outside the backup, an empty directory, a dangling symbolic link, and a
+// directory holding a file.
 func bkNamesKinds() []bkNamesKind {
 	return []bkNamesKind{
 		{"a symbolic link to a file outside it", func(path, outside string) {
@@ -70,12 +71,16 @@ func bkNamesKinds() []bkNamesKind {
 		{"a dangling symbolic link", func(path, outside string) {
 			So(os.Symlink(outside+".absent", path), ShouldBeNil)
 		}},
+		{"a non-empty directory", func(path, _ string) {
+			So(os.Mkdir(path, logStoreDirPerm), ShouldBeNil)
+			plantFileHolding(filepath.Join(path, "inner"), bkNamesPrecious)
+		}},
 	}
 }
 
 // conveyBackupNameNotRegular conveys that a tick and a restore each refuse a
 // backup holding kind at the i'th of bkNamesRepresentative's names, leaving it
-// and what it points at untouched.
+// and what it points at untouched, the tick changing nothing in the backup.
 func conveyBackupNameNotRegular(ctx context.Context, t *testing.T, kind bkNamesKind, i int) {
 	t.Helper()
 
@@ -100,12 +105,16 @@ func conveyBackupNameNotRegular(ctx context.Context, t *testing.T, kind bkNamesK
 		kind.plant(path, outside)
 		entry := bkNamesEntryAt(path)
 
-		Convey("a tick of the reopened store refuses, naming "+name+", leaving it and its target", func() {
+		Convey("a tick of the reopened store refuses, naming "+name+", leaving it and its target, and "+
+			"changing nothing in the backup", func() {
 			reopened := openIncBackupStore(ctx, cfg)
 			addIncTestJobs(ctx, reopened, "bk names after", 2)
 
+			before := dirTree(t, cfg.dbBkFile)
+
 			soBackupNameTaken(reopened.backupTick(), path)
 			soLeftUntouched(path, entry, outside, data)
+			So(dirTree(t, cfg.dbBkFile), ShouldResemble, before)
 		})
 
 		Convey("an open with no db file refuses to restore, naming "+name+", leaving it and its target", func() {
@@ -140,7 +149,8 @@ func conveyBackupNameNotRegular(ctx context.Context, t *testing.T, kind bkNamesK
 
 // bkNamesRepresentative returns representative names a store backup writes,
 // from the backup at dir: VERSION, IDENTITY, a checkpoint and a wal part it
-// holds, and .tmp names its puts write through.
+// holds, .tmp names its puts write through, and its mark's names (see
+// isBackupMarkName).
 func bkNamesRepresentative(dir string) []string {
 	entries, err := os.ReadDir(dir)
 	So(err, ShouldBeNil)
@@ -161,7 +171,7 @@ func bkNamesRepresentative(dir string) []string {
 	So(part, ShouldNotBeEmpty)
 
 	names := []string{storeVersionFile, storeIdentityFile, ckpt, part, storeVersionFile + storeTmpExt,
-		part + storeTmpExt}
+		part + storeTmpExt, backupMarkFile, backupMarkTmpName}
 	So(names, ShouldHaveLength, bkNamesCount)
 
 	return names

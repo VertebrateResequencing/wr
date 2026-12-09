@@ -10358,7 +10358,7 @@
 
 ## Pass 16, area A5 (backup/compact/export), 2026-12-09
 
-- [ ] isStoreNameTaken (store_open.go ~911) does not cover backup-mark or
+- [x] isStoreNameTaken (store_open.go ~911) does not cover backup-mark or
   backup-mark.tmp, which a tick writes in a directory backup, so an empty
   directory under either name counts for nothing (holdsNoData): the dev
   wipe keeps it unnamed, readDir does not refuse it, and every tick ships
@@ -10370,6 +10370,45 @@
   backup-mark.tmp is name-taken, in dirTarget.readDir and holdsNoData
   alike (backups only), so the wipe keeps and names it and the tick
   refuses it before changing anything.
-- [ ] foreignWarned's doc (store_backup_tick.go ~865) predates 5fc99387:
+  - Caller audit: isStoreNameTaken is called by refuseStoreNamesTaken
+    (store directories only: unchanged, as a store directory never holds
+    a mark), dirTarget.readDir and holdsNoData (backups only). holdsNoData
+    is reached by countsForNothing's backup branch (dirContentAt(false),
+    only through refuseNotStoreBackup, which only the dev wipe calls;
+    storeDirFilesToRemove for a backup), dirHoldsNothing (restore's
+    backupHoldsNothing) and dirTarget.list, whose readDir refuses first.
+    readDir is list's only caller, so ticks and every restore read
+    through it. Restore's markTmpOurs/withForeignMark see only list's
+    regular entries, so they need no change. countsForNothing with
+    storeDir true never reaches holdsNoData. S3 needs nothing: it has no
+    non-regular entries, its list skips folder markers, and a key under
+    backup-mark/ does not block the mark's put.
+  - Red: `go test -tags netgo -count 1 ./jobqueue -run
+    'TestStoreDevWipeKeepsDirs|TestLogStoreBackupNamesNotRegular'` on HEAD
+    with only the new tests: FAIL. Names test, 4 kinds x 2 mark names:
+    the tick shipped `00000003.wal.0000000000000000` into the backup
+    before refusing (`dirTree` differs, :117), and each restore, with no
+    or a damaged db file, returned nil, not errBackupNameTaken (:139,
+    :216). Wipe test: empty backup-mark/ and backup-mark.tmp/ not named
+    in devWipeKeptLogMsg (2), the backup holding only one taken for
+    fresh, no "Failed to remove database backup file" (2), and the
+    non-empty dir and symlink cases failed the tick with errNotABackup,
+    not errBackupNameTaken (4).
+  - Approach: isBackupNameTaken (store_backup.go) is isStoreNameTaken or
+    a non-regular entry named as isBackupMarkName says (backup-mark,
+    backup-mark.tmp); readDir and holdsNoData use it, so dirHoldsNothing,
+    dirContentAt(false), storeDirFilesToRemove and list follow.
+    marksFirst reuses isBackupMarkName. Spec note added in E2 after the
+    pass 6 backup-names amendment.
+    TestStoreOpenKeepsDirectoriesNamedAsStoreFiles now also plants
+    backup-mark/ and backup-mark.tmp/ in the store directory and asserts
+    neither is refused, pinning "backups only".
+- [x] foreignWarned's doc (store_backup_tick.go ~865) predates 5fc99387:
   it omits the second "/" and the other entries warnForeignKept now
   stores. Decision: update the comment.
+
+  Both fixed: isBackupNameTaken (store-named, or a non-regular
+  backup-mark/backup-mark.tmp) used by readDir and holdsNoData, backups
+  only; foreignWarned doc updated. Four mutants killed (M3, store dirs
+  too, killed by a new store_open_test case). Farmgate runs/p16a5fix test
+  and race PASS. Accepted on the orchestrator's check.
