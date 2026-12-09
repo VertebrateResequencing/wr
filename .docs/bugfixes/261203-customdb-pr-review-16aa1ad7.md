@@ -10840,7 +10840,7 @@
 
 ## Pass 19, area A8 (server+client), 2026-12-09
 
-- [ ] With an outage-riding client (RetryWhileManagerUnreachable, as the
+- [x] With an outage-riding client (RetryWhileManagerUnreachable, as the
   public client package uses), AddAndWait whose jobs all completed can
   return "context canceled" and no jobs: if ctx is cancelled while
   fetchSeenTerminalJobs' fetch waits for the client's lock,
@@ -10856,3 +10856,33 @@
   than returning ctx.Err(), keeping the 261126 promptness bound
   (TestClientAddAndWaitCancelledAfterSubscriptionGaveUp and
   TestClientAddAndWaitCancelledDuringOutage must still pass).
+  - Red: `CGO_ENABLED=1 go test -tags netgo -race --count 1 ./jobqueue
+    -run TestClientAddAndWaitCancelledWhileFetchWaitsForLock` (new Convey
+    beside the other AddAndWait cancellation tests, fix not yet made)
+    fails:
+
+    ```text
+    Line 442:
+    Expected: nil
+    Actual:   'context canceled'
+    --- FAIL: TestClientAddAndWaitCancelledWhileFetchWaitsForLock (0.71s)
+    ```
+
+  - Approach: only fetchSeenTerminalJobs' send changes. When
+    requestContext returns ctx's own error, not one joined to an
+    attempt's, ctx cut short its wait for the client's lock (or came
+    before any attempt), so it makes the bounded single attempt instead.
+    A ride-out cut while waiting between attempts, or one whose attempt
+    in progress then failed, still returns at once, keeping the bound of
+    about one client timeout. requestOnceUnlessDone and lockUnlessDone
+    keep their prompt give-up: the public *Context methods, subscribe
+    and lockWithin rely on it.
+
+  Fixed in fetchSeenTerminalJobs' send only (the public *Context methods
+  and subscribe keep their documented prompt give-up): when
+  requestContext returns ctx's own unjoined error (the lock wait or
+  ride-out cut short before any attempt), send makes the bounded single
+  attempt. A cancel mid-attempt still returns the joined error, keeping
+  the 261126 bound. Three mutants killed (a broader errors.Is fallback
+  survives by design). Farmgate runs/p19a8fix test and race PASS.
+  Accepted on the orchestrator's check; pass 20 A8 reviews it fresh.

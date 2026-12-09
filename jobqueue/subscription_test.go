@@ -406,6 +406,124 @@ func receiveRideOutWarning(warned <-chan struct{}, timeout time.Duration) error 
 	}
 }
 
+// TestClientAddAndWaitCancelledWhileFetchWaitsForLock checks that an
+// AddAndWait on a client that rides out outages, all of whose jobs finished,
+// still returns them when its ctx is cancelled while the fetch of those jobs
+// is waiting for the client's lock, since the manager can still be reached.
+func TestClientAddAndWaitCancelledWhileFetchWaitsForLock(t *testing.T) {
+	if runnermode || servermode {
+		return
+	}
+
+	Convey("Given an AddAndWait on a client that rides out outages, whose only job finishes while another "+
+		"request holds the client's lock", t, func() {
+		ctx := context.Background()
+		serverConfig, addr, standardReqs, clientConnectTime := subscriptionTestConfig(t)
+		server, _, token, err := serve(ctx, serverConfig)
+		So(err, ShouldBeNil)
+
+		defer server.Stop(ctx, true)
+
+		jq, err := Connect(addr, serverConfig.CAFile, serverConfig.CertDomain, token, clientConnectTime)
+		So(err, ShouldBeNil)
+
+		defer disconnect(jq)
+
+		jq.RetryWhileManagerUnreachable(ctx)
+
+		runner, err := Connect(addr, serverConfig.CAFile, serverConfig.CertDomain, token, clientConnectTime)
+		So(err, ShouldBeNil)
+
+		defer disconnect(runner)
+
+		waitCtx, cancel := context.WithCancel(ctx)
+		defer cancel()
+
+		resultCh := addAndWaitAsync(waitCtx, jq, subscriptionTestJobs("subscription-cancel-lock-wait", standardReqs, 1))
+
+		// the manager registers the subscription before replying, and Lock
+		// then waits for that request to let go of the lock
+		So(serverClientSubscriptionCountBecomes(server, 1, subscriptionUpdateWait), ShouldBeTrue)
+
+		// stands in for another request of this client in flight
+		jq.Lock()
+
+		locked := true
+
+		defer func() {
+			if locked {
+				jq.Unlock()
+			}
+		}()
+
+		archiveNextAddAndWaitJob(runner)
+
+		Convey("cancelling it while the fetch waits for the lock still returns the job", func() {
+			fetchWaited := fetchRideOutLockWaitBecomes(true, subscriptionUpdateWait)
+
+			cancel()
+
+			// the lock is let go only once the fetch's wait for it has ended,
+			// so that the fetch cannot take it before seeing the cancel
+			waitEnded := fetchRideOutLockWaitBecomes(false, subscriptionUpdateWait)
+
+			locked = false
+
+			jq.Unlock()
+
+			So(fetchWaited, ShouldBeTrue)
+			So(waitEnded, ShouldBeTrue)
+
+			result := receiveAddAndWaitResult(resultCh, subscriptionUpdateWait)
+			So(result.err, ShouldBeNil)
+			So(result.jobs, ShouldHaveLength, 1)
+			So(result.jobs[0].State, ShouldEqual, JobStateComplete)
+		})
+	})
+}
+
+// fetchRideOutLockWaitBecomes reports whether, within timeout, it becomes want
+// that an AddAndWait's fetch of its finished jobs, riding out outages, is
+// waiting for its client's lock.
+func fetchRideOutLockWaitBecomes(want bool, timeout time.Duration) bool {
+	deadline := time.After(timeout)
+
+	ticker := time.NewTicker(10 * time.Millisecond)
+	defer ticker.Stop()
+
+	for {
+		if waiting, ok := fetchRideOutWaitingForLock(); ok && waiting == want {
+			return true
+		}
+
+		select {
+		case <-deadline:
+			return false
+		case <-ticker.C:
+		}
+	}
+}
+
+// fetchRideOutWaitingForLock reports whether some goroutine is an AddAndWait's
+// fetch, riding out outages, that is waiting for its client's lock, and false
+// for ok if the goroutines could not be listed.
+func fetchRideOutWaitingForLock() (waiting bool, ok bool) {
+	var buf bytes.Buffer
+	if err := pprof.Lookup("goroutine").WriteTo(&buf, 2); err != nil {
+		return false, false
+	}
+
+	for stack := range strings.SplitSeq(buf.String(), "\n\n") {
+		ridingOut := strings.Contains(stack, "(*Client).fetchSeenTerminalJobs") &&
+			strings.Contains(stack, "(*Client).requestOnceUnlessDone")
+		if ridingOut && strings.Contains(stack, "(*Client).lockUnlessDone") {
+			return true, true
+		}
+	}
+
+	return false, true
+}
+
 func TestClientAddAndWait(t *testing.T) {
 	if runnermode || servermode {
 		return

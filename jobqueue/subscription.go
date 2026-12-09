@@ -898,7 +898,9 @@ func distinctKeysInOrder(keys []string) []string {
 // rides out outages, so if the manager cannot then be reached, the jobs fetched
 // before it failed are returned, with that failure joined to the error. A fetch
 // that was riding out an outage when ctx was cancelled, because the wait itself
-// had given up on the outage, stops then, or once its attempt in progress ends.
+// had given up on the outage, stops then, or once its attempt in progress ends;
+// one that was still waiting for the client's lock makes that bounded single
+// attempt instead.
 func (c *Client) AddAndWait(ctx context.Context, jobs []*Job, envVars []string, ignoreComplete bool) ([]*Job, error) {
 	jobsDone, _, err := c.AddAndWaitWithWarnings(ctx, jobs, envVars, ignoreComplete)
 
@@ -950,22 +952,34 @@ func (c *Client) waitForAddedJobKeys(ctx context.Context, keys []string) ([]*Job
 }
 
 // fetchSeenTerminalJobs gets the jobs of keys that are in seen, stopping at the
-// first that cannot be got. Each request checks ctx when it starts. Once ctx is
-// done each is a single attempt bounded by the client's timeout, including any
-// wait for the client's lock, which the subscription's own resubscribe can hold
-// through an outage. Before that a client that rides out outages does so only
-// until ctx is done, as the subscription may have given up on an outage that
-// the ctx's cancellation then has to cut short. So a cancelled wait returns
-// within about that timeout even if the manager is down.
+// first that cannot be got. A request sent once ctx is done is a single attempt
+// bounded by the client's timeout, including any wait for the client's lock,
+// which the subscription's own resubscribe can hold through an outage. One sent
+// before that, on a client that rides out outages, does so only until ctx is
+// done, as the subscription may have given up on an outage that the ctx's
+// cancellation then has to cut short: it stops once its attempt in progress
+// ends, or at once if it was waiting between attempts. If ctx is done while it
+// waits for the client's lock, or before its first attempt, it makes that same
+// bounded single attempt instead of giving up, so a reachable manager still
+// returns the jobs. So a cancelled wait returns within about that timeout even
+// if the manager is down.
 func (c *Client) fetchSeenTerminalJobs(ctx context.Context, keys []string,
 	seen map[string]JobState,
 ) ([]*Job, error) {
 	send := func(cr *clientRequest) (*serverResponse, error) {
-		if ctx.Err() != nil {
-			return c.requestWithinIncludingLockWait(cr, c.timeout)
+		if ctx.Err() == nil {
+			sr, err := c.requestContext(ctx, cr)
+
+			// ctx's own error, not one joined to an attempt's, means ctx cut
+			// short a wait for the client's lock or came before any attempt
+			//nolint:err113,errorlint // so it is compared, not matched
+			if ctxErr := ctx.Err(); ctxErr == nil || err != ctxErr {
+				return sr, err
+			}
 		}
 
-		return c.requestContext(ctx, cr)
+		//nolint:contextcheck // ctx is done; the client's timeout bounds this attempt instead
+		return c.requestWithinIncludingLockWait(cr, c.timeout)
 	}
 
 	jobs := make([]*Job, 0, len(seen))
