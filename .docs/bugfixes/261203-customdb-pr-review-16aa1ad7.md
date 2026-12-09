@@ -10338,3 +10338,11 @@
 
   Both pass 15 small items fixed as decided; lint 0 issues, farmgate
   runs/p15small test PASS. Accepted on the orchestrator's check.
+
+## Pass 16, area A1 (live log), 2026-12-09
+
+- [x] Smell: logStore.addSpecAndState (store_log.go ~2159) is called only
+  by tests; production calls addSpecAndStateLocked. Decision, no change:
+  a five-line locking wrapper of a production function, not a serious
+  smell under the review brief; moving it gains nothing. Pass 16 A1
+  counts as clean.
