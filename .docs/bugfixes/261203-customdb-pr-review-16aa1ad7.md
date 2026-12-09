@@ -11023,3 +11023,21 @@
   registerRerunGuard and awaitAtRisk in store_log.go; original text kept.
 
   Fixed: spec amended (docs only). Accepted on the orchestrator's check.
+
+## Pass 22, area A2 (wal/recovery), 2026-12-09
+
+- [ ] walFromAbsent (store_recover.go ~857) accepts a missing walFrom file,
+  with no later wal file, whenever the folded position F is exactly at
+  walFrom's start, even with no recovery-cut note; F sits there after a
+  conversion and after the folder reads a whole checkpoint backlog, so
+  losing every wal file from walFrom on opens silently with only the
+  checkpoint's state (acknowledged writes since it lost, no restore from
+  backup), logging a misleading "after a torn header was removed".
+  Recovery's own torn-walFrom removal always notes the cut first
+  (settleWALEnd -> noteRecoveryCut), and the 261119 log says a walFrom
+  missing without that note stays errStoreCorrupt. Reviewer red
+  (TestP22A2ConvertedWALFromLost, scratch). Decision: require the note in
+  both cases (`!folded.after(start) && noted && cut == 0`), after
+  confirming from history (git log -S walFromAbsent, the 261119 bugfix
+  log, spec Recovery step 4) that no legitimate path reaches F-at-start
+  with walFrom absent and no note; amend spec Recovery step 4.
