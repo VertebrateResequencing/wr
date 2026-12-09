@@ -605,7 +605,10 @@ rebuilding wal files from a backup's parts), `store_record.go`,
 API for tools such as `developers/soak/dbstart`.
 
 **On disk.** `managerdbfile` (default `db`) is a directory. `NNNNNNNN` is an
-8-hex-digit file number from one counter:
+8-digit lower-case hex file number from one counter, starting at `00000001`;
+a file spelling its number otherwise (upper case, a sign, more or fewer
+digits), or numbered `00000000`, is not the store's, and an open keeps it, as
+any other file wr did not write:
 
 | Name | What |
 | --- | --- |

@@ -19,7 +19,7 @@ helpers, and `make test` runs nothing from this directory.
 | `config.sh` | Sourced by every soak script. Reads the settings below from the environment, with defaults, and holds the shared safety checks. |
 | `run.sh` | Builds the isolated binary, mounts `fusestall` when `USE_FUSE=1`, runs `wrdev.sh prodsim` and starts the helpers on its output directory. At the end it runs `markers.py`. |
 | `sweep.sh <sweepdir> [mode ...]` | Runs every `wrdev.sh` mode in turn, or the modes named, recording rc, wall time, load and free space per mode in `results.tsv`. |
-| `hook.sh` | `run.sh`'s `WRDEV_PRODSIM_PRESTART_HOOK` when `USE_FUSE=1`. Before restart `FUSE_ON_AT` it points the manager's DB symlink through the `fusestall` mount, and before restart `FUSE_OFF_AT` back at the file. |
+| `hook.sh` | `run.sh`'s `WRDEV_PRODSIM_PRESTART_HOOK` when `USE_FUSE=1`. Before restart `FUSE_ON_AT` it points the manager's DB symlink through the `fusestall` mount, and before restart `FUSE_OFF_AT` back at the store directory directly. Before pointing it through the mount it drops the mount's page cache for each regular file in that directory. |
 
 ### Fault injectors
 

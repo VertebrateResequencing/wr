@@ -10058,17 +10058,47 @@
 
 ## Pass 13, area A9 (cmd/tooling/docs), 2026-12-09
 
-- [ ] DEVELOPERS.md's on-disk paragraph (~607) says only that NNNNNNNN is
+- [x] DEVELOPERS.md's on-disk paragraph (~607) says only that NNNNNNNN is
   an 8-hex-digit file number, so its table's ".tmp ... an open deletes it"
   row reads as covering 00000000.ckpt.tmp or upper-case names, which an
   open keeps since the exact-name rule (pass 10 A2) and 78db2cb0.
   Decision: say NNNNNNNN is an 8-digit lower-case hex number from one
   counter starting at 00000001, and a file spelling its number otherwise,
   or numbered 00000000, is not the store's.
-- [ ] developers/soak/hook.sh's FUSE cache drop runs `dd iflag=nocache` on
+  Approach: DEVELOPERS.md's on-disk paragraph now says `NNNNNNNN` is an
+  8-digit lower-case hex file number from one counter, starting at
+  `00000001`, and that a file spelling its number otherwise (upper case, a
+  sign, more or fewer digits) or numbered `00000000` is not the store's, an
+  open keeping it as any other file wr did not write. The table rows need no
+  change: the `.tmp` row covers a store file name plus `.tmp`, which
+  `00000000.ckpt.tmp` or `0000000A.wal.tmp` no longer is, so they fall to
+  "any other `*.tmp`" (kept, named in a warning), as the spec's amended file
+  table (78db2cb0) and TestStoreNamesMatchedExactly's nameExactTestTmps case
+  ("an open keeps them, warning that it did") say.
+  Verification: re-read the paragraph and table against
+  `git show 78db2cb0 -- .docs/customdb/spec.md` and
+  jobqueue/store_name_exact_test.go; make lint and the farmgate test run
+  below.
+- [x] developers/soak/hook.sh's FUSE cache drop runs `dd iflag=nocache` on
   $FUSE_MNT/db, now the store directory, so it drops no page cache for the
   files in it (rc 0); its comment and developers/soak/README.md still call
   db a file. Decision: drop the cache per regular file under the
   directory (find -type f), and say directory in the comment and README.
   The 1g.3 soak uses its own exported tree (1g3run3/src-5404c706), so it
   is unaffected.
+  Approach: hook.sh now runs `find "$viafuse" -type f -exec dd if={}
+  iflag=nocache count=0 status=none \; 2>/dev/null || true`, so each regular
+  file under the store directory (subdirectories included) has its page
+  cache dropped; find's and dd's errors go to /dev/null and `|| true` keeps
+  the hook going, as the old line's failures did. hook.sh's header and the
+  cache-drop comment, and the README's hook.sh row, say directory.
+  Verification: `bash -n developers/soak/hook.sh` passes. On a scratch
+  directory holding VERSION, IDENTITY, 00000001.wal, 00000001.ckpt, sub/f
+  and a mode-0 lost+found/ (and then also a mode-0 file), the new command
+  exits 0 with no output, and visits the 5 readable files. fincore showed a
+  synced, read 3.8MB file at 977 resident pages before the command and 0
+  after; the old `dd if=<directory>` also exits 0. 1g3run3 not
+  touched.
+
+  Both: fixed as decided; lint 0 issues, farmgate runs/p13a9fix test
+  PASS. Accepted on the orchestrator's check.
