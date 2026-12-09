@@ -10825,3 +10825,15 @@
   configured; a client's staged file is removed on error. Three mutants
   killed; farmgate runs/p18a5fix test and race PASS. Accepted on the
   orchestrator's check.
+
+## Pass 18, area A6 (open/record/stats), 2026-12-09
+
+- [x] backlogBlockRead.record (store_backlog.go ~280) treats any record
+  without its own header as "not a backlog block", not only the block's
+  first, so a CRC-valid block with a header-less record mid-way would end
+  the fold's backlog silently; recovery's readers apply such a record as a
+  live op. Reviewer red with a hand-built block
+  (TestP18A6BacklogRecordWithoutHeader, scratch). Decision, no change:
+  checkpointWriter.addPair always writes header and record as a pair in
+  one block, so this needs a writer bug, not damage (which the CRC
+  catches); the readers agree on every block wr writes.
