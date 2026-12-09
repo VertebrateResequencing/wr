@@ -10355,3 +10355,21 @@
   addRecord's add-then-count body. Decision, no change: one extra
   open/close per store open, and a three-line repetition, neither a
   defect nor a serious smell under the brief. Pass 16 A3 counts as clean.
+
+## Pass 16, area A5 (backup/compact/export), 2026-12-09
+
+- [ ] isStoreNameTaken (store_open.go ~911) does not cover backup-mark or
+  backup-mark.tmp, which a tick writes in a directory backup, so an empty
+  directory under either name counts for nothing (holdsNoData): the dev
+  wipe keeps it unnamed, readDir does not refuse it, and every tick ships
+  into the backup then fails at markBackup's put (errBackupNameTaken); a
+  non-empty dir or symlink there likewise lets the tick change the backup
+  before failing. The pass 13 0000ffff.ckpt/ defect again, for the mark's
+  names. Reviewer red (TestP16A5WipeSilentOnEmptyMarkDir, scratch).
+  Decision: in a backup, a non-regular entry named backup-mark or
+  backup-mark.tmp is name-taken, in dirTarget.readDir and holdsNoData
+  alike (backups only), so the wipe keeps and names it and the tick
+  refuses it before changing anything.
+- [ ] foreignWarned's doc (store_backup_tick.go ~865) predates 5fc99387:
+  it omits the second "/" and the other entries warnForeignKept now
+  stores. Decision: update the comment.
