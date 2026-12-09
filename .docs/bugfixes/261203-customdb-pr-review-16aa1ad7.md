@@ -10903,3 +10903,20 @@
 
   Fixed: bullet added; lint 0 issues, farmgate runs/p19docs test PASS.
   Accepted on the orchestrator's check.
+
+## Pass 20, area A5 (backup/compact/export), 2026-12-09
+
+- [ ] startBackupAgain (store_backup_tick.go ~2010) clears b.hists, so in
+  that tick replacedSegments sees none of the backup's segments and never
+  deletes a copy backup-merged proves replaced, and forgetMergedSegments
+  takes "not in b.hists" for "not in the backup", drops the proof and
+  deletes backup-merged; the replaced segment is then kept forever and a
+  later afresh tick warns it "may hold their only copy", against spec E4
+  (2026-12-07). No records are lost. Reviewer red
+  (TestP20A5StartAgainForgetsMergedNotes, scratch: compact with a backup,
+  a run without backups, then a start with them). Decision: keep b.hists
+  as the record of what the backup holds; startBackupAgain sets a flag
+  (eg reshipAll) instead of clearing it, so shipSegments ships every store
+  segment once while it is set, replacedSegments and forgetMergedSegments
+  see the backup's real segments, and the flag clears once the history
+  step has run.
