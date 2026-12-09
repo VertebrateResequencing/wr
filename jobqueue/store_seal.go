@@ -121,9 +121,11 @@ func historyOpenFile(dir string, seg *histSegment) (*os.File, error) {
 // histFoldDelta is what one commit of the open segment adds to its footer, in
 // the order it applies them: rglookup and modify records in log order, the
 // completed-job records, removed deps postings and learned-requirement
-// samples. Its strings are its own, aliasing no record. A fold frame holds it,
-// with the folded position, the time the segment's first record was added and
-// the uncompressed bytes of its records so far: [histRecFold][uvarint
+// samples. Its strings may alias the records they came from (see
+// newHistFoldJob and parseHistFoldFrame) until the builder it is applied to
+// clones those it keeps (see applyTo). A fold frame holds it, with the folded
+// position, the time the segment's first record was added and the
+// uncompressed bytes of its records so far: [histRecFold][uvarint
 // file][uvarint offset][varint started][uvarint raw], then each section's
 // count and entries.
 type histFoldDelta struct {
@@ -568,8 +570,9 @@ func (o *histOpen) readFolds(f *os.File) (time.Time, error) {
 // or a symbolic link, which the open has already refused (see
 // refuseStoreNamesTaken) unless it was put there since, is errStoreNameTaken,
 // naming it, and left: not read, removed or written through (see
-// notRegular). Every other .hist.tmp in dir that is a regular file,
-// which no open segment can be, is removed. A frame of the file is read only
+// notRegular). Every other NNNNNNNN.hist.tmp in dir (non-zero, see
+// isHistSegmentTmp) that is a regular file, which no open segment can be, is
+// removed; any other .hist.tmp name is left. A frame of the file is read only
 // if a whole fold frame follows it, and a block's CRC is checked but its
 // records are not read: the fold frames hold what the footer needs.
 func loadHistOpen(dir string, n uint32, ch codec.Handle) (*histSegmentWriter, error) {

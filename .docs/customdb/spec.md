@@ -2815,7 +2815,8 @@ Amended 2026-12-07: the log store's learned-requirement accessors live in
 
 **Package:** `jobqueue/`
 **File:** `jobqueue/store_fold.go`, `jobqueue/store_history_bolt.go`,
-`jobqueue/reqstat_cache.go`
+`jobqueue/reqstat_cache.go` (amended 2026-12-09, PR review pass 22, A4:
+`jobqueue/store_history_bolt.go` was Phase 1's and was deleted in 2d.1)
 **Test file:** `jobqueue/store_fold_test.go`
 
 **Acceptance tests:**
@@ -3093,7 +3094,9 @@ Amended 2026-12-07: the read-ahead helper `eachInOrder` lives in
 
 **Package:** `jobqueue/`
 **File:** `jobqueue/store_history.go`, `jobqueue/store_facets.go`,
-`jobqueue/store_readahead.go`
+`jobqueue/store_readahead.go`, and (amended 2026-12-09, PR review pass 22,
+A4) `jobqueue/store_history_read.go` and `jobqueue/store_history_page.go`,
+which hold these queries
 **Test file:** `jobqueue/store_history_test.go`,
 `jobqueue/store_history_limit_test.go`,
 `jobqueue/status_summary_decode_test.go`,
@@ -3336,14 +3339,18 @@ history from segments alone would lose what it holds. Its bbolt file,
 kept at a pre name, converts again once the store is moved aside.
 
 ```go
-func convertBoltDB(ctx context.Context, dbFile string,
+func convertBoltDB(ctx context.Context, dbFile, name string,
 	upgrade *dbUpgradeReporter) error
 
 // buildStoreFromBolt is step 4: it reads boltFile read-only and writes a
 // store into the empty directory dir.
-func buildStoreFromBolt(ctx context.Context, boltFile, dir string,
-	upgrade *dbUpgradeReporter) error
+func buildStoreFromBolt(ctx context.Context, boltFile, name, dir string,
+	upgrade *dbUpgradeReporter) (err error)
 ```
+
+Amended 2026-12-09 (PR review pass 22, A7): both take `name`, the name
+their errors give the file they read, as the 2026-12-05 amendment above
+has it (`dbFile` as configured, or the pre name after step 3).
 
 **Package:** `jobqueue/`, `internal/`
 **File:** `jobqueue/store_convert.go`, `internal/db_upgrade_status.go`

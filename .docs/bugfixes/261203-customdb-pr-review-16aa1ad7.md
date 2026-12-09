@@ -11118,7 +11118,7 @@
 
 ## Pass 22, area A3 (segments), 2026-12-09
 
-- [ ] Comment drift in store_seal.go: loadHistOpen's doc (~571) says every
+- [x] Comment drift in store_seal.go: loadHistOpen's doc (~571) says every
   other regular .hist.tmp is removed, but only exact NNNNNNNN.hist.tmp
   names (non-zero) are (removeOtherHistTmps); histFoldDelta's doc (~124)
   says its strings alias no record, but newHistFoldJob and
@@ -11126,13 +11126,19 @@
   clones them. Decision: correct both comments. Comment only; batch with
   other pass 22 doc items.
 
+  Approach: reword both docs to match removeOtherHistTmps/isHistSegmentTmp
+  and newHistFoldJob/parseHistFoldFrame/applyTo; vet, lint, farmgate test.
+
 ## Pass 22, area A4 (history+fold), 2026-12-09
 
-- [ ] Spec File lines drift: D1's File line (~2817) names
+- [x] Spec File lines drift: D1's File line (~2817) names
   store_history_bolt.go, deleted in 2d.1; D3's (~3095) omits
   store_history_read.go and store_history_page.go, which now hold the D3
   queries (the architecture list is already amended). Decision: dated
   notes on both File lines. Batch with other pass 22 doc items.
+
+  Approach: append a dated parenthetical to each File line after checking
+  the bolt file is gone and the two history files exist.
 
 ## Pass 22, area A5 (backup/compact/export), 2026-12-09
 
@@ -11168,7 +11174,13 @@
 
 ## Pass 22, area A7 (convert+glue), 2026-12-09
 
-- [ ] Spec drift: E1's Go block (~3339-3345) gives convertBoltDB and
+- [x] Spec drift: E1's Go block (~3339-3345) gives convertBoltDB and
   buildStoreFromBolt without the `name` parameter the code takes for
   error naming (E1 2026-12-05 amendment). Decision: add `name` to both
   signatures with a dated note. Batch with other pass 22 doc items.
+
+  Approach: copy both parameter lists from store_convert.go into the Go
+  block and add a dated note under it.
+
+  Pass 22 A3, A4 and A7 doc items fixed; lint 0 issues, farmgate
+  runs/p22docs test PASS. Accepted on the orchestrator's check.
