@@ -8,9 +8,15 @@
 d=$(soak_outdir "$1") || exit 1
 w=$2 tmp=${TMPDIR:-/tmp}
 free_gb() { df -B1G --output=avail "$1" | tail -1 | tr -d ' '; }
+# size_mb prints the size in MiB of the files under $1, through any symbolic
+# link to it, or 0 if it cannot be read.
+size_mb() {
+  local bytes; bytes=$(du -sbL "$1" 2>/dev/null | cut -f1)
+  echo $(( ${bytes:-0} >> 20 ))
+}
 while soak_alive "$d"; do
   t=$(free_gb "$tmp") r=$(free_gb "$SOAK_ROOT") b=$(free_gb "$SOAK_DBDIR")
-  echo "$(date +%s) tmp=${t}G root=${r}G dbdir=${b}G db_mb=$(( $(stat -L -c %s "$SOAK_RUN/db" 2>/dev/null || echo 0) >> 20 )) bk_mb=$(( $(stat -L -c %s "$SOAK_RUN/db_bk" 2>/dev/null || echo 0) >> 20 ))" >> "$d/disk.tsv"
+  echo "$(date +%s) tmp=${t}G root=${r}G dbdir=${b}G db_mb=$(size_mb "$SOAK_RUN/db") bk_mb=$(size_mb "$SOAK_RUN/db_bk")" >> "$d/disk.tsv"
   if [ "$t" -lt "$TMP_GUARD_GB" ] || [ "$r" -lt "$GUARD_GB" ] || [ "$b" -lt "$GUARD_GB" ]; then
     echo "$(date +%s) diskguard: tmp=${t}G root=${r}G dbdir=${b}G, stopping the soak" >> "$d/watcher.log"
     # only ever signal the wrdev.sh prodsim we were given

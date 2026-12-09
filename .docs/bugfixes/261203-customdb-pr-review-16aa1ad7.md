@@ -9895,19 +9895,42 @@
 
 ## Pass 12, area A9 (cmd/tooling/docs), 2026-12-09
 
-- [ ] developers/soak/diskguard.sh logs db_mb and bk_mb with `stat -L -c %s`
+- [x] developers/soak/diskguard.sh logs db_mb and bk_mb with `stat -L -c %s`
   of $SOAK_RUN/db and db_bk, which are now directories, so every soak's
   disk.tsv logs db_mb=0 bk_mb=0 (the 1g.6 incidental fixed the same bug in
   prodsim's sampler and wrdev.sh's restarts.tsv but missed this). Reviewer
   red: a 5MiB file in each of run/db and run/db_bk logs db_mb=0 bk_mb=0.
   Decision: measure with `du -sbL`, as wrdev.sh's prodsim_db_mb does.
-- [ ] CHANGELOG.md and DEVELOPERS.md (on-disk table, managerdbbkfile
+  - Red: a scratch run/db and run/db_bk, each a directory holding a 5MiB
+    file, measured with diskguard.sh:13's expression
+    (`$(( $(stat -L -c %s "$SOAK_RUN/db" 2>/dev/null || echo 0) >> 20 ))`,
+    likewise db_bk) gave "db_mb=0 bk_mb=0"; a missing run dir also gave 0.
+  - Approach: diskguard.sh gains size_mb, the form of wrdev.sh's
+    prodsim_db_mb (`du -sbL "$1" 2>/dev/null | cut -f1`, 0 when empty,
+    `>> 20`), used for both fields. Green: the same dirs give "db_mb=5
+    bk_mb=5", a missing run dir "db_mb=0 bk_mb=0" with no error output, and
+    a symbolic link to run/db 5. `bash -n` passes; shellcheck is not
+    installed.
+- [x] CHANGELOG.md and DEVELOPERS.md (on-disk table, managerdbbkfile
   paragraph) do not say that lost+found in a store directory at
   managerdbfile holds nothing, so managerdbfile can be a new mount point,
   nor that wr cannot replace a mount point there (restoring it from backup,
   or putting back a teardown's .sync, fails with "could not remove it",
   leaving it untouched). Decision: one CHANGELOG sentence beside the backup
   directory one, and a matching DEVELOPERS.md sentence or table row.
-- [ ] DEVELOPERS.md's WR_STORE_REPLAY bullet does not say a replay now
+  - Red: none (docs only); checked against refuseReplacingLostFound
+    (store_restore.go: a damaged store is left untouched) and
+    removeFreshDir (store_open.go: a directory holding no store first loses
+    the files a store was writing, then is left), so the docs say "leaves
+    it in place", true of both, and spec E2 2026-12-08/09.
+  - Approach: the CHANGELOG sentence; a DEVELOPERS.md `lost+found/` table
+    row and a sentence after the backup-directory one.
+- [x] DEVELOPERS.md's WR_STORE_REPLAY bullet does not say a replay now
   fails on a recording damaged before its end (a torn last frame still ends
   it cleanly). Decision: add half a sentence.
+  - Red: none (docs only); checked against store_replay.go recording.scan
+    and replayRecording's doc comments.
+  - Approach: one sentence added to the WR_STORE_REPLAY bullet.
+
+  All three: docs and diskguard.sh fixed as decided; lint 0 issues,
+  farmgate runs/p12a9fix test PASS. Accepted on the orchestrator's check.

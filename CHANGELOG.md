@@ -80,9 +80,13 @@ project adheres to [Semantic Versioning](http://semver.org/).
   not write, or holds files or directories wr did not write and none of its own,
   every backup fails, with an error logged at most once a minute, until those
   files are moved. An empty directory and `lost+found` hold nothing, so a backup
-  directory holding only those, such as a new mount point, is a new backup. A
-  start that resumes an interrupted conversion refuses, changing nothing, when
-  the kept `db.bolt-pre-<version>` file is gone or something else is at
+  directory holding only those, such as a new mount point, is a new backup.
+  `lost+found` in the `managerdbfile` directory also holds nothing, so
+  `managerdbfile` can be a new mount point, but wr cannot replace one: restoring
+  it from backup, or putting back the `managerdbfile.sync` a cloud teardown
+  saved, fails saying wr could not remove it, and leaves it in place. A start
+  that resumes an interrupted conversion refuses, changing nothing, when the
+  kept `db.bolt-pre-<version>` file is gone or something else is at
   `managerdbfile`, and says what to move or put back.
 - The `managerdbbatchdelay` and `managerdbbatchsize` config options are
   removed, as the new database format has no batched writes to tune. Config
