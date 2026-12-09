@@ -9983,3 +9983,17 @@
   exact-name tests, with checkpointed-open and backup-tick cases; spec
   amended. Mutants killed; farmgate runs/p13a2fix test and race PASS.
   Accepted on the orchestrator's check.
+
+## Pass 13, area A5 (backup/compact/export), 2026-12-09
+
+- [ ] Since 5bca1be6 the dev wipe's storeDirFilesToRemove (store_wipe.go)
+  skips, unnamed, an empty subdirectory of a backup whose name a store
+  backup writes (eg 0000ffff.ckpt/), because countsForNothing ->
+  holdsNoData counts any empty subdirectory for nothing, though
+  dirHoldsNothing excludes isStoreNameTaken entries and the function's own
+  comment says such a subdirectory is kept; every later tick then fails on
+  it (errBackupNameTaken) with no wipe warning having named it. Reviewer
+  red (TestP13A5WipeSilentOnEmptyStoreNamedDir, scratch): no
+  devWipeKeptLogMsg, tick fails. Decision: an entry under a name a store
+  backup writes never counts for nothing, in the wipe as in
+  dirHoldsNothing (one shared rule), so the wipe keeps and names it.
