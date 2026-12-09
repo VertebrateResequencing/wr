@@ -10984,3 +10984,19 @@
   (TestP21A2TornHookNilNextZero, scratch). Decision, no change: a test
   seam only (its one user returns an error, and its doc says it fails the
   open there); production never sets it. Pass 21 A2 counts as clean.
+
+## Pass 21, area A9 (cmd/tooling/docs), 2026-12-09
+
+- [ ] developers/soak/README.md says dbstart takes the store's lock "so it
+  fails while a manager runs on it", but the lock sits beside the path as
+  given and the soak manager is configured with the link $SOAK_RUN/db,
+  while the README's recipe runs dbstart on the target $SOAK_DBDIR/db; so
+  dbstart on the target would not see a running manager's lock (develop's
+  bbolt flock was on the file through the link). The recipe already says
+  to stop the manager first. Reviewer red
+  (TestP21A9ReadStoreTargetWhileManagerOnLink, scratch). Decision: docs
+  only — the recipe runs dbstart on "$SOAK_RUN/db" (the path as
+  configured), the row says the lock is beside the path given so it must
+  be managerdbfile as configured, and dbstart's doc comment says the
+  same. Also reword cmd/manager_queue_db_test.go readStoredJobs' comment:
+  raw is the decoded job re-encoded with Binc, not the store's record.
