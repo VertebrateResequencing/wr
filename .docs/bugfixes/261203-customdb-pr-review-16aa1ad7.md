@@ -10837,3 +10837,22 @@
   checkpointWriter.addPair always writes header and record as a pair in
   one block, so this needs a writer bug, not damage (which the CRC
   catches); the readers agree on every block wr writes.
+
+## Pass 19, area A8 (server+client), 2026-12-09
+
+- [ ] With an outage-riding client (RetryWhileManagerUnreachable, as the
+  public client package uses), AddAndWait whose jobs all completed can
+  return "context canceled" and no jobs: if ctx is cancelled while
+  fetchSeenTerminalJobs' fetch waits for the client's lock,
+  requestOnceUnlessDone (client_outage.go) gives up with ctx.Err() and
+  sends nothing, though the fetch's own doc promises each job "a single
+  attempt bounded by the client's timeout, including any wait for the
+  client's lock" once ctx is done; develop returned the jobs. From
+  96732a50 (261126 round 1). Reviewer red
+  (TestP19A8AddAndWaitCancelWhileFetchWaitsOnLock, scratch): "context
+  canceled". Decision: when the ride-out's lock wait (or ride-out) ends
+  because ctx is done, fall back to the bounded single attempt
+  (requestWithinIncludingLockWait(cr, c.timeout)) for that request rather
+  than returning ctx.Err(), keeping the 261126 promptness bound
+  (TestClientAddAndWaitCancelledAfterSubscriptionGaveUp and
+  TestClientAddAndWaitCancelledDuringOutage must still pass).
