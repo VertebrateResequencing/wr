@@ -11010,7 +11010,7 @@
 
 ## Pass 22, area A1 (live log), 2026-12-09
 
-- [ ] Spec drift: spec "Rerun guard" (~715-723) says inFlight maps each
+- [x] Spec drift: spec "Rerun guard" (~715-723) says inFlight maps each
   archive's key to its Commit, that registerRerunGuard seeds only entries
   whose WaitWithin(0) is not done, and that a guarded add waits for the
   Commit; the code maps each key to a channel closed when the archive
@@ -11018,3 +11018,8 @@
   waits for the settle. The code is the more conservative and is correct.
   Decision: amend the spec paragraph with a dated 2026-12-09 note to
   describe what the code does.
+  Approach: a dated sub-bullet ends the spec's "Rerun guard" list, checked
+  against writeArchive, settleArchive, archiveCompletion,
+  registerRerunGuard and awaitAtRisk in store_log.go; original text kept.
+
+  Fixed: spec amended (docs only). Accepted on the orchestrator's check.

@@ -725,6 +725,17 @@ checkpoint:
     notes the key and archives normally; nothing is put back, as when
     bbolt rolls back a failed add. The add returns the error (Errors); the
     user's retried add reruns the dependent as any add of a member does.
+  - Amended 2026-12-09 (PR review pass 22, A1): `inFlight` maps each
+    archive's key to a channel closed once that archive settles, not to its
+    `Commit`. `writeArchive` sets the entry under `guardMu`;
+    `settleArchive`, run from `archiveCompletion`'s defer after the
+    archive's commit wait has returned (success or failure), deletes the
+    entry under `guardMu` and closes the channel. `registerRerunGuard`
+    seeds the new guard's archived set with every entry in `inFlight`, with
+    no `WaitWithin(0)` check. A guarded add's `awaitAtRisk` waits, with
+    `guardMu` released, for the channel of any at-risk key in `inFlight`,
+    then decides again. Settling comes no earlier than the `Commit`, so this
+    is the more conservative form of the rule above.
 
 ### In-memory state of `logStore`
 
