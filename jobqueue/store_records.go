@@ -629,7 +629,9 @@ func parseLogRecord(rec []byte) (logRecord, error) {
 		return r, fmt.Errorf("%w: type %d", errLogRecordMalformed, r.typ)
 	}
 
-	return r, logRecordParsers[r.typ](&r, rec[logRecordHeader:])
+	err := logRecordParsers[r.typ](&r, rec[logRecordHeader:])
+
+	return r, err
 }
 
 // parseRemovedDeps sets r's key and names from a removed deps record's body.

@@ -10714,7 +10714,7 @@
 
 ## Pass 18, area A1 (live log), 2026-12-09
 
-- [ ] appendArchive (store_log.go ~2450) ends `return a, s.writeArchive(&a,
+- [x] appendArchive (store_log.go ~2450) ends `return a, s.writeArchive(&a,
   k, &f)`, but writeArchive sets a.w and a.settled through the pointer, and
   the Go spec leaves the order of reading the plain operand `a` and the
   call unspecified (spec example `[]int{a, f()}`). gc calls first, so it
@@ -10722,3 +10722,20 @@
   the durable wait and settleArchive, and leave s.inFlight[k] set so a
   later guarded add's awaitAtRisk hangs. Unproven under gc. Decision: take
   the error into a variable first, then return a.
+  Approach: appendArchive now takes writeArchive's error into err, then
+  returns a, err. No red test: gc evaluates the call before the plain
+  operand, so the defect cannot be shown under gc. Sweep of non-test
+  jobqueue/, queue/ and internal/ code with a go/ast checker (scratch)
+  that flags return lists, composite literal elements, call arguments and
+  multi-value assignments where one element reads a variable v (v, v.f,
+  *v, v[i]; no call in it) while another holds a call taking &v (or &v.f)
+  or calling a method on v; plus `grep -nE 'return +(\w+),.*&\1\b'`.
+  The &v hits beyond appendArchive took the address of a different field
+  from the one read (so cannot change it), except parseLogRecord
+  (store_records.go ~632), `return r, logRecordParsers[r.typ](&r, ...)`,
+  the same defect, fixed the same way. Every method-call hit was a getter
+  or a pointer whose value the call does not change.
+
+  Fixed at appendArchive and the same shape in parseLogRecord
+  (store_records.go); an AST search found no other site. Farmgate
+  runs/p18a1fix test and race PASS. Accepted on the orchestrator's check.

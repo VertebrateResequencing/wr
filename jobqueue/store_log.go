@@ -2447,7 +2447,9 @@ func (s *logStore) appendArchive(k logKey, key string, job *Job) (logArchive, er
 		logArchiveDecidedHook()
 	}
 
-	return a, s.writeArchive(&a, k, &f)
+	err = s.writeArchive(&a, k, &f)
+
+	return a, err
 }
 
 // awaitArchivePeers returns, with guardMu held as when called, once no guarded
