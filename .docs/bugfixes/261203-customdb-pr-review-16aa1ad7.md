@@ -10652,3 +10652,10 @@
   truncated backup says "bbolt database being converted". Decision: add
   both cases to TestStoreOpenRestoreBoltDBFile, and word the message for
   the restore path without "being converted" if that is a small change.
+
+## Pass 17, area A8 (server+client), 2026-12-09
+
+- [ ] stopBackgroundStartupTasks' doc (server.go ~2754) lists two
+  background goroutines and says "both", but waitStatsReporter is also
+  registered on bgWG. Decision: name it and say "each". Comment only;
+  fix with the pass 17 A7 item.
