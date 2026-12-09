@@ -10113,3 +10113,18 @@
   queued change included, to finish without a sleep; moving it behind a
   seam would duplicate the write paths' error handling it rides on. Not a
   defect, so pass 14 A1 counts as clean.
+
+## Pass 14, area A5 (backup/compact/export), 2026-12-09
+
+- [ ] The development wipe (store_wipe.go wipeDevStore -> removeOwned with
+  SyncedDBSuffix) removes a directory at <dbFile>.sync whole, with its
+  contents, though wr only ever writes a regular file there (cmd/cloud.go
+  self-contained backup), the open refuses a directory there as not wr's
+  (putBack dirOK=false, errLeftoverNotWrs), and the wipe already skips a
+  directory named as a .bolt-pre-* sibling; develop's wipe never touched
+  .sync. Reviewer red (TestP14A5WipeSyncDirectory, scratch):
+  queue.db.sync/precious.txt deleted, wipeDevStore returned nil.
+  Decision: each wiped suffix says whether a directory there is wr's
+  (.converting, .restoring and .corrupt yes; .sync no); a directory at
+  .sync is kept and named in the wipe's kept-files warning, as a
+  .bolt-pre-* directory is, and the dev start goes on. Amend E3.
