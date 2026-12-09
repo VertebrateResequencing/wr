@@ -495,13 +495,16 @@ func backupStreamHoldProducer() func() {
 // backupStreamChunkTimeoutSocket is the socket it wraps, except that the reply
 // to the first request for a chunk of a started backup fails with
 // mangos.ErrRecvTimeout, as it does when the manager answers too slowly. The
-// request itself still reaches the manager.
+// request itself still reaches the manager. If afterFail is set, the manager's
+// real reply is read first, then afterFail is called before the failure is
+// returned.
 type backupStreamChunkTimeoutSocket struct {
 	mangos.Socket
 
-	ch     codec.Handle
-	armed  bool
-	failed bool
+	ch        codec.Handle
+	afterFail func()
+	armed     bool
+	failed    bool
 }
 
 func (s *backupStreamChunkTimeoutSocket) Send(msg []byte) error {
@@ -522,10 +525,78 @@ func (s *backupStreamChunkTimeoutSocket) Recv() ([]byte, error) {
 	if s.armed {
 		s.armed = false
 
+		if s.afterFail != nil {
+			_, _ = s.Socket.Recv() //nolint:errcheck // the reply is discarded either way
+
+			s.afterFail()
+		}
+
 		return nil, mangos.ErrRecvTimeout
 	}
 
 	return s.Socket.Recv()
+}
+
+func TestBackupStreamCancelBoundedWhileRidingOutage(t *testing.T) {
+	if runnermode || servermode {
+		return
+	}
+
+	const (
+		// retryTime is far longer than the test waits, so a cancel that rides
+		// out the outage is still retrying when the wait ends.
+		retryTime = 10 * time.Minute
+		retryWait = 100 * time.Millisecond
+
+		// slack is how long past the client's timeout BackupDB may take on a
+		// loaded host: its cancel's send and receive are each bounded by that
+		// timeout, and the stop of the manager is part of the call.
+		slack = 15 * time.Second
+	)
+
+	ctx := context.Background()
+
+	Convey("Given a client riding out outages, fetching a backup from a manager on the log store", t, func() {
+		config, serverConfig, addr, _, clientConnectTime := jobqueueTestInit(false)
+
+		setBackupChunkSize(backupStreamTestSmallChunk)
+
+		server, _, token, err := serve(ctx, serverConfig)
+		So(err, ShouldBeNil)
+
+		defer server.Stop(ctx, true)
+
+		jq, err := Connect(addr, config.ManagerCAFile, config.ManagerCertDomain, token, clientConnectTime)
+		So(err, ShouldBeNil)
+
+		defer disconnect(jq)
+
+		setOutageTimings(jq, retryWait, retryTime)
+		jq.RetryWhileManagerUnreachable(ctx)
+
+		Convey("a chunk request that fails as the manager becomes unreachable fails Client.BackupDB "+
+			"within about the client's timeout, not the RetryTime", func() {
+			jq.sock = &backupStreamChunkTimeoutSocket{
+				Socket: jq.sock, ch: jq.ch, afterFail: func() { server.Stop(ctx, true) },
+			}
+
+			done := make(chan error, 1)
+			calledAt := time.Now()
+
+			go func() { done <- jq.BackupDB(filepath.Join(t.TempDir(), "mydb.db")) }()
+
+			select {
+			case err = <-done:
+				So(errors.Is(err, mangos.ErrRecvTimeout), ShouldBeTrue)
+				So(time.Since(calledAt), ShouldBeLessThan, clientConnectTime+slack)
+			case <-time.After(clientConnectTime + slack):
+				setOutageTimings(jq, retryWait, 0)
+				<-done
+
+				So("Client.BackupDB was still retrying its cancel", ShouldBeEmpty)
+			}
+		})
+	})
 }
 
 // backupStreamSignalAfterWriter closes ch once n bytes have been written

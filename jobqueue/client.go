@@ -1891,10 +1891,13 @@ func (c *Client) fetchBackupChunks(w io.Writer, id string) error {
 // cancelBackup tells the manager this client has given up fetching backup id,
 // so that it ends the backup at once rather than once it has gone unfetched
 // for its idle timeout. It is best effort: a manager that does not hear it
-// still ends the backup then.
+// still ends the backup then. So it is sent once, bounded by the client's
+// timeout (including any wait for the client's lock), even on a client that
+// rides out outages (see RetryWhileManagerUnreachable), which would otherwise
+// keep a failed BackupDB retrying it for up to the manager's RetryTime.
 func (c *Client) cancelBackup(id string) {
 	cr := &clientRequest{Method: requestMethodBackupChunk, BackupID: id, BackupCancel: true}
-	c.request(cr) //nolint:errcheck // best effort, as the doc says
+	c.requestWithinIncludingLockWait(cr, c.timeout) //nolint:errcheck // best effort, as the doc says
 }
 
 // stageBackup calls write to put a backup in a uniquely named file in path's

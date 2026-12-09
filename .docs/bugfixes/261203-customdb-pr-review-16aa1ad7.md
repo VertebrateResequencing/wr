@@ -10951,7 +10951,7 @@
 
 ## Pass 20, area A8 (server+client), 2026-12-09
 
-- [ ] Client.cancelBackup (client.go ~1895) sends its best-effort cancel
+- [x] Client.cancelBackup (client.go ~1895) sends its best-effort cancel
   with c.request, which on a client that rides out outages
   (RetryWhileManagerUnreachable) retries for up to RetryTime (24h
   default), so BackupDB can hang a second RetryTime after a failed chunk
@@ -10959,3 +10959,19 @@
   client/ does not expose BackupDB); public jobqueue API only.
   Decision: send the cancel with c.requestWithinIncludingLockWait(cr,
   c.timeout) so best effort stays bounded.
+  - Red (before the fix):
+    `go test -tags netgo -count 1 ./jobqueue -run 'TestBackupStreamCancelBoundedWhileRidingOutage'`
+
+    ```text
+    lvl=warn msg="manager unreachable; retrying request" method=backupchunk
+    err="send time out" attempts=1 retry_time=10m0s
+    Line 986:
+    Expected Client.BackupDB was still retrying its cancel to be empty (but it wasn't)!
+    --- FAIL: TestBackupStreamCancelBoundedWhileRidingOutage (17.85s)
+    ```
+
+  Fixed: cancelBackup sends with requestWithinIncludingLockWait(cr,
+  c.timeout). Mutant (revert) killed by
+  TestBackupStreamCancelBoundedWhileRidingOutage; farmgate
+  runs/p20a8fix2 test and race PASS (runs/p20a8fix aborted). Accepted on
+  the orchestrator's check.
