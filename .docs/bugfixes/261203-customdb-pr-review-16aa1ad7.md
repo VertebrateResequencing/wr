@@ -11165,3 +11165,10 @@
   "cut short", file untouched, no leftovers, at dbFile and dbBkFile alike.
   Both mutants killed; farmgate runs/p22a5fix2 test and race PASS.
   Accepted on the orchestrator's check.
+
+## Pass 22, area A7 (convert+glue), 2026-12-09
+
+- [ ] Spec drift: E1's Go block (~3339-3345) gives convertBoltDB and
+  buildStoreFromBolt without the `name` parameter the code takes for
+  error naming (E1 2026-12-05 amendment). Decision: add `name` to both
+  signatures with a dated note. Batch with other pass 22 doc items.
