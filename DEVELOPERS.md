@@ -666,9 +666,11 @@ may hold the key.
   (`.docs/customdb/results/phase0-prodsim-recording.md` says where it is and
   how to run it). A bbolt recording's change-ahead handle calls
   (`prepareJobChange`, `moveJobChangeAhead`, `discardJobChangeAhead`) are
-  skipped, and its `queueJobChangeAhead` replays as `queueJobChange`. A torn
-  last frame, as a crash leaves, ends a recording cleanly, but a recording
-  damaged before its end fails the replay before any call is replayed.
+  skipped, and its `queueJobChangeAhead` replays as `queueJobChange`. A
+  recording closed cleanly ends with an end-marker frame and must read whole
+  up to it. Only a recording without the marker, as a crash (or a recorder
+  older than the marker) leaves, may end in a torn last frame, which ends it
+  cleanly. Any other damage fails the replay before any call is replayed.
 - `TestStoreCrash` kills a child process writing to a store with `kill -9`
   and checks every acknowledged write survives. `WR_CRASHTEST_ROUNDS` sets
   its number of kill rounds (default 2) and `WR_CRASHTEST_DIR` the directory

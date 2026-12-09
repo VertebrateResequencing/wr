@@ -30,6 +30,7 @@ package jobqueue
 // the answers differ.
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"errors"
@@ -56,8 +57,8 @@ const (
 	legacyQueueJobChange        = "queueJobChangeAhead"
 )
 
-// errRecordingDamaged is the error of a replay of a recording damaged before
-// its end, other than by a torn last frame.
+// errRecordingDamaged is the error of a replay of a recording damaged other
+// than by the torn last frame a crash may leave (see recording.scan).
 var errRecordingDamaged = errors.New("store recording is damaged")
 
 // skippedReplays are the removed methods whose recorded calls have nothing
@@ -364,8 +365,9 @@ type replayStats struct {
 // replayRecording replays the recording at path against s, serially in the
 // recorded End order, and reports a mismatch for each call whose result digest
 // differs from the recorded one, unless the call overlapped a write call in
-// the recording, which may legitimately have changed its answer. A torn last
-// frame ends the recording without error, but other damage fails the replay,
+// the recording, which may legitimately have changed its answer. A recording
+// close ended must be whole; one it did not, as a crash leaves, may end in a
+// torn last frame, which ends it without error. Other damage fails the replay,
 // before any call is replayed, with errRecordingDamaged naming path and the
 // offset of the damage (see recording.scan). Handles are passed as the ones s
 // returned for the calls that returned them; ctx is passed to every call that
@@ -443,25 +445,74 @@ type recording struct {
 }
 
 // scan calls fn with each recorded call's encoding in the recording, in order,
-// until fn returns an error, which it returns. A torn last frame (see
-// wal.TornTail), as a recording cut short by a crash has, ends the recording
-// without error; any other damage, which wal.Scan takes for the end of the
-// log, fails it with errRecordingDamaged naming the recording and the offset
-// of the damage, so that a damaged recording is never replayed as a whole one.
+// until fn returns an error, which it returns. A recording a recordingStore
+// closed ends with recordingEndFrame, which is not a call, and must scan
+// exactly to it. One without it, as a crash or a recording made before close
+// ended one leaves, may end in a torn last frame (see wal.TornTail), which ends
+// it without error. Any other damage, which wal.Scan takes for the end of the
+// log, and a recordingEnd anywhere but the file's end, fail it with
+// errRecordingDamaged naming the recording and the offset of the damage, so
+// that a damaged recording is never replayed as a whole one.
 func (r recording) scan(fn func(rec []byte) error) error {
-	end, err := wal.Scan(io.NewSectionReader(r.file, 0, r.size), func(_ wal.Ref, rec []byte) error {
-		return fn(rec)
-	})
-	if err != nil || end == r.size {
+	callsEnd, ended, err := r.callsEnd()
+	if err != nil {
 		return err
 	}
 
+	end, err := wal.Scan(io.NewSectionReader(r.file, 0, callsEnd), func(ref wal.Ref, rec []byte) error {
+		if bytes.Equal(rec, recordingEnd) {
+			return r.damagedAt(int64(ref.Off)) //nolint:gosec // an offset in a file of int64 size
+		}
+
+		return fn(rec)
+	})
+	if err != nil || end == callsEnd {
+		return err
+	}
+
+	if ended {
+		return r.damagedAt(end)
+	}
+
+	return r.damagedUnlessTorn(end)
+}
+
+// callsEnd returns the offset its recorded calls end at, and whether that is
+// because the recording ends with recordingEndFrame, which follows them.
+func (r recording) callsEnd() (int64, bool, error) {
+	n := int64(len(recordingEndFrame))
+	if r.size < n {
+		return r.size, false, nil
+	}
+
+	tail := make([]byte, n)
+	if _, err := r.file.ReadAt(tail, r.size-n); err != nil {
+		return 0, false, fmt.Errorf("could not read the end of store recording %s: %w", r.path, err)
+	}
+
+	if bytes.Equal(tail, recordingEndFrame) {
+		return r.size - n, true, nil
+	}
+
+	return r.size, false, nil
+}
+
+// damagedUnlessTorn returns nil if the bytes from end, where a scan of the
+// recording stopped, are a torn last frame (see wal.TornTail), and otherwise
+// errRecordingDamaged at end.
+func (r recording) damagedUnlessTorn(end int64) error {
 	torn, err := wal.TornTail(r.file, end, r.size)
 	if err != nil || torn {
 		return err
 	}
 
-	return fmt.Errorf("%w: %s at offset %d, before its end at %d", errRecordingDamaged, r.path, end, r.size)
+	return r.damagedAt(end)
+}
+
+// damagedAt returns errRecordingDamaged naming the recording and off, the
+// offset of the damage.
+func (r recording) damagedAt(off int64) error {
+	return fmt.Errorf("%w: %s at offset %d, before its end at %d", errRecordingDamaged, r.path, off, r.size)
 }
 
 // replayer replays one recording's calls against s, keeping the state a server

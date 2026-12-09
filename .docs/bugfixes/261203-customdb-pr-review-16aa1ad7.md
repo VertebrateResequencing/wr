@@ -10025,7 +10025,7 @@
 
 ## Pass 13, area A6 (open/record/stats), 2026-12-09
 
-- [ ] The pass 12 replay fix (486d073c) still replays a recording damaged
+- [x] The pass 12 replay fix (486d073c) still replays a recording damaged
   in an earlier frame's length field as a whole one: a flipped length bit
   that declares a valid length running past EOF makes wal.TornTail call
   it a torn tail, so recording.scan (store_replay.go) returns nil and the
@@ -10038,3 +10038,20 @@
   may end in a torn tail, judged by TornTail as now. The marker is not a
   call: replay and recordedWriteSpans skip it, and the documented gate
   recording (no marker) still replays.
+  - Red: `go test -tags netgo -count 1 ./jobqueue -run
+    TestStoreReplayDamagedRecording` (the given now records three reads
+    through a recordingStore and closes it; new Conveys: log[2] ^= 0x01,
+    a whole call's frame and a single byte after the end, a cut inside the
+    end, and the same recording rewritten without one): FAIL, 4 failures;
+    store_record_test.go:667 (log[2] ^= 0x01) err nil, not
+    errRecordingDamaged; :637 twice, three frames and no end marker
+    (bytes after the end replayed as whole); :675 cut by one byte, 2
+    calls replayed, not 3.
+
+  Fixed: close appends recordingEndFrame (a Binc string payload, which no
+  call's Binc map can equal) unless the recording failed; recording.scan
+  holds a marked recording to its marker exactly and rejects a marker
+  anywhere else; unmarked recordings keep the torn-tail rule. The gate
+  recording (unmarked) scans whole: 400863 calls, file unchanged. Four
+  mutants killed; farmgate runs/p13a6fix test and race PASS. Accepted on
+  the orchestrator's check.

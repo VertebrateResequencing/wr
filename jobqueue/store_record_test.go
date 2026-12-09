@@ -220,6 +220,28 @@ func TestStoreRecordReplayLimitGroups(t *testing.T) {
 	})
 }
 
+// recordingFrameStarts returns the offsets of the frames of the recording at
+// path, in order.
+func recordingFrameStarts(t *testing.T, path string) []int {
+	t.Helper()
+
+	file, err := os.Open(path)
+	So(err, ShouldBeNil)
+
+	defer file.Close()
+
+	var starts []int
+
+	_, err = wal.ScanFrames(file, func(off int64, _ bool, _ []byte) error {
+		starts = append(starts, int(off))
+
+		return nil
+	})
+	So(err, ShouldBeNil)
+
+	return starts
+}
+
 func TestStoreRecordReplayCommandVariants(t *testing.T) {
 	if runnermode || servermode {
 		return
@@ -416,9 +438,12 @@ func recordedCalls(t *testing.T, path string) []recordedCall {
 
 	defer file.Close()
 
+	info, err := file.Stat()
+	So(err, ShouldBeNil)
+
 	var calls []recordedCall
 
-	_, err = wal.Scan(file, func(_ wal.Ref, rec []byte) error {
+	err = recording{file: file, path: path, size: info.Size()}.scan(func(rec []byte) error {
 		var call recordedCall
 		if errd := decodeRecorded(rec, &call); errd != nil {
 			return errd
@@ -617,22 +642,29 @@ func TestStoreReplayDamagedRecording(t *testing.T) {
 
 	ctx := context.Background()
 
-	Convey("Given a recording of three reads, each answered as a fresh store answers it", t, func() {
-		answerFrom, _ := openTestStore(t, ctx)
-		digest := storeDigest(answerFrom.retrieveRepGroups())
+	Convey("Given a closed recording of three reads, each answered as a fresh store answers it", t, func() {
+		path := filepath.Join(t.TempDir(), "closed.rec")
 
-		calls := make([]recordedCall, 3)
-		starts := make([]int, 3)
-		size := 0
+		rs, err := newRecordingStore(ctx, openStoreIn(ctx, t.TempDir()), path)
+		So(err, ShouldBeNil)
 
-		for i := range calls {
-			calls[i] = recordedCall{Start: uint64(2*i + 1), End: uint64(2*i + 2), Method: recordRepGroupsMethod,
-				Args: encodeRecorded(recNone{}), Digest: digest}
-			starts[i] = size
-			size += wal.FrameHeader + len(encodeRecorded(calls[i]))
+		for range 3 {
+			_, err = rs.retrieveRepGroups()
+			So(err, ShouldBeNil)
 		}
 
-		path := writeRecording(t, calls...)
+		So(rs.close(ctx), ShouldBeNil)
+
+		// the frames of the three calls, then of what ends the recording
+		starts := recordingFrameStarts(t, path)
+		So(len(starts), ShouldBeGreaterThanOrEqualTo, 3)
+
+		soEnded := func() { So(starts, ShouldHaveLength, 4) }
+
+		info, err := os.Stat(path)
+		So(err, ShouldBeNil)
+
+		size := int(info.Size())
 
 		replayed := func() (replayStats, error) {
 			replayTo, _ := openTestStore(t, ctx)
@@ -640,13 +672,20 @@ func TestStoreReplayDamagedRecording(t *testing.T) {
 			return replayRecording(ctx, path, replayTo)
 		}
 
-		flipByteOfFrame := func(i int) {
-			log, err := os.ReadFile(path)
-			So(err, ShouldBeNil)
+		rewrite := func(change func(log []byte) []byte) {
+			log, errr := os.ReadFile(path)
+			So(errr, ShouldBeNil)
 			So(log, ShouldHaveLength, size)
 
-			log[starts[i]+wal.FrameHeader] ^= 0xff
-			So(os.WriteFile(path, log, recordFileMode), ShouldBeNil)
+			So(os.WriteFile(path, change(log), recordFileMode), ShouldBeNil)
+		}
+
+		flipByteOfFrame := func(i int) {
+			rewrite(func(log []byte) []byte {
+				log[starts[i]+wal.FrameHeader] ^= 0xff
+
+				return log
+			})
 		}
 
 		soDamagedAt := func(stats replayStats, err error, off int) {
@@ -656,11 +695,15 @@ func TestStoreReplayDamagedRecording(t *testing.T) {
 			So(stats.calls, ShouldEqual, 0)
 		}
 
+		soReplayedCalls := func(stats replayStats, err error, calls int) {
+			So(err, ShouldBeNil)
+			So(stats.calls, ShouldEqual, calls)
+			So(stats.mismatches, ShouldBeEmpty)
+		}
+
 		Convey("undamaged, it replays all three calls with no mismatch", func() {
 			stats, err := replayed()
-			So(err, ShouldBeNil)
-			So(stats.calls, ShouldEqual, 3)
-			So(stats.mismatches, ShouldBeEmpty)
+			soReplayedCalls(stats, err, 3)
 		})
 
 		Convey("with a byte of its first frame flipped, the replay fails naming the recording and offset 0, "+
@@ -679,32 +722,108 @@ func TestStoreReplayDamagedRecording(t *testing.T) {
 			soDamagedAt(stats, err, starts[1])
 		})
 
-		Convey("with a byte of its whole last frame flipped, the replay fails naming that frame's offset", func() {
+		Convey("with a byte of its last call's frame flipped, the replay fails naming that frame's offset", func() {
 			flipByteOfFrame(2)
 
 			stats, err := replayed()
 			soDamagedAt(stats, err, starts[2])
 		})
 
-		Convey("with its last frame cut short of the length its header declares, it replays the calls "+
+		Convey("with its first frame's declared length grown past the file's end, the replay fails naming "+
+			"offset 0, having replayed nothing", func() {
+			rewrite(func(log []byte) []byte {
+				log[2] ^= 0x01
+
+				return log
+			})
+
+			stats, err := replayed()
+			soDamagedAt(stats, err, 0)
+		})
+
+		Convey("with a whole call's frame after its end, the replay fails naming the offset its end was at, "+
+			"having replayed nothing", func() {
+			rewrite(func(log []byte) []byte {
+				return append(log, log[starts[0]:starts[1]]...)
+			})
+
+			soEnded()
+
+			stats, err := replayed()
+			soDamagedAt(stats, err, starts[3])
+		})
+
+		Convey("with a byte after its end, the replay fails naming the offset its end was at", func() {
+			rewrite(func(log []byte) []byte {
+				return append(log, 0)
+			})
+
+			soEnded()
+
+			stats, err := replayed()
+			soDamagedAt(stats, err, starts[3])
+		})
+
+		// cut short, a closed recording has lost its end, so it is a recording
+		// a crash cut short, and only damage before its torn tail fails it
+		Convey("cut short inside what ends it, it replays all three calls with no error", func() {
+			So(os.Truncate(path, int64(size-1)), ShouldBeNil)
+
+			stats, err := replayed()
+			soReplayedCalls(stats, err, 3)
+		})
+
+		Convey("with its last call's frame cut short of the length its header declares, it replays the calls "+
 			"before it with no error", func() {
 			So(os.Truncate(path, int64(starts[2]+wal.FrameHeader+1)), ShouldBeNil)
 
 			stats, err := replayed()
-			So(err, ShouldBeNil)
-			So(stats.calls, ShouldEqual, 2)
-			So(stats.mismatches, ShouldBeEmpty)
+			soReplayedCalls(stats, err, 2)
 		})
 
-		Convey("with its last frame cut short of a whole header, it replays the calls before it with no error",
-			func() {
-				So(os.Truncate(path, int64(starts[2]+wal.FrameHeader-1)), ShouldBeNil)
+		Convey("with its last call's frame cut short of a whole header, it replays the calls before it "+
+			"with no error", func() {
+			So(os.Truncate(path, int64(starts[2]+wal.FrameHeader-1)), ShouldBeNil)
 
-				stats, err := replayed()
-				So(err, ShouldBeNil)
-				So(stats.calls, ShouldEqual, 2)
-				So(stats.mismatches, ShouldBeEmpty)
+			stats, err := replayed()
+			soReplayedCalls(stats, err, 2)
+		})
+
+		Convey("written without what ends it, as a crash or a recording from before close ended one leaves it", func() {
+			unended := writeRecording(t, recordedCalls(t, path)...)
+
+			unendedReplayed := func() (replayStats, error) {
+				replayTo, _ := openTestStore(t, ctx)
+
+				return replayRecording(ctx, unended, replayTo)
+			}
+
+			Convey("it replays all three calls with no error", func() {
+				stats, err := unendedReplayed()
+				soReplayedCalls(stats, err, 3)
 			})
+
+			Convey("with its last frame cut short, it replays the calls before it with no error", func() {
+				So(os.Truncate(unended, int64(starts[2]+wal.FrameHeader+1)), ShouldBeNil)
+
+				stats, err := unendedReplayed()
+				soReplayedCalls(stats, err, 2)
+			})
+
+			Convey("with a byte of its middle frame flipped, the replay still fails naming that frame's offset",
+				func() {
+					log, errr := os.ReadFile(unended)
+					So(errr, ShouldBeNil)
+
+					log[starts[1]+wal.FrameHeader] ^= 0xff
+					So(os.WriteFile(unended, log, recordFileMode), ShouldBeNil)
+
+					stats, err := unendedReplayed()
+					So(err, ShouldWrap, errRecordingDamaged)
+					So(err.Error(), ShouldContainSubstring, fmt.Sprintf("offset %d,", starts[1]))
+					So(stats.calls, ShouldEqual, 0)
+				})
+		})
 	})
 }
 
@@ -974,10 +1093,11 @@ func TestStoreRecordReplay(t *testing.T) {
 			So(rp.jobs, ShouldContainKey, testDBJob("echo record b 20", recordTestRepGroupB).Key())
 		})
 
-		Convey("with its last frame truncated by 3 bytes, it replays every complete frame with no error", func() {
-			info, err := os.Stat(path)
-			So(err, ShouldBeNil)
-			So(os.Truncate(path, info.Size()-3), ShouldBeNil)
+		Convey("with its last call's frame truncated by 3 bytes, as a crash leaves it, it replays every "+
+			"complete frame with no error", func() {
+			starts := recordingFrameStarts(t, path)
+			So(starts, ShouldHaveLength, len(methods)+1)
+			So(os.Truncate(path, int64(starts[len(methods)]-3)), ShouldBeNil)
 
 			replayTo, _ := openTestStore(t, ctx)
 

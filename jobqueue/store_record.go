@@ -69,6 +69,15 @@ var (
 	errUnknownRecordedMethod = errors.New("recording has an unknown store method")
 )
 
+// recordingEnd is the record of the frame, recordingEndFrame, that a
+// recordingStore's close ends its recording with: the Binc string below, where
+// every recorded call is a Binc map (an encoded recordedCall), so no call's
+// frame is ever it. It is not a call: replay never gives it as one.
+var recordingEnd = encodeRecorded("wr store recording end") //nolint:gochecknoglobals // a constant record
+
+// recordingEndFrame is recordingEnd as the frame that ends a recording.
+var recordingEndFrame = wal.AppendFrame(nil, recordingEnd) //nolint:gochecknoglobals // a constant frame
+
 // recordHandle encodes recorded arguments and, being canonical (maps sorted by
 // key), the results storeDigest hashes.
 var recordHandle = newRecordHandle() //nolint:gochecknoglobals // a shared, read-only codec handle
@@ -292,8 +301,8 @@ func (q *recordingJobsQuery) answers() (map[string]recGroupAnswer, map[string]in
 // expectJobExitUpdate's func) is recorded by the Start of that call, so that a
 // replay can pass the handle its own store returned.
 //
-// close is not recorded: it ends the recording, and the store a recording is
-// replayed against belongs to the replay's caller.
+// close is not recorded: it ends the recording, with recordingEndFrame, and the
+// store a recording is replayed against belongs to the replay's caller.
 type recordingStore struct {
 	s   store
 	ctx context.Context //nolint:containedctx // only for logging a recording failure
@@ -385,7 +394,9 @@ func (r *recordingStore) failLocked(err error) {
 	clog.Error(r.ctx, "store recording failed; the recording is incomplete", "err", err)
 }
 
-// close closes the wrapped store, then the recording.
+// close closes the wrapped store, then the recording, ending it with
+// recordingEndFrame so that a replay can tell it whole, unless the recording
+// failed, which leaves it incomplete and unended.
 func (r *recordingStore) close(ctx context.Context) error {
 	err := r.s.close(ctx)
 
@@ -397,6 +408,10 @@ func (r *recordingStore) close(ctx context.Context) error {
 	}
 
 	r.closed = true
+
+	if r.err == nil {
+		_, r.err = r.file.Write(recordingEndFrame)
+	}
 
 	return errors.Join(err, r.err, r.file.Close())
 }
