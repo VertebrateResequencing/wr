@@ -136,6 +136,16 @@ var (
 	// panic of bbolt's reading the bbolt file being converted.
 	errBoltPanicked = errors.New("bbolt panicked")
 
+	// errBoltTruncated is the cause of the errConvertSourceRead of a bbolt
+	// file shorter than its meta's high-water mark, the end of the pages it
+	// says it has: a corrupt file.
+	errBoltTruncated = errors.New("the bbolt database is shorter than its meta page says")
+
+	// errBoltPageFault is the cause of the errConvertSourceRead of a memory
+	// fault reading a page of the bbolt file being converted that the file
+	// holds, as when paging it in fails with EIO over NFS: a read error.
+	errBoltPageFault = errors.New("a page of the bbolt database could not be read into memory")
+
 	// errConvertPanicked is the error of a conversion that panicked other
 	// than in bbolt's reading the bbolt file.
 	errConvertPanicked = errors.New("the database conversion panicked")
@@ -455,7 +465,8 @@ func (c *boltConversion) keptBoltNotRegular(mode fs.FileMode) error {
 }
 
 // validate is step 0: it opens the bbolt file read-only, which checks its
-// meta pages, and refuses a malformed or too new schema stamp.
+// meta pages and refuses a file shorter than they say (see openBoltSource),
+// and refuses a malformed or too new schema stamp.
 func (c *boltConversion) validate() error {
 	version, err := boltSourceSchema(c.source, c.sourceName())
 	if err != nil {
@@ -467,8 +478,11 @@ func (c *boltConversion) validate() error {
 
 // boltSourceSchema returns the schema version of the bbolt file at path,
 // opened read-only. An error opening or reading it, or a panic of bbolt's,
-// wraps errConvertSourceRead, naming path as name.
+// wraps errConvertSourceRead, naming path as name; a memory fault reading it
+// is a panic, not a crash (see panicOnSourceFault).
 func boltSourceSchema(path, name string) (version uint64, err error) {
+	defer panicOnSourceFault()()
+
 	src, err := openBoltSource(path, name)
 	if err != nil {
 		return 0, err
@@ -476,7 +490,7 @@ func boltSourceSchema(path, name string) (version uint64, err error) {
 
 	defer func() {
 		if r := recover(); r != nil {
-			err = fmt.Errorf("%w: %s: %v", errConvertSourceRead, name, r)
+			err = sourcePanicError(name, r)
 		}
 
 		err = errors.Join(err, src.Close())
@@ -653,6 +667,75 @@ func checkFreeSpaceFor(boltFile, name, dir, configuredDir string) error {
 	return nil
 }
 
+// panicOnSourceFault makes a memory fault of the calling goroutine a panic,
+// not a crash, until the function it returns is called, which restores what
+// it was: bbolt maps the file it reads, so a page that cannot be read into
+// memory, as when the device fails with EIO, faults, and a fault is otherwise
+// a fatal error no recover catches. Its panic is turned into an error by
+// sourceFaultError. It applies to the calling goroutine only, so the source
+// must be read only on it.
+func panicOnSourceFault() (restore func()) {
+	old := debug.SetPanicOnFault(true)
+
+	return func() { debug.SetPanicOnFault(old) }
+}
+
+// openBoltFile is openBoltSource's open of the file, before its length is
+// checked.
+func openBoltFile(path, name string) (src *bolt.DB, err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			src, err = nil, sourcePanicError(name, r)
+		}
+	}()
+
+	src, err = openBoltReadOnly(path)
+	if errors.Is(err, berrors.ErrInvalid) {
+		if errr := rereadBoltPageSize(path); errr != nil {
+			return nil, fmt.Errorf("%w: %w", errConvertSourceRead, errr)
+		}
+
+		src, err = openBoltReadOnly(path)
+	}
+
+	if err != nil {
+		return nil, fmt.Errorf("%w: %s: %w", errConvertSourceRead, name, err)
+	}
+
+	return src, nil
+}
+
+// sourcePanicError returns r, a panic recovered opening or reading the bbolt
+// file being converted, as an error wrapping errConvertSourceRead, naming it
+// as name: a read error for a memory fault (see sourceFaultError), else
+// bbolt's panic.
+func sourcePanicError(name string, r any) error {
+	if err := sourceFaultError(r); err != nil {
+		return err
+	}
+
+	return fmt.Errorf("%w: %s: %v", errConvertSourceRead, name, r)
+}
+
+// sourceFaultError returns r, a recovered panic, as an error wrapping
+// errConvertSourceRead and errBoltPageFault if it is a memory fault (see
+// panicOnSourceFault), which carries the address that faulted; else nil.
+//
+// The fault is a read error, a *boltReadError, not evidence of damage (spec
+// E1, amended 2026-12-09): checkBoltLength has found the file to hold every
+// page its meta says it has, so a fault is a page it holds that could not be
+// read, as when paging it in fails with EIO over NFS. Should the file have
+// been cut short since, the next start's step 0 finds it corrupt.
+func sourceFaultError(r any) error {
+	fault, ok := r.(memoryFault)
+	if !ok {
+		return nil
+	}
+
+	return sourceReadError(&boltReadError{what: fmt.Sprintf("memory fault at %#x", fault.Addr()),
+		err: errBoltPageFault})
+}
+
 // openBoltReadOnly opens the bbolt file at path read-only, waiting up to
 // managerDBOpenTimeout for its lock.
 func openBoltReadOnly(path string) (*bolt.DB, error) {
@@ -733,6 +816,41 @@ func readBoltSecondMetaPlaces(f *os.File) error {
 	return nil
 }
 
+// checkBoltLength returns an error wrapping errConvertSourceRead and
+// errBoltTruncated, naming path as name, if the file at path, opened as src,
+// is shorter than its meta's high-water mark, the end of the pages it says it
+// has: corrupt, as no commit leaves it so. A failing stat is a read error, a
+// *boltReadError.
+func checkBoltLength(src *bolt.DB, path, name string) (err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			err = sourcePanicError(name, r)
+		}
+	}()
+
+	var highWater int64
+
+	if err = src.View(func(tx *bolt.Tx) error {
+		highWater = tx.Size()
+
+		return nil
+	}); err != nil {
+		return fmt.Errorf("%w: %s: %w", errConvertSourceRead, name, err)
+	}
+
+	info, err := os.Stat(path)
+	if err != nil {
+		return sourceReadError(newBoltReadError("stat", err))
+	}
+
+	if info.Size() < highWater {
+		return fmt.Errorf("%w: %s: %w: it is %d bytes, its meta says %d", errConvertSourceRead, name,
+			errBoltTruncated, info.Size(), highWater)
+	}
+
+	return nil
+}
+
 // convertFolded is the folded position of a converted store's history
 // segments and its checkpoint's histFrom: the start of wal file
 // convertWalFrom, as the store holds no wal record yet.
@@ -763,6 +881,26 @@ func isBoltReadError(err error) bool {
 	e, ok := errors.AsType[*boltReadError](err)
 
 	return ok && e != nil
+}
+
+// memoryFault is the runtime's panic value for a memory fault under
+// debug.SetPanicOnFault: an error with the address that faulted.
+type memoryFault interface {
+	error
+	Addr() uintptr
+}
+
+// decodeSource decodes encoded, read from the bbolt file being converted,
+// into v with ch. The codec recovers a panic as its error, so a memory fault
+// reading encoded is panicked again, for the read to recover as a read error
+// (see sourceFaultError), not taken for a record that cannot be decoded.
+func decodeSource(encoded []byte, ch codec.Handle, v any) error {
+	err := codec.NewDecoderBytes(encoded, ch).Decode(v)
+	if fault, ok := errors.AsType[memoryFault](err); ok {
+		panic(fault)
+	}
+
+	return err
 }
 
 // countJobs returns how many values, not nested buckets, tx's jobslive and
@@ -978,7 +1116,7 @@ func (b *storeBuild) convertComplete(k logKey, v []byte) error {
 func decodeStoredJob(encoded []byte, ch codec.Handle) (*Job, error) {
 	job := &Job{}
 
-	if err := codec.NewDecoderBytes(encoded, ch).Decode(job); err != nil {
+	if err := decodeSource(encoded, ch, job); err != nil {
 		return nil, err
 	}
 
@@ -1353,9 +1491,13 @@ func convertBoltDB(ctx context.Context, dbFile, name string, upgrade *dbUpgradeR
 // completion. An error or panic of bbolt's reading boltFile wraps
 // errConvertSourceRead, and a record bbolt reads that the build cannot
 // errBoltUnconvertible; any other error is the build's own, such as
-// errConvertPanicked for a panic of its own reading boltFile. Its errors name
+// errConvertPanicked for a panic of its own reading boltFile. A memory fault
+// reading boltFile is a panic, not a crash (see panicOnSourceFault), and its
+// error wraps errConvertSourceRead and errBoltPageFault. Its errors name
 // boltFile as name.
 func buildStoreFromBolt(ctx context.Context, boltFile, name, dir string, upgrade *dbUpgradeReporter) (err error) {
+	defer panicOnSourceFault()()
+
 	src, err := openBoltSource(boltFile, name)
 	if err != nil {
 		return err
@@ -1397,24 +1539,18 @@ func buildStoreFromBolt(ctx context.Context, boltFile, name, dir string, upgrade
 // they all succeed, the file is opened again, as a failure that has passed
 // (a read that failed and now succeeds) is not damage either: only
 // ErrInvalid from both opens, with the reads succeeding between them, is.
-func openBoltSource(path, name string) (src *bolt.DB, err error) {
-	defer func() {
-		if r := recover(); r != nil {
-			src, err = nil, fmt.Errorf("%w: %s: %v", errConvertSourceRead, name, r)
-		}
-	}()
-
-	src, err = openBoltReadOnly(path)
-	if errors.Is(err, berrors.ErrInvalid) {
-		if errr := rereadBoltPageSize(path); errr != nil {
-			return nil, fmt.Errorf("%w: %w", errConvertSourceRead, errr)
-		}
-
-		src, err = openBoltReadOnly(path)
+//
+// A file shorter than its meta's high-water mark is refused (see
+// checkBoltLength), as bbolt maps the file and would read the pages past its
+// end, which faults.
+func openBoltSource(path, name string) (*bolt.DB, error) {
+	src, err := openBoltFile(path, name)
+	if err != nil {
+		return nil, err
 	}
 
-	if err != nil {
-		return nil, fmt.Errorf("%w: %s: %w", errConvertSourceRead, name, err)
+	if err = checkBoltLength(src, path, name); err != nil {
+		return nil, errors.Join(err, src.Close())
 	}
 
 	return src, nil
@@ -1514,8 +1650,10 @@ func (b *storeBuild) close() error {
 // a panic of bbolt's into an error wrapping errConvertSourceRead. The
 // exception is eachSourceLiveJob, called by addLiveJobs, which walks jobslive
 // and jobrunstate unguarded; countJobs walks both through eachSource first, in
-// the same transaction, so a damaged page in either is found there. Any other
-// panic is the build's own, and read returns it wrapping errConvertPanicked.
+// the same transaction, so a damaged page in either is found there. A memory
+// fault, wherever src's mapped pages are read, is a read error of src (see
+// sourceFaultError). Any other panic is the build's own, and read returns it
+// wrapping errConvertPanicked.
 func (b *storeBuild) read(src *bolt.DB) (err error) {
 	defer b.recoverPanic(&err)
 
@@ -1554,9 +1692,15 @@ func sourceReadError(err error) error {
 }
 
 // recoverPanic, deferred by read, sets *err to a panic of the build's own,
-// wrapping errConvertPanicked, and logs the stack it panicked on.
+// wrapping errConvertPanicked, and logs the stack it panicked on; or, for a
+// memory fault, which reading the source's mapped pages makes wherever they
+// are read, to a read error of the source (see sourceFaultError).
 func (b *storeBuild) recoverPanic(err *error) {
 	if r := recover(); r != nil {
+		if *err = sourceFaultError(r); *err != nil {
+			return
+		}
+
 		clog.Warn(b.ctx, "the database conversion panicked", "panic", r, "stack", string(debug.Stack()))
 
 		*err = fmt.Errorf("%w: %v", errConvertPanicked, r)
@@ -1886,7 +2030,7 @@ func overlaySourceRunState(job *Job, live, record []byte, ch codec.Handle) {
 
 	var runState jobRunState
 
-	if codec.NewDecoderBytes(encodedRunState, ch).Decode(&runState) != nil {
+	if decodeSource(encodedRunState, ch, &runState) != nil {
 		return
 	}
 
@@ -1939,10 +2083,14 @@ func sourceMove(c *bolt.Cursor, first bool) (k, v []byte, err error) {
 }
 
 // recoverSourcePanic, deferred by a read of the bbolt file being converted,
-// sets *err to a panic of bbolt's reading it, wrapping errConvertSourceRead.
+// sets *err to a panic of bbolt's reading it, wrapping errConvertSourceRead:
+// a read error for a memory fault (see sourceFaultError), else wrapping
+// errBoltPanicked.
 func recoverSourcePanic(err *error) {
 	if r := recover(); r != nil {
-		*err = sourceReadError(fmt.Errorf("%w: %v", errBoltPanicked, r))
+		if *err = sourceFaultError(r); *err == nil {
+			*err = sourceReadError(fmt.Errorf("%w: %v", errBoltPanicked, r))
+		}
 	}
 }
 

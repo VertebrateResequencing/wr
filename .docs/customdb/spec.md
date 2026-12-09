@@ -3227,6 +3227,25 @@ dangling symbolic link there was taken for a crash before `SOURCE` was
 written, so `.converting` was removed. A `.converting` that is not a
 directory fails the start too (E2 order, step 2); before, it was removed.
 
+Amended 2026-12-09 (PR review pass 16, A7): bbolt maps the source, and
+reading a mapped page the file does not hold, or one that cannot be read
+in (EIO paging over NFS), is a memory fault: a fatal error no recover
+catches. A source cut short below its meta's high-water mark (page count
+times page size) passed step 0, which reads only the meta pages and the
+root, then killed the manager in step 4 on every start, so a corrupt
+bbolt file looped on resume. Now every open of the source, in step 0, in
+step 4 and in a restore of a bbolt backup (E2), refuses a file shorter
+than that mark as corrupt (`errBoltTruncated`): no commit leaves one so.
+Steps 0 and 4 and that restore read the source with
+`debug.SetPanicOnFault` on their goroutine, so a fault panics instead,
+including one inside the codec, which recovers it as an error. Having
+found every page the meta names inside the file, a later fault is a read
+error, not damage, as above: `ErrDBUnreadable` (`errBoltPageFault`),
+renaming, removing and restoring nothing, so the next start resumes. Should
+the file have been cut short since, that start's step 0 finds it corrupt.
+A fault is not the converter's own panic, so it is never
+`errConvertPanicked`.
+
 Accepts bbolt schema 0, 1 and 2. In step 0 it reads the stamp as
 `readOnlyDBFileSchemaVersion` does and refuses, renaming nothing and creating no
 `.converting`, a malformed stamp (`errBadDBSchemaVersion`) or a newer schema

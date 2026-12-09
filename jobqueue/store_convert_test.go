@@ -38,6 +38,7 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -249,6 +250,54 @@ var convertFixtureT0 = time.Unix(1_750_000_000, 0) //nolint:gochecknoglobals // 
 // boltSizeStatCause is what a free-space check that cannot find the bbolt
 // file's size says failed (see failBoltSizeStat).
 const boltSizeStatCause = "finding its size"
+
+// envConvertFaultChild makes TestStoreConvertTruncatedBoltChild (the child
+// half of TestStoreConvertTruncatedBolt) run the scenario it names instead of
+// skipping.
+const envConvertFaultChild = "WR_TEST_CONVERT_FAULT_CHILD"
+
+const (
+	// convertFaultTruncated is a bbolt file at dbFile cut short of its meta's
+	// high-water mark.
+	convertFaultTruncated = "truncated"
+
+	// convertFaultTruncatedAside is a conversion that crashed after step 3,
+	// whose bbolt file at its pre name is then cut short.
+	convertFaultTruncatedAside = "truncated-aside"
+
+	// convertFaultTruncatedInBuild is a bbolt file cut short while step 4
+	// reads it, so that step 4 reads a page past its end.
+	convertFaultTruncatedInBuild = "truncated-in-build"
+
+	// convertFaultTruncatedBucketInBuild is convertFaultTruncatedInBuild of a
+	// bbolt file written with no small transactions, so that the page past
+	// its end that step 4 reads is a bucket's, read by bbolt's own code.
+	convertFaultTruncatedBucketInBuild = "truncated-bucket-in-build"
+
+	// convertFaultCutPages is how many pages short of its high-water mark a
+	// truncated bbolt file is cut.
+	convertFaultCutPages = 10
+
+	// convertFaultJobs is how many completed jobs a truncatable bbolt file
+	// holds before its last, large one.
+	convertFaultJobs = 2000
+
+	// convertFaultSmallTxs is how many transactions, each adding a small
+	// completed job, a truncatable bbolt file has between its first and its
+	// last: bbolt reuses pages they free, so the pages step 0 reads stay
+	// before those its last transaction adds at the file's end, which are the
+	// large job's alone. With none, its last transaction also writes the
+	// pages of the buckets above that job at the end.
+	convertFaultSmallTxs = 3
+
+	// convertFaultBigCmd is the size of the Cmd of a truncatable bbolt file's
+	// last job, whose overflow pages are the file's last.
+	convertFaultBigCmd = 64 << 10
+
+	// convertFaultChildOutputTail is how much of a failed child's output the
+	// parent reports.
+	convertFaultChildOutputTail = 8 << 10
+)
 
 func TestStoreDowngradedWrRefusesStoreDirectory(t *testing.T) {
 	if runnermode || servermode {
@@ -2476,12 +2525,99 @@ func invalidateBoltMetaPages(path string) {
 	flipByteAt(path, pageSize+boltMetaMagicOffset+checksumAt)
 }
 
+// TestStoreConvertSourceFault tests that a memory fault reading the bbolt
+// file being converted is a read error of it (spec E1, amended 2026-12-09).
+func TestStoreConvertSourceFault(t *testing.T) {
+	if runnermode || servermode {
+		return
+	}
+
+	ctx := context.Background()
+
+	Convey("Given a bbolt DB built by the bbolt store", t, func() {
+		dir := t.TempDir()
+		dbFile := filepath.Join(dir, convertDBName)
+		f := writeConvertFixture(dbFile)
+		fromBolt := boltAnswers()
+		original := sha256Of(dbFile)
+
+		Convey("when step 4's read of a page of it faults, as paging in a page the file holds fails with EIO "+
+			"over NFS, the start fails with ErrDBUnreadable, not as corrupt nor as the converter's own "+
+			"panic, leaving the conversion for the next start to resume, which converts", func() {
+			setConvertHook(func(at convertPoint) error {
+				if at == convertAtCounted {
+					panic(fakePageFaultError{})
+				}
+
+				return nil
+			})
+
+			s, _, err := openStore(ctx, convertStoreConfig(dbFile))
+			So(s, ShouldBeNil)
+			So(err, ShouldWrap, ErrDBUnreadable)
+			So(err, ShouldWrap, errConvertSourceRead)
+			So(err, ShouldWrap, errBoltPageFault)
+			So(errors.Is(err, errConvertPanicked), ShouldBeFalse)
+			So(err.Error(), ShouldContainSubstring, dbFile+convertPreSuffix)
+			soResumable(dbFile, err)
+
+			logConvertHook.Store(nil)
+
+			So(convertedAnswers(ctx, dbFile, f), ShouldResemble, fromBolt)
+			So(sha256Of(dbFile+convertPreSuffix), ShouldEqual, original)
+		})
+	})
+}
+
+// addConvertFaultBackup puts a store backup at dbFile + ".bk".
+func addConvertFaultBackup(ctx context.Context, dbFile string) {
+	other := filepath.Join(filepath.Dir(dbFile), "backup-src", convertDBName)
+	So(os.MkdirAll(filepath.Dir(other), logStoreDirPerm), ShouldBeNil)
+	writeConvertFixture(other)
+	So(openStoreOf(ctx, other).close(ctx), ShouldBeNil)
+	So(os.Rename(other, dbFile+".bk"), ShouldBeNil)
+	So(os.RemoveAll(filepath.Dir(other)), ShouldBeNil)
+}
+
 // boltConvertAnswers is the content of boltFixtureConvertAnswers.
 type boltConvertAnswers struct {
 	Keys      []string
 	EnvKeys   []string
 	ReqGroups []string
 	Answers   map[string]string
+}
+
+// fakePageFaultError is a panic value as the runtime's for a memory fault under
+// debug.SetPanicOnFault: an error with the faulting address.
+type fakePageFaultError struct{}
+
+// Error describes the fault.
+func (fakePageFaultError) Error() string {
+	return "a fake page fault"
+}
+
+// Addr returns the faulting address.
+func (fakePageFaultError) Addr() uintptr {
+	return 1 << 40
+}
+
+// soRestoredThenOpens asserts that a start restores dbFile from its backup,
+// leaving no pre name or .converting, and that the next start opens the
+// restored store without restoring again.
+func soRestoredThenOpens(ctx context.Context, dbFile string) {
+	s, msg, err := openStore(ctx, convertStoreConfig(dbFile))
+	So(err, ShouldBeNil)
+	So(s, ShouldNotBeNil)
+	So(s.close(ctx), ShouldBeNil)
+	So(msg, ShouldStartWith, "recreated corrupt (?) db file")
+	So(msg, ShouldContainSubstring, errBoltTruncated.Error())
+	So(besideDBFile(dbFile), ShouldResemble, []string{convertDBName, convertDBName + ".bk", convertLockName})
+
+	s, msg, err = openStore(ctx, convertStoreConfig(dbFile))
+	So(err, ShouldBeNil)
+	So(s, ShouldNotBeNil)
+	So(s.close(ctx), ShouldBeNil)
+	So(msg, ShouldNotContainSubstring, "recreated")
 }
 
 // TestStoreConvertLongestPreName proves that the conversion of a bbolt file
@@ -4117,6 +4253,255 @@ func recordLoggedArgs(lines *[]string, msg string) func(string, ...any) {
 
 		*lines = append(*lines, line.String())
 	}
+}
+
+// TestStoreConvertTruncatedBolt runs each scenario of
+// TestStoreConvertTruncatedBoltChild in its own child process: a bbolt file
+// whose pages bbolt reads past the file's end faults, which, unless the
+// conversion turns the fault into a panic, kills the process, so a regression
+// fails this test rather than killing its binary.
+func TestStoreConvertTruncatedBolt(t *testing.T) {
+	if runnermode || servermode {
+		return
+	}
+
+	Convey("Given a bbolt file cut short of the high-water mark its meta says", t, func() {
+		for _, c := range []struct{ scenario, desc string }{
+			{convertFaultTruncated, "at dbFile, the start refuses it as corrupt in step 0, without crashing, " +
+				"and restores from a backup, or fails the same way on every start without one"},
+			{convertFaultTruncatedAside, "at the pre name of a conversion that crashed after step 3, the " +
+				"resumed start refuses it as corrupt, renames it back to dbFile and restores from the backup"},
+			{convertFaultTruncatedInBuild, "while step 4 reads it, the fault is a read error, leaving the " +
+				"conversion to resume, and the resumed start refuses it as corrupt and restores from the backup"},
+			{convertFaultTruncatedBucketInBuild, "while step 4 has bbolt look up a bucket in it, the fault is " +
+				"a read error too, and the resumed start restores from the backup"},
+		} {
+			Convey(c.desc, func() {
+				So(runConvertFaultChild(t, c.scenario), ShouldBeEmpty)
+			})
+		}
+	})
+}
+
+// runConvertFaultChild runs this test binary as
+// TestStoreConvertTruncatedBoltChild in scenario, returning "" if it passed,
+// else how it ended and the tail of its output.
+func runConvertFaultChild(t *testing.T, scenario string) string {
+	t.Helper()
+
+	cmd := exec.CommandContext(t.Context(), os.Args[0], //nolint:gosec // this test's own binary
+		"-test.run", "^TestStoreConvertTruncatedBoltChild$", "-test.v")
+
+	cmd.Env = append(os.Environ(), envConvertFaultChild+"="+scenario)
+
+	out, err := cmd.CombinedOutput()
+	if err == nil && bytes.Contains(out, []byte("--- PASS: TestStoreConvertTruncatedBoltChild")) {
+		return ""
+	}
+
+	return fmt.Sprintf("child %s ended with %v:\n%s", scenario, err, convertFaultChildReport(out))
+}
+
+// convertFaultChildReport returns at most convertFaultChildOutputTail bytes
+// of out, a failed child's output, from where it crashed or failed, else its
+// end, as a crash's goroutine dump would otherwise push out why it crashed.
+func convertFaultChildReport(out []byte) []byte {
+	from := len(out) - convertFaultChildOutputTail
+
+	for _, marker := range []string{"fatal error:", "panic:", "Failures:"} {
+		if i := bytes.Index(out, []byte(marker)); i >= 0 {
+			from = i
+
+			break
+		}
+	}
+
+	from = max(0, from)
+
+	return out[from:min(len(out), from+convertFaultChildOutputTail)]
+}
+
+// TestStoreConvertTruncatedBoltChild is the child half of
+// TestStoreConvertTruncatedBolt: it starts a manager on the scenario
+// envConvertFaultChild names.
+func TestStoreConvertTruncatedBoltChild(t *testing.T) {
+	scenario := os.Getenv(envConvertFaultChild)
+	if scenario == "" {
+		t.Skip("child of TestStoreConvertTruncatedBolt")
+	}
+
+	ctx := context.Background()
+
+	Convey("Given a bbolt file whose last pages are a large job's", t, func() {
+		dir := t.TempDir()
+		dbFile := filepath.Join(dir, convertDBName)
+
+		smallTxs := convertFaultSmallTxs
+		if scenario == convertFaultTruncatedBucketInBuild {
+			smallTxs = 0
+		}
+
+		cut := writeTruncatableBolt(dbFile, smallTxs)
+
+		switch scenario {
+		case convertFaultTruncated:
+			soTruncatedRefusedInStep0(ctx, dbFile, cut)
+		case convertFaultTruncatedAside:
+			soTruncatedAsideRestored(ctx, dbFile, cut)
+		case convertFaultTruncatedInBuild, convertFaultTruncatedBucketInBuild:
+			soTruncatedInBuildResumed(ctx, dbFile, cut)
+		default:
+			So(scenario, ShouldBeIn, []string{convertFaultTruncated, convertFaultTruncatedAside,
+				convertFaultTruncatedInBuild, convertFaultTruncatedBucketInBuild})
+		}
+	})
+}
+
+// writeTruncatableBolt writes, at dbFile, a schema-stamped bbolt file of
+// convertFaultJobs completed jobs, then smallTxs transactions each adding a
+// small one (see convertFaultSmallTxs), then one with a convertFaultBigCmd
+// Cmd, whose overflow pages are the file's last. It returns the size
+// convertFaultCutPages short of the file's high-water mark.
+func writeTruncatableBolt(dbFile string, smallTxs int) int64 {
+	b, err := bolt.Open(dbFile, dbFilePermission, nil)
+	So(err, ShouldBeNil)
+
+	stamp := binary.BigEndian.AppendUint64(nil, currentDBSchemaVersion)
+
+	err = b.Update(func(tx *bolt.Tx) error {
+		meta, errc := tx.CreateBucket(bucketMeta)
+		if errc != nil {
+			return errc
+		}
+
+		if errc = meta.Put(metaKeySchemaVersion, stamp); errc != nil {
+			return errc
+		}
+
+		if _, errc = tx.CreateBucket(bucketJobsLive); errc != nil {
+			return errc
+		}
+
+		complete, errc := tx.CreateBucket(bucketJobsComplete)
+		if errc != nil {
+			return errc
+		}
+
+		for i := range convertFaultJobs {
+			if errc = complete.Put(fmt.Appendf(nil, "%032x", i), encodeFaultJob(fmt.Sprintf("echo %d", i))); errc != nil {
+				return errc
+			}
+		}
+
+		return nil
+	})
+	So(err, ShouldBeNil)
+
+	for i := range smallTxs {
+		err = b.Update(func(tx *bolt.Tx) error {
+			return tx.Bucket(bucketJobsComplete).Put(fmt.Appendf(nil, "%032x", convertFaultJobs+1+i),
+				encodeFaultJob("y"))
+		})
+		So(err, ShouldBeNil)
+	}
+
+	err = b.Update(func(tx *bolt.Tx) error {
+		return tx.Bucket(bucketJobsComplete).Put(fmt.Appendf(nil, "%032x", convertFaultJobs),
+			encodeFaultJob(strings.Repeat("z", convertFaultBigCmd)))
+	})
+	So(err, ShouldBeNil)
+
+	var highWater int64
+
+	So(b.View(func(tx *bolt.Tx) error {
+		highWater = tx.Size()
+
+		return nil
+	}), ShouldBeNil)
+
+	pageSize := int64(b.Info().PageSize)
+	So(b.Close(), ShouldBeNil)
+
+	return highWater - convertFaultCutPages*pageSize
+}
+
+// encodeFaultJob returns a completed job of cmd as a bbolt store encodes one.
+func encodeFaultJob(cmd string) []byte {
+	var encoded []byte
+
+	So(codec.NewEncoderBytes(&encoded, new(codec.BincHandle)).Encode(&Job{Cmd: cmd, RepGroup: convertRG1}),
+		ShouldBeNil)
+
+	return encoded
+}
+
+// soTruncatedRefusedInStep0 asserts that the bbolt file at dbFile, once cut to
+// cut bytes, is corrupt to a start: with no backup every start fails with
+// errStoreCorrupt and changes nothing, and with one the start restores it.
+func soTruncatedRefusedInStep0(ctx context.Context, dbFile string, cut int64) {
+	So(os.Truncate(dbFile, cut), ShouldBeNil)
+
+	short := sha256Of(dbFile)
+
+	for range 2 {
+		_, _, err := openStore(ctx, convertStoreConfig(dbFile))
+		So(err, ShouldWrap, errStoreCorrupt)
+		So(err, ShouldWrap, errBoltTruncated)
+		So(errors.Is(err, ErrDBUnreadable), ShouldBeFalse)
+		So(sha256Of(dbFile), ShouldEqual, short)
+		So(besideDBFile(dbFile), ShouldResemble, []string{convertDBName, convertLockName})
+	}
+
+	addConvertFaultBackup(ctx, dbFile)
+	soRestoredThenOpens(ctx, dbFile)
+}
+
+// soTruncatedAsideRestored asserts that a conversion of the bbolt file at
+// dbFile that crashed after step 3, whose file at its pre name is then cut to
+// cut bytes, is undone by the next start, which restores the backup.
+func soTruncatedAsideRestored(ctx context.Context, dbFile string, cut int64) {
+	addConvertFaultBackup(ctx, dbFile)
+	crashConvertAt(convertAtRenamed, 1)
+
+	_, _, err := openStore(ctx, convertStoreConfig(dbFile))
+	So(err, ShouldWrap, errConvertTestCrash)
+
+	logConvertHook.Store(nil)
+	So(os.Truncate(dbFile+convertPreSuffix, cut), ShouldBeNil)
+
+	soRestoredThenOpens(ctx, dbFile)
+}
+
+// soTruncatedInBuildResumed asserts that the bbolt file at dbFile, cut to cut
+// bytes once step 4 has opened it, fails step 4 as unreadable, not as
+// corrupt, leaving the conversion to resume, and that the resumed start finds
+// it corrupt and restores the backup.
+func soTruncatedInBuildResumed(ctx context.Context, dbFile string, cut int64) {
+	addConvertFaultBackup(ctx, dbFile)
+	setConvertHook(func(at convertPoint) error {
+		if at == convertAtCounting {
+			return os.Truncate(dbFile+convertPreSuffix, cut)
+		}
+
+		return nil
+	})
+
+	s, _, err := openStore(ctx, convertStoreConfig(dbFile))
+	So(s, ShouldBeNil)
+	So(err, ShouldWrap, ErrDBUnreadable)
+	So(err, ShouldWrap, errBoltPageFault)
+	So(errors.Is(err, errConvertPanicked), ShouldBeFalse)
+	So(errors.Is(err, errStoreCorrupt), ShouldBeFalse)
+	So(besideDBFile(dbFile), ShouldResemble, []string{convertDBName + ".bk", convertPreName,
+		convertDBName + storeConvertingSuffix, convertLockName})
+
+	source, err := os.ReadFile(filepath.Join(dbFile+storeConvertingSuffix, storeConvertSourceFile))
+	So(err, ShouldBeNil)
+	So(string(source), ShouldEqual, convertPreName)
+
+	logConvertHook.Store(nil)
+
+	soRestoredThenOpens(ctx, dbFile)
 }
 
 // lookedUp calls fn with each key a history read of x alone gives as looked

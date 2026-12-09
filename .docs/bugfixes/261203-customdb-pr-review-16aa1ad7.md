@@ -10415,7 +10415,7 @@
 
 ## Pass 16, area A7 (convert+glue), 2026-12-09
 
-- [ ] A bbolt file truncated below its meta's high-water mark passes the
+- [x] A bbolt file truncated below its meta's high-water mark passes the
   conversion's step 0 (validate reads only meta pages and the root), is
   set aside at step 3, then step 4 faults on an mmap page past EOF: a
   SIGBUS fatal error recover() cannot catch, so every start (resuming from
@@ -10431,3 +10431,64 @@
   recoverSourcePanic and storeBuild.recoverPanic classing a fault panic
   (value with Addr() uintptr) as errConvertSourceRead, not
   errConvertPanicked, so any other mmap fault fails the same way.
+  - Red: `go test -tags netgo -count 1 ./jobqueue -run
+    'TestStoreConvertTruncatedBolt$|TestStoreConvertSourceFault'` on HEAD
+    5e6f088b with only the new tests and the two new sentinels: FAIL.
+    Each child of TestStoreConvertTruncatedBolt (truncated at dbFile,
+    truncated at the pre name after a crash after step 3, truncated once
+    step 4 has opened it) ended "exit status 2: fatal error: fault [signal
+    SIGBUS: bus error code=0x2 addr=0x7f...ffb]" in decodeStoredJob <-
+    convertComplete <- convertUnlooked <- storeBuild.read <-
+    buildStoreFromBolt <- convertBoltDB, the reviewer's trace; with no
+    small transactions in the fixture the faults were in
+    readDBSchemaVersion (step 0) and sourceBucket (step 4).
+    TestStoreConvertSourceFault: `Expected error("the database conversion
+    panicked: a fake page fault") to wrap error("could not open the
+    database")`.
+  - Approach: openBoltSource (steps 0 and 4, and a bbolt backup's
+    restore) refuses, via checkBoltLength, a file shorter than its meta's
+    high-water mark (tx.Size()) as errConvertSourceRead wrapping
+    errBoltTruncated: corrupt, renamed back and restored. boltSourceSchema
+    and buildStoreFromBolt run with debug.SetPanicOnFault (old value
+    restored; no goroutine reads the source). A fault panic (memoryFault,
+    an error with Addr()) is classed by sourceFaultError in
+    openBoltFile, checkBoltLength, boltSourceSchema, recoverSourcePanic
+    and storeBuild.recoverPanic as errConvertSourceRead wrapping a
+    *boltReadError of errBoltPageFault, so ErrDBUnreadable, left to
+    resume: a read error, not damage, per E1's 2026-12-05 "a read error is
+    never evidence of damage" and E2's "nothing is replaced that might be
+    the only copy of data", as once checkBoltLength passes every page the
+    meta names is in the file. A file cut short after that is found
+    corrupt by the next start's step 0. The codec recovers a panic as its
+    error, so decodeSource re-panics a fault found in a decode error,
+    which otherwise read as errBoltUnconvertible. Spec E1 note dated
+    2026-12-09.
+  - Tests: TestStoreConvertTruncatedBolt runs four scenarios of
+    TestStoreConvertTruncatedBoltChild each in a child process, so a
+    regression fails the test, not the binary; TestStoreConvertSourceFault
+    (in-process, a hook panicking with an Addr() value).
+  - Mutants (scratch copies): drop the size check, killed by
+    TestStoreConvertTruncatedBolt (all four children: a fault read error,
+    not corrupt); drop SetPanicOnFault, killed by it (both in-build
+    children SIGBUS); recoverPanic classing faults as errConvertPanicked,
+    killed by TestStoreConvertSourceFault and the truncated-in-build
+    child; recoverSourcePanic doing so as errBoltPanicked, killed by the
+    truncated-bucket-in-build child; decodeSource not re-panicking,
+    killed by the truncated-in-build child (errBoltUnconvertible).
+  - Gates: go vet (5 tag sets), make lint x3 (fresh caches) and local
+    `./jobqueue -run 'TestStoreConvert|TestStore|TestLogStore|TestBolt'`
+    pass; farmgate runs/p16a7fix test and race PASS. A 300k-job
+    conversion A/B (5 runs x 2 rounds) gave medians 2.62s/2.51s on HEAD
+    and 2.49s/2.60s with the fix: no regression.
+
+  Fixed: checkBoltLength refuses a short source as corrupt
+  (errBoltTruncated); the source is read with SetPanicOnFault, and a fault
+  panic is errConvertSourceRead/errBoltPageFault, claimed by failed() as
+  ErrDBUnreadable and left resumable (a read error is never evidence of
+  damage; restore would remove the only copy); decodeSource re-panics a
+  fault the codec recovered. Decision: damage that points a page past the
+  end of an untruncated file also lands as a read error (no restore);
+  accepted, as telling it apart needs fault-address checks and develop
+  crashed there too. Five mutants killed; farmgate runs/p16a7fix test
+  and race PASS; conversion speed unchanged. Accepted on the
+  orchestrator's check; pass 17 A7 reviews it fresh.
