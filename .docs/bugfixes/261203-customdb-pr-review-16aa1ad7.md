@@ -10739,3 +10739,14 @@
   Fixed at appendArchive and the same shape in parseLogRecord
   (store_records.go); an AST search found no other site. Farmgate
   runs/p18a1fix test and race PASS. Accepted on the orchestrator's check.
+
+## Pass 18, area A2 (wal/recovery), 2026-12-09
+
+- [ ] checkpointForBackup (ee9550f9) also skips and warns for the live
+  checkpoint (ckptFrom), which versionCheckpointSealed walks, so a damaged
+  live checkpoint logs "the next checkpoint deletes it" though every
+  checkpoint then fails at previousMaxSeq and the file stays. Reviewer red
+  (TestP18A2LiveCheckpointSkipWarnIsFalse, scratch). Decision: skip and
+  warn only for an invalid checkpoint other than ckptFrom; for ckptFrom
+  return checkpointCorrupt(checkpointPath(s.name, n), errh), as
+  shipNewCheckpoint and previousMaxSeq do.
