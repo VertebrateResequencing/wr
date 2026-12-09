@@ -10642,3 +10642,13 @@
   backlogOf, firstBacklogPos and readBacklogBlock; read errors stay
   unwrapped. Eight mutants killed; farmgate runs/p17ckptnames test and
   race PASS. Accepted on the orchestrator's check.
+
+## Pass 17, area A7 (convert+glue), 2026-12-09
+
+- [ ] No test covers spec E1's 2026-12-09 note for a bbolt backup restore
+  (a truncated bbolt backup refused; a fault while reading it an
+  unreadable, resumable error), though the reviewer ran both in a scratch
+  TestP17A7RestoreBolt and they behave correctly; and the message for a
+  truncated backup says "bbolt database being converted". Decision: add
+  both cases to TestStoreOpenRestoreBoltDBFile, and word the message for
+  the restore path without "being converted" if that is a small change.
