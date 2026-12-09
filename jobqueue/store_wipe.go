@@ -49,22 +49,23 @@ import (
 // name; an error it returns stops the wipe there, as a crash would.
 var wipeRemoveHook atomic.Pointer[func(name string) error] //nolint:gochecknoglobals // a test seam
 
-// wipeDevStore, if cfg asks for a development wipe (see wipesDevStore),
-// removes everything the DB at cfg.dbFile owns, so that a development manager
-// starts from an empty DB (spec E3): dbFile, a file, or a directory's files a
-// store writes (see storeFilesRemoval), the directories a conversion or
-// restore left beside it, the ".sync" file a cloud teardown left beside it
-// (which an open would otherwise put back as dbFile), the bbolt files a
-// conversion kept for rollback, and the backup at cfg.dbBkFile (see
-// wipeDevBackup). The ".upgrade" sidecar is left, as is the ".lock" file,
+// wipeDevStore, if cfg asks for a development wipe (see wipesDevStore), removes
+// everything the DB at cfg.dbFile owns, so that a development manager starts
+// from an empty DB (spec E3): dbFile, a file, or a directory's files a store
+// writes (see storeFilesRemoval), the directories a conversion or restore left
+// beside it, the ".sync" file a cloud teardown left beside it (which an open
+// would otherwise put back as dbFile), but not a directory there, which no
+// teardown leaves, so is kept and logged at warn (see wipedLeftovers), the
+// bbolt files a conversion kept for rollback, and the backup at cfg.dbBkFile
+// (see wipeDevBackup). The ".upgrade" sidecar is left, as is the ".lock" file,
 // which the caller holds. Files no store writes in dbFile or the backup are
 // kept, and logged at warn; a dbFile directory left holding them is not a
 // store, so the open then refuses it, naming one. A dbFile it cannot remove
 // fails the wipe, as an open of a half-removed store would be worse, and so
 // does one that is a directory holding files no store writes and none of a
 // store's, which it leaves untouched (see storeDirContentOf), and one, or a
-// leftover or bbolt file beside it, that is neither a directory, a regular
-// file nor a symbolic link, of which only the link is removed (see
+// leftover or bbolt file beside it, that is neither a directory, a regular file
+// nor a symbolic link, of which only the link is removed (see
 // refuseNotRemovable), which it refuses before removing anything. A backup it
 // cannot remove is logged at warn, as develop's wipe logged it, and left: the
 // open then starts from an empty DB all the same (see restoresFrom).
@@ -73,21 +74,12 @@ func wipeDevStore(ctx context.Context, cfg storeConfig) error {
 		return nil
 	}
 
-	var kept []string
-
-	err := refuseNotStoreDir(cfg.dbFile, cfg.configuredDBFile)
-	if err == nil {
-		kept, err = removeOwned(cfg.dbFile, cfg.configuredDBFile, true, storeConvertingSuffix, storeRestoringSuffix,
-			storeCorruptSuffix, SyncedDBSuffix)
-	}
-
-	if err != nil {
+	if err := wipeDevDBFile(ctx, cfg); err != nil {
 		return fmt.Errorf("wipe development db %s: %w", cfg.configuredDBFile, err)
 	}
 
-	warnWipeKept(ctx, cfg.configuredDBFile, kept)
-
-	if kept, err = wipeDevBackup(cfg.dbBkFile, cfg.forceBackups); err != nil {
+	kept, err := wipeDevBackup(cfg.dbBkFile, cfg.forceBackups)
+	if err != nil {
 		clog.Warn(ctx, "Failed to remove database backup file", "path", cfg.dbBkFile, "err", err)
 	}
 
@@ -99,6 +91,72 @@ func wipeDevStore(ctx context.Context, cfg storeConfig) error {
 // wipesDevStore reports whether a manager of cfg makes a development wipe.
 func wipesDevStore(cfg storeConfig) bool {
 	return cfg.wipeDevDB && cfg.deployment == internal.Development
+}
+
+// wipeDevDBFile is wipeDevStore's wipe of cfg.dbFile and the leftovers beside
+// it (see removeOwned), logging at warn the files no store writes it kept in a
+// dbFile directory, and, each under the directory holding it, the leftovers
+// it kept (see wipedLeftovers).
+func wipeDevDBFile(ctx context.Context, cfg storeConfig) error {
+	if err := refuseNotStoreDir(cfg.dbFile, cfg.configuredDBFile); err != nil {
+		return err
+	}
+
+	suffixes, keptLeftovers, err := wipedLeftovers(cfg.dbFile)
+	if err != nil {
+		return err
+	}
+
+	kept, err := removeOwned(cfg.dbFile, cfg.configuredDBFile, true, suffixes...)
+	if err != nil {
+		return err
+	}
+
+	warnWipeKept(ctx, cfg.configuredDBFile, kept)
+
+	for _, leftover := range keptLeftovers {
+		warnWipeKept(ctx, filepath.Dir(leftover), []string{filepath.Base(leftover)})
+	}
+
+	return nil
+}
+
+// wipedLeftovers returns the suffixes, of those naming what a conversion, a
+// restore or a cloud teardown leaves beside dbFile, at which a development
+// wipe removes what is there, and, apart, the paths it keeps: a directory
+// where wr leaves none, which is not wr's. A conversion or a restore leaves a
+// directory at its ".converting", ".restoring" or ".corrupt", as an open
+// allows (see refuseLeftoversNotWrs), but a teardown leaves only the regular
+// file a backup writes at ".sync", as an open puts back (see putBackSynced),
+// so a directory there is kept, as one named as a bbolt file E1 keeps is (see
+// boltPreSiblings).
+func wipedLeftovers(dbFile string) ([]string, []string, error) {
+	var suffixes, kept []string
+
+	for _, leftover := range []struct {
+		suffix string
+		dirOK  bool
+	}{
+		{storeConvertingSuffix, true}, {storeRestoringSuffix, true}, {storeCorruptSuffix, true},
+		{SyncedDBSuffix, false},
+	} {
+		path := dbFile + leftover.suffix
+
+		info, err := os.Lstat(path)
+
+		switch {
+		case errors.Is(err, fs.ErrNotExist):
+			continue
+		case err != nil:
+			return nil, nil, err
+		case info.IsDir() && !leftover.dirOK:
+			kept = append(kept, path)
+		default:
+			suffixes = append(suffixes, leftover.suffix)
+		}
+	}
+
+	return suffixes, kept, nil
 }
 
 // removeOwned removes path + each of suffixes, every sibling of path whose

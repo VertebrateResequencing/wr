@@ -649,6 +649,36 @@ func TestStoreDevWipe(t *testing.T) {
 			So(synced, shouldNotExist)
 		})
 
+		for _, dbAbsent := range []bool{false, true} {
+			beside := "the store"
+			if dbAbsent {
+				beside = "no db file"
+			}
+
+			Convey("with a directory at .sync beside "+beside+", holding a file no store writes, which no cloud "+
+				"teardown leaves, an open keeps it, warning that it did, and creates an empty store", func() {
+				if dbAbsent {
+					So(os.RemoveAll(cfg.dbFile), ShouldBeNil)
+				}
+
+				synced := cfg.dbFile + SyncedDBSuffix
+				precious := filepath.Join(synced, "precious.txt")
+				plantFile(precious)
+
+				capture := captureLogsAtLevel("warn")
+
+				Reset(clog.ToDefault)
+
+				soStoreHoldsNoJobs(openStoreWiping(ctx, cfg))
+				So(precious, shouldExist)
+
+				kept := logLinesContaining(capture.String(), devWipeKeptLogMsg)
+				So(kept, ShouldHaveLength, 1)
+				So(kept[0], ShouldContainSubstring, "path="+filepath.Dir(cfg.dbFile))
+				So(kept[0], ShouldContainSubstring, "files=["+filepath.Base(synced)+"]")
+			})
+		}
+
 		Convey("with its backup path in a directory that does not exist, an open succeeds", func() {
 			cfg.dbBkFile = filepath.Join(t.TempDir(), "absent", testStoreBackupFile)
 

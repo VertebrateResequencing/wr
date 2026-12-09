@@ -4097,6 +4097,24 @@ at `dbFile`, a `lost+found` subdirectory likewise counts for nothing
 open makes a store beside it. Before this, the wipe named it as kept at
 every start, and the open then refused the directory as not a store's.
 
+Amended 2026-12-09 (PR review pass 14, A5): each leftover the wipe
+removes beside `dbFile` says whether a directory there is wr's. A
+conversion or a restore leaves a directory at `.converting`,
+`.restoring` and `.corrupt`, so the wipe removes one there, as before.
+A cloud teardown leaves only a regular file at `.sync`, the
+self-contained backup E2 step 2 puts back, and the open refuses a
+directory there as not wr's (`errLeftoverNotWrs`). So the wipe keeps a
+directory at `<dbFile>.sync` untouched, with its contents, as it keeps
+a directory named as a bbolt file E1 keeps, and names it in the
+`development wipe left files no store writes` warning, with the
+directory holding it as the path. A regular file or a symbolic link
+there is removed, as before. The open that follows a development wipe
+skips E2 step 2: the wipe has removed everything that step puts back or
+removes, and the kept `.sync` directory is not put back and does not
+fail the start, which goes on to create an empty store. Before this,
+the wipe removed a directory at `.sync` with everything in it, though
+wr never writes one there.
+
 ```go
 type backupTarget interface {
 	list() ([]string, error)

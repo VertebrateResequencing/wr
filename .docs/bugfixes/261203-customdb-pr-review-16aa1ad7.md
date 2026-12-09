@@ -10116,7 +10116,7 @@
 
 ## Pass 14, area A5 (backup/compact/export), 2026-12-09
 
-- [ ] The development wipe (store_wipe.go wipeDevStore -> removeOwned with
+- [x] The development wipe (store_wipe.go wipeDevStore -> removeOwned with
   SyncedDBSuffix) removes a directory at <dbFile>.sync whole, with its
   contents, though wr only ever writes a regular file there (cmd/cloud.go
   self-contained backup), the open refuses a directory there as not wr's
@@ -10128,3 +10128,53 @@
   (.converting, .restoring and .corrupt yes; .sync no); a directory at
   .sync is kept and named in the wipe's kept-files warning, as a
   .bolt-pre-* directory is, and the dev start goes on. Amend E3.
+  - Red: `go test -tags netgo -count 1 ./jobqueue -run
+    'TestStoreDevWipe$'` (new Convey, twice: a directory at
+    queue.db.sync holding precious.txt, beside the seeded store and
+    beside no db file, through openStoreWiping): FAIL, 2 failures;
+    store_wipe_test.go:673 "expected .../006/queue.db.sync/precious.txt
+    to exist: lstat ...: no such file or directory", and the same for
+    007.
+  Approach: wipeDevDBFile (split out of wipeDevStore for funlen) asks
+  wipedLeftovers which leftovers to remove: a table of the four suffixes
+  with dirOK (.converting, .restoring, .corrupt true, as
+  refuseLeftoversNotWrs allows; .sync false, as putBack(..., false)
+  allows). A directory at a !dirOK suffix is not passed to removeOwned,
+  and is logged with devWipeKeptLogMsg, path being the directory holding
+  it and files its base name. A regular file, link or anything else at
+  .sync goes to removeOwned as before (refuseNotRemovable still refuses a
+  named pipe). Wiping alone was not enough: the open then ran
+  undoRestoreLeftovers, whose putBack/putBackOverFresh refused the kept
+  .sync directory with errLeftoverNotWrs. openLogStoreAt now skips
+  undoRestoreLeftovers when wipesDevStore(cfg), as restoresFrom already
+  skips the restore: after a successful wipe nothing it puts back or
+  removes is left but that directory. Other entry points:
+  dirTarget.removeAll calls removeOwned with no suffixes (only the
+  backup's .bolt-pre-* files, which already skip directories); cmd/ has
+  no wipe path (cmd/cloud.go only writes .sync in a teardown). E3
+  amended 2026-12-09.
+  Verification: TestStoreDevWipe green. Mutants (scratch copies, run on
+  `-run 'TestStore|TestLogStore|TestBolt'`, only TestStoreDevWipe
+  failed in each): revert (test only) killed at :673 x2; .sync dirOK
+  true killed at :673 x2; .restoring dirOK false killed by the existing
+  "with the leftovers of a conversion and a restore" Convey at :609
+  (.restoring still exists); undoRestoreLeftovers not skipped after a
+  wipe killed at :1473 x2 (openStoreWiping err errLeftoverNotWrs).
+  Gates: go vet (5 tag sets) clean; make lint x3 (fresh caches) 0
+  issues; local `-run 'TestStore|TestLogStore|TestBolt'` ok 249.6s;
+  farmgate runs/p14a5fix test PASS (1444 passed) and race PASS (1444
+  passed).
+
+  Fixed: wipedLeftovers gives each suffix a dirOK flag; a .sync directory
+  is kept and named. openLogStoreAt skips undoRestoreLeftovers after a
+  wipe (as restoresFrom already skips the restore), since the wipe leaves
+  nothing for it but the kept .sync directory, which it would refuse.
+  Four mutants killed; farmgate runs/p14a5fix test and race PASS.
+  Accepted on the orchestrator's check.
+
+- [ ] The development wipe keeps a directory named as a .bolt-pre-*
+  sibling (boltPreSiblings skips it) without naming it in its kept-files
+  warning, though the CHANGELOG says the wipe names what it keeps and a
+  .sync directory is now named. Found by the pass 14 A5 fix's
+  implementor. Decision: name it in the same warning, as the .sync
+  directory is.

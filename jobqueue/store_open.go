@@ -778,10 +778,17 @@ func openLogStoreInOrder(ctx context.Context, cfg storeConfig, lock *storeLock) 
 	return s, msg, nil
 }
 
-// openLogStoreAt is openLogStoreInOrder without the lock.
+// openLogStoreAt is openLogStoreInOrder without the lock. After a
+// development wipe it puts back and removes nothing beside dbFile: the wipe
+// removed every leftover a restore or teardown leaves there, keeping only a
+// directory at ".sync", which no teardown leaves (see wipedLeftovers), and
+// which must neither be put back nor fail the start of a manager that starts
+// from an empty DB.
 func openLogStoreAt(ctx context.Context, cfg storeConfig) (*logStore, string, error) {
-	if err := undoRestoreLeftovers(ctx, cfg.dbFile, cfg.configuredDBFile, true); err != nil {
-		return nil, "", unreadableOr(err, cfg.configuredDBFile)
+	if !wipesDevStore(cfg) {
+		if err := undoRestoreLeftovers(ctx, cfg.dbFile, cfg.configuredDBFile, true); err != nil {
+			return nil, "", unreadableOr(err, cfg.configuredDBFile)
+		}
 	}
 
 	converted, err := convertOnOpen(ctx, cfg)
