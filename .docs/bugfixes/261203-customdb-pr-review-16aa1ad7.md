@@ -10948,3 +10948,14 @@
   survives as equivalent: the next tick starts again). Farmgate
   runs/p20a5fix2 test and race PASS (runs/p20a5fix aborted). Accepted on
   the orchestrator's check.
+
+## Pass 20, area A8 (server+client), 2026-12-09
+
+- [ ] Client.cancelBackup (client.go ~1895) sends its best-effort cancel
+  with c.request, which on a client that rides out outages
+  (RetryWhileManagerUnreachable) retries for up to RetryTime (24h
+  default), so BackupDB can hang a second RetryTime after a failed chunk
+  request. Unreachable from wr's own CLI (cmd uses a non-riding client;
+  client/ does not expose BackupDB); public jobqueue API only.
+  Decision: send the cancel with c.requestWithinIncludingLockWait(cr,
+  c.timeout) so best effort stays bounded.
