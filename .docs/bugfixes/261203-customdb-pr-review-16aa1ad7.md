@@ -11115,3 +11115,13 @@
   farmgate runs/p22a2fix test and race PASS; TestClientBackupDBStreams
   shown unrelated by probe and a 15/15 load-matched A/B. Accepted on the
   orchestrator's check.
+
+## Pass 22, area A3 (segments), 2026-12-09
+
+- [ ] Comment drift in store_seal.go: loadHistOpen's doc (~571) says every
+  other regular .hist.tmp is removed, but only exact NNNNNNNN.hist.tmp
+  names (non-zero) are (removeOtherHistTmps); histFoldDelta's doc (~124)
+  says its strings alias no record, but newHistFoldJob and
+  parseHistFoldFrame say they alias their records until the builder
+  clones them. Decision: correct both comments. Comment only; batch with
+  other pass 22 doc items.
