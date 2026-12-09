@@ -10262,3 +10262,28 @@
   the guard stays safe (a lower bound below the true minimum only admits
   a slightly larger count, still bounded by the frame's length), nothing
   reads wrongly, and it is not a defect, so pass 15 A3 counts as clean.
+
+## Pass 15, area A5 (backup/compact/export), 2026-12-09
+
+- [ ] dirTarget.list (store_backup.go ~756) silently drops a backup entry
+  that is neither a directory nor a regular file (symlink, FIFO, socket)
+  unless store-named, so checkBackupFiles never sees it: a backup
+  directory holding only a symlink is refused by the dev wipe
+  (refuseNotStoreBackup) but claimed by the first tick, against E4's
+  "judges the location as the development wipe does"; and a restore
+  (store_restore.go ~694-718) leaves such an entry out without naming it
+  in its warning, against the CHANGELOG. Reviewer reds
+  (TestP15A5TickSymlinkOnlyLocation, TestP15A5RestoreNamesSymlink,
+  scratch). Decision: list returns such entries' names too (as "others",
+  apart from files and dirs); the tick's content judgement and foreign
+  warning and the restore's skipped warning count and name them, so the
+  tick refuses a location the wipe refuses and the restore names what it
+  leaves out. Nothing wr did not write is followed, read or removed.
+- [ ] The S3 dev wipe keeps every object under <key>.bolt-pre-<v>/
+  (removeBoltPres skips keys with a "/" after the prefix) without naming
+  them, though f72762a4 names a kept .bolt-pre-* directory locally, and
+  E3's 2026-12-09 amendment and removeAll's doc wrongly say S3 keeps none
+  beside the backup. Reviewer red (TestP15A5S3BoltPreDirNamed, scratch):
+  no devWipeKeptLogMsg. Decision: removeBoltPres returns the top-level
+  <key>.bolt-pre-<v>/ prefixes it keeps as keptBeside, so wipeDevStore
+  names them as it does locally; fix the spec amendment and doc.
