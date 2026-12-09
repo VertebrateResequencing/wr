@@ -36,6 +36,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"maps"
 	"os"
 	"path/filepath"
@@ -84,9 +85,6 @@ const (
 
 	// tarMagic is what a tar header holds at tarMagicOffset.
 	tarMagic = "ustar"
-
-	// tarEndLen is the length of the two zero blocks that end a whole tar.
-	tarEndLen = 2 * 512
 )
 
 // errBackupTestNoResult is what awaitBackupTestResult returns when no result
@@ -97,13 +95,12 @@ var errBackupTestNoResult = errors.New("did not finish within backupTestWarmWait
 // place, and adds live.
 const backupSegmentsBatch = 6
 
-const (
-	// tarBlockLen is the length of a tar block, which a header fills.
-	tarBlockLen = 512
+// tarNameLen is the length of a tar header's name field, at its start.
+const tarNameLen = 100
 
-	// tarNameLen is the length of a tar header's name field, at its start.
-	tarNameLen = 100
-)
+// backupCutWALFiles is how many wal files TestLogStoreSelfContainedBackupCutShort
+// fills after the checkpoint, each its own tar member of the backup.
+const backupCutWALFiles = 6
 
 func TestLogStoreSelfContainedBackupDamagedLiveCheckpoint(t *testing.T) {
 	if runnermode || servermode {
@@ -154,6 +151,52 @@ func TestLogStoreSelfContainedBackupDamagedLiveCheckpoint(t *testing.T) {
 			So(err.Error(), ShouldContainSubstring, checkpointPath(cfg.dbFile, ckpt))
 		})
 	})
+}
+
+// backupCut is where TestLogStoreSelfContainedBackupCutShort cuts a backup
+// short, at, and what is there, what.
+type backupCut struct {
+	what string
+	at   int
+}
+
+// backupCuts returns where TestLogStoreSelfContainedBackupCutShort cuts the
+// self-contained backup data short: at the header of each member after the
+// first, part way through the content of the last wal file's member, before
+// the end-of-archive marker, and after its first zero block. Each member's
+// header must be where its name says, as a ustar header is.
+func backupCuts(data []byte) []backupCut {
+	var (
+		cuts []backupCut
+		mid  backupCut
+	)
+
+	tr := tar.NewReader(bytes.NewReader(data))
+	at := 0
+
+	hdr, err := tr.Next()
+	for ; err == nil; hdr, err = tr.Next() {
+		So(string(data[at:at+len(hdr.Name)]), ShouldEqual, hdr.Name)
+
+		if at > 0 {
+			cuts = append(cuts, backupCut{what: "at " + hdr.Name + "'s header", at: at})
+		}
+
+		if filepath.Ext(hdr.Name) == wal.SegmentExt && hdr.Size > 1 {
+			mid = backupCut{what: "part way through " + hdr.Name, at: at + tarBlockLen + int(hdr.Size/2)}
+		}
+
+		at += tarBlockLen + int((hdr.Size+tarBlockLen-1)/tarBlockLen*tarBlockLen)
+	}
+
+	So(err, ShouldWrap, io.EOF)
+	So(at, ShouldEqual, len(data)-tarEndLen)
+	So(data[at:], ShouldResemble, make([]byte, tarEndLen))
+	So(mid.at, ShouldBeGreaterThan, 0)
+
+	return append(cuts, mid,
+		backupCut{what: "before the end-of-archive marker", at: at},
+		backupCut{what: "after the marker's first zero block", at: at + tarBlockLen})
 }
 
 func TestClientBackupDBSelfContained(t *testing.T) {
@@ -796,8 +839,6 @@ func openHeldLogStore(t *testing.T, ctx context.Context) (*logStore, string) {
 	return s, cfg.dbFile
 }
 
-// backupSegmentsGroups are the rep, dep and req groups of the jobs
-// TestLogStoreSelfContainedBackupSegments makes.
 type backupSegmentsGroups struct {
 	rgs, dgs, reqGroups []string
 }
@@ -1204,6 +1245,125 @@ func backupClientCompleteJobs(jq *Client, reqs *jqs.Requirements, name string) [
 	}
 
 	return jobs
+}
+
+// TestLogStoreSelfContainedBackupCutShort: a self-contained backup that lacks
+// the two zero blocks ending a whole tar, as a copy or download cut short
+// leaves it, is refused wherever it is restored from, leaving it as it was;
+// a whole one, with or without more zero blocks after them, restores.
+func TestLogStoreSelfContainedBackupCutShort(t *testing.T) {
+	if runnermode || servermode {
+		return
+	}
+
+	ctx := context.Background()
+
+	Convey("Given a self-contained backup holding several wal files after its checkpoint", t, func() {
+		smallWALSegments()
+
+		s, _ := openTestLogStore(t, ctx)
+
+		jobs := testLogJobs("cut checkpointed", "cut", 3)
+		_, err := s.storeNewJobsGuarded(ctx, jobs, false, nil)
+		So(err, ShouldBeNil)
+		So(s.checkpoint(), ShouldBeNil)
+
+		for i := range backupCutWALFiles {
+			logged := testLogJobs(fmt.Sprintf("cut logged %d", i), "cut", 5)
+			_, err = s.storeNewJobsGuarded(ctx, logged, false, nil)
+			So(err, ShouldBeNil)
+
+			_, err = s.rotate()
+			So(err, ShouldBeNil)
+
+			jobs = append(jobs, logged...)
+		}
+
+		var buf bytes.Buffer
+
+		So(s.backup(&buf), ShouldBeNil)
+
+		data := buf.Bytes()
+		So(backupMemberKinds(data)[wal.SegmentExt], ShouldBeGreaterThan, backupCutWALFiles/2)
+
+		cuts := backupCuts(data)
+
+		Convey("one cut at any member's header, part way through a member, or in the end-of-archive marker is "+
+			"refused at dbFile with errNotSelfContainedBackup, leaving dbFile as it was", func() {
+			var wrong []string
+
+			for _, cut := range cuts {
+				cfg, _ := logStoreOpenConfig(t)
+				if msg := backupCutNotRefused(ctx, cfg, cfg.dbFile, data[:cut.at]); msg != "" {
+					wrong = append(wrong, fmt.Sprintf("%s (%d of %d bytes): %s", cut.what, cut.at, len(data), msg))
+				}
+			}
+
+			So(wrong, ShouldBeEmpty)
+		})
+
+		Convey("the same cuts are refused as dbBkFile, with nothing at dbFile, with errNotSelfContainedBackup, "+
+			"leaving dbBkFile as it was and creating no dbFile", func() {
+			var wrong []string
+
+			for _, cut := range cuts {
+				cfg, dir := logStoreOpenConfig(t)
+				cfg.dbBkFile = filepath.Join(dir, "backup.tar")
+
+				msg := backupCutNotRefused(ctx, cfg, cfg.dbBkFile, data[:cut.at])
+				if _, errs := os.Lstat(cfg.dbFile); msg == "" && !errors.Is(errs, fs.ErrNotExist) {
+					msg = fmt.Sprintf("left something at dbFile: %v", errs)
+				}
+
+				if msg != "" {
+					wrong = append(wrong, fmt.Sprintf("%s (%d of %d bytes): %s", cut.what, cut.at, len(data), msg))
+				}
+			}
+
+			So(wrong, ShouldBeEmpty)
+		})
+
+		Convey("the whole backup restores every job", func() {
+			So(backupLiveOrComplete(openBackupBytes(t, data), jobs), ShouldBeEmpty)
+		})
+
+		Convey("the whole backup followed by more zero blocks, padding it to a tar record, restores every job", func() {
+			padded := slices.Concat(data, make([]byte, 20*tarBlockLen-len(data)%(20*tarBlockLen)))
+			So(len(padded), ShouldBeGreaterThan, len(data))
+
+			So(backupLiveOrComplete(openBackupBytes(t, padded), jobs), ShouldBeEmpty)
+		})
+	})
+}
+
+// backupCutNotRefused writes data, a self-contained backup cut short, to path,
+// cfg's dbFile or dbBkFile, and opens the store cfg names, returning what was
+// wrong if the open did not fail with errNotSelfContainedBackup saying the
+// backup was cut short, or changed path, or left a restore's leftovers beside
+// cfg's dbFile; or "" if none was.
+func backupCutNotRefused(ctx context.Context, cfg storeConfig, path string, data []byte) string {
+	So(os.WriteFile(path, data, dbFilePermission), ShouldBeNil)
+
+	result := openStoreBounded(ctx, cfg)
+	closeOpenResult(ctx, result)
+
+	kept, err := os.ReadFile(path)
+
+	_, errRestoring := os.Lstat(cfg.dbFile + storeRestoringSuffix)
+	_, errCorrupt := os.Lstat(cfg.dbFile + storeCorruptSuffix)
+
+	switch {
+	case result.err == nil:
+		return "restored with no error"
+	case !errors.Is(result.err, errNotSelfContainedBackup) || !strings.Contains(result.err.Error(), "cut short"):
+		return "wrong error: " + result.err.Error()
+	case err != nil || !bytes.Equal(kept, data):
+		return fmt.Sprintf("changed the backup: %v", err)
+	case !errors.Is(errRestoring, fs.ErrNotExist) || !errors.Is(errCorrupt, fs.ErrNotExist):
+		return fmt.Sprintf("left restore leftovers: %v, %v", errRestoring, errCorrupt)
+	}
+
+	return ""
 }
 
 func TestLogStoreSelfContainedBackupOpenSegment(t *testing.T) {

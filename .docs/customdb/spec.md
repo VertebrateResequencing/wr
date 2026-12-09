@@ -4556,6 +4556,19 @@ before shipping one, and one with no valid trailer fails the backup with
 no manager could start from a backup holding it. An error reading the
 file is returned as it is. Damage inside its blocks is not looked for,
 which would mean reading the whole checkpoint on every backup.
+Amended 2026-12-09 (PR review pass 22, A5): a restore from a
+self-contained backup, at `dbFile` or `dbBkFile`, local or from S3,
+requires the two zero blocks that `tar.Writer`'s `Close` writes to end
+it. `archive/tar` reports a plain end of file at a member boundary just
+as at a whole tar's end, so a backup cut short there would restore,
+with no error, a store missing every write after the cut (an empty one
+if cut after `VERSION`). One that ends without them, at a member
+boundary, part way through a member, or within them, fails with
+`errNotSelfContainedBackup` naming the file and saying it was cut
+short (`extractTar`, `jobqueue/store_restore.go`), leaving the file as
+it was and, from `dbBkFile`, creating no `dbFile`. Nothing after them
+is read, so a whole backup padded with more zero blocks, as some tools
+pad a tar to a record, restores.
 
 **Package:** `jobqueue/`
 **File:** `jobqueue/store_backup.go`

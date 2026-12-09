@@ -4189,7 +4189,7 @@ func TestStoreOpenSymlinkedDBFileErrors(t *testing.T) {
 					{Name: storeIdentityFile, Typeflag: tar.TypeReg, Mode: 0o600},
 				},
 				cut:  2*tarBlockLen + tarBlockLen/2,
-				says: ": " + io.ErrUnexpectedEOF.Error(),
+				says: " was cut short: it ends without the two zero blocks that end a whole tar",
 			},
 		} {
 			Convey("with a tar at the target holding "+name+", an open fails with errNotSelfContainedBackup "+

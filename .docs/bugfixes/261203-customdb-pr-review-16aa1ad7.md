@@ -11136,7 +11136,7 @@
 
 ## Pass 22, area A5 (backup/compact/export), 2026-12-09
 
-- [ ] A self-contained backup (`wr manager backup -p` tar) cut short at a
+- [x] A self-contained backup (`wr manager backup -p` tar) cut short at a
   tar member boundary restores with no error: archive/tar's Next returns
   plain io.EOF at a header boundary without the two zero blocks tw.Close
   writes, extractTar (store_restore.go ~889) takes io.EOF as success, and
@@ -11148,3 +11148,20 @@
   count the bytes the tar reader consumes and, on io.EOF, require the two
   zero blocks tw.Close writes; anything else is errNotSelfContainedBackup
   ("cut short"), leaving dbFile untouched. Add a dated E5 note.
+
+  Red (before the fix, every OS_ var unset, scratch HOME):
+  `CGO_ENABLED=1 go test -tags netgo --count 1 ./jobqueue -run
+  '^TestLogStoreSelfContainedBackupCutShort$'` FAIL, at dbFile and as
+  dbBkFile alike (output trimmed): "at 00000002.ckpt's header (1024 of
+  13824 bytes): restored with no error", the same at each of 00000003.wal
+  to 00000008.wal's headers, "part way through 00000008.wal (12302 of
+  13824 bytes): wrong error: unexpected EOF" (not
+  errNotSelfContainedBackup), "before the end-of-archive marker (12800 of
+  13824 bytes): restored with no error", "after the marker's first zero
+  block (13312 of 13824 bytes): restored with no error".
+
+  Fixed: extractTar counts bytes consumed and accepts io.EOF only after
+  the 1024-byte end marker; a cut anywhere is errNotSelfContainedBackup
+  "cut short", file untouched, no leftovers, at dbFile and dbBkFile alike.
+  Both mutants killed; farmgate runs/p22a5fix2 test and race PASS.
+  Accepted on the orchestrator's check.

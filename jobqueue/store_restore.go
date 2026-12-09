@@ -45,6 +45,15 @@ import (
 	"github.com/VertebrateResequencing/wr/internal"
 )
 
+const (
+	// tarBlockLen is the length of a tar block, which a header fills.
+	tarBlockLen = 512
+
+	// tarEndLen is the length of the two zero blocks that end a whole tar, as
+	// tar.Writer's Close writes them.
+	tarEndLen = 2 * tarBlockLen
+)
+
 // restorePoint is a point in a restore (spec E2), or, for
 // restoreAtEmptyDBFile, in an open before any restore, that logRestoreHook is
 // called at.
@@ -71,6 +80,58 @@ func callRestoreHook(at restorePoint) error {
 	}
 
 	return nil
+}
+
+// countingReader is r, counting the bytes read from it in n. It is no
+// io.Seeker, so a tar.Reader reading it reads, and so counts, every byte it
+// skips.
+type countingReader struct {
+	r io.Reader
+	n int64
+}
+
+// Read reads from r, adding what it read to n.
+func (c *countingReader) Read(p []byte) (int, error) {
+	n, err := c.r.Read(p)
+	c.n += int64(n)
+
+	return n, err
+}
+
+// notWholeTar returns errNotSelfContainedBackup for err, an error of
+// tar.Reader's Next reading the tar its errors call name, saying it was cut
+// short if it ended too soon (see tarCutShort).
+func notWholeTar(name string, err error) error {
+	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+		return tarCutShort(name)
+	}
+
+	return fmt.Errorf("%w: %s: %w", errNotSelfContainedBackup, name, err)
+}
+
+// tarCutShort returns errNotSelfContainedBackup for the tar its errors call
+// name, ending before the two zero blocks that end a whole tar, as a copy or
+// download cut short leaves it: restoring the members it holds would restore
+// a store missing every write after the cut, or, cut after VERSION, an empty
+// one.
+func tarCutShort(name string) error {
+	return fmt.Errorf("%w: %s was cut short: it ends without the two zero blocks that end a whole tar",
+		errNotSelfContainedBackup, name)
+}
+
+// endOfTar returns nil if err, what tar.Reader's Next returned having read
+// consumed bytes of the tar its errors call name since the end of the last
+// member's content, is the io.EOF of a whole tar, and otherwise the error
+// refusing it. Next reads the last member's padding, less than a block, then
+// returns io.EOF at the end of the tar after no zero block, after one, or
+// after the two that end a whole tar, so it read both only if consumed is at
+// least tarEndLen.
+func endOfTar(name string, err error, consumed int64) error {
+	if errors.Is(err, io.EOF) && consumed >= tarEndLen {
+		return nil
+	}
+
+	return notWholeTar(name, err)
 }
 
 // undoRestoreLeftovers puts back what a restore interrupted between its two
@@ -847,8 +908,9 @@ func fillFromFile(ctx context.Context, cfg storeConfig, restoring, path, name st
 }
 
 // extractStoreBackup writes each member of the self-contained backup at path,
-// which its errors call name, into dir, refusing a file that is not a tar of
-// regular files named without a directory, one of them VERSION.
+// which its errors call name, into dir, refusing a file that is not a whole
+// tar (see extractTar) of regular files named without a directory, one of them
+// VERSION.
 func extractStoreBackup(path, name, dir string) error {
 	f, err := os.Open(path)
 	if err != nil {
@@ -860,7 +922,7 @@ func extractStoreBackup(path, name, dir string) error {
 		return errors.Join(err, f.Close())
 	}
 
-	err = extractTar(tar.NewReader(f), root, name)
+	err = extractTar(&countingReader{r: f}, root, name)
 	if err == nil {
 		err = requireVersionMember(root, name)
 	}
@@ -868,15 +930,20 @@ func extractStoreBackup(path, name, dir string) error {
 	return errors.Join(err, root.Close(), f.Close())
 }
 
-// extractTar writes each member of tr, the tar its errors call name, into
-// root.
-func extractTar(tr *tar.Reader, root *os.Root, name string) error {
+// extractTar writes each member of the tar r, which its errors call name, into
+// root. It refuses a tar that ends without the two zero blocks that end a
+// whole one, as a copy cut short at a member's end leaves it, for which
+// tar.Reader's Next returns io.EOF all the same (see tarCutShort); it reads
+// nothing after them, so any zero padding that follows is no matter.
+func extractTar(r *countingReader, root *os.Root, name string) error {
+	tr := tar.NewReader(r)
+
 	hdr, err := tr.Next()
 	if err != nil {
-		return fmt.Errorf("%w: %s: %w", errNotSelfContainedBackup, name, err)
+		return notWholeTar(name, err)
 	}
 
-	for ; err == nil; hdr, err = tr.Next() {
+	for {
 		if !isBackupMember(hdr) {
 			return fmt.Errorf("%w: %s holds %q", errNotSelfContainedBackup, name, hdr.Name)
 		}
@@ -884,13 +951,14 @@ func extractTar(tr *tar.Reader, root *os.Root, name string) error {
 		if err = extractBackupMember(tr, root, name, hdr.Name); err != nil {
 			return err
 		}
-	}
 
-	if errors.Is(err, io.EOF) {
-		return nil
-	}
+		read := r.n
 
-	return fmt.Errorf("%w: %s: %w", errNotSelfContainedBackup, name, err)
+		hdr, err = tr.Next()
+		if err != nil {
+			return endOfTar(name, err, r.n-read)
+		}
+	}
 }
 
 // isBackupMember reports whether hdr can be a member of a self-contained
@@ -913,6 +981,10 @@ func extractBackupMember(tr *tar.Reader, root *os.Root, tarName, name string) er
 	}
 
 	_, err = io.Copy(out, tr)
+	if errors.Is(err, io.ErrUnexpectedEOF) {
+		err = tarCutShort(tarName)
+	}
+
 	if err = errors.Join(err, out.Close()); err != nil {
 		return err
 	}
