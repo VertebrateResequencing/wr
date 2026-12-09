@@ -10659,3 +10659,17 @@
   background goroutines and says "both", but waitStatsReporter is also
   registered on bgWG. Decision: name it and say "each". Comment only;
   fix with the pass 17 A7 item.
+
+## Pass 17, area A9 (cmd/tooling/docs), 2026-12-09
+
+- [ ] DEVELOPERS.md's row (~625, from 296a4ab0) says the development wipe
+  keeps a non-regular entry under a store file's name, but it keeps only a
+  directory: a link, pipe or socket there is removed (only a link, not its
+  target; settled in pass 6 A3). Reviewer red
+  (TestP17A9WipeKeepsNonRegularStoreNames, scratch). The backup-mark
+  paragraph (~652) can be read as extending "the wipe keeps it" to every
+  backup name. Decision: doc only — the row says the wipe keeps a
+  directory and removes anything else (only a link, not its target); the
+  backup-mark paragraph says the wipe's keeping applies to the mark names;
+  and the CHANGELOG "If the database file was damaged" bullet adds that
+  with no backup the start fails, leaving the file in place.
