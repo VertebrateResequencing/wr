@@ -9843,3 +9843,24 @@
   no restore is built and lost+found is never moved. Five mutants killed;
   farmgate runs/p12a5rs test and race PASS. Accepted on the
   orchestrator's check.
+
+## Pass 12, area A6 (open/record/stats), 2026-12-09
+
+- [ ] The replay harness takes damage anywhere in a recording for its end:
+  replayFile and recordedWriteSpans (store_replay.go) ignore the end
+  offset wal.Scan returns, and Scan treats any damage (a CRC mismatch
+  mid-file, not just a torn last frame) as the end of the log, so a
+  recording damaged in its first frame replays as calls=0 mismatches=0
+  err=nil, and the replay gates (which check only calls > 0, or nothing)
+  pass a truncated replay. Reviewer red (TestP12A6ReplayDamagedMidRecording,
+  one byte flipped in the first of three frames): calls=0, err=nil.
+  Decision: a replay or write-span read that stops short of the file's end
+  fails with an error naming the recording and the offset, unless what is
+  left is a torn tail (fewer bytes than a frame header, or than the header
+  plus the length it declares); the doc comment says so. Also add the
+  missing coverage the reviewer named, as tests only: a recording whose
+  write fails, or whose call is over wal.MaxFrameLen, stops recording and
+  its close returns that error (failLocked); a recorded resolveDependencies
+  asking for command variants (recordingDepGroups.liveCommandVariants)
+  replays with 0 mismatches; recordedLimit/replayedLimit's time-based
+  (recordedLimitFromName) and forget (-1) branches round-trip.
