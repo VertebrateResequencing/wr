@@ -10055,3 +10055,20 @@
   recording (unmarked) scans whole: 400863 calls, file unchanged. Four
   mutants killed; farmgate runs/p13a6fix test and race PASS. Accepted on
   the orchestrator's check.
+
+## Pass 13, area A9 (cmd/tooling/docs), 2026-12-09
+
+- [ ] DEVELOPERS.md's on-disk paragraph (~607) says only that NNNNNNNN is
+  an 8-hex-digit file number, so its table's ".tmp ... an open deletes it"
+  row reads as covering 00000000.ckpt.tmp or upper-case names, which an
+  open keeps since the exact-name rule (pass 10 A2) and 78db2cb0.
+  Decision: say NNNNNNNN is an 8-digit lower-case hex number from one
+  counter starting at 00000001, and a file spelling its number otherwise,
+  or numbered 00000000, is not the store's.
+- [ ] developers/soak/hook.sh's FUSE cache drop runs `dd iflag=nocache` on
+  $FUSE_MNT/db, now the store directory, so it drops no page cache for the
+  files in it (rc 0); its comment and developers/soak/README.md still call
+  db a file. Decision: drop the cache per regular file under the
+  directory (find -type f), and say directory in the comment and README.
+  The 1g.3 soak uses its own exported tree (1g3run3/src-5404c706), so it
+  is unaffected.
