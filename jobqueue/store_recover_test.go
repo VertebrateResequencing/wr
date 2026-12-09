@@ -1845,3 +1845,125 @@ func checkpointHoldsLive(dir string, n uint32, k logKey) bool {
 
 	return held
 }
+
+// TestLogStoreWALFromLostAtFoldedStart checks that a store whose checkpoint's
+// walFrom wal file, and every one after it, is gone, with history's folded
+// position at walFrom's start, as a conversion leaves it and as a fold that
+// reads a checkpoint's whole backlog does, is errStoreCorrupt when no earlier
+// recovery noted removing walFrom as torn: the writes those files held are
+// lost, so it is not the absent file a torn header's removal leaves.
+func TestLogStoreWALFromLostAtFoldedStart(t *testing.T) {
+	if runnermode || servermode {
+		return
+	}
+
+	ctx := context.Background()
+
+	soLostWALFromCorrupt := func(logPath string, open func() error) {
+		So(open(), ShouldWrap, errStoreCorrupt)
+		So(logLinesContaining(readLogFile(t, logPath), walFromAbsentLogMsg), ShouldBeEmpty)
+	}
+
+	Convey("Given a converted store with jobs added after its conversion, then closed", t, func() {
+		logPath, logCtx := managerLogContext(t, ctx)
+
+		dbFile := filepath.Join(t.TempDir(), convertDBName)
+		writeConvertFixture(dbFile)
+
+		s, ok := openStoreOf(logCtx, dbFile).(*logStore)
+		So(ok, ShouldBeTrue)
+
+		jobs := testLogJobs("added after conversion", "converted", 3)
+		_, err := s.storeNewJobsGuarded(ctx, jobs, false, nil)
+		So(err, ShouldBeNil)
+		So(s.checkpointFrom(), ShouldEqual, convertWalFrom)
+		So(s.close(ctx), ShouldBeNil)
+
+		Convey("losing every wal file from the checkpoint's walFrom on makes the next open errStoreCorrupt, "+
+			"though history's folded position is at walFrom's start", func() {
+			files, errw := walFileNumbers(dbFile)
+			So(errw, ShouldBeNil)
+			So(files, ShouldNotBeEmpty)
+			So(files[0], ShouldEqual, convertWalFrom)
+
+			soFoldedAt(logCtx, dbFile, historyPos{file: convertWalFrom})
+
+			for _, n := range files {
+				So(os.Remove(wal.SegmentPath(dbFile, n)), ShouldBeNil)
+			}
+
+			soLostWALFromCorrupt(logPath, func() error {
+				broken, _, erro := openStore(logCtx, convertStoreConfig(dbFile))
+				if broken != nil {
+					Reset(func() { So(broken.close(ctx), ShouldBeNil) })
+				}
+
+				return erro
+			})
+		})
+	})
+
+	Convey("Given a closed log store, its folder paused, whose fold read its checkpoint's whole backlog, "+
+		"with jobs added after that", t, func() {
+		pauseLogFolder()
+
+		logPath, logCtx := managerLogContext(t, ctx)
+		s, dir := openTestLogStore(t, logCtx)
+
+		jobs := testLogJobs("before the checkpoint", "backlog", 3)
+		_, err := s.storeNewJobsGuarded(ctx, jobs, false, nil)
+		So(err, ShouldBeNil)
+
+		start := time.Now()
+		archiveTestJob(s, jobs[0], start, start.Add(time.Second))
+		So(s.checkpoint(), ShouldBeNil)
+
+		walFrom := s.checkpointFrom()
+
+		So(s.foldNow(), ShouldBeNil)
+
+		s.mu.RLock()
+		folded := s.state.folded
+		s.mu.RUnlock()
+
+		So(folded, ShouldResemble, historyPos{file: walFrom})
+
+		_, err = s.storeNewJobsGuarded(ctx, testLogJobs("after the fold", "backlog", 3), false, nil)
+		So(err, ShouldBeNil)
+		So(s.close(ctx), ShouldBeNil)
+
+		Convey("losing every wal file from the checkpoint's walFrom on makes the next open errStoreCorrupt",
+			func() {
+				soFoldedAt(logCtx, dir, historyPos{file: walFrom})
+
+				files, errw := walFileNumbers(dir)
+				So(errw, ShouldBeNil)
+				So(files, ShouldContain, walFrom)
+
+				for _, n := range files {
+					if n >= walFrom {
+						So(os.Remove(wal.SegmentPath(dir, n)), ShouldBeNil)
+					}
+				}
+
+				soLostWALFromCorrupt(logPath, func() error {
+					broken, erro := openLogStore(logCtx, dir)
+					if broken != nil {
+						Reset(func() { So(broken.close(ctx), ShouldBeNil) })
+					}
+
+					return erro
+				})
+			})
+	})
+}
+
+// soFoldedAt asserts that the durable folded position of the closed store in
+// dir is want.
+func soFoldedAt(ctx context.Context, dir string, want historyPos) {
+	r := newLogStore(ctx, dir)
+
+	folded, _, err := r.loadHistory()
+	So(errors.Join(err, r.closeOpen()), ShouldBeNil)
+	So(folded, ShouldResemble, want)
+}

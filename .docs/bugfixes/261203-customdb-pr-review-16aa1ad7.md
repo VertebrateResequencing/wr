@@ -11026,7 +11026,7 @@
 
 ## Pass 22, area A2 (wal/recovery), 2026-12-09
 
-- [ ] walFromAbsent (store_recover.go ~857) accepts a missing walFrom file,
+- [x] walFromAbsent (store_recover.go ~857) accepts a missing walFrom file,
   with no later wal file, whenever the folded position F is exactly at
   walFrom's start, even with no recovery-cut note; F sits there after a
   conversion and after the folder reads a whole checkpoint backlog, so
@@ -11041,3 +11041,77 @@
   confirming from history (git log -S walFromAbsent, the 261119 bugfix
   log, spec Recovery step 4) that no legitimate path reaches F-at-start
   with walFrom absent and no note; amend spec Recovery step 4.
+
+  History: the `folded == start` clause came with walFromAbsent in
+  df598bf0 (1f.5), when every checkpoint folded to its cut, so F sat at
+  walFrom's start after each checkpoint and the clause stood for a torn
+  removal that had not needed to rewind F; even then replayFile noted the
+  cut (0) before reporting a file torn. 678f1274 (261119 Fix 1) added the
+  "before it, with the note" case once checkpoints stopped folding, and
+  that log already says a walFrom missing without the note stays
+  errStoreCorrupt; the at-start clause was kept unchanged, not justified.
+  No legitimate path reaches F at walFrom's start, walFrom absent and no
+  note: settleWALEnd calls noteRecoveryCut(n, 0) durably before it
+  reports a file torn, whatever F is, and replayFromCheckpoint removes it
+  only after that; cut's Rotate returns only once the new segment
+  (walFrom) is created, header and directory synced (wal.openSegment), and
+  a failed open fails the Rotate, so no checkpoint is written;
+  conversion's startConvertedWAL makes file 1 durable in .converting
+  before publish renames it into place; deleteRedundant (at open, after a
+  checkpoint, and from deleteShipped) deletes only wal files below
+  walFrom; a self-contained backup tars walFrom on (tarWALFiles from
+  ckptFrom), and an incremental backup never drops its last part of a
+  walFrom (replaceTornParts keeps the header), so a restore has it;
+  backup-cuts is cleared only by a backup tick of an opened store, whose
+  writer has made walFrom again; every recovery (openStore, compact,
+  ReadStore, ExportStore) ends by starting the writer at walFrom.
+  emptyLogEnd is the no-checkpoint case and is unchanged.
+  Approach: walFromAbsent returns `!folded.after(start) && noted && cut ==
+  0`; walFromAbsentLogMsg is now "recovery found the checkpoint's walFrom
+  wal file absent, as an earlier recovery noted removing it for a torn
+  header", and its, walFromAbsent's and replay's comments say the note is
+  required in both cases; spec Recovery step 4 gets a dated 2026-12-09
+  amendment.
+  Red command (scratch HOME, every OS_ var unset; the reviewer's red
+  adapted into store_recover_test.go):
+  `CGO_ENABLED=1 go test -tags netgo --count 1 ./jobqueue -run
+  '^TestLogStoreWALFromLostAtFoldedStart$'`, on the unfixed code, both
+  cases (converted store; fold that read the whole backlog, F asserted
+  at {walFrom, 0} durably) open with no error:
+
+  ```text
+  Line 1246:
+  The first and last arguments to this assertion must both be error values (you provided: '<nil>' and '*errors.errorString').
+  ...
+  --- FAIL: TestLogStoreWALFromLostAtFoldedStart (0.03s)
+  ```
+
+  Tests: TestLogStoreWALFromLostAtFoldedStart (new, store_recover_test.go,
+  two cases, each also asserting walFromAbsentLogMsg is not logged);
+  TestLogStoreTornWALFromReopen (the legitimate torn-removed reopen, which
+  asserts the warning once), TestLogStoreRecoverTornWalFromHeader and
+  TestLogStoreWALFromCutMidFileThenMissing pass unchanged.
+  Mutants (scratch copy, deleted): the old predicate, killed by
+  TestLogStoreWALFromLostAtFoldedStart; `cut == 0` dropped, killed by
+  TestLogStoreWALFromCutMidFileThenMissing.
+  TestClientBackupDBStreams (one failure under load in review): not
+  related. A probe panicking whenever walFromAbsent sees
+  errWALFromMissing never fires in it (3 runs; it fires in the new test),
+  and a load-matched A/B (HEAD and the fix run concurrently, 15 runs
+  each, host load about 12) passed 15/15 on both.
+  Gates (every OS_ var unset, scratch HOME): go vet netgo, netgo,race,
+  netgo,reliability, netgo,reliability_repro and
+  netgo,reliability_repro,reliability exit 0; `make lint` 0 issues three
+  times, each with a fresh GOLANGCI_LINT_CACHE; local `./jobqueue -run
+  'TestStore|TestLogStore|TestBolt|WALFrom|Torn|Recover'` ok (255s);
+  TestStoreCrash at its default 2 rounds ok (20s); farmgate
+  runs/p22a2fix test PASS (1454 passed), race PASS (1454 passed).
+
+  Fixed; awaiting the orchestrator's check.
+
+  Fixed: walFromAbsent requires the recovery-cut note whether F is at or
+  before walFrom's start; history and every path checked, none reaches
+  that state without the note. Both mutants killed; TestStoreCrash and
+  farmgate runs/p22a2fix test and race PASS; TestClientBackupDBStreams
+  shown unrelated by probe and a 15/15 load-matched A/B. Accepted on the
+  orchestrator's check.

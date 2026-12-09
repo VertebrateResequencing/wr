@@ -64,11 +64,13 @@ const (
 	walFoldedRewoundLogMsg = "recovery moved history's folded position back to the log's damaged end"
 
 	// walFromAbsentLogMsg is logged at warn when recovery finds no wal file
-	// from the checkpoint's walFrom on, with history's folded position at
-	// that file's start: an earlier recovery removed the file as torn and moved
-	// the folded position back to it, and the store closed before writing it
+	// from the checkpoint's walFrom on, with history's folded position not
+	// past that file's start, and an earlier recovery's note that it removed
+	// the file as torn: it had moved the folded position back to the file's
+	// start if it was past it, and the store closed before writing the file
 	// again.
-	walFromAbsentLogMsg = "recovery found the checkpoint's walFrom wal file absent after a torn header was removed"
+	walFromAbsentLogMsg = "recovery found the checkpoint's walFrom wal file absent, as an earlier recovery " +
+		"noted removing it for a torn header"
 )
 
 var (
@@ -786,8 +788,8 @@ func (s *logStore) jobsOf(keys []logKey, refs [][2]wal.Ref, found map[wal.Ref][]
 // (see noteRecoveryCut), and the store closed before its writer made the file
 // again (spec C5): the folded position is then at its start, or, as a
 // checkpoint's backlog holds what history has yet to fold before it, before
-// its start with that note. The log
-// then ends at walFrom's start, and it is the next file.
+// its start, and the note is there either way. The log then ends at walFrom's
+// start, and it is the next file.
 //
 // With no checkpoint and no wal file, the log ends at file 1's start, unless
 // history has folded past it (see emptyLogEnd).
@@ -845,19 +847,20 @@ func (s *logStore) emptyLogEnd() (uint32, historyPos, uint32, error) {
 }
 
 // walFromAbsent reports whether err, walFilesFrom's of files from walFrom
-// from, is the walFrom file found missing with no file after it and either
-// history's folded position at its start, or before it, where the
-// checkpoint's backlog holds the rest, with an earlier recovery's note that
-// it removed the file as torn (see replay).
+// from, is the walFrom file found missing with no file after it, history's
+// folded position not past its start (before it, the checkpoint's backlog
+// holds the rest), and an earlier recovery's note that it removed the file as
+// torn (see replay). Without that note the file was lost, not removed: the
+// folded position is at its start after a conversion, and after a fold that
+// read the checkpoint's whole backlog, so it does not tell the two apart.
 func (s *logStore) walFromAbsent(err error, files []uint32, from uint32) bool {
 	if !errors.Is(err, errWALFromMissing) || len(files) != 0 {
 		return false
 	}
 
-	start := historyPos{file: from}
 	cut, noted := s.recoveryCuts[from]
 
-	return s.state.folded == start || (start.after(s.state.folded) && noted && cut == 0)
+	return !s.state.folded.after(historyPos{file: from}) && noted && cut == 0
 }
 
 // replayAt is replayFile of files[i], valid up to the end a later file's

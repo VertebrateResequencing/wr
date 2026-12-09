@@ -957,6 +957,19 @@ whether `openStore` (including E2's recovery of `.restoring`), E6 compact,
    `errStoreCorrupt` when no wal file from it on exists and F is at its start,
    or before it with the removal noted in `backup-cuts` (a cut at 0) (logged
    at warn): the log ends there, and the writer makes that file next.
+   Amended 2026-12-09 (PR review pass 22, A2): the note is required with F at
+   the start too, so a missing `walFrom` file is not `errStoreCorrupt` only
+   when no wal file from it on exists, F is not past its start, and
+   `backup-cuts` notes it removed as torn (a cut at 0). Recovery notes that cut
+   durably before it reports a file torn, so before it removes it, whatever F
+   is; `walFrom` is made durable before a checkpoint names it and before a
+   conversion publishes the store; and only a checkpoint deletes wal files,
+   those below its `walFrom`. So a `walFrom` missing with no note was lost,
+   with the writes it held. Before this, F at the start needed no note, and F
+   is there after a conversion and after a fold that read a checkpoint's whole
+   backlog, so a store that had lost every wal file from `walFrom` on opened
+   with only the checkpoint's state, losing every write since it, and the
+   warning said a torn header was removed.
    Amended 2026-12-05 (PR review pass 6, A2): with no checkpoint and no
    wal file at all, F past file 1's start is a missing file number, so
    `errStoreCorrupt`: history folded records of a file 1 that is gone,
