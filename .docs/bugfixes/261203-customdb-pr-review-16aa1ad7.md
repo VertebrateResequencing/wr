@@ -10609,7 +10609,7 @@
 
 ## Pass 17, area A5 (backup/compact/export), 2026-12-09
 
-- [ ] shipNewCheckpoint (store_backup_tick.go ~2447) returns the bare
+- [x] shipNewCheckpoint (store_backup_tick.go ~2447) returns the bare
   errCheckpointInvalid "checkpoint has no valid trailer" when the live
   ckptFrom checkpoint is damaged at runtime, so every tick's error names
   no file (the gap ee9550f9 closed for checkpointForBackup). Decision:
@@ -10624,7 +10624,7 @@
 
 ## Pass 17, area A6 (open/record/stats), 2026-12-09
 
-- [ ] A fold reading a damaged checkpoint backlog block fails with a bare
+- [x] A fold reading a damaged checkpoint backlog block fails with a bare
   wal error ("wal: ref names no undamaged record: offset 12503"), naming
   no file and not wrapping errStoreCorrupt: readBacklogBlock,
   firstBacklogPos and backlogOf (store_backlog.go ~270-397) return the
@@ -10634,3 +10634,11 @@
   (wal.ErrBadRef, a malformed header, an invalid trailer) there as
   errStoreCorrupt naming the checkpoint and offset, as backlogRecord does;
   plain read errors stay unwrapped. Fix with the pass 17 A5 item.
+
+  Both fixed together: checkpointCorrupt wraps checkpoint damage
+  (errCheckpointInvalid, wal.ErrBadRef, errBacklogMalformed) as
+  errStoreCorrupt naming checkpointPath under s.name (and the block
+  offset), at shipNewCheckpoint, previousMaxSeq, eachInPrevious,
+  backlogOf, firstBacklogPos and readBacklogBlock; read errors stay
+  unwrapped. Eight mutants killed; farmgate runs/p17ckptnames test and
+  race PASS. Accepted on the orchestrator's check.

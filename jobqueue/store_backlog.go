@@ -298,7 +298,8 @@ func (b *backlogBlockRead) record(ref wal.Ref, rec []byte) error {
 // is not before from and not a spec copy, with its spec if it has one. It
 // returns where it stopped if it reached a record of another frame in the wal
 // than the last it noted once r has read its chunk's records, or if the block
-// is not a backlog block, the cut.
+// is not a backlog block, the cut. A damaged block is errStoreCorrupt naming
+// the checkpoint and off (see checkpointCorrupt).
 func (r *foldRead) readBacklogBlock(f *os.File, off uint64, refFile uint32, from historyPos) (*historyPos,
 	error) {
 	b := backlogBlockRead{r: r, refFile: refFile, from: from}
@@ -308,14 +309,21 @@ func (r *foldRead) readBacklogBlock(f *os.File, off uint64, refFile uint32, from
 		err = nil
 	}
 
-	return b.stop, err
+	if err != nil {
+		path := checkpointPath(r.s.name, refFile&^checkpointRefFlag)
+
+		return nil, checkpointCorrupt(fmt.Sprintf("%s at %d", path, off), err)
+	}
+
+	return b.stop, nil
 }
 
 // foldBacklog is the folder's note of the newest checkpoint's backlog: its
-// cut, its block offsets and the index of its first backlog block (len of
-// offsets if it has none).
+// cut, its file under dbFile as configured, its block offsets and the index of
+// its first backlog block (len of offsets if it has none).
 type foldBacklog struct {
 	ckpt    uint32
+	path    string
 	offsets []uint64
 	first   int
 }
@@ -327,7 +335,7 @@ type foldBacklog struct {
 // starting at from may hold none of that frame's first records.
 func (b *foldBacklog) startBlock(f *os.File, from historyPos) (int, error) {
 	notBefore, err := searchBlocks(len(b.offsets)-b.first, func(i int) (bool, error) {
-		pos, _, errf := firstBacklogPos(f, b.offsets[b.first+i])
+		pos, _, errf := firstBacklogPos(f, b.path, b.offsets[b.first+i])
 
 		return !from.after(historyPos{file: pos.File, off: pos.Off}), errf
 	})
@@ -360,8 +368,9 @@ func searchBlocks(n int, pred func(i int) (bool, error)) (int, error) {
 
 // firstBacklogPos returns the position its header names of the first record of
 // the block at off in checkpoint f, and whether the block is a backlog block,
-// which starts with a header.
-func firstBacklogPos(f *os.File, off uint64) (wal.Ref, bool, error) {
+// which starts with a header. A damaged block is errStoreCorrupt naming path,
+// f's file under dbFile as configured, and off (see checkpointCorrupt).
+func firstBacklogPos(f *os.File, path string, off uint64) (wal.Ref, bool, error) {
 	var (
 		pos     wal.Ref
 		backlog bool
@@ -379,27 +388,33 @@ func firstBacklogPos(f *os.File, off uint64) (wal.Ref, bool, error) {
 
 		return errh
 	})
+	if err != nil {
+		return wal.Ref{}, false, checkpointCorrupt(fmt.Sprintf("%s at %d", path, off), err)
+	}
 
-	return pos, backlog, err
+	return pos, backlog, nil
 }
 
 // backlogOf returns the folder's note of the backlog of checkpoint ckpt, open
 // as f, finding its first backlog block once per checkpoint. Only the folder,
-// holding foldMu, calls it.
+// holding foldMu, calls it. Damage to f is errStoreCorrupt naming it (see
+// checkpointCorrupt).
 func (s *logStore) backlogOf(f *os.File, ckpt uint32) (*foldBacklog, error) {
 	if s.foldBacklog != nil && s.foldBacklog.ckpt == ckpt {
 		return s.foldBacklog, nil
 	}
 
+	path := checkpointPath(s.name, ckpt)
+
 	offsets, err := readCheckpointTrailer(f)
 	if err != nil {
-		return nil, err
+		return nil, checkpointCorrupt(path, err)
 	}
 
-	b := &foldBacklog{ckpt: ckpt, offsets: offsets}
+	b := &foldBacklog{ckpt: ckpt, path: path, offsets: offsets}
 
 	b.first, err = searchBlocks(len(offsets), func(i int) (bool, error) {
-		_, backlog, errf := firstBacklogPos(f, offsets[i])
+		_, backlog, errf := firstBacklogPos(f, path, offsets[i])
 
 		return backlog, errf
 	})

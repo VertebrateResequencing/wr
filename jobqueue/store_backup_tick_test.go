@@ -4094,6 +4094,66 @@ func divergeLiveJob(ctx context.Context, s *logStore, job *Job) func() {
 	return undo
 }
 
+func TestLogStoreIncrementalBackupDamagedLiveCheckpoint(t *testing.T) {
+	if runnermode || servermode {
+		return
+	}
+
+	ctx := context.Background()
+
+	Convey("Given a log store with incremental backups at the target of a link at the db file, whose newest "+
+		"checkpoint is not yet shipped", t, func() {
+		withManualBackupTicks()
+		pauseLogFolder()
+
+		cfg := incBackupConfig(t, internal.Production)
+		target := filepath.Join(t.TempDir(), "target.db")
+		So(os.Symlink(target, cfg.dbFile), ShouldBeNil)
+
+		s := openIncBackupStore(ctx, cfg)
+
+		addIncTestJobs(ctx, s, "inc damaged a", 5)
+		checkpointed(s)
+		So(s.backupTick(), ShouldBeNil)
+		addIncTestJobs(ctx, s, "inc damaged b", 5)
+
+		ckpt := checkpointed(s)
+		path := checkpointPath(target, ckpt)
+
+		soCorruptNaming := func(err error, cause error) {
+			So(err, ShouldWrap, errStoreCorrupt)
+			So(err, ShouldWrap, cause)
+			So(err.Error(), ShouldContainSubstring, checkpointPath(cfg.dbFile, ckpt))
+		}
+
+		Convey("once its trailer is damaged, each tick and a checkpoint fail with errStoreCorrupt naming its "+
+			"file under the db file", func() {
+			damageTrailerFrame(path)
+
+			for range 2 {
+				soCorruptNaming(s.backupTick(), errCheckpointInvalid)
+			}
+
+			addIncTestJobs(ctx, s, "inc damaged c", 5)
+			soCorruptNaming(s.checkpoint(), errCheckpointInvalid)
+		})
+
+		Convey("once a block is damaged, a checkpoint fails with errStoreCorrupt naming its file under the db "+
+			"file", func() {
+			f, err := os.Open(path)
+			So(err, ShouldBeNil)
+
+			offsets, err := readCheckpointTrailer(f)
+			So(errors.Join(err, f.Close()), ShouldBeNil)
+
+			flipByteAt(path, int64(offsets[0])+wal.FrameHeader) //nolint:gosec // an offset
+
+			addIncTestJobs(ctx, s, "inc damaged c", 5)
+			soCorruptNaming(s.checkpoint(), wal.ErrBadRef)
+		})
+	})
+}
+
 func TestLogStoreIncrementalBackupTicker(t *testing.T) {
 	if runnermode || servermode {
 		return

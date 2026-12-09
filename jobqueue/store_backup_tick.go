@@ -2440,13 +2440,14 @@ func (s *logStore) keepCheckpoint(ckpt uint32, histFrom historyPos) {
 
 // shipNewCheckpoint ships checkpoint ckpt if its histFrom is at or below the
 // shipped history's folded position, reporting whether it did, else keeps it
-// back (see keepCheckpoint).
+// back (see keepCheckpoint). Damage to it is errStoreCorrupt naming it (see
+// checkpointCorrupt).
 func (s *logStore) shipNewCheckpoint(ckpt uint32) (bool, error) {
 	b := s.inc
 
 	header, _, f, err := openCheckpoint(s.dir, ckpt)
 	if err != nil {
-		return false, err
+		return false, checkpointCorrupt(checkpointPath(s.name, ckpt), err)
 	}
 
 	if err = f.Close(); err != nil {

@@ -30,6 +30,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -323,6 +324,90 @@ func TestLogStoreCheckpointBacklogModifyOfNonLiveKey(t *testing.T) {
 			foldOverlay(reopened)
 			So(foldCrashAnswers(ctx, reopened, jobs), ShouldEqual, before)
 		})
+	})
+}
+
+func TestLogStoreFoldDamagedBacklog(t *testing.T) {
+	if runnermode || servermode {
+		return
+	}
+
+	ctx := context.Background()
+
+	Convey("Given a log store with its folder paused, 3000 jobs added and archived, and a checkpoint carrying "+
+		"them in its backlog, over many blocks", t, func() {
+		pauseLogFolder()
+
+		s, dir := openTestLogStore(t, ctx)
+
+		jobs := testLogJobs("fold damaged backlog", "damaged", 3000)
+		_, err := s.storeNewJobsGuarded(ctx, jobs, false, nil)
+		So(err, ShouldBeNil)
+		So(archiveConcurrently(s, jobs, time.Now().Truncate(time.Second)), ShouldBeNil)
+
+		ckpt := checkpointed(s)
+		path := checkpointPath(dir, ckpt)
+		named := checkpointPath(s.name, ckpt)
+
+		soCorruptNaming := func(err error) {
+			So(err, ShouldWrap, errStoreCorrupt)
+			So(err.Error(), ShouldContainSubstring, named)
+		}
+
+		f, err := os.Open(path)
+		So(err, ShouldBeNil)
+
+		offsets, err := readCheckpointTrailer(f)
+		So(errors.Join(err, f.Close()), ShouldBeNil)
+		So(len(offsets), ShouldBeGreaterThan, 8)
+
+		// A fold finds where to start in the backlog by bisecting its blocks,
+		// so it reads the middle one first, and then the backlog in order, so
+		// it reads the last one only once it gets there.
+		for _, block := range []struct {
+			name string
+			off  uint64
+		}{
+			{"middle", offsets[len(offsets)/2]},
+			{"last", offsets[len(offsets)-1]},
+		} {
+			Convey(fmt.Sprintf("a fold fails with errStoreCorrupt naming the checkpoint and block when the %s "+
+				"block is damaged", block.name), func() {
+				flipByteAt(path, int64(block.off)+wal.FrameHeader+40) //nolint:gosec // an offset
+
+				err = s.foldNow()
+				soCorruptNaming(err)
+				So(err, ShouldWrap, wal.ErrBadRef)
+				So(err.Error(), ShouldContainSubstring, fmt.Sprintf("%s at %d", named, block.off))
+			})
+		}
+
+		Convey("a fold fails with errStoreCorrupt naming the checkpoint when its trailer is damaged", func() {
+			damageTrailerFrame(path)
+
+			soCorruptNaming(s.foldNow())
+		})
+
+		Convey("a fold fails with the error reading the checkpoint, not errStoreCorrupt, when it cannot be read",
+			func() {
+				f, err := s.segmentFile(ckpt | checkpointRefFlag)
+				So(err, ShouldBeNil)
+
+				Reset(func() {
+					reopened, erro := os.Open(path)
+					So(erro, ShouldBeNil)
+
+					s.filesMu.Lock()
+					s.files[ckpt|checkpointRefFlag] = reopened
+					s.filesMu.Unlock()
+				})
+
+				So(f.Close(), ShouldBeNil)
+
+				err = s.foldNow()
+				So(err, ShouldWrap, os.ErrClosed)
+				So(errors.Is(err, errStoreCorrupt), ShouldBeFalse)
+			})
 	})
 }
 

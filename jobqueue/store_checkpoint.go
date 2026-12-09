@@ -476,20 +476,23 @@ func (m *checkpointMerge) each(fn func(ref wal.Ref, rec []byte) error) error {
 }
 
 // eachInPrevious calls fn with every record of the previous checkpoint, if any,
-// until fn returns an error.
+// until fn returns an error. Damage to it is errStoreCorrupt naming it (see
+// checkpointCorrupt).
 func (m *checkpointMerge) eachInPrevious(fn func(ref wal.Ref, rec []byte) error) error {
 	if m.prev == 0 {
 		return nil
 	}
 
 	_, offsets, f, err := openCheckpoint(m.s.dir, m.prev)
-	if err != nil {
-		return err
+	if err == nil {
+		err = errors.Join(eachCheckpointRecord(f, offsets, m.prev|checkpointRefFlag, fn), f.Close())
 	}
 
-	err = eachCheckpointRecord(f, offsets, m.prev|checkpointRefFlag, fn)
+	if err != nil {
+		return checkpointCorrupt(checkpointPath(m.s.name, m.prev), err)
+	}
 
-	return errors.Join(err, f.Close())
+	return nil
 }
 
 // eachCheckpointRecord calls fn with each record of the blocks at offsets in
@@ -507,6 +510,24 @@ func eachCheckpointRecord(f *os.File, offsets []uint64, refFile uint32, fn func(
 	}
 
 	return nil
+}
+
+// checkpointCorrupt returns err, the error of reading the checkpoint where
+// names, as errStoreCorrupt naming it, if err is evidence of damage: no valid
+// trailer or header (errCheckpointInvalid), a frame with no whole, undamaged
+// record (wal.ErrBadRef) or a malformed backlog header. where is the
+// checkpoint's file under dbFile as configured, then where in it, if known.
+// Any other error is from reading the file, such as EIO or ESTALE, which is no
+// evidence of damage, or is already errStoreCorrupt, naming where it is, so it
+// is returned as it is.
+func checkpointCorrupt(where string, err error) error {
+	damaged := errors.Is(err, errCheckpointInvalid) || errors.Is(err, wal.ErrBadRef) ||
+		errors.Is(err, errBacklogMalformed)
+	if !damaged || errors.Is(err, errStoreCorrupt) {
+		return err
+	}
+
+	return fmt.Errorf("%w: checkpoint %s: %w", errStoreCorrupt, where, err)
 }
 
 // eachInWAL calls fn with every record of wal file n before limit, but its
@@ -806,7 +827,7 @@ func (s *logStore) newCheckpointMerge(walFrom uint32, histFrom historyPos) (*che
 	// The previous checkpoint's highest seq may be of a record it does not
 	// hold, such as a delete's.
 	if m.state.maxSeq, err = previousMaxSeq(s.dir, m.prev); err != nil {
-		return nil, err
+		return nil, checkpointCorrupt(checkpointPath(s.name, m.prev), err)
 	}
 
 	if err = m.findFiles(); err != nil {
