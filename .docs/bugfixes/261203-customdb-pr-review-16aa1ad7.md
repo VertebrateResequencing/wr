@@ -10495,7 +10495,7 @@
 
 ## Pass 16, area A9 (cmd/tooling/docs), 2026-12-09
 
-- [ ] DEVELOPERS.md's on-disk table row "any other subdirectory | not the
+- [x] DEVELOPERS.md's on-disk table row "any other subdirectory | not the
   store's, whatever its name; an open keeps it, warning of one named .tmp
   or SOURCE" (~625) contradicts the pass 6 rule: an open refuses a
   non-regular entry under any name a store writes (refuseStoreNamesTaken).
@@ -10510,10 +10510,31 @@
   directory or link at a database file's name, in managerdbfile or its
   backup, makes the start, every backup, or a restore fail naming it,
   leaving it in place.
-- [ ] The CHANGELOG has no Fixed entry for a cut-short bbolt database
+  - Approach: DEVELOPERS.md table gains a row for a non-regular entry
+    under a name a store writes (isStoreWritten: the table's names, with
+    `.tmp`, staging names, SOURCE) but backup-stage.tmp/, which an open,
+    compaction or read refuses and the dev wipe keeps
+    (refuseStoreNamesTaken, TestStoreOpenRefusesStoreNamesNotRegular,
+    TestStoreOpenKeepsDirectoriesNamedAsStoreFiles); "any other
+    subdirectory" narrowed to names no store writes, dropping SOURCE from
+    its warning (removeTmpEntry still warns of a foreign `.tmp`). The
+    backup-mark paragraph says a non-regular backup-mark/backup-mark.tmp
+    makes ticks and restores refuse (isBackupNameTaken via
+    dirTarget.readDir) and the wipe keeps and names it. One CHANGELOG
+    sentence added to the "only files it wrote" bullet.
+- [x] The CHANGELOG has no Fixed entry for a cut-short bbolt database
   file, which crashed every develop `wr manager start` with SIGBUS
   (reviewer reproduced with bbolt v1.4.3 and develop's open options) and
   is now refused as corrupt and restored from backup at conversion.
   Decision: add a Fixed bullet saying so, and that a page that cannot be
   read in while converting now fails the start with a clear error instead
   of crashing.
+  - Approach: new Fixed group "If the database file was damaged", after
+    "If the manager crashed", with one bullet: a cut-short file
+    (checkBoltLength, errBoltTruncated -> errStoreCorrupt via failed, so
+    restored from backup) and a page fault (errBoltPageFault, a
+    boltReadError -> ErrDBUnreadable, whose start advice says to start wr
+    again), per spec E1's 2026-12-09 note.
+
+  Both doc items fixed as decided; lint 0 issues, farmgate runs/p16docs
+  test PASS. Accepted on the orchestrator's check.

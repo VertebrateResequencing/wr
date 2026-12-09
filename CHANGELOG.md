@@ -72,22 +72,24 @@ project adheres to [Semantic Versioning](http://semver.org/).
   of its own, naming one of them, or whose `IDENTITY` file wr did not write. It
   also refuses to restore a damaged database directory from backup while the
   directory holds a file wr did not write. In each case it leaves everything in
-  place: move the file out and start the manager again. A restore leaves out the
-  files in the backup that wr did not write, and the development wipe deletes
-  only the files wr wrote; each names the rest in a warning. Recovery and
-  backups keep `.tmp` files wr did not write, and name them in a warning. While
-  a backup directory or S3 prefix holds a `VERSION` or `IDENTITY` that wr did
-  not write, or holds files or directories wr did not write and none of its own,
-  every backup fails, with an error logged at most once a minute, until those
-  files are moved. An empty directory and `lost+found` hold nothing, so a backup
-  directory holding only those, such as a new mount point, is a new backup.
-  `lost+found` in the `managerdbfile` directory also holds nothing, so
-  `managerdbfile` can be a new mount point, but wr cannot replace one: restoring
-  it from backup, or putting back the `managerdbfile.sync` a cloud teardown
-  saved, fails saying wr could not remove it, and leaves it in place. A start
-  that resumes an interrupted conversion refuses, changing nothing, when the
-  kept `db.bolt-pre-<version>` file is gone or something else is at
-  `managerdbfile`, and says what to move or put back.
+  place: move the file out and start the manager again. A directory or link
+  under the name of one of wr's database files, in `managerdbfile` or its
+  backup, likewise makes the start, every backup or a restore fail, naming it
+  and leaving it in place. A restore leaves out the files in the backup that wr
+  did not write, and the development wipe deletes only the files wr wrote; each
+  names the rest in a warning. Recovery and backups keep `.tmp` files wr did not
+  write, and name them in a warning. While a backup directory or S3 prefix holds
+  a `VERSION` or `IDENTITY` that wr did not write, or holds files or directories
+  wr did not write and none of its own, every backup fails, with an error logged
+  at most once a minute, until those files are moved. An empty directory and
+  `lost+found` hold nothing, so a backup directory holding only those, such as a
+  new mount point, is a new backup. `lost+found` in the `managerdbfile`
+  directory also holds nothing, so `managerdbfile` can be a new mount point, but
+  wr cannot replace one: restoring it from backup, or putting back the
+  `managerdbfile.sync` a cloud teardown saved, fails saying wr could not remove
+  it, and leaves it in place. A start that resumes an interrupted conversion
+  refuses, changing nothing, when the kept `db.bolt-pre-<version>` file is gone
+  or something else is at `managerdbfile`, and says what to move or put back.
 - The `managerdbbatchdelay` and `managerdbbatchsize` config options are
   removed, as the new database format has no batched writes to tune. Config
   files that set them still load.
@@ -173,6 +175,13 @@ Performance only.
   which never had the reply, no longer fails with "bad job" when it sends the
   report again after the restart, if another runner has taken the command on
   meanwhile.
+
+#### If the database file was damaged
+- A database file cut short, which made every `wr manager start` crash, is
+  now taken as damaged and restored from the backup when this wr first
+  converts it. A page of the old database file that cannot be read while
+  converting now fails the start with an error saying to start wr again,
+  instead of crashing.
 
 #### If the manager could not be reached
 - A request to the manager (from `wr` commands, runners or the Go client)

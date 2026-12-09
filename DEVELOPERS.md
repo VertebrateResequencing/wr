@@ -622,7 +622,8 @@ any other file wr did not write:
 | `backup-stage.tmp/` | the directory a backup tick downloads an S3 backup's files into, with the part files the download stages beside them; the tick removes it, and an open deletes one a crash left, with all in it. Only in the store's directory: a directory of that name in a backup is not wr's |
 | any other `*.tmp` | not the store's; an open keeps it and names it in a warning |
 | `lost+found/` | counts for nothing, so a directory holding only it, such as a new mount point, holds no store; wr never reads, writes or removes it, and a backup leaves it out. wr cannot replace a directory holding one: restoring it from backup, or putting back a teardown's `.sync`, fails saying wr could not remove it, leaving it in place |
-| any other subdirectory | not the store's, whatever its name; an open keeps it, warning of one named `.tmp` or `SOURCE` |
+| a directory, symbolic link or anything else not a regular file, under a name a store writes (any above or below, also followed by `.tmp`, a backup staging name, or `SOURCE`) but `backup-stage.tmp/` | not the store's; an open, compaction or read of the store refuses it, naming it, and changes nothing; the development wipe keeps it |
+| any other subdirectory | not the store's, under a name no store writes; an open keeps it, warning of one named `.tmp` |
 | `backup-cuts` | wal files recovery cut, which the next backup tick must match |
 | `backup-merged` | a line `n m` (8-digit hex) for each sealed segment n `wr manager compact` merged away while a backup location was set, m being the segment it merged n into; the next backup tick deletes the backup's n only once it has shipped m, which the store must hold (and, as an extra guard, no line may name as merged away); a line without m proves nothing, so that n is kept; the tick deletes the file once it names nothing |
 
@@ -648,15 +649,20 @@ the backup was put back. Its content decides whether it is wr's (26 base32
 characters and a newline), and it never makes a directory a store or a
 backup on its own; a tick refuses a backup whose `backup-mark` is not wr's.
 A restore never copies it into a store, and a store's directory never holds
-one. A backup directory holding nothing but `lost+found` (never read) and
-empty subdirectories, as a new mount point or a directory made for it does,
-is a new backup: an open restores nothing from it, the first tick makes the
-backup there, and both leave those subdirectories in place. A `managerdbfile`
-directory holding only `lost+found` likewise holds no store, and an open
-with no backup or `.sync` makes the store in it, but wr cannot replace the
-directory, as the table above says. `wr manager backup -p` writes a tar of
-`VERSION`, a checkpoint, the segments and the log, which a manager started
-with that file as its `managerdbfile` restores.
+one. In a directory backup, anything but a regular file at `backup-mark` or
+`backup-mark.tmp`, as at any other name a backup writes, such as a
+directory, empty or not, or a symbolic link, makes every tick and restore
+refuse the backup, naming it and changing nothing; the development wipe
+keeps it, naming it in a warning. A backup directory holding nothing but
+`lost+found` (never read) and empty subdirectories, as a new mount point or
+a directory made for it does, is a new backup: an open restores nothing from
+it, the first tick makes the backup there, and both leave those
+subdirectories in place. A `managerdbfile` directory holding only
+`lost+found` likewise holds no store, and an open with no backup or `.sync`
+makes the store in it, but wr cannot replace the directory, as the table
+above says. `wr manager backup -p` writes a tar of `VERSION`, a checkpoint,
+the segments and the log, which a manager started with that file as its
+`managerdbfile` restores.
 
 **Key index in memory.** The history keeps every completed job's key in a
 heap index, about 50-100MB at production's 2.15M completed jobs
