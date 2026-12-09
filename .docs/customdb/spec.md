@@ -3823,7 +3823,14 @@ replaced that might be the only copy of data:
   nothing: any other subdirectory, empty included, and a `lost+found`
   that is not a directory, are files no store writes, so the directory
   is still refused (`errNotStoreOrFile`). Before this, a store directory
-  at an ext4 mount point was refused as not a store's.
+  at an ext4 mount point was refused as not a store's. Amended again
+  2026-12-09 (review follow-up): a damaged store whose directory holds a
+  `lost+found` directory, with a backup, is no longer refused with
+  `errDamagedStoreHoldsForeign`, which advised moving `lost+found` out,
+  but fails, before anything is restored, with `ErrDBUnreadable` saying
+  wr could not remove the directory to replace it with a store restored
+  from backup, leaving it and the backup untouched, since a restore's
+  rename would move `lost+found` and a mount point cannot be renamed.
 
 **Package:** `jobqueue/`
 **File:** `jobqueue/store_open.go`, `jobqueue/store_restore.go`,

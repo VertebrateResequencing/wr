@@ -9807,7 +9807,7 @@
   Accepted on the orchestrator's check (gates green in farmgate
   runs/p12a5lf2, four mutants killed).
 
-- [ ] Restoring over a damaged store at dbFile that holds lost+found (an
+- [x] Restoring over a damaged store at dbFile that holds lost+found (an
   ext4 mount point) is refused by refuseRestoringOverForeign
   (store_restore.go) with errDamagedStoreHoldsForeign, advising the
   operator to move lost+found out, which cannot be done. Found by the
@@ -9818,3 +9818,28 @@
   Replacing a mount point by rename is not supported (decision, no change:
   the open and restore replace dbFile by rename, which a mount point
   cannot take; the refusal names dbFile and leaves everything intact).
+
+  Red (2026-12-09, before the fix, the two new Conveys of
+  `TestStoreOpenDirectoryHoldingLostFound`):
+  `go test -tags netgo -count 1 ./jobqueue -run 'TestStoreOpenDirectoryHoldingLostFound'`
+
+  ```text
+  Line 703: Expected error("the damaged store holds a file no store
+    writes, so it was not restored from backup: .../007/queue.db is a
+    damaged store, but it holds lost+found, which no store writes; it has
+    been left untouched, so move that file out of it and start wr again
+    to restore it from backup (the damage: store is corrupt: ... has no
+    VERSION)") to wrap error("could not open the database") but it didn't.
+  (likewise .../008, the self-contained backup)
+  Line 746: Expected '... .../010/queue.db is a damaged store, but it
+    holds lost+found, which no store writes; ...' to contain substring
+    ' is a damaged store, but it holds zzz.txt,' (but it didn't)!
+  --- FAIL: TestStoreOpenDirectoryHoldingLostFound (0.24s)
+  ```
+
+  Fixed: refuseRestoringOverForeign uses countsForNothing; new
+  refuseReplacingLostFound refuses up front with ErrDBUnreadable "could
+  not remove it" (wrapping errStoreDirHoldsLostFound and the damage), so
+  no restore is built and lost+found is never moved. Five mutants killed;
+  farmgate runs/p12a5rs test and race PASS. Accepted on the
+  orchestrator's check.

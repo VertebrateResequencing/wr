@@ -567,6 +567,10 @@ func TestStoreOpenDirectoryHoldingLostFound(t *testing.T) {
 
 	ctx := context.Background()
 
+	// damagedWAL, a wal file with no VERSION beside it, makes a damaged store
+	// of a directory at the db file.
+	const damagedWAL = "00000001.wal"
+
 	conveyUnlessRoot("Given a log store's backups, and a directory at its db file holding only an unreadable "+
 		"lost+found, as an ext4 mount point does", t, func() {
 		f := newRestoreFixture(ctx, t)
@@ -676,6 +680,77 @@ func TestStoreOpenDirectoryHoldingLostFound(t *testing.T) {
 				result := openRestoring(ctx, f.cfg)
 				So(result.err, ShouldWrap, errNotStoreOrFile)
 				So(dirNames(t, f.cfg.dbFile), ShouldResemble, before)
+			})
+		}
+	})
+
+	conveyUnlessRoot("Given a log store's backups, and a damaged store at its db file whose directory also "+
+		"holds an unreadable lost+found, as an ext4 mount point does", t, func() {
+		f := newRestoreFixture(ctx, t)
+		So(os.RemoveAll(f.cfg.dbFile), ShouldBeNil)
+
+		wal := filepath.Join(f.cfg.dbFile, damagedWAL)
+		plantFileHolding(wal, "a damaged store's wal")
+
+		lostFound := plantUnreadableLostFound(f.cfg.dbFile)
+
+		for name, backup := range map[string]string{"backup directory": f.backupDir, "self-contained backup": f.backupTar} {
+			Convey("with a "+name+", an open does not refuse lost+found as a file no store writes, but fails "+
+				"saying it could not remove the directory, as at a mount point, leaving it and the backups "+
+				"untouched", func() {
+				f.cfg.dbBkFile = backup
+				backupDir := storeDirIdentity(t, f.backupDir)
+				backupTar := sha256Of(f.backupTar)
+
+				result := openRestoring(ctx, f.cfg)
+				So(result.s, ShouldBeNil)
+				So(result.err, ShouldWrap, ErrDBUnreadable)
+				So(result.err, ShouldWrap, errStoreCorrupt)
+				So(errors.Is(result.err, errDamagedStoreHoldsForeign), ShouldBeFalse)
+				So(result.err.Error(), ShouldContainSubstring, "it holds a damaged store, and wr was replacing it "+
+					"with "+freshReplacedByBackup+", but could not remove it")
+				So(dirNames(t, f.cfg.dbFile), ShouldResemble, []string{damagedWAL, lostFoundName})
+
+				data, err := os.ReadFile(wal)
+				So(err, ShouldBeNil)
+				So(string(data), ShouldEqual, "a damaged store's wal")
+				soLostFoundKept(lostFound)
+				soNoRestoreLeftovers(f.cfg.dbFile)
+				So(storeDirIdentity(t, f.backupDir), ShouldResemble, backupDir)
+				So(sha256Of(f.backupTar), ShouldEqual, backupTar)
+			})
+		}
+	})
+
+	Convey("Given a log store's backup, and a damaged store at its db file", t, func() {
+		f := newRestoreFixture(ctx, t)
+		f.cfg.dbBkFile = f.backupDir
+		So(os.RemoveAll(f.cfg.dbFile), ShouldBeNil)
+		plantFile(filepath.Join(f.cfg.dbFile, damagedWAL))
+
+		for name, also := range map[string]struct {
+			plant   func()
+			foreign string
+		}{
+			"a regular file named lost+found": {func() {
+				plantFileHolding(filepath.Join(f.cfg.dbFile, lostFoundName), "not a directory")
+			}, lostFoundName},
+			"a lost+found and, after it, a file no store writes": {func() {
+				So(os.Mkdir(filepath.Join(f.cfg.dbFile, lostFoundName), logStoreDirPerm), ShouldBeNil)
+				plantFile(filepath.Join(f.cfg.dbFile, "zzz.txt"))
+			}, "zzz.txt"},
+		} {
+			Convey("also holding "+name+", an open refuses to restore over what no store writes, leaving it "+
+				"untouched", func() {
+				also.plant()
+
+				before := storeDirIdentity(t, f.cfg.dbFile)
+
+				result := openRestoring(ctx, f.cfg)
+				So(result.err, ShouldWrap, errDamagedStoreHoldsForeign)
+				So(result.err.Error(), ShouldContainSubstring, " is a damaged store, but it holds "+also.foreign+",")
+				So(storeDirIdentity(t, f.cfg.dbFile), ShouldResemble, before)
+				soNoRestoreLeftovers(f.cfg.dbFile)
 			})
 		}
 	})

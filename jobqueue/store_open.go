@@ -157,6 +157,12 @@ var (
 	errDamagedStoreHoldsForeign = errors.New("the damaged store holds a file no store writes, so it was not " +
 		"restored from backup")
 
+	// errStoreDirHoldsLostFound is the error of a damaged store directory at
+	// dbFile that holds a lost+found, which a restore would move and remove
+	// with it, so it is not replaced (see refuseReplacingLostFound).
+	errStoreDirHoldsLostFound = errors.New("it holds " + lostFoundName + ", as a mount point does, which wr " +
+		"never moves or removes")
+
 	// errStoreNameTaken is the error of a store directory holding, under the
 	// name of a file a store writes (see isStoreWritten), something that is
 	// not a regular file, such as a directory or a symbolic link, which no

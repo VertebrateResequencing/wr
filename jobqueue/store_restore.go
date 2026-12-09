@@ -466,6 +466,10 @@ func restoreCorruptLogStore(ctx context.Context, cfg storeConfig, cause error) (
 		return nil, "", err
 	}
 
+	if err = refuseReplacingLostFound(cfg, cause); err != nil {
+		return nil, "", err
+	}
+
 	if err = restoreLogStore(ctx, cfg, backup); err != nil {
 		return nil, fmt.Sprintf("tried to recreate corrupt (?) db file %s from %s (error with original db file "+
 			"was: %s)", cfg.configuredDBFile, backup.describe(), cause), errors.Join(cause, err)
@@ -519,8 +523,11 @@ func restoresFrom(cfg storeConfig) bool {
 // first such file and wrapping cause, the damage, if cfg.dbFile is a
 // directory holding a file no store writes (see isStoreWrittenIn), such as an
 // IDENTITY holding no store's identity, which a restore, setting the
-// directory aside and removing it, would delete. An IDENTITY it cannot read
-// fails it with that error, as it is not known to be wr's to delete.
+// directory aside and removing it, would delete; but what counts for nothing
+// in a store's directory (see countsForNothing), its backup stage and a
+// lost+found, which refuseReplacingLostFound judges, is not such a file. An
+// IDENTITY it cannot read fails it with that error, as it is not known to be
+// wr's to delete.
 func refuseRestoringOverForeign(cfg storeConfig, cause error) error {
 	entries, err := os.ReadDir(cfg.dbFile)
 
@@ -537,7 +544,7 @@ func refuseRestoringOverForeign(cfg storeConfig, cause error) error {
 			return unreadableOr(errw, cfg.configuredDBFile)
 		}
 
-		if !written && !isBackupStage(entry) {
+		if !written && !countsForNothing(cfg.dbFile, entry, true) {
 			return fmt.Errorf("%w: %s is a damaged store, but it holds %s, which no store writes; it has been "+
 				"left untouched, so move that file out of it and start wr again to restore it from backup "+
 				"(the damage: %w)", errDamagedStoreHoldsForeign, cfg.configuredDBFile, entry.Name(), cause)
@@ -545,6 +552,31 @@ func refuseRestoringOverForeign(cfg storeConfig, cause error) error {
 	}
 
 	return nil
+}
+
+// refuseReplacingLostFound returns ErrDBUnreadable wrapping
+// errStoreDirHoldsLostFound and cause, the damage, saying wr could not remove
+// cfg.dbFile, if it is a directory holding a lost+found (see isLostFound), as
+// an ext4 mount point does: a restore, setting the directory aside by rename
+// and removing it, would move and remove the lost+found, which wr never does,
+// and a mount point cannot be renamed. Nothing is restored, so nothing is
+// left beside dbFile, and dbFile is left untouched, as the removal of a
+// directory holding no store leaves one it cannot remove (see removeFreshDir).
+func refuseReplacingLostFound(cfg storeConfig, cause error) error {
+	info, err := os.Lstat(filepath.Join(cfg.dbFile, lostFoundName))
+
+	switch {
+	case errors.Is(err, fs.ErrNotExist), errors.Is(err, syscall.ENOTDIR):
+		return nil
+	case err != nil:
+		return unreadableOr(err, cfg.configuredDBFile)
+	case !isLostFound(fs.FileInfoToDirEntry(info)):
+		return nil
+	}
+
+	return &dbUnreadableError{name: cfg.configuredDBFile, err: fmt.Errorf("%w (the damage: %w)",
+		errStoreDirHoldsLostFound, cause), done: "it holds a damaged store, and wr was replacing it with " +
+		freshReplacedByBackup + ", but could not remove it; it has been left untouched"}
 }
 
 // restoreLogStore replaces cfg.dbFile, dbFile below, with a store restored
