@@ -10711,3 +10711,14 @@
   production code). Message wording kept: restoring a bbolt backup is a
   conversion. Farmgate runs/p17small test and race PASS. Accepted on the
   orchestrator's check.
+
+## Pass 18, area A1 (live log), 2026-12-09
+
+- [ ] appendArchive (store_log.go ~2450) ends `return a, s.writeArchive(&a,
+  k, &f)`, but writeArchive sets a.w and a.settled through the pointer, and
+  the Go spec leaves the order of reading the plain operand `a` and the
+  call unspecified (spec example `[]int{a, f()}`). gc calls first, so it
+  works today; a compiler reading `a` first would return a nil a.w, skip
+  the durable wait and settleArchive, and leave s.inFlight[k] set so a
+  later guarded add's awaitAtRisk hangs. Unproven under gc. Decision: take
+  the error into a variable first, then return a.
