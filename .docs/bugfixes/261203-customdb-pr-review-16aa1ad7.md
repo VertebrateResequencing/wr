@@ -9937,7 +9937,7 @@
 
 ## Pass 13, area A2 (wal/recovery), 2026-12-09
 
-- [ ] wal.ParseNameNumber (jobqueue/wal/files.go) accepts 00000000, a
+- [x] wal.ParseNameNumber (jobqueue/wal/files.go) accepts 00000000, a
   number wr never writes (wal files, checkpoints and history segments are
   numbered from 1), so a planted 00000000.wal, .ckpt or .hist is taken for
   a store file: without a checkpoint the open fails "wal file 00000001 is
@@ -9952,3 +9952,34 @@
   writes 0), so such files are foreign, as the pass 10 A2 exact-name rule
   has it; spec step 3's "any other NNNNNNNN.hist.tmp" means a name wr
   writes, amended to say numbers start at 1.
+  - Caller audit: every name parse (SegmentNumber, checkpointNumber,
+    histSegmentNumber, isHistSegmentTmp, isStoreTmpName, parseBackupPart,
+    previousSegment) goes through ParseNameNumber, and nothing writes
+    number 0: recovery's next file is 1 (emptyLogEnd) or a listed file + 1,
+    convertWalFrom is 1, history's first segment is 1, a checkpoint is
+    numbered by its cut, backup parts by local wal files. 0 only means
+    "none" in fields that are never names (walFrom of no checkpoint, a
+    header's previous file, torn, checkpoint prev).
+  - Red: `go test -tags netgo -count 1 ./jobqueue/wal -run
+    'TestParseNameNumber|TestNewWriterAfterSegmentZero'` and `./jobqueue
+    -run TestStoreNamesMatchedExactly` (0-numbered names added to
+    nameExactTestFiles/nameExactTestTmps, a checkpointed-store Convey,
+    a store-directory tick Convey): FAIL; ParseNameNumber("00000000")
+    ok=true, file 1's header prevEnd 40 not 0; opens fail "store is
+    corrupt: wal file 00000001 is missing, and no checkpoint holds the
+    files before 00000000", "history segment 00000000: store is corrupt:
+    it is too short to hold a trailer", "no checkpoint ... has a valid
+    trailer"; planted files and .tmps deleted ("no such file or
+    directory"); a backup holding only a 0-named file not refused as
+    errNotABackup.
+  - Approach: `return uint32(n), err == nil && n != 0`, doc saying wr
+    numbers these files from 1; TestNewWriterAfterSegmentZero, which
+    asserted a planted segment 0 was named as the previous segment, now
+    asserts it is not; spec file table, recovery step 3 and an E2
+    amendment dated 2026-12-09.
+
+  Fixed: ParseNameNumber rejects 0; TestNewWriterAfterSegmentZero (1a.2)
+  inverted, as it encoded the defect; 0-numbered names added to the
+  exact-name tests, with checkpointed-open and backup-tick cases; spec
+  amended. Mutants killed; farmgate runs/p13a2fix test and race PASS.
+  Accepted on the orchestrator's check.

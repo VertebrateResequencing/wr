@@ -104,7 +104,9 @@ func SegmentNumber(name string) (uint32, bool) {
 
 // ParseNameNumber returns the number digits spell, as in a wal file's,
 // checkpoint's or history segment's name, and whether they are spelled
-// exactly as wr writes it (see IsNameDigits).
+// exactly as wr writes it (see IsNameDigits) and name a number wr writes there.
+// wr numbers these files from 1, so 00000000 is no file name of wr's, and a
+// file under it is one no store writes.
 func ParseNameNumber(digits string) (uint32, bool) {
 	if !IsNameDigits(digits, SegmentDigits) {
 		return 0, false
@@ -112,7 +114,7 @@ func ParseNameNumber(digits string) (uint32, bool) {
 
 	n, err := strconv.ParseUint(digits, 16, 32)
 
-	return uint32(n), err == nil
+	return uint32(n), err == nil && n != 0
 }
 
 // IsNameDigits reports whether digits, from a file name, are spelled exactly

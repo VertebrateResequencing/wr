@@ -26,8 +26,9 @@
 package jobqueue
 
 // Tests that a file named as a store's numbered file, but not exactly as wr
-// writes that number (upper-case hex, or a signed offset), is a file no store
-// writes, in a store's directory and in its backup.
+// writes that number (upper-case hex, a signed offset, or number 0, as wr
+// numbers these files from 1), is a file no store writes, in a store's
+// directory and in its backup.
 
 import (
 	"context"
@@ -51,17 +52,19 @@ const nameExactTestLaterJobs = 3
 
 // nameExactTestFiles are names spelling the number of a wal file, a part of
 // one, a checkpoint or a sealed history segment other than as wr writes it:
-// in upper case, with a sign, with a digit too many, or as an offset past
-// the largest a file can have.
+// in upper case, with a sign, with a digit too many, as an offset past the
+// largest a file can have, or as number 0, which wr never writes.
 var nameExactTestFiles = []string{ //nolint:gochecknoglobals // A fixed table.
 	"0000000A.wal", "0000000a.wal.000000000000000A", "00000001.wal.+00000000000000a", "0000000A.ckpt",
 	"0000000A.hist", "000000001.wal", "00000001.wal.ffffffffffffffff",
+	"00000000.wal", "00000000.wal.0000000000000000", "00000000.ckpt", "00000000.hist",
 }
 
 // nameExactTestTmps are the names of nameExactTestFiles' kinds followed by
 // .tmp, which recovery would delete as a store's leftovers.
 var nameExactTestTmps = []string{ //nolint:gochecknoglobals // A fixed table.
 	"0000000A.wal.tmp", "0000000A.ckpt.tmp", "0000000A.hist.tmp",
+	"00000000.wal.tmp", "00000000.ckpt.tmp", "00000000.hist.tmp",
 }
 
 func TestStoreNamesMatchedExactly(t *testing.T) {
@@ -128,6 +131,29 @@ func TestStoreNamesMatchedExactly(t *testing.T) {
 		})
 	})
 
+	Convey("Given a closed log store whose wal files a checkpoint has made redundant", t, func() {
+		cfg, dir := logStoreOpenConfig(t)
+		closedLogStoreWithBackup(ctx, cfg)
+		cfg.dbBkFile = filepath.Join(dir, "absent")
+
+		s, err := openLogStoreLocked(ctx, cfg)
+		So(err, ShouldBeNil)
+
+		jobs := addIncTestJobs(ctx, s, "names matched exactly, checkpointed", nameExactTestLaterJobs)
+		So(s.checkpoint(), ShouldBeNil)
+		before := snapshotOf(s)
+		So(s.close(ctx), ShouldBeNil)
+
+		for _, name := range slices.Concat(nameExactTestFiles, nameExactTestTmps) {
+			Convey("and "+name+" planted in its directory, an open keeps every job and the file", func() {
+				foreign := filepath.Join(cfg.dbFile, name)
+				plantFileHolding(foreign, nameExactTestContent)
+
+				soOpensKeeping(ctx, cfg, before, jobs, foreign)
+			})
+		}
+	})
+
 	for _, form := range localNamesBackupForms {
 		Convey("Given a log store holding jobs and a checkpoint, backing up to a "+form.name, t, func() {
 			withManualBackupTicks()
@@ -180,6 +206,34 @@ func TestStoreNamesMatchedExactly(t *testing.T) {
 				Reset(func() { So(restored.close(ctx), ShouldBeNil) })
 
 				So(heldIn(restored, jobs), ShouldResemble, sortedKeys(jobs...))
+			})
+
+			Convey("with each name planted in its directory, ticks either side of a checkpoint ship none of "+
+				"them, leaving them, and a restore from its backup restores every job", func() {
+				for _, name := range all {
+					plantFileHolding(filepath.Join(s.dir, name), nameExactTestContent)
+				}
+
+				So(s.backupTick(), ShouldBeNil)
+
+				later := addIncTestJobs(ctx, s, "names matched exactly, after planting", nameExactTestLaterJobs)
+				So(s.checkpoint(), ShouldBeNil)
+				So(s.backupTick(), ShouldBeNil)
+
+				for _, name := range all {
+					So(b.has(name), ShouldBeFalse)
+					soHoldsContent(filepath.Join(s.dir, name), nameExactTestContent)
+				}
+
+				dir := filepath.Join(t.TempDir(), "restored")
+				So(restoreLogStore(ctx, storeConfig{dbFile: dir, configuredDBFile: dir}, b.target()), ShouldBeNil)
+
+				restored := openLogStoreIn(ctx, dir)
+
+				Reset(func() { So(restored.close(ctx), ShouldBeNil) })
+
+				stored := slices.Concat(jobs, later)
+				So(heldIn(restored, stored), ShouldResemble, sortedKeys(stored...))
 			})
 
 			for _, name := range nameExactTestFiles {

@@ -1037,7 +1037,8 @@ type segmentScan struct {
 }
 
 func TestNewWriterAfterSegmentZero(t *testing.T) {
-	Convey("Given a directory holding only segment 0, a writer of file 1 names it and its size", t, func() {
+	Convey("Given a directory holding only 00000000.wal, which no store writes, a writer of file 1 names no "+
+		"previous segment, leaving the file", t, func() {
 		dir := t.TempDir()
 
 		So(os.WriteFile(segment(dir, 0), make([]byte, 40), 0o600), ShouldBeNil)
@@ -1048,7 +1049,8 @@ func TestNewWriterAfterSegmentZero(t *testing.T) {
 
 		s := scanSegment(dir, 1)
 		So(s.prevFile, ShouldEqual, 0)
-		So(s.prevEnd, ShouldEqual, 40)
+		So(s.prevEnd, ShouldEqual, 0)
+		So(fileSize(segment(dir, 0)), ShouldEqual, 40)
 	})
 }
 

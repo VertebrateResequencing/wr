@@ -379,7 +379,9 @@ every writer copies at `NewWriter` so changing them never races a running
 writer.
 
 Files in the store directory, `NNNNNNNN` being an 8-hex-digit file number
-from one counter (max existing + 1 at open):
+from one counter (max existing + 1 at open). Amended 2026-12-09 (PR review
+pass 13, A2): numbers start at `00000001`; a `00000000` name is not the
+store's (E2 2026-12-09):
 
 | Name | What |
 | --- | --- |
@@ -819,6 +821,10 @@ whether `openStore` (including E2's recovery of `.restoring`), E6 compact,
    changes rebuild what memory holds of its footer; the file is cut there,
    so a fold whose commit a crash cut short is folded again from the log,
    and removed if it holds no fold frame.
+   Amended 2026-12-09 (PR review pass 13, A2): "any other
+   `NNNNNNNN.hist.tmp`" means one of a name wr writes. Numbers start at
+   `00000001`, so `00000000.hist.tmp`, like any `00000000` name, is not
+   the store's and is left (E2 2026-12-09).
    This happens before step 2 applies the checkpoint, so that the records
    of its backlog (Checkpoints, step 3) at or after F rebuild the overlay
    as the wal records they copy would. Then scan every wal file from the
@@ -3831,6 +3837,20 @@ replaced that might be the only copy of data:
   wr could not remove the directory to replace it with a store restored
   from backup, leaving it and the backup untouched, since a restore's
   rename would move `lost+found` and a mount point cannot be renamed.
+- Amended 2026-12-09 (PR review pass 13, A2): wr numbers wal files,
+  checkpoints and history segments from `00000001`, so number 0 is
+  spelled as no store writes it, by the 2026-12-07 exact-name rule:
+  `00000000.wal`, `00000000.ckpt`, `00000000.hist`, a part
+  `00000000.wal.OOOOOOOOOOOOOOOO` and their `.tmp` forms are files no
+  store writes, wherever they are, and are never taken for a store's
+  numbered file or leftover. A wal file's header naming previous file 0
+  still means it names none. Before this, number 0 parsed as a store's:
+  without a checkpoint, a planted `00000000.wal` failed the open as wal
+  file `00000001` missing, and a `00000000.ckpt` or `00000000.hist` as
+  corrupt; with a backup each restored over a healthy store, losing the
+  writes since the backup, and deleted the file; with a checkpoint the
+  open deleted a planted `00000000.wal` as redundant, and recovery
+  deleted any `00000000` `.tmp`.
 
 **Package:** `jobqueue/`
 **File:** `jobqueue/store_open.go`, `jobqueue/store_restore.go`,
