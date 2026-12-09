@@ -10975,3 +10975,12 @@
   TestBackupStreamCancelBoundedWhileRidingOutage; farmgate
   runs/p20a8fix2 test and race PASS (runs/p20a8fix aborted). Accepted on
   the orchestrator's check.
+
+## Pass 21, area A2 (wal/recovery), 2026-12-09
+
+- [x] Smell: logTornRemovedHook (store_recover.go ~951) returns next=0
+  when the hook returns nil, so a test hook that only observes would make
+  the reopened writer start at 00000000.wal. Reviewer red
+  (TestP21A2TornHookNilNextZero, scratch). Decision, no change: a test
+  seam only (its one user returns an error, and its doc says it fails the
+  open there); production never sets it. Pass 21 A2 counts as clean.
