@@ -4511,6 +4511,13 @@ fails, even with an error wrapping `io.EOF`, fails `Client.BackupDB`,
 which leaves no file. The file the client writes is byte-for-byte what
 `backup(w)` wrote. A client and manager of different versions fail the
 backup with an error rather than write part of one.
+Amended 2026-12-09 (PR review pass 18, A5): before writing anything, the
+log store's `backup(w)` opens its live checkpoint, as an E4 tick does
+before shipping one, and one with no valid trailer fails the backup with
+`errStoreCorrupt` naming the checkpoint under `dbFile` as configured, as
+no manager could start from a backup holding it. An error reading the
+file is returned as it is. Damage inside its blocks is not looked for,
+which would mean reading the whole checkpoint on every backup.
 
 **Package:** `jobqueue/`
 **File:** `jobqueue/store_backup.go`

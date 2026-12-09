@@ -1263,7 +1263,22 @@ func (s *logStore) startBackup() bool {
 }
 
 // writeBackup writes backup's tar members to tw. The caller holds ckptMu.
+//
+// It first checks that the live checkpoint has a valid trailer, as
+// shipNewCheckpoint does, failing with errStoreCorrupt naming it under dbFile
+// as configured, and writing nothing, if it has not: no manager could start
+// from a backup holding it. Damage inside its blocks is not looked for, which
+// would mean reading the whole checkpoint.
 func (s *logStore) writeBackup(tw *tar.Writer) error {
+	_, _, f, err := openCheckpoint(s.dir, s.ckptFrom)
+	if err != nil {
+		return checkpointCorrupt(checkpointPath(s.name, s.ckptFrom), err)
+	}
+
+	if err = f.Close(); err != nil {
+		return err
+	}
+
 	for _, path := range []string{filepath.Join(s.dir, storeVersionFile), checkpointPath(s.dir, s.ckptFrom)} {
 		if err := tarFile(tw, path); err != nil {
 			return err

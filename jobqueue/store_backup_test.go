@@ -105,6 +105,57 @@ const (
 	tarNameLen = 100
 )
 
+func TestLogStoreSelfContainedBackupDamagedLiveCheckpoint(t *testing.T) {
+	if runnermode || servermode {
+		return
+	}
+
+	ctx := context.Background()
+
+	Convey("Given a log store at the target of a link at the db file, with jobs live and complete and a "+
+		"checkpoint", t, func() {
+		cfg, _ := logStoreOpenConfig(t)
+		target := filepath.Join(t.TempDir(), "target.db")
+		So(os.Symlink(target, cfg.dbFile), ShouldBeNil)
+
+		s, err := openLogStoreLocked(ctx, cfg)
+		So(err, ShouldBeNil)
+
+		Reset(func() { So(s.close(ctx), ShouldBeNil) })
+
+		jobs := testLogJobs("backup damaged", "backup", 3)
+		_, err = s.storeNewJobsGuarded(ctx, jobs, false, nil)
+		So(err, ShouldBeNil)
+
+		start := time.Now()
+		archiveTestJob(s, jobs[0], start, start.Add(time.Second))
+
+		ckpt := checkpointed(s)
+
+		Convey("once that checkpoint's trailer is damaged, a backup fails with errStoreCorrupt naming its file "+
+			"under the db file, writing nothing", func() {
+			damageTrailerFrame(checkpointPath(target, ckpt))
+
+			var buf bytes.Buffer
+
+			err = s.backup(&buf)
+			So(err, ShouldWrap, errStoreCorrupt)
+			So(err, ShouldWrap, errCheckpointInvalid)
+			So(err.Error(), ShouldContainSubstring, checkpointPath(cfg.dbFile, ckpt))
+			So(buf.Len(), ShouldEqual, 0)
+		})
+
+		Convey("once that checkpoint is gone, a backup fails with the error of opening it, not as corrupt", func() {
+			So(os.Remove(checkpointPath(target, ckpt)), ShouldBeNil)
+
+			err = s.backup(io.Discard)
+			So(err, ShouldWrap, os.ErrNotExist)
+			So(errors.Is(err, errStoreCorrupt), ShouldBeFalse)
+			So(err.Error(), ShouldContainSubstring, checkpointPath(cfg.dbFile, ckpt))
+		})
+	})
+}
+
 func TestClientBackupDBSelfContained(t *testing.T) {
 	if runnermode || servermode {
 		return

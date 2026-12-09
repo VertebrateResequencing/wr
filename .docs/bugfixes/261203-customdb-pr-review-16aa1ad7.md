@@ -10785,7 +10785,7 @@
 
 ## Pass 18, area A5 (backup/compact/export), 2026-12-09
 
-- [ ] writeBackup (store_backup.go ~1266), used by `wr manager backup`,
+- [x] writeBackup (store_backup.go ~1266), used by `wr manager backup`,
   Client.BackupDB and ExportStore, tars the live checkpoint without
   checking it, so with its trailer damaged at runtime the backup reports
   success and writes a tar no manager can start from ("no checkpoint in
@@ -10797,3 +10797,31 @@
   dbFile as configured, as shipNewCheckpoint does; spec E5 gets a dated
   note. Damage inside blocks is not checked (it would mean reading the
   whole checkpoint on every backup).
+  - Red: `CGO_ENABLED=1 go test -tags netgo --count 1 ./jobqueue -run
+    TestLogStoreSelfContainedBackupDamagedLiveCheckpoint` (new Convey, fix
+    not yet made) fails, as backup returns nil:
+
+    ```text
+    Line 623:
+    The first and last arguments to this assertion must both be error
+    values (you provided: '<nil>' and '*errors.errorString').
+    --- FAIL: TestLogStoreSelfContainedBackupDamagedLiveCheckpoint (0.03s)
+    ```
+
+  - Approach: writeBackup opens checkpoint ckptFrom with openCheckpoint
+    before writing any tar member, returning
+    checkpointCorrupt(checkpointPath(s.name, s.ckptFrom), err), so a read
+    error such as ENOENT stays unwrapped, and nothing is written. All
+    three callers already discard output on any backup error:
+    Client.BackupDB stages to a temporary file it removes (stageBackup),
+    so `wr manager backup -p` dies with the error and leaves no file;
+    cloud's uploadExportedStore removes its export file. ExportStore
+    cannot reach the check with a damaged checkpoint: a stopped store's
+    checkpoint is validated at open, and one with none gets a fresh one
+    first. Spec E5 gains a dated note.
+
+  Fixed: writeBackup checks the live checkpoint's trailer before writing
+  anything and fails with checkpointCorrupt naming it under dbFile as
+  configured; a client's staged file is removed on error. Three mutants
+  killed; farmgate runs/p18a5fix test and race PASS. Accepted on the
+  orchestrator's check.
