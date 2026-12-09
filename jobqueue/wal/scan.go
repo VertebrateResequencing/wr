@@ -217,6 +217,28 @@ func (r faultedReader) Read([]byte) (int, error) {
 	return 0, r.err
 }
 
+// TornTail reports whether the bytes of f, a log file of size bytes, from end,
+// where a Scan of it stopped, are at most a torn last frame, as a write cut
+// short leaves: none, fewer than a frame header, or a header whose payload
+// length is valid (1 byte to MaxFrameLen) but longer than the bytes after it.
+// Anything else there, such as a whole frame failing its CRC, is damage that
+// ended the scan short of the log's end. The error is only from reading f.
+func TornTail(f io.ReaderAt, end, size int64) (bool, error) {
+	if size-end < FrameHeader {
+		return true, nil
+	}
+
+	var header [LenFlagsLen]byte
+
+	if _, err := HookedReaderAt(f).ReadAt(header[:], end); err != nil {
+		return false, fmt.Errorf("wal: read frame header at %d: %w", end, err)
+	}
+
+	n := int64(binary.LittleEndian.Uint32(header[:]) &^ blockFlag)
+
+	return n > 0 && n <= MaxFrameLen && size-end < FrameHeader+n, nil
+}
+
 // hookedReader is HookedReaderAt of a reader.
 func hookedReader(r io.Reader) io.Reader {
 	if err := testReadError(r); err != nil {

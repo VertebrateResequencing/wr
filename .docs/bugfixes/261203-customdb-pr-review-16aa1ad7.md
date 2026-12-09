@@ -9846,7 +9846,7 @@
 
 ## Pass 12, area A6 (open/record/stats), 2026-12-09
 
-- [ ] The replay harness takes damage anywhere in a recording for its end:
+- [x] The replay harness takes damage anywhere in a recording for its end:
   replayFile and recordedWriteSpans (store_replay.go) ignore the end
   offset wal.Scan returns, and Scan treats any damage (a CRC mismatch
   mid-file, not just a torn last frame) as the end of the log, so a
@@ -9864,3 +9864,31 @@
   asking for command variants (recordingDepGroups.liveCommandVariants)
   replays with 0 mismatches; recordedLimit/replayedLimit's time-based
   (recordedLimitFromName) and forget (-1) branches round-trip.
+
+  Red (2026-12-09, before the fix, new `TestStoreReplayDamagedRecording`):
+  `go test -tags netgo -count 1 ./jobqueue -run 'TestStoreReplayDamagedRecording'`
+
+  ```text
+  Line 1420:
+  The first and last arguments to this assertion must both be error values
+    (you provided: '<nil>' and '*errors.errorString').
+  (three times: a byte flipped in the first, middle and last frame each
+    replayed with err=nil)
+  53 total assertions
+  --- FAIL: TestStoreReplayDamagedRecording (0.06s)
+  ```
+
+  The torn-tail Conveys (last frame cut inside its payload, and inside its
+  header) passed before the fix and still do.
+
+  Fixed: new wal.TornTail judges what follows Scan's end; replayFile and
+  recordedWriteSpans scan through a recording type that fails with
+  errRecordingDamaged naming path and offset unless the rest is a torn
+  tail. Tests: TestStoreReplayDamagedRecording, TestTornTail,
+  TestStoreRecordWriteFailure, TestStoreRecordReplayCommandVariants,
+  TestStoreRecordReplayLimitGroups. Mutants killed but replayFile's own
+  end check, which is equivalent (the write-span pass reads the same bytes
+  first and fails). Decision, no change: the over-MaxFrameLen call guard
+  stays untested, as reaching it needs over 2GiB of memory and a seam
+  would change production code for a one-line guard. Farmgate
+  runs/p12a6fix test and race PASS. Accepted on the orchestrator's check.

@@ -106,6 +106,9 @@ const (
 
 	// recordRepGroupsMethod is the recorded method name of retrieveRepGroups.
 	recordRepGroupsMethod = "retrieveRepGroups"
+
+	// recordResolveMethod is the recorded method name of resolveDependencies.
+	recordResolveMethod = "resolveDependencies"
 )
 
 // errBoom is the error boomRepGroupsStore adds.
@@ -161,6 +164,115 @@ var boltDependentWrites = []string{ //nolint:gochecknoglobals
 	"kept live by its archive",
 	"marked to run again",
 	"not marked to run again, being unmarked",
+}
+
+func TestStoreRecordReplayLimitGroups(t *testing.T) {
+	if runnermode || servermode {
+		return
+	}
+
+	ctx := context.Background()
+
+	Convey("Given a log recording that stores a count limit group, then names a time-based group and "+
+		"forgets the count group, then reads the stored limits", t, func() {
+		const (
+			countGroup = "record-forgotten-lg"
+			timeGroup  = "time < 23:59:59"
+		)
+
+		_, timeGD := limiter.NameToGroupData(timeGroup)
+		So(timeGD.IsValid(), ShouldBeTrue)
+		So(timeGD.IsCount(), ShouldBeFalse)
+
+		path := filepath.Join(t.TempDir(), "limits.rec")
+
+		s, err := newRecordingStore(ctx, openStoreIn(ctx, t.TempDir()), path)
+		So(err, ShouldBeNil)
+
+		changed, removed, err := s.storeLimitGroups(map[string]*limiter.GroupData{
+			countGroup: limiter.NewCountGroupData(5),
+		})
+		So(err, ShouldBeNil)
+		So(changed, ShouldResemble, []string{countGroup})
+		So(removed, ShouldBeEmpty)
+
+		changed, removed, err = s.storeLimitGroups(map[string]*limiter.GroupData{
+			timeGroup:  timeGD,
+			countGroup: limiter.NewCountGroupData(-1),
+		})
+		So(err, ShouldBeNil)
+		So(changed, ShouldBeEmpty)
+		So(removed, ShouldResemble, []string{countGroup})
+
+		limits, err := s.retrieveStoredLimits([]string{countGroup, timeGroup})
+		So(err, ShouldBeNil)
+		So(limits, ShouldResemble, []int64{-1, -1})
+		So(s.close(ctx), ShouldBeNil)
+
+		Convey("replayed against a fresh store, every call replays with no mismatch", func() {
+			replayTo, _ := openTestStore(t, ctx)
+
+			stats, err := replayRecording(ctx, path, replayTo)
+			So(err, ShouldBeNil)
+			So(stats.calls, ShouldEqual, 3)
+			So(stats.mismatches, ShouldBeEmpty)
+		})
+	})
+}
+
+func TestStoreRecordReplayCommandVariants(t *testing.T) {
+	if runnermode || servermode {
+		return
+	}
+
+	ctx := context.Background()
+
+	Convey("Given a log recording of a command dependency resolved while a live job with that command "+
+		"has a container image", t, func() {
+		path := filepath.Join(t.TempDir(), "variants.rec")
+
+		s, err := newRecordingStore(ctx, openStoreIn(ctx, t.TempDir()), path)
+		So(err, ShouldBeNil)
+
+		variant := testDBJob("echo record variant", "record-variant")
+		variant.WithDocker = "record-image"
+
+		_, err = s.storeNewJobsGuarded(ctx, []*Job{variant}, false, nil)
+		So(err, ShouldBeNil)
+
+		groups := newDepGroupMembers()
+		groups.variants.record(variant.Key(), variant.commandKey(variant.Key()))
+
+		dependent := testDBJob("echo record variant dependent", "record-variant")
+		dependent.Dependencies = Dependencies{NewEssenceDependency(variant.Cmd, "")}
+
+		resolved, err := s.resolveDependencies(ctx, []*Job{dependent}, groups)
+		So(err, ShouldBeNil)
+		So(resolved, ShouldHaveLength, 1)
+		So(resolved[0].deps, ShouldResemble, []string{variant.Key()})
+		So(s.close(ctx), ShouldBeNil)
+
+		Convey("replayed against a fresh store, both calls replay with no mismatch", func() {
+			replayTo, _ := openTestStore(t, ctx)
+
+			stats, err := replayRecording(ctx, path, replayTo)
+			So(err, ShouldBeNil)
+			So(stats.calls, ShouldEqual, 2)
+			So(stats.mismatches, ShouldBeEmpty)
+		})
+
+		Convey("replayed against a fresh store asking for another command's variants, the resolution "+
+			"mismatches", func() {
+			replayTo, _ := openTestStore(t, ctx)
+			asking := askingStore{store: replayTo, askGroups: func(g depGroupState) {
+				g.liveCommandVariants(recordNeverAsked)
+			}}
+
+			stats, err := replayRecording(ctx, path, asking)
+			So(err, ShouldBeNil)
+			So(mismatchedMethods(stats), ShouldResemble, []string{recordResolveMethod})
+		})
+	})
 }
 
 // recordJobChanges kicks buried b[20], and a job replacing b[42], through
@@ -498,6 +610,143 @@ func (d *duringChangeStore) queueJobChange(ctx context.Context, job *Job, change
 	d.during()
 }
 
+func TestStoreReplayDamagedRecording(t *testing.T) {
+	if runnermode || servermode {
+		return
+	}
+
+	ctx := context.Background()
+
+	Convey("Given a recording of three reads, each answered as a fresh store answers it", t, func() {
+		answerFrom, _ := openTestStore(t, ctx)
+		digest := storeDigest(answerFrom.retrieveRepGroups())
+
+		calls := make([]recordedCall, 3)
+		starts := make([]int, 3)
+		size := 0
+
+		for i := range calls {
+			calls[i] = recordedCall{Start: uint64(2*i + 1), End: uint64(2*i + 2), Method: recordRepGroupsMethod,
+				Args: encodeRecorded(recNone{}), Digest: digest}
+			starts[i] = size
+			size += wal.FrameHeader + len(encodeRecorded(calls[i]))
+		}
+
+		path := writeRecording(t, calls...)
+
+		replayed := func() (replayStats, error) {
+			replayTo, _ := openTestStore(t, ctx)
+
+			return replayRecording(ctx, path, replayTo)
+		}
+
+		flipByteOfFrame := func(i int) {
+			log, err := os.ReadFile(path)
+			So(err, ShouldBeNil)
+			So(log, ShouldHaveLength, size)
+
+			log[starts[i]+wal.FrameHeader] ^= 0xff
+			So(os.WriteFile(path, log, recordFileMode), ShouldBeNil)
+		}
+
+		soDamagedAt := func(stats replayStats, err error, off int) {
+			So(err, ShouldWrap, errRecordingDamaged)
+			So(err.Error(), ShouldContainSubstring, path)
+			So(err.Error(), ShouldContainSubstring, fmt.Sprintf("offset %d,", off))
+			So(stats.calls, ShouldEqual, 0)
+		}
+
+		Convey("undamaged, it replays all three calls with no mismatch", func() {
+			stats, err := replayed()
+			So(err, ShouldBeNil)
+			So(stats.calls, ShouldEqual, 3)
+			So(stats.mismatches, ShouldBeEmpty)
+		})
+
+		Convey("with a byte of its first frame flipped, the replay fails naming the recording and offset 0, "+
+			"having replayed nothing", func() {
+			flipByteOfFrame(0)
+
+			stats, err := replayed()
+			soDamagedAt(stats, err, 0)
+		})
+
+		Convey("with a byte of its middle frame flipped, the replay fails naming that frame's offset, "+
+			"having replayed nothing", func() {
+			flipByteOfFrame(1)
+
+			stats, err := replayed()
+			soDamagedAt(stats, err, starts[1])
+		})
+
+		Convey("with a byte of its whole last frame flipped, the replay fails naming that frame's offset", func() {
+			flipByteOfFrame(2)
+
+			stats, err := replayed()
+			soDamagedAt(stats, err, starts[2])
+		})
+
+		Convey("with its last frame cut short of the length its header declares, it replays the calls "+
+			"before it with no error", func() {
+			So(os.Truncate(path, int64(starts[2]+wal.FrameHeader+1)), ShouldBeNil)
+
+			stats, err := replayed()
+			So(err, ShouldBeNil)
+			So(stats.calls, ShouldEqual, 2)
+			So(stats.mismatches, ShouldBeEmpty)
+		})
+
+		Convey("with its last frame cut short of a whole header, it replays the calls before it with no error",
+			func() {
+				So(os.Truncate(path, int64(starts[2]+wal.FrameHeader-1)), ShouldBeNil)
+
+				stats, err := replayed()
+				So(err, ShouldBeNil)
+				So(stats.calls, ShouldEqual, 2)
+				So(stats.mismatches, ShouldBeEmpty)
+			})
+	})
+}
+
+func TestStoreRecordWriteFailure(t *testing.T) {
+	if runnermode || servermode {
+		return
+	}
+
+	ctx := context.Background()
+
+	Convey("Given a recording store that has recorded a call, whose recording file then fails writes", t, func() {
+		path := filepath.Join(t.TempDir(), "failing.rec")
+
+		rs, err := newRecordingStore(ctx, openStoreIn(ctx, t.TempDir()), path)
+		So(err, ShouldBeNil)
+
+		_, err = rs.retrieveRepGroups()
+		So(err, ShouldBeNil)
+
+		// a read-only descriptor of the recording, whose writes fail as a full
+		// or failing disk's would, and whose close succeeds
+		So(rs.file.Close(), ShouldBeNil)
+
+		rs.file, err = os.Open(path)
+		So(err, ShouldBeNil)
+
+		Convey("the next call stops the recording, and close returns the write's error", func() {
+			_, err = rs.retrieveRepGroups()
+			So(err, ShouldBeNil)
+
+			_, err = rs.retrieveRepGroups()
+			So(err, ShouldBeNil)
+
+			err = rs.close(ctx)
+			So(err, ShouldNotBeNil)
+			So(err.Error(), ShouldContainSubstring, "write "+path)
+
+			So(recordedMethods(t, path), ShouldResemble, []string{recordRepGroupsMethod})
+		})
+	})
+}
+
 // replayedFoldErrors replays the recording at path against a fresh store with
 // a fold that fails with errBoom on its failAt'th call (never, for 0). It
 // returns the number of folds the replay ran if it then failed with that
@@ -639,7 +888,7 @@ func TestStoreRecordReplay(t *testing.T) {
 			stats, err := replayRecordingFolding(ctx, path, unaskedQuestions()[0].asking(replayTo), replayTo)
 			So(err, ShouldBeNil)
 			So(stats.mismatches, ShouldNotBeEmpty)
-			So(stats.mismatches[0].Method, ShouldEqual, "resolveDependencies")
+			So(stats.mismatches[0].Method, ShouldEqual, recordResolveMethod)
 		})
 
 		Convey("replayed against a store asking any question the recording has no answer to, "+
@@ -1111,10 +1360,10 @@ func unaskedQuestions() []unaskedQuestion {
 	return []unaskedQuestion{
 		{asking: func(s store) askingStore {
 			return askingStore{store: s, askGroups: func(g depGroupState) { g.hasMembers(recordNeverAsked) }}
-		}, method: "resolveDependencies"},
+		}, method: recordResolveMethod},
 		{asking: func(s store) askingStore {
 			return askingStore{store: s, askGroups: func(g depGroupState) { g.liveCommandVariants(recordNeverAsked) }}
-		}, method: "resolveDependencies"},
+		}, method: recordResolveMethod},
 		{asking: func(s store) askingStore {
 			return askingStore{store: s, askQuery: func(q completeJobsQuery) {
 				q.group(&archivedJobFacets{FailReason: recordNeverAsked})

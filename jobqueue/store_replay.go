@@ -32,6 +32,7 @@ package jobqueue
 import (
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -54,6 +55,10 @@ const (
 	legacyDiscardJobChangeAhead = "discardJobChangeAhead"
 	legacyQueueJobChange        = "queueJobChangeAhead"
 )
+
+// errRecordingDamaged is the error of a replay of a recording damaged before
+// its end, other than by a torn last frame.
+var errRecordingDamaged = errors.New("store recording is damaged")
 
 // skippedReplays are the removed methods whose recorded calls have nothing
 // left to replay: logReserveNotDurable and setBatchTuning, removed in Phase 1,
@@ -360,7 +365,9 @@ type replayStats struct {
 // recorded End order, and reports a mismatch for each call whose result digest
 // differs from the recorded one, unless the call overlapped a write call in
 // the recording, which may legitimately have changed its answer. A torn last
-// frame ends the recording without error. Handles are passed as the ones s
+// frame ends the recording without error, but other damage fails the replay,
+// before any call is replayed, with errRecordingDamaged naming path and the
+// offset of the damage (see recording.scan). Handles are passed as the ones s
 // returned for the calls that returned them; ctx is passed to every call that
 // takes one.
 func replayRecording(ctx context.Context, path string, s store) (replayStats, error) {
@@ -374,11 +381,12 @@ type writeSpans struct {
 	maxEnds []uint64
 }
 
-// recordedWriteSpans scans a recording for its write calls' intervals.
-func recordedWriteSpans(r io.Reader) (writeSpans, error) {
+// recordedWriteSpans scans a recording for its write calls' intervals, failing
+// as recording.scan does if it is damaged.
+func recordedWriteSpans(recorded recording) (writeSpans, error) {
 	var spans []recordedSpan
 
-	_, err := wal.Scan(r, func(_ wal.Ref, rec []byte) error {
+	err := recorded.scan(func(rec []byte) error {
 		var span recordedSpan
 		if err := decodeRecorded(rec, &span); err != nil {
 			return err
@@ -425,6 +433,35 @@ func (w writeSpans) overlaps(c *recordedCall) bool {
 	}
 
 	return inside > 0
+}
+
+// recording is a recording file of size bytes, opened from path.
+type recording struct {
+	file *os.File
+	path string
+	size int64
+}
+
+// scan calls fn with each recorded call's encoding in the recording, in order,
+// until fn returns an error, which it returns. A torn last frame (see
+// wal.TornTail), as a recording cut short by a crash has, ends the recording
+// without error; any other damage, which wal.Scan takes for the end of the
+// log, fails it with errRecordingDamaged naming the recording and the offset
+// of the damage, so that a damaged recording is never replayed as a whole one.
+func (r recording) scan(fn func(rec []byte) error) error {
+	end, err := wal.Scan(io.NewSectionReader(r.file, 0, r.size), func(_ wal.Ref, rec []byte) error {
+		return fn(rec)
+	})
+	if err != nil || end == r.size {
+		return err
+	}
+
+	torn, err := wal.TornTail(r.file, end, r.size)
+	if err != nil || torn {
+		return err
+	}
+
+	return fmt.Errorf("%w: %s at offset %d, before its end at %d", errRecordingDamaged, r.path, end, r.size)
 }
 
 // replayer replays one recording's calls against s, keeping the state a server
@@ -494,16 +531,19 @@ func (rp *replayer) replayFile(path string) (replayStats, error) {
 
 	defer file.Close()
 
-	writes, err := recordedWriteSpans(file)
+	info, err := file.Stat()
 	if err != nil {
 		return stats, err
 	}
 
-	if _, err = file.Seek(0, io.SeekStart); err != nil {
+	recorded := recording{file: file, path: path, size: info.Size()}
+
+	writes, err := recordedWriteSpans(recorded)
+	if err != nil {
 		return stats, err
 	}
 
-	_, err = wal.Scan(file, func(_ wal.Ref, rec []byte) error {
+	err = recorded.scan(func(rec []byte) error {
 		var call recordedCall
 		if errd := decodeRecorded(rec, &call); errd != nil {
 			return fmt.Errorf("could not decode recorded call after End %d: %w", rp.lastEnd, errd)

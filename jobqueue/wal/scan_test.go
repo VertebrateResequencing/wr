@@ -222,6 +222,75 @@ func mustHex(h string) []byte {
 	return b
 }
 
+func TestTornTail(t *testing.T) {
+	Convey("Given frames for records a, bb and ccc", t, func() {
+		log := appendFrames(threeRecs...)
+
+		Convey("the log, whole or cut at any offset, has a torn tail after its scan's end", func() {
+			notTorn := 0
+
+			for cut := range len(log) + 1 {
+				torn, err := tornAfterScan(log[:cut])
+				if err != nil || !torn {
+					notTorn++
+				}
+			}
+
+			So(notTorn, ShouldEqual, 0)
+		})
+
+		for i, start := range []int{0, 9, 19} {
+			Convey(fmt.Sprintf("with a payload byte of its frame %d of 3 flipped, the scan stops there and what "+
+				"follows is not a torn tail", i+1), func() {
+				log[start+FrameHeader] ^= 0xff
+
+				So(scanAll(log).end, ShouldEqual, start)
+
+				torn, err := tornAfterScan(log)
+				So(err, ShouldBeNil)
+				So(torn, ShouldBeFalse)
+			})
+		}
+
+		Convey("followed by a zero-filled frame header, what follows them is not a torn tail", func() {
+			torn, err := tornAfterScan(append(log, make([]byte, FrameHeader)...))
+			So(err, ShouldBeNil)
+			So(torn, ShouldBeFalse)
+		})
+
+		Convey("followed by a header declaring a length over MaxFrameLen, what follows them is not a torn tail",
+			func() {
+				torn, err := tornAfterScan(binary.LittleEndian.AppendUint64(log, MaxFrameLen+1))
+				So(err, ShouldBeNil)
+				So(torn, ShouldBeFalse)
+			})
+
+		Convey("followed by a block header declaring more bytes than follow it, what follows them is a torn tail",
+			func() {
+				tail := binary.LittleEndian.AppendUint32(nil, blockFlag|10)
+				tail = append(tail, make([]byte, 4+9)...)
+
+				torn, err := tornAfterScan(append(log, tail...))
+				So(err, ShouldBeNil)
+				So(torn, ShouldBeTrue)
+			})
+
+		Convey("TornTail returns the error of reading the header", func() {
+			_, err := TornTail(faultedReader{err: errBoom}, 9, int64(len(log)))
+			So(err, ShouldWrap, errBoom)
+		})
+	})
+}
+
+// tornAfterScan scans log and reports whether TornTail finds what follows the
+// scan's end a torn tail, with TornTail's error.
+func tornAfterScan(log []byte) (bool, error) {
+	s := scanAll(log)
+	So(s.err, ShouldBeNil)
+
+	return TornTail(bytes.NewReader(log), s.end, int64(len(log)))
+}
+
 func TestScanEmptyFrames(t *testing.T) {
 	Convey("Given 8 zero bytes, a scan sees no records and ends at 0", t, func() {
 		s := scanAll(make([]byte, FrameHeader))
