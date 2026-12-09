@@ -10621,3 +10621,16 @@
   in between refuseNotRegular and the open could block a tick. Decision,
   no change: reachable only by an adversarial race on the backup
   directory.
+
+## Pass 17, area A6 (open/record/stats), 2026-12-09
+
+- [ ] A fold reading a damaged checkpoint backlog block fails with a bare
+  wal error ("wal: ref names no undamaged record: offset 12503"), naming
+  no file and not wrapping errStoreCorrupt: readBacklogBlock,
+  firstBacklogPos and backlogOf (store_backlog.go ~270-397) return the
+  wal/trailer errors as they are, unlike the wal-file fold path and every
+  other backlog header reader (corruptAt). Reviewer red
+  (TestP17A6FoldDamagedBacklogBlock, scratch). Decision: wrap damage
+  (wal.ErrBadRef, a malformed header, an invalid trailer) there as
+  errStoreCorrupt naming the checkpoint and offset, as backlogRecord does;
+  plain read errors stay unwrapped. Fix with the pass 17 A5 item.
