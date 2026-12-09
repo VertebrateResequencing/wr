@@ -10538,3 +10538,20 @@
 
   Both doc items fixed as decided; lint 0 issues, farmgate runs/p16docs
   test PASS. Accepted on the orchestrator's check.
+
+## Pass 17, area A2 (wal/recovery), 2026-12-09
+
+- [ ] Recovery (newestCheckpoint) skips a checkpoint with no valid
+  trailer and opens from an older one, but the skipped file stays in
+  ckptNums and checkpointForBackup (store_checkpoint.go ~1465, via
+  keptForBackup/deleteRedundant and holdCheckpoints) returns the bare
+  errCheckpointInvalid on it: with incremental backups every checkpoint
+  publishes then fails before deleting anything (wal files and
+  checkpoints pile up) and every tick fails, logged as "checkpoint has no
+  valid trailer" naming no file, until a newer checkpoint's histFrom is at
+  or below the last seal. Reviewer red
+  (TestP17A2InvalidCheckpointBlocksDeletes, scratch). Decision:
+  checkpointForBackup skips an errCheckpointInvalid checkpoint as
+  newestCheckpoint does (it can never be shipped), still returning real
+  read errors; the skip is logged once at warn naming the file under
+  dbFile as configured.
