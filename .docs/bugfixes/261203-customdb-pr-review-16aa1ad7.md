@@ -10606,3 +10606,18 @@
   file (named under dbFile as configured); real read errors still fail.
   Four mutants killed; farmgate runs/p17a2fix test and race PASS.
   Accepted on the orchestrator's check.
+
+## Pass 17, area A5 (backup/compact/export), 2026-12-09
+
+- [ ] shipNewCheckpoint (store_backup_tick.go ~2447) returns the bare
+  errCheckpointInvalid "checkpoint has no valid trailer" when the live
+  ckptFrom checkpoint is damaged at runtime, so every tick's error names
+  no file (the gap ee9550f9 closed for checkpointForBackup). Decision:
+  wherever a checkpoint is opened and found invalid outside recovery's
+  skip, the error names the file under dbFile as configured (errors name
+  dbFile as configured). Reviewer observation, no repro needed beyond a
+  test with a damaged live checkpoint.
+- [x] dirTarget.download opens without O_NONBLOCK, so a named pipe swapped
+  in between refuseNotRegular and the open could block a tick. Decision,
+  no change: reachable only by an adversarial race on the backup
+  directory.
