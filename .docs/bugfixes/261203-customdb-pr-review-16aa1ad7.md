@@ -10782,3 +10782,18 @@
   only older invalid checkpoints. Three mutants killed; farmgate
   runs/p18a2fix2 test and race PASS (runs/p18a2fix was stopped before the
   test change and is incomplete). Accepted on the orchestrator's check.
+
+## Pass 18, area A5 (backup/compact/export), 2026-12-09
+
+- [ ] writeBackup (store_backup.go ~1266), used by `wr manager backup`,
+  Client.BackupDB and ExportStore, tars the live checkpoint without
+  checking it, so with its trailer damaged at runtime the backup reports
+  success and writes a tar no manager can start from ("no checkpoint in
+  ...restoring has a valid trailer"), though ticks now refuse the same
+  file loudly. Reviewer red
+  (TestP18A5SelfContainedBackupDamagedLiveCheckpoint, scratch). Decision:
+  writeBackup opens the live checkpoint with openCheckpoint first (a
+  trailer check, cheap) and fails with checkpointCorrupt naming it under
+  dbFile as configured, as shipNewCheckpoint does; spec E5 gets a dated
+  note. Damage inside blocks is not checked (it would mean reading the
+  whole checkpoint on every backup).
