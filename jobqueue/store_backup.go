@@ -734,8 +734,18 @@ type dirTarget struct {
 }
 
 // localBackupTarget returns the dirTarget of dbBkFile, a local path (see
-// backupTargetAt).
+// backupTargetAt). A relative dbBkFile whose last element is "." or "..", such
+// as "." or "x/..", is worked on at the absolute path the kernel reaches by it
+// (see internal.SidecarBase), named as configured, so that the names made by
+// appending to it, such as the bbolt files E1 keeps beside the backup, are
+// beside the backup, not in it.
 func localBackupTarget(dbBkFile string) dirTarget {
+	if !filepath.IsAbs(dbBkFile) {
+		if base := internal.SidecarBase(dbBkFile); filepath.IsAbs(base) {
+			return dirTarget{path: base, name: dbBkFile}
+		}
+	}
+
 	if !internal.HoldsDotDot(dbBkFile) {
 		return dirTarget{path: dbBkFile}
 	}

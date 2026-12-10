@@ -12022,7 +12022,7 @@ A8 had no findings (its files unchanged since a3cfeba7).
 
 A1-A4 of pass 27 were clean at 4dd124fe.
 
-- [ ] A dev wipe with a local backup path of `.` or `x/..` (Go API, relative)
+- [x] A dev wipe with a local backup path of `.` or `x/..` (Go API, relative)
   removes a file inside the backup that no store writes: localBackupTarget
   leaves `.` as given (and reachedPath gives `.` for `x/..`), so
   boltPreSiblings lists the backup itself for `..bolt-pre-*` and
@@ -12035,6 +12035,15 @@ A1-A4 of pass 27 were clean at 4dd124fe.
     `bk` with `bk/..bolt-pre-x` planted, wipeDevDB, cwd `bk`, dbBkFile
     `.`): "the wipe removed .../bk/..bolt-pre-x, a file no store writes
     inside the backup"; the absolute spelling keeps it.
+  - Approach: localBackupTarget (`jobqueue/store_backup.go`) gives a
+    relative dbBkFile whose SidecarBase is absolute (its cleaned last
+    element is `.` or `..`) that absolute path the kernel reaches, with
+    the configured name kept for messages; other paths are unchanged.
+  - Tests: TestStoreDevWipeRelativeDotLastBackup
+    (`jobqueue/store_open_dirs_test.go`): for `.`, `./` and `x/..` from
+    the backup directory, a wiping open keeps a planted
+    `..bolt-pre-v0.38.0` inside it, and a tick then backs up into it
+    (red on HEAD for all three).
 
   Not changed: absDBFile making a plain relative dbFile absolute fails
   with ENAMETOOLONG when the cwd's absolute path exceeds PATH_MAX (Go API

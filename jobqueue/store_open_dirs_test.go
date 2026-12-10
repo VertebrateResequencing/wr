@@ -55,6 +55,10 @@ const (
 	// storeOpenVersionTmpData is what these tests write to a VERSION.tmp, as a
 	// store cut short writing its VERSION leaves it.
 	storeOpenVersionTmpData = "wr-st"
+
+	// storeOpenUpFromX names, relatively, the working directory, going into
+	// its subdirectory "x" and up out of it.
+	storeOpenUpFromX = "x/.."
 )
 
 func TestStoreOpenCorruptBesideDirectory(t *testing.T) {
@@ -534,7 +538,7 @@ func TestStoreDBFileRelativeDotLast(t *testing.T) {
 
 		Convey("an open, a compaction, an export and a read of it, named relatively with a last \".\" or "+
 			"\"..\", each fail with ErrDBLocked, making no lock in the store", func() {
-			for _, dbFile := range []string{".", "./", "x/.."} {
+			for _, dbFile := range []string{".", "./", storeOpenUpFromX} {
 				second := cfg
 				second.dbFile = dbFile
 
@@ -561,7 +565,7 @@ func TestStoreDBFileRelativeDotLast(t *testing.T) {
 		Convey("ResolveDBFile of a relative name with a last \".\" or \"..\" gives the store's absolute path", func() {
 			t.Chdir(cfg.dbFile)
 
-			for _, rel := range []string{".", "./", "x/..", "x/../."} {
+			for _, rel := range []string{".", "./", storeOpenUpFromX, storeOpenUpFromX + "/."} {
 				resolved, err := ResolveDBFile(rel)
 				So(err, ShouldBeNil)
 				So(resolved, ShouldEqual, cfg.dbFile)
@@ -706,6 +710,50 @@ func TestStoreDevWipeDotDotThroughMissingDir(t *testing.T) {
 				So(lexicalBoltPre, shouldExist)
 			})
 		})
+}
+
+func TestStoreDevWipeRelativeDotLastBackup(t *testing.T) {
+	if runnermode || servermode {
+		return
+	}
+
+	ctx := context.Background()
+
+	for _, rel := range []string{".", "./", storeOpenUpFromX} {
+		Convey("Given a development log store whose backup directory is the working directory, named relatively "+
+			"as "+rel+", holding a file no store writes named as a bbolt file kept beside \".\"", t, func() {
+			withManualBackupTicks()
+
+			cfg := storeWipeSeeded(ctx, t)
+			cfg.wipeDevDB, cfg.forceBackups = true, true
+			backup := cfg.dbBkFile
+
+			So(os.Mkdir(filepath.Join(backup, "x"), logStoreDirPerm), ShouldBeNil)
+
+			foreign := filepath.Join(backup, "."+storeWipeBoltPreOld)
+			plantFileHolding(foreign, "not wr's")
+
+			t.Chdir(backup)
+
+			cfg.dbBkFile = rel
+
+			Convey("a wiping open keeps that file, and, with it removed, a tick then backs up into the "+
+				"directory", func() {
+				s := openStoreWiping(ctx, cfg)
+				soStoreHoldsNoJobs(s)
+				So(foreign, shouldExist)
+				So(os.Remove(foreign), ShouldBeNil)
+
+				ls, ok := s.(*logStore)
+				So(ok, ShouldBeTrue)
+
+				addIncTestJobs(ctx, ls, "dot backup", 1)
+				So(ls.backupTick(), ShouldBeNil)
+
+				So(filepath.Join(backup, storeVersionFile), shouldExist)
+			})
+		})
+	}
 }
 
 func TestStoreOpenEmptyDirectory(t *testing.T) {
