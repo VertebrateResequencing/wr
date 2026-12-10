@@ -11761,3 +11761,8 @@ A6 was clean at 90c2ac82. A7 found one defect from 25ec20b4.
     with a store held open at `real/wrdb`, an open, compaction, export and
     read as `link/../wrdb/.`, `real/wrdb/x/..` and `link/../wrdb/x/..` each
     fail with ErrDBLocked and add nothing to the store).
+
+  Fixed in fbe66359 (CleanPath drops `.`; internal.SidecarBase places the
+  lock and `.upgrade` beside the reached store for a trailing `..`).
+  Five mutants killed; farmgate runs/p25a7fix test and race PASS.
+  Accepted on the orchestrator's check; pass 26 reviews it fresh.
