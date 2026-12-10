@@ -1,0 +1,804 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>customdb sprint review</title>
+<style>
+:root {
+  color-scheme: light;
+  --bg: #f6f5f2;
+  --surface: #fcfcfb;
+  --surface-2: #f0efec;
+  --border: #e2e0da;
+  --text: #0b0b0b;
+  --text-2: #52514e;
+  --muted: #77766f;
+  --grid: #e7e5df;
+  --accent: #2a78d6;
+  --new: #2a78d6;
+  --old: #9a9890;
+  --good: #0ca30c;
+  --warn: #fab219;
+  --crit: #d03b3b;
+  --s1: #2a78d6; --s2: #eb6834; --s3: #1baf7a; --s4: #eda100;
+  --s5: #e87ba4; --s6: #008300; --s7: #6250d6; --s8: #e34948;
+  --code-bg: #15151a;
+  --code-text: #e6e4dc;
+  --code-dim: #8d8b84;
+  --code-ok: #7fd07f;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    color-scheme: dark;
+    --bg: #121211; --surface: #1a1a19; --surface-2: #232321; --border: #33332f;
+    --text: #f0efec; --text-2: #c3c2b7; --muted: #8f8e86; --grid: #2c2c29;
+    --accent: #3987e5; --new: #3987e5; --old: #77766f;
+    --s1: #3987e5; --s2: #d95926; --s3: #199e70; --s4: #c98500;
+    --s5: #d55181; --s6: #008300; --s7: #9085e9; --s8: #e66767;
+    --code-bg: #0d0d10;
+  }
+}
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #121211; --surface: #1a1a19; --surface-2: #232321; --border: #33332f;
+  --text: #f0efec; --text-2: #c3c2b7; --muted: #8f8e86; --grid: #2c2c29;
+  --accent: #3987e5; --new: #3987e5; --old: #77766f;
+  --s1: #3987e5; --s2: #d95926; --s3: #199e70; --s4: #c98500;
+  --s5: #d55181; --s6: #008300; --s7: #9085e9; --s8: #e66767;
+  --code-bg: #0d0d10;
+}
+* { box-sizing: border-box; }
+html { scroll-behavior: smooth; }
+body {
+  margin: 0; background: var(--bg); color: var(--text);
+  font: 16px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
+a { color: var(--accent); }
+code, pre, .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace; }
+code { font-size: .88em; background: var(--surface-2); padding: 1px 5px; border-radius: 4px; }
+.wrap { max-width: 1180px; margin: 0 auto; padding: 0 16px; }
+header.top { position: sticky; top: 0; z-index: 10; background: color-mix(in srgb, var(--bg) 88%, transparent); backdrop-filter: blur(8px); border-bottom: 1px solid var(--border); }
+header.top .wrap { display: flex; align-items: center; gap: 16px; height: 52px; }
+header.top .brand { font-weight: 700; white-space: nowrap; }
+header.top nav { display: flex; gap: 4px; overflow-x: auto; flex: 1; scrollbar-width: none; }
+header.top nav a { color: var(--text-2); text-decoration: none; font-size: 14px; padding: 6px 10px; border-radius: 6px; white-space: nowrap; }
+header.top nav a:hover { background: var(--surface-2); color: var(--text); }
+#theme { border: 1px solid var(--border); background: var(--surface); color: var(--text); border-radius: 6px; padding: 5px 10px; font-size: 13px; cursor: pointer; }
+section { padding: 56px 0 24px; scroll-margin-top: 52px; }
+.kicker { font-size: 13px; font-weight: 600; letter-spacing: .08em; text-transform: uppercase; color: var(--accent); margin: 0 0 6px; }
+h1 { font-size: clamp(30px, 5vw, 48px); line-height: 1.1; margin: 0 0 12px; letter-spacing: -.02em; }
+h2 { font-size: clamp(24px, 3.4vw, 34px); line-height: 1.15; margin: 0 0 8px; letter-spacing: -.01em; }
+h3 { font-size: 18px; margin: 0 0 6px; }
+.lede { font-size: 19px; color: var(--text-2); max-width: 780px; margin: 0 0 24px; }
+.sub { color: var(--text-2); max-width: 820px; margin: 0 0 20px; }
+.card { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 20px; }
+.grid { display: grid; gap: 16px; }
+.g2 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.g3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.g4 { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.g32 { grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); }
+@media (max-width: 900px) { .g32 { grid-template-columns: minmax(0, 1fr); } .g3, .g4 { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (max-width: 640px) { .g2, .g3, .g4 { grid-template-columns: minmax(0, 1fr); } }
+.kpi .v { font-size: clamp(28px, 4vw, 40px); font-weight: 700; line-height: 1.05; letter-spacing: -.02em; font-variant-numeric: tabular-nums; }
+.kpi .v small { font-size: .5em; font-weight: 600; color: var(--text-2); }
+.kpi .l { color: var(--text-2); font-size: 14px; margin-top: 6px; }
+.kpi .from { color: var(--muted); font-size: 14px; font-weight: 600; }
+.src { color: var(--muted); font-size: 12.5px; margin-top: 10px; line-height: 1.4; }
+.src code { font-size: 11.5px; }
+.why { font-size: 14.5px; color: var(--text-2); margin: 8px 0 0; }
+.why b { color: var(--text); }
+.pill { display: inline-block; font-size: 12px; font-weight: 600; padding: 2px 8px; border-radius: 999px; border: 1px solid var(--border); color: var(--text-2); background: var(--surface-2); }
+.pill.ok { color: var(--good); border-color: color-mix(in srgb, var(--good) 40%, transparent); background: color-mix(in srgb, var(--good) 10%, transparent); }
+.pill.wait { color: #b27800; border-color: color-mix(in srgb, var(--warn) 55%, transparent); background: color-mix(in srgb, var(--warn) 14%, transparent); }
+:root[data-theme="dark"] .pill.wait { color: var(--warn); }
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) .pill.wait { color: var(--warn); } }
+.pill.future { border-style: dashed; }
+ul.tight { margin: 8px 0 0; padding-left: 18px; }
+ul.tight li { margin: 4px 0; }
+.legend { display: flex; flex-wrap: wrap; gap: 6px 14px; font-size: 13px; color: var(--text-2); margin: 4px 0 10px; }
+.legend span { display: inline-flex; align-items: center; gap: 6px; }
+.legend i { width: 12px; height: 12px; border-radius: 3px; display: inline-block; }
+.chart { width: 100%; }
+.chart { overflow-x: auto; }
+.chart svg { display: block; width: 100%; height: auto; min-width: 480px; }
+#daily svg, #areas svg { min-width: 860px; }
+#demochart svg { min-width: 0; }
+.chart text { fill: var(--text-2); font-size: 12px; }
+.chart .ax { stroke: var(--grid); }
+.chart .lbl { fill: var(--text); font-weight: 600; }
+.chart .val { fill: var(--text); font-size: 12px; font-variant-numeric: tabular-nums; }
+.chart .valm { fill: var(--text-2); font-size: 12px; font-variant-numeric: tabular-nums; }
+.hit { fill: transparent; cursor: default; }
+#tip { position: fixed; pointer-events: none; z-index: 50; background: var(--surface); color: var(--text); border: 1px solid var(--border); box-shadow: 0 6px 24px rgba(0,0,0,.18); border-radius: 8px; padding: 8px 10px; font-size: 13px; max-width: 320px; opacity: 0; transition: opacity .08s; }
+#tip b { display: block; margin-bottom: 2px; }
+.bignum { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; margin: 2px 0 8px; }
+.bignum .n { font-size: 34px; font-weight: 800; letter-spacing: -.02em; color: var(--text); font-variant-numeric: tabular-nums; }
+.bignum .x { font-size: 15px; font-weight: 700; color: var(--good); }
+.cmp-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; }
+.phase-row { display: grid; grid-template-columns: 150px 1fr 120px; gap: 12px; align-items: center; padding: 8px 0; border-top: 1px solid var(--border); }
+.phase-row:first-of-type { border-top: 0; }
+.phase-row .nm { font-weight: 600; font-size: 14.5px; }
+.phase-row .nm small { display: block; font-weight: 400; color: var(--muted); font-size: 12.5px; }
+.ticks { display: flex; flex-wrap: wrap; gap: 4px; }
+.tick { width: 22px; height: 22px; border-radius: 5px; background: var(--good); position: relative; }
+.tick.half { background: linear-gradient(135deg, var(--good) 50%, var(--warn) 50%); }
+.tick.open { background: transparent; border: 2px dashed var(--warn); }
+.tick.fut { background: transparent; border: 2px dashed var(--border); }
+@media (max-width: 640px) { .phase-row { grid-template-columns: 1fr; gap: 6px; } }
+.term { background: var(--code-bg); color: var(--code-text); border-radius: 10px; padding: 14px 16px; font-size: 13px; line-height: 1.55; overflow-x: auto; margin: 0; }
+.term .p { color: var(--code-dim); }
+.term .ok { color: var(--code-ok); }
+.term .hd { color: #9cc3ff; font-weight: 700; }
+.termbar { display: flex; gap: 6px; padding: 8px 12px; background: #2a2a30; border-radius: 10px 10px 0 0; }
+.termbar i { width: 10px; height: 10px; border-radius: 50%; background: #55555d; display: inline-block; }
+.termbar + .term { border-radius: 0 0 10px 10px; }
+.arch text { font-size: 13px; fill: var(--text); }
+.arch .t2 { fill: var(--text-2); font-size: 12px; }
+.arch .box { fill: var(--surface-2); stroke: var(--border); stroke-width: 1.5; }
+.arch .hot { fill: color-mix(in srgb, var(--crit) 12%, var(--surface)); stroke: color-mix(in srgb, var(--crit) 60%, transparent); }
+.arch .cool { fill: color-mix(in srgb, var(--new) 12%, var(--surface)); stroke: color-mix(in srgb, var(--new) 60%, transparent); }
+.arch .okb { fill: color-mix(in srgb, var(--good) 12%, var(--surface)); stroke: color-mix(in srgb, var(--good) 55%, transparent); }
+.arch .ln { stroke: var(--text-2); stroke-width: 1.6; fill: none; }
+.arch .lnr { stroke: var(--crit); stroke-width: 1.6; fill: none; stroke-dasharray: 5 4; }
+.steps { counter-reset: s; list-style: none; padding: 0; margin: 0; display: grid; gap: 10px; }
+.steps li { counter-increment: s; display: grid; grid-template-columns: 34px 1fr auto; gap: 12px; align-items: center; padding: 12px 14px; background: var(--surface); border: 1px solid var(--border); border-radius: 10px; }
+.steps li::before { content: counter(s); width: 28px; height: 28px; border-radius: 50%; display: grid; place-items: center; font-weight: 700; font-size: 14px; background: var(--surface-2); color: var(--text-2); }
+.steps li.now::before { background: var(--accent); color: #fff; }
+.steps li .d { color: var(--text-2); font-size: 14px; }
+@media (max-width: 640px) { .steps li { grid-template-columns: 34px 1fr; } .steps li .pill { grid-column: 2; justify-self: start; } }
+table.data { width: 100%; border-collapse: collapse; font-size: 13.5px; font-variant-numeric: tabular-nums; }
+table.data th, table.data td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--border); vertical-align: top; }
+table.data th { color: var(--text-2); font-weight: 600; font-size: 12.5px; }
+table.data td.r, table.data th.r { text-align: right; }
+details { margin-top: 10px; }
+details summary { cursor: pointer; color: var(--text-2); font-size: 13.5px; }
+.note { font-size: 13.5px; color: var(--text-2); border-left: 3px solid var(--warn); padding: 6px 12px; background: color-mix(in srgb, var(--warn) 7%, transparent); border-radius: 0 6px 6px 0; margin: 12px 0; }
+footer { padding: 40px 0 60px; color: var(--muted); font-size: 13px; }
+.scroll-x { overflow-x: auto; }
+@media print { header.top { position: static; } section { break-inside: avoid; } }
+</style>
+</head>
+<body>
+<div id="tip" role="tooltip"></div>
+
+<header class="top">
+  <div class="wrap">
+    <div class="brand">wr · customdb</div>
+    <nav aria-label="Sections">
+      <a href="#why">What &amp; why</a>
+      <a href="#plan">Plan vs achieved</a>
+      <a href="#time">Where the time went</a>
+      <a href="#demo">bbolt vs new store</a>
+      <a href="#live">Live demo</a>
+      <a href="#quality">Quality</a>
+      <a href="#next">Next</a>
+    </nav>
+    <button id="theme" type="button" aria-label="Toggle light or dark theme">Theme</button>
+  </div>
+</header>
+
+<main class="wrap">
+
+<!-- ============================== HERO ============================== -->
+<section id="top" style="padding-top:40px">
+  <p class="kicker">Sprint review · 2026-12-10 · branch <span class="mono">customdb-f397b547</span> @ <span class="mono">4d9b50a5</span></p>
+  <h1>Replacing bbolt with a purpose-built store for wr's manager</h1>
+  <p class="lede">Phases 0-2 are implemented and gated, except two crash soaks waiting for farm capacity. bbolt is gone from the running manager; the only remaining bbolt code is the one-off converter. The PR review loop is still running.</p>
+  <div class="grid g4">
+    <div class="card kpi"><div class="v">58<small> / 60</small></div><div class="l">plan items implemented and reviewed (18 phase files)</div><div class="src">phases/*.md checkboxes</div></div>
+    <div class="card kpi"><div class="v">45.5s <span class="from">→</span> 1.35s</div><div class="l">cold <code>wr status -i</code> on production's biggest rep group</div><div class="src">results/phase2-gate-2g7.md, 2026-12-01</div></div>
+    <div class="card kpi"><div class="v">5.1 GB <span class="from">→</span> 0.94 GB</div><div class="l">production fixture on disk, after conversion</div><div class="src">results/phase2-gate-2g7.md</div></div>
+    <div class="card kpi"><div class="v">1,456</div><div class="l">tests passing in both <code>make test</code> and <code>make race</code> on the latest fix</div><div class="src">farmgate runs/p23a2fix/summary.txt, 2026-12-09</div></div>
+  </div>
+</section>
+
+<!-- ============================== 1. WHY ============================== -->
+<section id="why">
+  <p class="kicker">1 · What customdb is and why</p>
+  <h2>bbolt's write pattern on NFS was the bottleneck, and there was only one write lock</h2>
+  <p class="sub">The manager already holds every live job in memory. The database is a redo record plus the history of finished jobs. bbolt rewrote thousands of scattered B+tree pages per commit on NFS while holding its only write lock, and backed up by copying the whole file.</p>
+
+  <div class="grid g4" style="margin-bottom:16px">
+    <div class="card kpi"><div class="v">108 s</div><div class="l">production archive freeze while bbolt copied a 6 GB backup</div><div class="src">.docs/reliable4/reinvestigation.md</div></div>
+    <div class="card kpi"><div class="v">470</div><div class="l">final-state reports lost in one minute when archive latency hit the 60 s client floor</div><div class="src">.docs/reliable4/prod-validation-260827.md (2026-08-27)</div></div>
+    <div class="card kpi"><div class="v">2.43%</div><div class="l">of runs handed out before their reservation was durable (battery10 soak)</div><div class="src">.docs/customdb/requirements.md</div></div>
+    <div class="card kpi"><div class="v">2,000×</div><div class="l">slower reserve p50 than an append-only log on the same NFS (1.6 s vs 0.80 ms)</div><div class="src">benchmarks.md §3, prototype, 2026-10-07</div></div>
+  </div>
+
+  <div class="card">
+    <div class="legend" style="margin-top:0"><span><i style="background:color-mix(in srgb,var(--crit) 40%,var(--surface))"></i>stall source</span><span><i style="background:color-mix(in srgb,var(--new) 40%,var(--surface))"></i>new component</span><span><i style="background:color-mix(in srgb,var(--good) 40%,var(--surface))"></i>immutable, backed up once</span></div>
+    <div class="scroll-x">
+    <svg class="arch" viewBox="0 0 1120 360" role="img" aria-label="Before and after architecture diagram" style="min-width:760px;width:100%;height:auto">
+      <defs>
+        <marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="currentColor" style="color:var(--text-2)"/></marker>
+      </defs>
+      <!-- BEFORE -->
+      <text x="20" y="24" style="font-weight:700;font-size:15px">Before: develop (bbolt)</text>
+      <rect class="box" x="20" y="44" width="150" height="58" rx="8"/>
+      <text x="95" y="70" text-anchor="middle" style="font-weight:600">manager memory</text>
+      <text x="95" y="88" text-anchor="middle" class="t2">live jobs (queue)</text>
+      <g>
+        <rect class="hot" x="210" y="40" width="150" height="26" rx="6"/><text x="285" y="58" text-anchor="middle" class="t2">add writer</text>
+        <rect class="hot" x="210" y="72" width="150" height="26" rx="6"/><text x="285" y="90" text-anchor="middle" class="t2">archive writer</text>
+        <rect class="hot" x="210" y="104" width="150" height="26" rx="6"/><text x="285" y="122" text-anchor="middle" class="t2">run-state writer</text>
+        <rect class="hot" x="210" y="136" width="150" height="26" rx="6"/><text x="285" y="154" text-anchor="middle" class="t2">best-effort writer</text>
+      </g>
+      <path class="ln" d="M170,73 L208,73" marker-end="url(#ah)"/>
+      <rect class="hot" x="400" y="72" width="120" height="58" rx="8"/>
+      <text x="460" y="97" text-anchor="middle" style="font-weight:600">1 write lock</text>
+      <text x="460" y="115" text-anchor="middle" class="t2">writeTurns order</text>
+      <path class="ln" d="M360,101 L398,101" marker-end="url(#ah)"/>
+      <rect class="hot" x="20" y="200" width="500" height="80" rx="8"/>
+      <text x="270" y="226" text-anchor="middle" style="font-weight:600">one bbolt file on NFS: 5-15 GB B+tree, mmap, freelist</text>
+      <text x="270" y="246" text-anchor="middle" class="t2">every commit rewrites scattered pages (a 1,000-job add ≈ 10 MB) under the lock</text>
+      <text x="270" y="264" text-anchor="middle" class="t2">compaction needed as free pages grow (45.9% free at 15 GB in production)</text>
+      <path class="ln" d="M460,130 L460,198" marker-end="url(#ah)"/>
+      <rect class="hot" x="20" y="306" width="500" height="40" rx="8"/>
+      <text x="270" y="331" text-anchor="middle">backup = copy the whole file again, every time</text>
+      <path class="lnr" d="M270,280 L270,304" marker-end="url(#ah)"/>
+
+      <line x1="560" y1="20" x2="560" y2="350" stroke="var(--border)" stroke-width="1.5"/>
+
+      <!-- AFTER -->
+      <text x="600" y="24" style="font-weight:700;font-size:15px">After: customdb (design D2)</text>
+      <rect class="box" x="600" y="44" width="150" height="58" rx="8"/>
+      <text x="675" y="70" text-anchor="middle" style="font-weight:600">manager memory</text>
+      <text x="675" y="88" text-anchor="middle" class="t2">live jobs (unchanged)</text>
+      <rect class="cool" x="790" y="44" width="310" height="58" rx="8"/>
+      <text x="945" y="68" text-anchor="middle" style="font-weight:600">one group-commit log writer</text>
+      <text x="945" y="87" text-anchor="middle" class="t2">CRC-framed records, one fdatasync per batch</text>
+      <path class="ln" d="M750,73 L788,73" marker-end="url(#ah)"/>
+      <rect class="cool" x="600" y="140" width="150" height="58" rx="8"/>
+      <text x="675" y="164" text-anchor="middle" style="font-weight:600">NNN.wal</text>
+      <text x="675" y="183" text-anchor="middle" class="t2">append-only log</text>
+      <rect class="cool" x="770" y="140" width="150" height="58" rx="8"/>
+      <text x="845" y="164" text-anchor="middle" style="font-weight:600">NNN.ckpt</text>
+      <text x="845" y="183" text-anchor="middle" class="t2">checkpoint of live jobs</text>
+      <rect class="okb" x="940" y="140" width="150" height="58" rx="8"/>
+      <text x="1015" y="164" text-anchor="middle" style="font-weight:600">NNN.hist</text>
+      <text x="1015" y="183" text-anchor="middle" class="t2">sealed history, S2 blocks</text>
+      <path class="ln" d="M860,102 L690,138" marker-end="url(#ah)"/>
+      <path class="ln" d="M750,169 L768,169" marker-end="url(#ah)"/>
+      <path class="ln" d="M920,169 L938,169" marker-end="url(#ah)"/>
+      <text x="845" y="218" text-anchor="middle" class="t2">every 5 min</text><text x="845" y="234" text-anchor="middle" class="t2">or 256 MiB of log</text>
+      <text x="1015" y="218" text-anchor="middle" class="t2">folder moves finished</text><text x="1015" y="234" text-anchor="middle" class="t2">jobs here, with indexes</text>
+      <rect class="okb" x="600" y="266" width="490" height="40" rx="8"/>
+      <text x="845" y="291" text-anchor="middle">backup tick ships only new files: sealed segments, log, checkpoint</text>
+      <text x="845" y="334" text-anchor="middle" class="t2">recovery = newest checkpoint + replay of the log after it</text>
+    </svg>
+    </div>
+    <p class="why">Owner accepted design <b>D2</b> on 2026-10-27, out of six designs prototyped (key files, log, slots, SQLite, local primary, leases). <span class="src" style="display:inline">README.md, d2-wal.md, DEVELOPERS.md "On disk"</span></p>
+  </div>
+</section>
+
+<!-- ============================== 2. PLAN ============================== -->
+<section id="plan">
+  <p class="kicker">2 · Plan vs achieved</p>
+  <h2>Phases 0-2: 58 of 60 items done; the two crash soaks are waiting for the farm</h2>
+  <p class="sub">Each square is one plan item, ticked when both "implemented" and "reviewed" are checked in its phase file. Phases 3 and 4 were never in this delivery's scope.</p>
+  <div class="legend"><span><i style="background:var(--good)"></i>implemented + reviewed</span><span><i style="border:2px dashed var(--warn)"></i>open</span><span><i style="border:2px dashed var(--border)"></i>future, not in scope</span></div>
+  <div class="card" id="phasegrid"></div>
+  <div class="grid g3" style="margin-top:16px">
+    <div class="card">
+      <span class="pill wait">waiting for farm</span>
+      <h3 style="margin-top:8px">1g.3 crash soak, run 3</h3>
+      <p class="why">Production LSF concurrency (≈6,000 runners, ≥3 h, injected stalls and kills). Run 1 passed its soak criteria at 4,110 runners; run 2 peaked at 4,968 with the daytime farm full. Run 3 needs ≈6,500 free slots on a quiet night.</p>
+      <div class="src">phases/phase1-gate.md; results/phase1-gate-1g3.md</div>
+    </div>
+    <div class="card">
+      <span class="pill wait">waiting for farm</span>
+      <h3 style="margin-top:8px">2g.3 crash soak on the final store</h3>
+      <p class="why">Same criteria as 1g.3, plus <code>wr status -i … -z --limit 1</code> ≤ 5 s after each injected restart. Gives the definitive backup-I/O result.</p>
+      <div class="src">phases/phase2-gate.md</div>
+    </div>
+    <div class="card">
+      <span class="pill">in progress</span>
+      <h3 style="margin-top:8px">PR review loop, then PR to develop</h3>
+      <p class="why">23 review passes over 9 areas so far. The PR to <code>develop</code> is not opened yet; Copilot and human review follow.</p>
+      <div class="src">.docs/bugfixes/261203-customdb-pr-review-16aa1ad7.md</div>
+    </div>
+  </div>
+  <p class="note">The README estimated phases 0-2 at "about 3-4 months" of agent-driven delivery. From the first spec commit (2026-10-27) to today is 6 weeks, with the two soaks and the PR still to go.</p>
+</section>
+
+<!-- ============================== 3. TIME ============================== -->
+<section id="time">
+  <p class="kicker">3 · Where the time went</p>
+  <h2>342 commits in 64 days; half of them in the last week of review</h2>
+  <p class="sub">Commits on <code>origin/develop..HEAD</code>, bucketed by the stretch of the plan they fall in (exploration, spec, each phase's implementation, each gate) and, from 2026-12-03, by whether a review commit changed code or only logged a finding. Commit counts are a proxy for effort: a one-line doc fix and a week-long soak both count as one.</p>
+  <div class="card">
+    <h3>Commits per day, by activity</h3>
+    <div class="legend" id="actlegend"></div>
+    <div class="chart" id="daily"></div>
+    <div class="src">git log --date=iso origin/develop..HEAD (342 commits, 2026-10-07 to 2026-12-09). No commits 2026-10-09 to 10-26; the owner accepted the recommendation on 2026-10-27 (README.md).</div>
+  </div>
+  <div class="grid g2" style="margin-top:16px">
+    <div class="card">
+      <h3>Share of commits and of active days</h3>
+      <div class="chart" id="share"></div>
+      <div class="src">Active day = a day with at least one commit in that bucket; one day can count for two buckets at a handover.</div>
+    </div>
+    <div class="card">
+      <h3>Size of the change</h3>
+      <table class="data">
+        <tr><th>What</th><th class="r">Files</th><th class="r">+ lines</th><th class="r">− lines</th></tr>
+        <tr><td>Go, production code</td><td class="r">116</td><td class="r">42,472</td><td class="r">10,470</td></tr>
+        <tr><td>Go, tests</td><td class="r">204</td><td class="r">85,283</td><td class="r">23,739</td></tr>
+        <tr><td>Whole branch (incl. 1,028 files of docs, results and evidence)</td><td class="r">1,644</td><td class="r">281,186</td><td class="r">35,164</td></tr>
+      </table>
+      <p class="why" style="margin-top:12px"><b>586</b> test and fuzz functions added, <b>144</b> removed (most with bbolt). <b>9</b> bugfix checklists opened on the branch for gate and review defects.</p>
+      <div class="src">git diff --shortstat origin/develop...HEAD; .docs/bugfixes/261110-* to 261203-*</div>
+    </div>
+  </div>
+
+  <div class="grid g2" style="margin-top:16px">
+    <div class="card">
+      <h3>PR review: findings per pass</h3>
+      <div class="legend"><span><i style="background:var(--s1)"></i>fixed</span><span><i style="background:var(--old)"></i>decided, no code change</span></div>
+      <div class="chart" id="passes"></div>
+      <p class="why">Mean findings per pass: <b>12.0</b> in passes 1-6, <b>9.7</b> in 7-12, <b>5.5</b> in 13-18, <b>3.2</b> in 19-23. Falling, but not yet at zero: pass 22 still found 6. A further 17 findings came from implementors and reviewers of fixes (incidental, no pass).</p>
+      <div class="src">Items in .docs/bugfixes/261203-customdb-pr-review-16aa1ad7.md (196 total, 195 ticked), attributed to the pass named in their section heading or "Source" line.</div>
+    </div>
+    <div class="card">
+      <h3>What kind of bugs review found</h3>
+      <div class="chart" id="kinds"></div>
+      <p class="why">Late passes are mostly docs and spec drift: <b>9 of 16</b> findings in passes 19-23. Data-safety findings fell from 21 (passes 7-12) to 4 (19-23); those 4 are backup and recovery edge cases.</p>
+      <div class="src">Hand-classified by the first sentence of each of the 196 findings (an estimate; categories overlap).</div>
+    </div>
+  </div>
+  <div class="card" style="margin-top:16px">
+    <h3>Findings by review area</h3>
+    <div class="chart" id="areas"></div>
+    <div class="src">Areas A1-A9 from the review brief (prr-areas.md). 34 early findings name no area.</div>
+  </div>
+</section>
+
+<!-- ============================== 4. DEMO ============================== -->
+<section id="demo">
+  <p class="kicker">4 · bbolt vs the new store</p>
+  <h2>Measured head to head on the production fixture and at production load</h2>
+  <p class="sub">Every bar below is a measured number from a gate run in the repo, with develop at <code>d1a4b6d7</code> (bbolt) against this branch. Grey is bbolt, blue is the new store.</p>
+  <div class="legend"><span><i style="background:var(--old)"></i>develop (bbolt)</span><span><i style="background:var(--new)"></i>customdb (new store)</span></div>
+  <div class="grid g2" id="cmpgrid"></div>
+</section>
+
+<!-- ============================== LIVE ============================== -->
+<section id="live">
+  <p class="kicker">Live demo</p>
+  <h2>Run it in the meeting: start + <code>wr status</code> on a copy of production's database</h2>
+  <p class="sub">A cut-down rerun of gate 2g.7: one manager start per side instead of ten. Both managers are isolated production-mode managers (own HOME, ports and managerdir), run on local disk with <code>-s local --max_cores 1 --max_ram 1</code> so no job can run. 3 minutes here with a warm build cache; allow up to 15. Needs ≈13 GB free.</p>
+  <div class="grid g2">
+    <div>
+      <h3>Commands</h3>
+      <div class="termbar"><i></i><i></i><i></i></div>
+<pre class="term"><span class="p"># from the repo root, on farm22-wrstat01 or similar</span>
+export GOCACHE=/software/hgi/envs/sb10/go/build_cache \
+  GOMODCACHE=/software/hgi/envs/sb10/go/pkg/mod \
+  GOPATH=/software/hgi/envs/sb10/go
+df -h /tmp            <span class="p"># keep &gt; 45 GB free</span>
+uptime                <span class="p"># wait if load &gt; 8</span>
+DEMO_DIR=$(mktemp -d /tmp/wr-demo.XXXX) \
+  .docs/customdb/sprint-review/demo/run-demo.sh</pre>
+    </div>
+    <div>
+      <h3>What to expect</h3>
+      <ul class="tight">
+        <li>Both binaries build (seconds with a warm cache, a few minutes cold).</li>
+        <li>The new store's first start converts the 5.1 GB bbolt file (2,273,367 jobs): 1-3 min, store ≈1 GB.</li>
+        <li>New store: start ≈3 s, cold and warm status ≈1 s.</li>
+        <li>develop: start ≈8-10 s, cold status ≈45-55 s, warm ≈2 s.</li>
+      </ul>
+      <div class="src">Script: .docs/customdb/sprint-review/demo/run-demo.sh. Fixture read only: /nfs/hgi/wr/sb10-bigdb/runstate-gate/fixtures/prod.db.</div>
+    </div>
+  </div>
+  <h3 style="margin-top:20px">Captured run (fallback screenshot)</h3>
+  <div class="grid g32">
+    <div>
+      <div class="termbar"><i></i><i></i><i></i></div>
+<pre class="term" id="demoout" style="font-size:11.5px"><span class="p">$ DEMO_DIR=$(mktemp -d /tmp/wr-demo.XXXX) .docs/customdb/sprint-review/demo/run-demo.sh</span>
+<span class="hd">== build develop (d1a4b6d7) and this branch (4d9b50a5)</span>
+<span class="hd">== copy the production fixture (1.9G) for both sides</span>   <span class="p"># du: allocated; 5.1G apparent</span>
+<span class="hd">== new store: first start converts bbolt to the new store</span>
+new: conversion + first start <span class="ok">62150 ms</span>   <span class="p"># 2,273,367 jobs</span>
+new: store 1007M (bbolt file 1.9G)
+<span class="hd">== new store: cold start, cold query, warm query</span>
+new: manager start <span class="ok">3286 ms</span>
+new: wr status -i ip13.bsftools_stats -z --limit 1 (cold) <span class="ok">989 ms</span>, 10 lines
+new: wr status -i ip13.bsftools_stats -z --limit 1 (warm) <span class="ok">856 ms</span>, 10 lines
+<span class="hd">== develop (bbolt): one start to settle, then cold start, cold query, warm query</span>
+develop: manager start 9550 ms
+develop: wr status -i ip13.bsftools_stats -z --limit 1 (cold) 54860 ms, 10 lines
+develop: wr status -i ip13.bsftools_stats -z --limit 1 (warm) 1996 ms, 10 lines
+<span class="hd">== done</span>                                <span class="p"># wall clock 3m07s</span>
+<span class="p"># manager logs, cold start: decoded 118,203 live jobs in</span>
+<span class="p">#   908 ms (new) vs 8.237 s (develop)</span></pre>
+    </div>
+    <div class="card">
+      <h3>Timings from that run</h3>
+      <div class="legend"><span><i style="background:var(--old)"></i>develop (bbolt)</span><span><i style="background:var(--new)"></i>customdb</span></div>
+      <div class="chart" id="demochart"></div>
+      <div class="src" id="demosrc">Run for this page on farm22-wrstat01, 2026-12-10 11:26-11:29 GMT, load 0.58, local /tmp. Full output and log excerpts: demo/captured-2026-12-10.txt. That run printed du's allocated size (1.9G) for the fixture; the script now prints its apparent size. One run per side, so treat it as a demonstration; 2g.7 has the 10-start medians.</div>
+    </div>
+  </div>
+</section>
+
+<!-- ============================== 5. QUALITY ============================== -->
+<section id="quality">
+  <p class="kicker">5 · Quality evidence</p>
+  <h2>Test-first fixes, crash and replay harnesses, and a full farm gate per fix round</h2>
+  <div class="grid g4">
+    <div class="card kpi"><div class="v">1,456</div><div class="l">tests pass in <code>test</code> and in <code>race</code> (37 packages)</div><div class="src">farmgate runs/p23a2fix: test 6m54s, race 10m3s</div></div>
+    <div class="card kpi"><div class="v">224</div><div class="l">farmgate runs (test + race, often speed) recorded during delivery</div><div class="src">/nfs/hgi/wr/sb10-bigdb/customdb/farmgate/runs/</div></div>
+    <div class="card kpi"><div class="v">151 <small>/ 196</small></div><div class="l">review findings with a recorded red test or red command</div><div class="src">review checklist, items mentioning "red"</div></div>
+    <div class="card kpi"><div class="v">123 <small>/ 196</small></div><div class="l">review findings whose record names a mutant run against the fix's new test</div><div class="src">review checklist, items mentioning "mutant"</div></div>
+  </div>
+  <div class="grid g3" style="margin-top:16px">
+    <div class="card">
+      <span class="pill ok">PASS · 2g.1</span>
+      <h3 style="margin-top:8px">Crash test: kill -9, lose nothing</h3>
+      <p class="why"><code>TestStoreCrash</code>: 16 rounds on local disk and 16 on NFS, a child under load is SIGKILLed and every acknowledged write must survive; then 20 damaged copies per round (truncations, byte flips) must recover to a valid prefix. <b>0 missing.</b> Five fuzz targets ran 10 min each with no crasher.</p>
+      <div class="src">results/phase2-gate-2g1.md, 2026-12-01</div>
+    </div>
+    <div class="card">
+      <span class="pill ok">PASS · 2g.2</span>
+      <h3 style="margin-top:8px">Replay of a 400k-call recording</h3>
+      <p class="why">A prodsim run recorded every store call on develop (400,863 calls, 1.19 GB). Replayed against the final store: <b>0 mismatches</b>, 204.8 s, peak RSS 0.55 GB.</p>
+      <div class="src">results/phase2-gate-2g2.md, results/phase0-prodsim-recording.md</div>
+    </div>
+    <div class="card">
+      <span class="pill ok">PASS · 2g.5 / 2g.6</span>
+      <h3 style="margin-top:8px">Soaks and scenarios on NFS</h3>
+      <p class="why">Daytime NFS soak at up to 2,738 LSF runners: all 61 reservation-wait lines p99 ≤ 17.3 ms (target 50 ms), 0 abandoned. All 42 <code>wrdev.sh</code> sweep modes, 4 big-store speed scenarios and crash-recovery ×4 pass.</p>
+      <div class="src">results/phase2-gate-2g5.md (2026-12-02), results/phase2-gate-2g6.md</div>
+    </div>
+  </div>
+  <div class="card" style="margin-top:16px">
+    <h3>Gate results</h3>
+    <div class="scroll-x">
+    <table class="data">
+      <tr><th>Gate</th><th>Phase 1 (log store, history still in bbolt)</th><th>Phase 2 (final store)</th></tr>
+      <tr><td>A4 crash test + fuzz</td><td><span class="pill ok">PASS</span> 1g.1</td><td><span class="pill ok">PASS</span> 2g.1</td></tr>
+      <tr><td>A5 replay, 400,863 calls</td><td><span class="pill ok">PASS</span> 1g.2, 0 mismatches (after fixing the 534 of the first replay)</td><td><span class="pill ok">PASS</span> 2g.2, 0 mismatches</td></tr>
+      <tr><td>Crash soak at production LSF scale</td><td><span class="pill wait">run 3 waiting</span> 1g.3 (runs 1-2 short of scale)</td><td><span class="pill wait">waiting</span> 2g.3</td></tr>
+      <tr><td><code>make speed-full</code> vs develop, ≤10% worse</td><td><span class="pill ok">PASS</span> 1g.4 (first run FAILED: found the quadratic add path and reserve starvation, both fixed)</td><td><span class="pill ok">PASS</span> 2g.4</td></tr>
+      <tr><td>Daytime NFS targets</td><td><span class="pill ok">PASS</span> 1g.5 (after fold/checkpoint pacing fix)</td><td><span class="pill ok">PASS</span> 2g.5</td></tr>
+      <tr><td>All <code>wrdev.sh</code> scenarios</td><td><span class="pill ok">PASS</span> 1g.6</td><td><span class="pill ok">PASS</span> 2g.6</td></tr>
+      <tr><td><code>wr status -i</code> on production fixture</td><td>n/a</td><td><span class="pill ok">PASS</span> 2g.7, faster in every case</td></tr>
+      <tr><td>Add/archive speed at production history size</td><td>n/a</td><td><span class="pill ok">PASS</span> 2g.8, no figure worse</td></tr>
+    </table>
+    </div>
+    <div class="src">results/phase1-gate-1g*.md, results/phase2-gate-2g*.md, phases/phase1-gate.md, phases/phase2-gate.md</div>
+  </div>
+</section>
+
+<!-- ============================== 6. NEXT ============================== -->
+<section id="next">
+  <p class="kicker">6 · What's next</p>
+  <h2>Finish review, run the soaks, open the PR</h2>
+  <ol class="steps">
+    <li class="now"><div><b>Finish the review loop</b><div class="d">Two clean spec-aware passes in a row, then two clean spec-free passes.</div></div><span class="pill">in progress</span></li>
+    <li><div><b>Run the 1g.3 and 2g.3 crash soaks</b><div class="d">When a probe finds ≈6,500 free farm job slots (a weekend night); they run from fixed exports so each tests its phase's code.</div></div><span class="pill wait">needs farm</span></li>
+    <li><div><b>Open the PR to develop</b><div class="d">With the gate evidence and CHANGELOG; then Copilot and human review through <code>pr-resolver</code>.</div></div><span class="pill">queued</span></li>
+    <li><div><b>Merge, release, convert production</b><div class="d">First start converts bbolt automatically and keeps <code>db.bolt-pre-&lt;version&gt;</code> for rollback (no downgrade once a converted store has run).</div></div><span class="pill">after merge</span></li>
+    <li><div><b>Later phases, only if needed</b><div class="d">Phase 3, lazy specs (D3): not needed at production shape (118k live jobs recover in &lt;1 s); needed only if hundreds of thousands of 10 KB jobs queue at once. Phase 4 was dropped by the owner on 2026-10-27.</div></div><span class="pill future">future</span></li>
+  </ol>
+</section>
+
+<footer>
+  <p>Built 2026-12-10 from the repository at <span class="mono">4d9b50a5</span>. All numbers are copied from files in the repo (cited under each figure) except the live-demo capture, which was run for this page. Prototype numbers (benchmarks.md) are marked as such; every other comparison uses the real implementation. Charts are drawn in-page; no network access needed.</p>
+</footer>
+</main>
+
+<script>
+window.DEMO_DATA = [
+  ['manager start (cache evicted)', 9550, 3286],
+  ['decode live jobs at that start', 8237, 908],
+  ['wr status -i, cold', 54860, 989],
+  ['wr status -i, warm', 1996, 856]
+];
+(function () {
+  // ---------------- theme toggle ----------------
+  var root = document.documentElement;
+  try { var saved = localStorage.getItem('cdb-theme'); if (saved) root.setAttribute('data-theme', saved); } catch (e) {}
+  document.getElementById('theme').addEventListener('click', function () {
+    var dark = root.getAttribute('data-theme') ? root.getAttribute('data-theme') === 'dark'
+      : window.matchMedia('(prefers-color-scheme: dark)').matches;
+    var next = dark ? 'light' : 'dark';
+    root.setAttribute('data-theme', next);
+    try { localStorage.setItem('cdb-theme', next); } catch (e) {}
+  });
+
+  // ---------------- tooltip ----------------
+  var tip = document.getElementById('tip');
+  document.addEventListener('mousemove', function (e) {
+    var t = e.target.closest ? e.target.closest('[data-tip]') : null;
+    if (!t) { tip.style.opacity = 0; return; }
+    tip.innerHTML = t.getAttribute('data-tip');
+    var x = e.clientX + 14, y = e.clientY + 14, w = tip.offsetWidth, h = tip.offsetHeight;
+    if (x + w > window.innerWidth - 8) x = e.clientX - w - 14;
+    if (y + h > window.innerHeight - 8) y = e.clientY - h - 14;
+    tip.style.left = x + 'px'; tip.style.top = y + 'px'; tip.style.opacity = 1;
+  });
+
+  var NS = 'http://www.w3.org/2000/svg';
+  function el(tag, attrs, parent, text) {
+    var n = document.createElementNS(NS, tag);
+    for (var k in attrs) n.setAttribute(k, attrs[k]);
+    if (text != null) n.textContent = text;
+    if (parent) parent.appendChild(n);
+    return n;
+  }
+  function svg(container, w, h, label) {
+    var s = el('svg', { viewBox: '0 0 ' + w + ' ' + h, role: 'img', 'aria-label': label });
+    container.appendChild(s); return s;
+  }
+  // bar with 4px rounded data-end anchored at the baseline (left)
+  function hbarPath(x, y, w, h) {
+    var r = Math.min(4, w / 2, h / 2);
+    if (w <= 0) return '';
+    return 'M' + x + ',' + y + 'h' + (w - r) + 'a' + r + ',' + r + ' 0 0 1 ' + r + ',' + r +
+      'v' + (h - 2 * r) + 'a' + r + ',' + r + ' 0 0 1 ' + (-r) + ',' + r + 'h' + (-(w - r)) + 'z';
+  }
+  function vbarPath(x, base, w, h) { // grows up from base, rounded top
+    var r = Math.min(4, w / 2, h);
+    if (h <= 0) return '';
+    var y = base - h;
+    return 'M' + x + ',' + base + 'v' + (-(h - r)) + 'a' + r + ',' + r + ' 0 0 1 ' + r + ',' + (-r) +
+      'h' + (w - 2 * r) + 'a' + r + ',' + r + ' 0 0 1 ' + r + ',' + r + 'v' + (h - r) + 'z';
+  }
+  function fmt(n) { return n.toLocaleString('en-GB'); }
+
+  // ---------------- 2. phase grid ----------------
+  var phases = [
+    ['Phase 0a', 'Store interface', 1, 0], ['Phase 0b', 'Test inspection', 1, 0], ['Phase 0c', 'Per-writer stats', 1, 0],
+    ['Phase 0d', 'Crash test, record/replay', 3, 0], ['Phase 0 gate', 'No behaviour change, speed', 1, 0],
+    ['Phase 1a', 'Log engine', 3, 0], ['Phase 1b', 'Flat codec', 1, 0], ['Phase 1c', 'Live tier, recovery', 5, 0],
+    ['Phase 1d', 'Folder, checkpoints', 2, 0], ['Phase 1e', 'Durable reservations', 5, 0], ['Phase 1f', 'Lifecycle, backup, tooling', 12, 0],
+    ['Phase 1 gate', 'Crash, replay, soak, speed, NFS', 5, 1, '1g.3 crash soak run 3'],
+    ['Phase 2a', 'History segments', 1, 0], ['Phase 2b', 'History queries', 4, 0], ['Phase 2c', 'Incremental backup', 2, 0],
+    ['Phase 2d', 'Conversion, compact', 2, 0], ['Phase 2e', 'Retire bbolt, docs', 2, 0],
+    ['Phase 2 gate', 'Final store', 7, 1, '2g.3 crash soak'],
+    ['Phase 3', 'Lazy specs (D3), only if needed', 0, 0, null, true], ['Phase 4', 'Dropped 2026-10-27 (D5, D6)', 0, 0, null, true]
+  ];
+  var pg = document.getElementById('phasegrid');
+  phases.forEach(function (p) {
+    var row = document.createElement('div'); row.className = 'phase-row';
+    var nm = document.createElement('div'); nm.className = 'nm'; nm.innerHTML = p[0] + '<small>' + p[1] + '</small>';
+    var tk = document.createElement('div'); tk.className = 'ticks';
+    for (var i = 0; i < p[2]; i++) { var t = document.createElement('span'); t.className = 'tick'; t.setAttribute('data-tip', '<b>' + p[0] + '</b>item ' + (i + 1) + ': implemented and reviewed'); tk.appendChild(t); }
+    for (var j = 0; j < p[3]; j++) { var o = document.createElement('span'); o.className = 'tick open'; o.setAttribute('data-tip', '<b>' + p[4] + '</b>open: waiting for ≈6,500 free farm slots'); tk.appendChild(o); }
+    if (p[5]) { var f = document.createElement('span'); f.className = 'tick fut'; f.setAttribute('data-tip', '<b>' + p[0] + '</b>out of this delivery\'s scope'); tk.appendChild(f); }
+    var st = document.createElement('div');
+    st.innerHTML = p[5] ? '<span class="pill future">future</span>' : p[3] ? '<span class="pill wait">' + p[2] + ' / ' + (p[2] + p[3]) + '</span>' : '<span class="pill ok">done</span>';
+    row.appendChild(nm); row.appendChild(tk); row.appendChild(st); pg.appendChild(row);
+  });
+
+  // ---------------- 3. activity data ----------------
+  var acts = [
+    ['explore', 'Exploration & design', 'var(--s1)'],
+    ['spec', 'Spec & phase plans', 'var(--s2)'],
+    ['p0', 'Phase 0', 'var(--s3)'],
+    ['p1', 'Phase 1', 'var(--s4)'],
+    ['g1', 'Phase 1 gate + fixes', 'var(--s5)'],
+    ['p2', 'Phase 2', 'var(--s6)'],
+    ['g2', 'Phase 2 gate + fixes', 'var(--s7)'],
+    ['review', 'PR review', 'var(--s8)']
+  ];
+  var daily = {"2026-10-07": {"explore": 1}, "2026-10-08": {"explore": 1}, "2026-10-27": {"explore": 5, "spec": 24}, "2026-10-28": {"spec": 11, "p0": 5}, "2026-10-29": {"p0": 2, "p1": 4}, "2026-10-30": {"p1": 3}, "2026-10-31": {"p1": 3}, "2026-11-02": {"p1": 2}, "2026-11-04": {"p1": 6}, "2026-11-05": {"p1": 6}, "2026-11-06": {"p1": 6}, "2026-11-07": {"p1": 4}, "2026-11-08": {"p1": 7}, "2026-11-09": {"p1": 10, "g1": 4}, "2026-11-10": {"g1": 4}, "2026-11-11": {"g1": 4}, "2026-11-14": {"g1": 4}, "2026-11-18": {"g1": 5}, "2026-11-19": {"g1": 2}, "2026-11-20": {"g1": 3}, "2026-11-23": {"g1": 2}, "2026-11-24": {"g1": 7}, "2026-11-25": {"g1": 3}, "2026-11-26": {"g1": 1, "p2": 2}, "2026-11-27": {"p2": 5}, "2026-11-28": {"p2": 1}, "2026-11-29": {"p2": 4}, "2026-11-30": {"p2": 3, "g2": 4}, "2026-12-01": {"g2": 12}, "2026-12-02": {"g2": 3}, "2026-12-03": {"g2": 2, "review": 2}, "2026-12-04": {"review": 20}, "2026-12-05": {"review": 18}, "2026-12-06": {"review": 11}, "2026-12-07": {"review": 21}, "2026-12-08": {"review": 18}, "2026-12-09": {"review": 77}};
+  var shares = { // commits, active days
+    explore: [7, 3], spec: [35, 2], p0: [7, 2], p1: [51, 10], g1: [39, 11], p2: [15, 5], g2: [21, 4], review: [167, 7]
+  };
+  var leg = document.getElementById('actlegend');
+  acts.forEach(function (a) { var s = document.createElement('span'); s.innerHTML = '<i style="background:' + a[2] + '"></i>' + a[1]; leg.appendChild(s); });
+
+  (function dailyChart() {
+    var start = new Date('2026-10-07T00:00:00Z'), end = new Date('2026-12-09T00:00:00Z');
+    var days = []; for (var d = new Date(start); d <= end; d.setUTCDate(d.getUTCDate() + 1)) days.push(d.toISOString().slice(0, 10));
+    var W = 1100, H = 300, L = 36, R = 8, T = 14, B = 40, n = days.length;
+    var bw = (W - L - R) / n, max = 80;
+    var s = svg(document.getElementById('daily'), W, H, 'Commits per day by activity');
+    [0, 20, 40, 60, 80].forEach(function (v) {
+      var y = T + (H - T - B) * (1 - v / max);
+      el('line', { x1: L, x2: W - R, y1: y, y2: y, class: 'ax' }, s);
+      el('text', { x: L - 6, y: y + 4, 'text-anchor': 'end' }, s, v);
+    });
+    var ph = H - T - B;
+    days.forEach(function (day, i) {
+      var c = daily[day] || {}, base = T + ph, x = L + i * bw + 1, w = Math.max(1, bw - 2), total = 0, parts = [];
+      acts.forEach(function (a) {
+        var v = c[a[0]] || 0; if (!v) return;
+        var h = ph * v / max; total += v; parts.push(a[1] + ': ' + v);
+        var top = base - h;
+        el('rect', { x: x, y: top + (total > v ? 0 : 0), width: w, height: Math.max(0, h - (total > v ? 2 : 0)), fill: a[2], rx: 0 }, s);
+        base = top;
+      });
+      if (total) {
+        el('text', { x: x + w / 2, y: base - 4, 'text-anchor': 'middle', class: 'valm', style: 'font-size:10px' }, s, total >= 10 ? total : '');
+      }
+      var hit = el('rect', { x: L + i * bw, y: T, width: bw, height: ph, class: 'hit' }, s);
+      hit.setAttribute('data-tip', '<b>' + day + '</b>' + (total ? total + ' commits<br>' + parts.join('<br>') : 'no commits'));
+      var dt = new Date(day + 'T00:00:00Z');
+      if (dt.getUTCDate() === 1 || i === 0 || (dt.getUTCDay() === 1 && false)) {
+        el('line', { x1: L + i * bw, x2: L + i * bw, y1: T + ph, y2: T + ph + 6, class: 'ax' }, s);
+        el('text', { x: L + i * bw + 2, y: T + ph + 20 }, s, dt.toLocaleString('en-GB', { month: 'short', day: 'numeric', timeZone: 'UTC' }));
+      }
+    });
+    el('text', { x: L + days.indexOf('2026-10-10') * bw, y: T + ph - 40, style: 'font-size:12px' }, s, 'no commits 9-26 Oct');
+    el('text', { x: L + days.indexOf('2026-10-10') * bw, y: T + ph - 24, style: 'font-size:12px' }, s, 'design D2 accepted 27 Oct');
+    el('line', { x1: L, x2: W - R, y1: T + ph, y2: T + ph, stroke: 'var(--text-2)' }, s);
+    el('text', { x: L, y: H - 4, style: 'font-size:11px' }, s, 'commits per day (stacked by activity)');
+  })();
+
+  (function shareChart() {
+    var W = 520, rowH = 44, L = 150, R = 52, T = 8;
+    var H = T + acts.length * rowH + 30;
+    var s = svg(document.getElementById('share'), W, H, 'Share of commits and active days by activity');
+    var tc = 342, td = 0; acts.forEach(function (a) { td += shares[a[0]][1]; });
+    var pw = W - L - R;
+    acts.forEach(function (a, i) {
+      var y = T + i * rowH, c = shares[a[0]][0], d = shares[a[0]][1];
+      el('text', { x: L - 10, y: y + 17, 'text-anchor': 'end', class: 'lbl', style: 'font-size:12.5px' }, s, a[1]);
+      var w1 = pw * c / tc, w2 = pw * d / td;
+      el('path', { d: hbarPath(L, y + 4, Math.max(2, w1), 14), fill: a[2] }, s);
+      el('path', { d: hbarPath(L, y + 20, Math.max(2, w2), 14), fill: a[2], opacity: 0.45 }, s);
+      el('text', { x: L + w1 + 6, y: y + 15, class: 'val' }, s, Math.round(100 * c / tc) + '%');
+      el('text', { x: L + w2 + 6, y: y + 31, class: 'valm' }, s, Math.round(100 * d / td) + '%');
+      var hit = el('rect', { x: 0, y: y, width: W, height: rowH - 4, class: 'hit' }, s);
+      hit.setAttribute('data-tip', '<b>' + a[1] + '</b>' + c + ' of 342 commits<br>' + d + ' active days');
+    });
+    el('rect', { x: L, y: H - 18, width: 12, height: 10, rx: 2, fill: 'var(--text-2)' }, s);
+    el('text', { x: L + 18, y: H - 9, style: 'font-size:11.5px' }, s, 'commits');
+    el('rect', { x: L + 90, y: H - 18, width: 12, height: 10, rx: 2, fill: 'var(--text-2)', opacity: 0.45 }, s);
+    el('text', { x: L + 108, y: H - 9, style: 'font-size:11.5px' }, s, 'active days (of ' + td + ' activity-days)');
+  })();
+
+  // ---------------- review passes ----------------
+  var passes = [[15,0],[8,1],[11,0],[12,0],[11,0],[14,0],[6,0],[11,0],[7,1],[9,1],[11,1],[8,3],[5,0],[4,1],[4,1],[5,2],[6,1],[3,1],[2,0],[2,0],[1,1],[6,0],[4,0]];
+  (function passChart() {
+    var W = 520, H = 250, L = 30, R = 8, T = 14, B = 34, n = passes.length, max = 16;
+    var s = svg(document.getElementById('passes'), W, H, 'Review findings per pass');
+    var ph = H - T - B, bw = (W - L - R) / n;
+    [0, 4, 8, 12, 16].forEach(function (v) {
+      var y = T + ph * (1 - v / max);
+      el('line', { x1: L, x2: W - R, y1: y, y2: y, class: 'ax' }, s);
+      el('text', { x: L - 6, y: y + 4, 'text-anchor': 'end' }, s, v);
+    });
+    passes.forEach(function (p, i) {
+      var x = L + i * bw + 2, w = bw - 4, base = T + ph;
+      var h1 = ph * p[0] / max, h2 = ph * p[1] / max;
+      if (p[1]) {
+        el('rect', { x: x, y: base - h1, width: w, height: h1, fill: 'var(--s1)' }, s);
+        el('path', { d: vbarPath(x, base - h1 - 2, w, Math.max(0, h2 - 0)), fill: 'var(--old)' }, s);
+      } else {
+        el('path', { d: vbarPath(x, base, w, h1), fill: 'var(--s1)' }, s);
+      }
+      el('text', { x: x + w / 2, y: base - h1 - h2 - 6, 'text-anchor': 'middle', class: 'valm', style: 'font-size:10.5px' }, s, p[0] + p[1]);
+      if ((i + 1) % 2 === 1 || i === n - 1) el('text', { x: x + w / 2, y: base + 16, 'text-anchor': 'middle', style: 'font-size:11px' }, s, i + 1);
+      var hit = el('rect', { x: L + i * bw, y: T, width: bw, height: ph, class: 'hit' }, s);
+      hit.setAttribute('data-tip', '<b>Pass ' + (i + 1) + '</b>' + p[0] + ' fixed<br>' + p[1] + ' decided, no change');
+    });
+    // band means
+    [[0, 6, 12.0], [6, 12, 9.7], [12, 18, 5.5], [18, 23, 3.2]].forEach(function (b) {
+      var y = T + ph * (1 - b[2] / max);
+      el('line', { x1: L + b[0] * bw, x2: L + b[1] * bw, y1: y, y2: y, stroke: 'var(--text)', 'stroke-width': 2, 'stroke-dasharray': '4 3' }, s);
+    });
+    el('line', { x1: L, x2: W - R, y1: T + ph, y2: T + ph, stroke: 'var(--text-2)' }, s);
+    el('text', { x: L, y: H - 2, style: 'font-size:11px' }, s, 'pass number · dashed = mean of each band of passes');
+  })();
+
+  function simpleBars(id, rows, color, label, total) {
+    var W = 520, rowH = 30, L = 250, R = 40, T = 4;
+    var H = T + rows.length * rowH + 4;
+    var s = svg(document.getElementById(id), W, H, label);
+    var max = Math.max.apply(null, rows.map(function (r) { return r[1]; }));
+    rows.forEach(function (r, i) {
+      var y = T + i * rowH, w = (W - L - R) * r[1] / max;
+      el('text', { x: L - 10, y: y + 18, 'text-anchor': 'end', class: 'lbl', style: 'font-size:12.5px' }, s, r[0]);
+      el('path', { d: hbarPath(L, y + 6, Math.max(2, w), 16), fill: r[2] || color }, s);
+      el('text', { x: L + w + 6, y: y + 18, class: 'val' }, s, r[1]);
+      var hit = el('rect', { x: 0, y: y, width: W, height: rowH, class: 'hit' }, s);
+      hit.setAttribute('data-tip', '<b>' + r[0] + '</b>' + r[1] + ' of ' + total + ' findings' + (r[3] ? '<br>' + r[3] : ''));
+    });
+  }
+  simpleBars('kinds', [
+    ['Data safety & correctness', 47, null, 'lost changes, files wr did not write deleted or restored over, wrong answers'],
+    ['Docs / spec / comment drift', 37],
+    ['Error handling & naming', 29, null, 'eg. errors naming a symlink target, not dbFile as configured'],
+    ['Robustness: panics, hangs, races', 23, null, 'incl. darwin build, leaks, named pipes'],
+    ['Tests & tooling', 23],
+    ['Corrupt / hostile on-disk input', 15, null, 'unchecked narrowing, damaged headers, special files'],
+    ['Code structure (smells)', 15],
+    ['Performance & memory', 7, null, 'eg. a quadratic add while a modify waits for its fold']
+  ], 'var(--s1)', 'Kinds of findings', 196);
+
+  (function areas() {
+    var rows = [['A5 backup / compact / export', 35], ['A9 cmd, tooling, docs', 29], ['A6 open / record / stats', 24], ['A7 convert + glue', 18], ['A2 wal + recovery', 16], ['A1 live log', 14], ['A4 history + fold', 12], ['A3 segments', 9], ['A8 server + client', 5], ['no area named', 34]];
+    var W = 1100, rowH = 26, L = 230, R = 40, T = 4, H = T + rows.length * rowH + 4;
+    var s = svg(document.getElementById('areas'), W, H, 'Findings by review area');
+    rows.forEach(function (r, i) {
+      var y = T + i * rowH, w = (W - L - R) * r[1] / 35;
+      el('text', { x: L - 10, y: y + 16, 'text-anchor': 'end', class: 'lbl', style: 'font-size:12.5px' }, s, r[0]);
+      el('path', { d: hbarPath(L, y + 5, Math.max(2, w), 14), fill: i === rows.length - 1 ? 'var(--old)' : 'var(--s1)' }, s);
+      el('text', { x: L + w + 6, y: y + 16, class: 'val' }, s, r[1]);
+      el('rect', { x: 0, y: y, width: W, height: rowH, class: 'hit', 'data-tip': '<b>' + r[0] + '</b>' + r[1] + ' findings' }, s);
+    });
+  })();
+
+  // ---------------- 4. comparisons ----------------
+  var cmps = [
+    { title: 'Status of a huge rep group, first query after start', big: '45.5 s → 1.35 s', x: '34× faster',
+      rows: [['cold (page cache evicted)', 45545, 1346], ['warm', 1906, 1170]], unit: 'ms', fmt: function (v) { return v >= 10000 ? (v / 1000).toFixed(1) + ' s' : v >= 1000 ? (v / 1000).toFixed(2) + ' s' : v + ' ms'; },
+      why: '<b>Users</b> wait seconds, not most of a minute, for <code>wr status -i</code> on a group with 361,320 finished jobs; develop reads its pages back through mmap, the new store reads only the facets it needs.',
+      src: 'results/phase2-gate-2g7.md: medians of 5 cold and 15 warm runs, default flags, ip13.bsftools_stats, farm22-wrstat01 local disk, 2026-12-01' },
+    { title: 'Manager start on the production fixture', big: '8.0 s → 3.3 s', x: '2.4× faster',
+      rows: [['start, recovery included (median of 10)', 8040, 3290]], unit: 'ms', fmt: function (v) { return (v / 1000).toFixed(1) + ' s'; },
+      why: '<b>Operators</b> get the manager back sooner after a restart or crash. After a cold start the new store decoded 118,203 live jobs in 908 ms against develop\'s 8.2 s (live demo below); at conversion it decoded 118,213 in 757 ms.',
+      src: 'results/phase2-gate-2g7/starts.tsv (medians, 10 starts each, cache evicted before each), farm22-wrstat01 local disk; 2g7 convert.log; demo/captured-2026-12-10.txt' },
+    { title: 'Database size on disk', big: '5.1 GB → 0.94 GB', x: '5.4× smaller',
+      rows: [['production fixture before compaction', 7900, null], ['production fixture, compacted, then converted', 5100, 939]], unit: 'MB', fmt: function (v) { return v >= 1000 ? (v / 1000).toFixed(1) + ' GB' : v + ' MB'; },
+      why: '<b>Less to back up and less NFS space.</b> The same 2,273,367 jobs fit in 13 files and 939 MB after conversion. The store never needs compacting for free pages; bbolt in production reached 15 GB with 45.9% free.',
+      src: 'results/phase2-gate-2g7.md "Conversion" (939 MB, 13 files); requirements.md (fixture 5.1 GB compacted, 7.9 GB before); reliable4/prod-validation-260827.md (production 15.03 GB at 45.9% free pages, 2026-08-27)' },
+    { title: 'Add and archive tail latency at production history size', big: 'p99 121 ms → 1.9 ms', x: '≈60× lower',
+      rows: [['add p99, 700 clients', 134, 16], ['archive p99, 1,143 archivers', 121, 1.9], ['archive max, 1,143 archivers', 207.5, 14.5]], unit: 'ms', fmt: function (v) { return v + ' ms'; },
+      why: '<b>Runners</b> finish jobs without long waits under heavy completion bursts, the regime that pushed production past the 60 s client floor. Throughput is unchanged (both keep up with the offered load); archive capacity rose 13% (5,020 → 5,673/s).',
+      src: 'results/phase2-gate-2g8.md: medians of 4 interleaved rounds per tree, aged log stores of 3,578-4,659 segments, 2026-12-02. bbolt figures are whole ms as develop prints them; the new store\'s archive p99 is from its microsecond table (1,932 us; 1 ms in whole ms).' },
+    { title: 'Cost of a backup', big: 'whole file → new files', x: 'per backup',
+      rows: [['bytes copied by a routine backup', 5100, 0.9]], unit: 'MB', fmt: function (v) { return v >= 1000 ? (v / 1000).toFixed(1) + ' GB' : v < 1 ? (v * 1000) + ' KB' : v + ' MB'; },
+      why: '<b>No more whole-file copies.</b> bbolt copied the whole file every time; in production a 6 GB copy froze archives for 108 s. The new store ships each sealed file once: a scenario run\'s first tick copied 470 MB of history, a later one 900 KB, and later ticks took under 0.5 s.',
+      src: 'Different stores, so read the bars as the mechanism, not a like-for-like run. bbolt: every backup copies the whole file (5.1 GB for the fixture; 2g.7 kept develop\'s 5.1 GB backup); reliable4/reinvestigation.md (108 s freeze). New store: a routine tick in a 2g.6 scenario run shipped 900 KB, the run\'s first tick 470 MB, and later ticks took under 0.5 s; results/phase2-gate-2g6.md.' },
+    { title: 'Hot path on NFS at production shape (prototype)', big: '1.6 s → 0.80 ms', x: 'reserve p50',
+      rows: [['reserve p50', 1600, 0.8], ['1,000-job add p50', 2200, 58]], unit: 'ms', fmt: function (v) { return v >= 1000 ? (v / 1000).toFixed(1) + ' s' : v + ' ms'; },
+      why: '<b>Why we built it.</b> Same NFS, same hour, 6,000 runners, 122 runs/s: single-writer bbolt (kinder than develop) against the append-only log. The real store\'s daytime NFS 1,000-job add p50 is 22.5-25.7 ms (target 200 ms).',
+      src: 'Prototype: benchmarks.md §3 (2026-10-07, quiet NFS). Real store: results/phase2-gate-2g5.md (2026-12-02, daytime NFS)' }
+  ];
+  var cg = document.getElementById('cmpgrid');
+  cmps.forEach(function (c, ci) {
+    var card = document.createElement('div'); card.className = 'card';
+    card.innerHTML = '<div class="cmp-head"><h3>' + c.title + '</h3></div><div class="bignum"><span class="n">' + c.big + '</span><span class="x">' + c.x + '</span></div>';
+    var ch = document.createElement('div'); ch.className = 'chart'; card.appendChild(ch);
+    var W = 520, L = 10, R = 70, rowH = 62, T = 4, H = T + c.rows.length * rowH;
+    var s = svg(ch, W, H, c.title);
+    var max = 0; c.rows.forEach(function (r) { max = Math.max(max, r[1] || 0, r[2] || 0); });
+    var pw = W - L - R;
+    c.rows.forEach(function (r, i) {
+      var y = T + i * rowH;
+      el('text', { x: L, y: y + 13, class: 'lbl', style: 'font-size:12.5px' }, s, r[0]);
+      [[r[1], 'var(--old)', 'develop (bbolt)', 18], [r[2], 'var(--new)', 'customdb', 38]].forEach(function (b) {
+        if (b[0] == null) {
+          el('text', { x: L, y: y + b[3] + 12, class: 'valm', style: 'font-size:11.5px' }, s, b[2] + ': n/a');
+          return;
+        }
+        var w = Math.max(3, pw * b[0] / max);
+        el('path', { d: hbarPath(L, y + b[3], w, 16), fill: b[1] }, s);
+        el('text', { x: L + w + 6, y: y + b[3] + 12, class: 'val' }, s, c.fmt(b[0]));
+        el('rect', { x: L, y: y + b[3] - 1, width: W - L, height: 18, class: 'hit', 'data-tip': '<b>' + r[0] + '</b>' + b[2] + ': ' + c.fmt(b[0]) }, s);
+      });
+    });
+    var why = document.createElement('p'); why.className = 'why'; why.innerHTML = c.why; card.appendChild(why);
+    var src = document.createElement('div'); src.className = 'src'; src.textContent = c.src; card.appendChild(src);
+    cg.appendChild(card);
+  });
+
+  // ---------------- live demo chart ----------------
+  var demo = window.DEMO_DATA;
+  if (demo) {
+    var W = 520, L = 10, R = 70, rowH = 62, T = 4, H = T + demo.length * rowH;
+    var s = svg(document.getElementById('demochart'), W, H, 'Live demo timings');
+    var max = 0; demo.forEach(function (r) { max = Math.max(max, r[1], r[2]); });
+    demo.forEach(function (r, i) {
+      var y = T + i * rowH;
+      el('text', { x: L, y: y + 13, class: 'lbl', style: 'font-size:12.5px' }, s, r[0]);
+      [[r[1], 'var(--old)', 'develop (bbolt)', 18], [r[2], 'var(--new)', 'customdb', 38]].forEach(function (b) {
+        var w = Math.max(3, (W - L - R) * b[0] / max);
+        el('path', { d: hbarPath(L, y + b[3], w, 16), fill: b[1] }, s);
+        el('text', { x: L + w + 6, y: y + b[3] + 12, class: 'val' }, s, (b[0] / 1000).toFixed(2) + ' s');
+        el('rect', { x: L, y: y + b[3] - 1, width: W - L, height: 18, class: 'hit', 'data-tip': '<b>' + r[0] + '</b>' + b[2] + ': ' + fmt(b[0]) + ' ms' }, s);
+      });
+    });
+  }
+})();
+</script>
+</body>
+</html>

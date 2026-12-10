@@ -1,0 +1,31 @@
+# run-demo.sh on farm22-wrstat01, 2026-12-10 11:26-11:29 GMT, HEAD 4d9b50a5 vs develop d1a4b6d7
+# load at start 0.58; local /tmp; du in this run printed allocated blocks (fixed since to apparent size: fixture 5.1G)
+
+== build develop (d1a4b6d7) and this branch (4d9b50a5)
+
+== copy the production fixture (1.9G) for both sides
+
+== new store: first start converts bbolt to the new store
+new: conversion + first start 62150 ms
+new: store 1007M (bbolt file 1.9G)
+
+== new store: cold start, cold query, warm query
+new: manager start 3286 ms
+new: wr status -i ip13.bsftools_stats -z --limit 1 (cold) 989 ms, 10 lines
+new: wr status -i ip13.bsftools_stats -z --limit 1 (warm) 856 ms, 10 lines
+
+== develop (bbolt): one start to settle, then cold start, cold query, warm query
+develop: manager start 9550 ms
+develop: wr status -i ip13.bsftools_stats -z --limit 1 (cold) 54860 ms, 10 lines
+develop: wr status -i ip13.bsftools_stats -z --limit 1 (warm) 1996 ms, 10 lines
+
+== done
+wall clock 3:06.72
+
+# manager log excerpts
+new: t=2026-12-10T11:28:05+0000 lvl=warn msg="database upgrade step complete" state="convert database" detail="converting database (2273367 of 2273367 jobs processed)" processed=2273367 took=58.142781054s
+new: t=2026-12-10T11:28:07+0000 lvl=warn msg="recovering: decoded live jobs" jobs=118213 runStates=118213 elapsed=824ms
+new: t=2026-12-10T11:28:14+0000 lvl=warn msg="recovering: decoded live jobs" jobs=118203 runStates=118203 elapsed=908ms
+develop: t=2026-12-10T11:28:19+0000 lvl=warn msg="recovering: decoded live jobs" jobs=118213 runStates=0 elapsed=928ms
+develop: t=2026-12-10T11:28:52+0000 lvl=warn msg="recovering: decoded live jobs" jobs=118203 runStates=0 elapsed=8.237s
+develop: t=2026-12-10T11:29:48+0000 lvl=warn msg="slow request" method=getbr selector="repgroup=ip13.bsftools_stats match=substr" duration=54.824572669s clientWait=0s replyBytes=1690 replyJobs=1
