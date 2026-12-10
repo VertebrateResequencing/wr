@@ -11391,3 +11391,25 @@
   while the note still applies, else is logged as checkpoint failed.
   Three mutants killed; farmgate runs/p24a1fix test and race PASS.
   Accepted on the orchestrator's check.
+
+## Pass 24, area A5 (backup/compact/export), 2026-12-10
+
+- [ ] linkedPath (store_symlink.go ~138) returns filepath.Clean(target)
+  when the link target's directory does not exist, so `..` is removed by
+  text through a missing (or linked) directory: `db -> missing/../other`
+  resolves to an existing unrelated path though the kernel gives ENOENT;
+  a manager start then makes (or opens, or a dev start wipes) a store
+  where the link does not lead. Used by openStore, compaction,
+  ExportStore/ReadStore, PutBackSetAsideDB and ResolveDBFile (cloud).
+  Departs from spec E2 (2026-11-29: links followed before any `..`, as the
+  kernel does) and from develop (bbolt's create failed with ENOENT).
+  Reviewer red (TestP24A5LinkDotDotThroughMissingDir{,UnderLink},
+  TestP24A5OpenThroughDotDotMissingDir, scratch). Decision: when the
+  directory doesn't resolve and the unresolved part holds a `..` element,
+  return &fs.PathError{Op: "open", Path: dbFile, Err: syscall.ENOENT} as
+  followDBFileLinks does for other lookup errors; otherwise keep the
+  current behaviour; correct the doc comment.
+- [ ] restoreCorruptLogStore's success message (store_restore.go ~542)
+  names an S3 backup by its key only (backup.location()), where develop
+  printed the full s3:// dbBkFile. Decision: name the backup as
+  configured (the dbBkFile the user set) in that message.
