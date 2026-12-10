@@ -12048,3 +12048,8 @@ A1-A4 of pass 27 were clean at 4dd124fe.
   Not changed: absDBFile making a plain relative dbFile absolute fails
   with ENAMETOOLONG when the cwd's absolute path exceeds PATH_MAX (Go API
   only, contrived); recorded in the settled list.
+
+  Fixed in fd55a75b (localBackupTarget works on SidecarBase's reached
+  absolute path for a relative backup path ending `.` or `..`). Three
+  mutants killed; farmgate runs/p27a5fix test and race PASS. Accepted on
+  the orchestrator's check; pass 28 reviews it fresh.
