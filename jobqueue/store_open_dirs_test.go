@@ -295,6 +295,50 @@ func TestStoreDBFileDotDotAfterLinkedDir(t *testing.T) {
 			So(err, ShouldBeNil)
 			So(lexical, shouldNotExist)
 		})
+
+		Convey("with a store there whose files it cannot use, an open's error names them under the db file "+
+			"as configured, not under the path its \"..\" cleans to as text", func() {
+			reachedCfg := cfg
+			reachedCfg.dbFile = reached
+			closedLogStoreWithBackup(ctx, reachedCfg)
+			So(os.RemoveAll(cfg.dbBkFile), ShouldBeNil)
+
+			configuredVersion := cfg.dbFile + "/" + storeVersionFile
+			version := filepath.Join(reached, storeVersionFile)
+
+			conveyUnlessRoot("an unreadable VERSION", func() {
+				So(os.Chmod(version, 0), ShouldBeNil)
+
+				result := openRestoring(ctx, cfg)
+				So(result.err, ShouldWrap, fs.ErrPermission)
+				So(result.err.Error(), ShouldContainSubstring, configuredVersion)
+				So(result.err.Error(), ShouldNotContainSubstring, lexical)
+			})
+
+			for file, content := range map[string]string{
+				storeVersionFile:  "not a version\n",
+				storeIdentityFile: "not an identity\n",
+			} {
+				Convey("a "+file+" holding "+strings.TrimSpace(content), func() {
+					So(os.WriteFile(filepath.Join(reached, file), []byte(content), dbFilePermission), ShouldBeNil)
+
+					result := openRestoring(ctx, cfg)
+					So(result.err, ShouldNotBeNil)
+					So(result.err.Error(), ShouldContainSubstring, cfg.dbFile+"/"+file)
+					So(result.err.Error(), ShouldNotContainSubstring, lexical)
+				})
+			}
+
+			Convey("a VERSION that is a directory", func() {
+				So(os.Remove(version), ShouldBeNil)
+				So(os.Mkdir(version, logStoreDirPerm), ShouldBeNil)
+
+				result := openRestoring(ctx, cfg)
+				So(result.err, ShouldNotBeNil)
+				So(result.err.Error(), ShouldContainSubstring, configuredVersion)
+				So(result.err.Error(), ShouldNotContainSubstring, lexical)
+			})
+		})
 	})
 
 	Convey("Given a backup directory configured as an absolute path going up out of a linked directory", t,
@@ -327,6 +371,34 @@ func TestStoreDBFileDotDotAfterLinkedDir(t *testing.T) {
 				result := openRestoring(ctx, cfg)
 				So(result.err, ShouldBeNil)
 				So(result.msg, ShouldStartWith, "recreated missing db file "+cfg.dbFile+" from backup")
+			})
+		})
+}
+
+func TestStoreDevWipeDotDotThroughMissingDir(t *testing.T) {
+	if runnermode || servermode {
+		return
+	}
+
+	ctx := context.Background()
+
+	Convey("Given a development backup configured as a path going up out of a directory that does not exist", t,
+		func() {
+			cfg, root := logStoreOpenConfig(t)
+			cfg.wipeDevDB = true
+
+			data := filepath.Join(root, "data")
+			So(os.Mkdir(data, logStoreDirPerm), ShouldBeNil)
+
+			cfg.dbBkFile = filepath.Join(data, "missing") + "/../bk"
+			lexicalBoltPre := filepath.Join(data, "bk"+storeWipeBoltPreOld)
+			plantFileHolding(lexicalBoltPre, "another manager's kept bbolt file")
+
+			Convey("a wiping open keeps the bbolt file beside the path its \"..\" cleans to as text, which the "+
+				"kernel cannot reach", func() {
+				result := openRestoring(ctx, cfg)
+				So(result.err, ShouldBeNil)
+				So(lexicalBoltPre, shouldExist)
 			})
 		})
 }

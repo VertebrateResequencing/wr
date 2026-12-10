@@ -152,7 +152,7 @@ func WriteDBUpgradeStatus(dbFile string, status DBUpgradeStatus) error {
 }
 
 func writeDBUpgradeStatusFile(path string, payload []byte) error {
-	tmp, err := os.CreateTemp(filepath.Dir(path), filepath.Base(path)+".tmp.")
+	tmp, err := os.CreateTemp(DirOf(path), filepath.Base(path)+".tmp.")
 	if err != nil {
 		return fmt.Errorf("create temporary database upgrade status: %w", err)
 	}

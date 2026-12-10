@@ -489,7 +489,7 @@ func (m *checkpointMerge) eachInPrevious(fn func(ref wal.Ref, rec []byte) error)
 	}
 
 	if err != nil {
-		return checkpointCorrupt(checkpointPath(m.s.name, m.prev), err)
+		return checkpointCorrupt(pathUnder(m.s.name, checkpointPath("", m.prev)), err)
 	}
 
 	return nil
@@ -827,7 +827,7 @@ func (s *logStore) newCheckpointMerge(walFrom uint32, histFrom historyPos) (*che
 	// The previous checkpoint's highest seq may be of a record it does not
 	// hold, such as a delete's.
 	if m.state.maxSeq, err = previousMaxSeq(s.dir, m.prev); err != nil {
-		return nil, checkpointCorrupt(checkpointPath(s.name, m.prev), err)
+		return nil, checkpointCorrupt(pathUnder(s.name, checkpointPath("", m.prev)), err)
 	}
 
 	if err = m.findFiles(); err != nil {
@@ -1518,7 +1518,7 @@ func (s *logStore) checkpointForBackup(ckpts []uint32, walFrom uint32) (uint32, 
 func (s *logStore) backupHistFrom(n uint32) (historyPos, bool, error) {
 	histFrom, err := checkpointHistFromOf(s.dir, n)
 	if n == s.ckptFrom {
-		return histFrom, true, checkpointCorrupt(checkpointPath(s.name, n), err)
+		return histFrom, true, checkpointCorrupt(pathUnder(s.name, checkpointPath("", n)), err)
 	}
 
 	if errors.Is(err, errCheckpointInvalid) {
@@ -1544,7 +1544,7 @@ func (s *logStore) warnCheckpointInvalid(n uint32) {
 
 	s.ckptInvalidWarned[n] = true
 
-	clog.Warn(s.ctx, checkpointInvalidSkippedLogMsg, "file", checkpointPath(s.name, n))
+	clog.Warn(s.ctx, checkpointInvalidSkippedLogMsg, "file", pathUnder(s.name, checkpointPath("", n)))
 }
 
 // keptForBackup is checkpointForBackup while incremental backups are made,

@@ -3435,6 +3435,28 @@ func TestStoreOpenSymlinkedDBFile(t *testing.T) {
 			})
 		})
 
+	Convey("Given a db file that is a relative symbolic link to sub/../wrdb/, with sub an existing directory and "+
+		"nothing at wrdb", t, func() {
+		cfg, dir := logStoreOpenConfig(t)
+		So(os.Mkdir(filepath.Join(dir, "sub"), logStoreDirPerm), ShouldBeNil)
+		So(os.Symlink("sub/../wrdb/", cfg.dbFile), ShouldBeNil)
+
+		reached := filepath.Join(dir, "wrdb")
+
+		Convey("ResolveDBFile gives the path the kernel reaches, as for sub/wrdb/", func() {
+			resolved, err := ResolveDBFile(cfg.dbFile)
+			So(err, ShouldBeNil)
+			So(resolved, ShouldEqual, reached)
+		})
+
+		Convey("an open makes the store there, leaving the link", func() {
+			result := openRestoring(ctx, cfg)
+			So(result.err, ShouldBeNil)
+			So(filepath.Join(reached, storeVersionFile), shouldExist)
+			soLinkTo(cfg.dbFile, "sub/../wrdb/")
+		})
+	})
+
 	for name, tc := range map[string]struct {
 		target string
 		absent []string

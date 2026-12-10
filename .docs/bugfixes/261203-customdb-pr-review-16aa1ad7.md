@@ -11613,7 +11613,7 @@
 Areas A1-A4 of pass 25 were clean at 25ec20b4. A5 found three defects in
 pass 24's `..` path changes, all reproduced with scratch red tests.
 
-- [ ] The dev wipe deletes `.bolt-pre-*` files beside the text-cleaned path
+- [x] The dev wipe deletes `.bolt-pre-*` files beside the text-cleaned path
   when a `..` backup path cannot be reached. With dbBkFile
   `/data/missing/../bk` and `missing` absent, localBackupTarget keeps the
   `..` path; removeOwned -> boltPreSiblings takes `filepath.Dir`, which
@@ -11627,7 +11627,22 @@ pass 24's `..` path changes, all reproduced with scratch red tests.
     `<root>/data/missing/../bk`, `<root>/data/bk.bolt-pre-v0.38.0` planted,
     openRestoring): "expected .../data/bk.bolt-pre-v0.38.0 to exist: lstat
     ...: no such file or directory".
-- [ ] Errors that name store files as configured clean a `..` as text, so
+  - Approach: boltPreSiblings takes its directory with `internal.DirOf`
+    (internal/utils.go: filepath.Dir unless the path holds `..`, else the
+    text before the last element) and names each sibling with pathUnder
+    (jobqueue/store_fsutil.go: appends), so ReadDir of `data/missing/..`
+    gets ENOENT and nothing is removed. Found while auditing: the `.upgrade`
+    sidecar's temporary file (internal/db_upgrade_status.go) was made in
+    filepath.Dir of `<db>.upgrade`, the text-cleaned directory, not the one
+    the kernel reaches (an I/O site, also on develop); it now uses DirOf.
+  - Tests: TestStoreDevWipeDotDotThroughMissingDir
+    (jobqueue/store_open_dirs_test.go: the wiping open succeeds and keeps
+    `data/bk.bolt-pre-v0.38.0`); TestDBUpgradeStatusDotDotAfterLinkedDir
+    (internal/db_upgrade_status_test.go: with the link's directory
+    unwritable, a status is written and read at `real/wrdb.upgrade`; red on
+    HEAD with `create temporary database upgrade status: open
+    .../data/wrdb.upgrade.tmp.N: permission denied`).
+- [x] Errors that name store files as configured clean a `..` as text, so
   they name a file the kernel does not reach: namedUnder's
   `filepath.Join(name, rel)` turns `/data/link/../wrdb` + `VERSION` into
   `/data/wrdb/VERSION` (neither the configured nor the real path). Same
@@ -11643,7 +11658,22 @@ pass 24's `..` path changes, all reproduced with scratch red tests.
     permission denied' to contain substring '/data/link/../wrdb/VERSION'");
     TestP25A5OpenRefusalNamesDotDot (store via `data/link/../wrdb`, VERSION
     a directory): refusal names `.../data/wrdb/VERSION`.
-- [ ] reachedPath refuses a link target with `..` and a trailing slash
+  - Approach: pathUnder(name, rel) (jobqueue/store_fsutil.go) appends rel
+    to name ("." is name itself; an empty name gives rel, as Join did).
+    namedUnder and every message path built under the configured name use
+    it: store_open.go (taken names, VERSION, IDENTITY), store_backup_tick.go
+    (recovery-cuts and merged-segments files, checkpoint), store_backup.go,
+    store_backlog.go and store_checkpoint.go (`checkpointPath("", n)` under
+    s.name), store_recover.go (`wal.SegmentPath("", n)` under s.name). The
+    free-space "where" text takes `internal.DirOf` of the configured name
+    (store_restore.go, and store_convert.go's checkRoom, the same pattern).
+    I/O paths are unchanged.
+  - Tests: TestStoreDBFileDotDotAfterLinkedDir
+    (jobqueue/store_open_dirs_test.go), with a store at the reached path
+    and no backup: an unreadable VERSION, a VERSION or IDENTITY holding
+    junk, and a VERSION that is a directory each fail the open naming
+    `<db as configured>/<file>` and never `data/wrdb`.
+- [x] reachedPath refuses a link target with `..` and a trailing slash
   whose last element is missing (`sub/../wrdb/`, `sub` present): base is
   empty, so the missing `wrdb` lands in dir, EvalSymlinks gets ENOENT and
   the `..` makes it ENOENT, though `mkdir sub/../wrdb/` succeeds and
@@ -11652,3 +11682,19 @@ pass 24's `..` path changes, all reproduced with scratch red tests.
   - Red: TestP25A5LinkTrailingSlashDotDot (dbFile a symlink to
     `sub/../wrdb/`): resolved "" err "open .../queue.db: no such file or
     directory", while `sub/wrdb/` resolves and opens.
+  - Approach: reachedPath trims trailing separators (unless that leaves
+    nothing) before splitting, so the missing last element is left
+    unresolved, as without the slash.
+  - Tests: TestStoreOpenSymlinkedDBFile (jobqueue/store_open_test.go)
+    "Given a db file that is a relative symbolic link to sub/../wrdb/":
+    ResolveDBFile gives `<dir>/wrdb` and an open makes the store there,
+    keeping the link.
+- Verified (all three): mutants killed: boltPreSiblings back to
+  filepath.Dir/Join, or Dir alone (TestStoreDevWipeDotDotThroughMissingDir);
+  namedUnder back to Join, and each store_open.go message site (taken
+  names, VERSION, IDENTITY) back to Join (TestStoreDBFileDotDotAfterLinkedDir);
+  reachedPath without the trim (TestStoreOpenSymlinkedDBFile); the sidecar
+  back to filepath.Dir (TestDBUpgradeStatusDotDotAfterLinkedDir). go vet
+  clean on all five tag sets; make lint 0 issues three times with fresh
+  caches; farmgate runs/p25a5fix test PASS (1460 passed) and race PASS
+  (1460 passed).

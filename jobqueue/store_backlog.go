@@ -310,7 +310,7 @@ func (r *foldRead) readBacklogBlock(f *os.File, off uint64, refFile uint32, from
 	}
 
 	if err != nil {
-		path := checkpointPath(r.s.name, refFile&^checkpointRefFlag)
+		path := pathUnder(r.s.name, checkpointPath("", refFile&^checkpointRefFlag))
 
 		return nil, checkpointCorrupt(fmt.Sprintf("%s at %d", path, off), err)
 	}
@@ -404,7 +404,7 @@ func (s *logStore) backlogOf(f *os.File, ckpt uint32) (*foldBacklog, error) {
 		return s.foldBacklog, nil
 	}
 
-	path := checkpointPath(s.name, ckpt)
+	path := pathUnder(s.name, checkpointPath("", ckpt))
 
 	offsets, err := readCheckpointTrailer(f)
 	if err != nil {

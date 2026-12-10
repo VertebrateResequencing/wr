@@ -902,7 +902,7 @@ func fillFromFile(ctx context.Context, cfg storeConfig, restoring, path, name st
 		return fmt.Errorf("%w: %s", errNotABackup, name)
 	}
 
-	if err = checkFreeSpaceFor(path, name, filepath.Dir(cfg.dbFile), filepath.Dir(cfg.configuredDBFile)); err != nil {
+	if err = checkFreeSpaceFor(path, name, filepath.Dir(cfg.dbFile), internal.DirOf(cfg.configuredDBFile)); err != nil {
 		return err
 	}
 

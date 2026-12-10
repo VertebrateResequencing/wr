@@ -1291,7 +1291,7 @@ func (s *logStore) startBackup() bool {
 func (s *logStore) writeBackup(tw *tar.Writer) error {
 	_, _, f, err := openCheckpoint(s.dir, s.ckptFrom)
 	if err != nil {
-		return checkpointCorrupt(checkpointPath(s.name, s.ckptFrom), err)
+		return checkpointCorrupt(pathUnder(s.name, checkpointPath("", s.ckptFrom)), err)
 	}
 
 	if err = f.Close(); err != nil {

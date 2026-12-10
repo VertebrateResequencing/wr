@@ -228,7 +228,7 @@ func leftoverPaths(path string, suffixes []string) ([]string, []string, error) {
 // keeps a bbolt file there, so a directory of such a name is not wr's, and is
 // kept.
 func boltPreSiblings(path string) ([]string, []string, error) {
-	dir := filepath.Dir(path)
+	dir := internal.DirOf(path)
 
 	entries, err := os.ReadDir(dir)
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
@@ -244,7 +244,7 @@ func boltPreSiblings(path string) ([]string, []string, error) {
 			continue
 		}
 
-		sibling := filepath.Join(dir, entry.Name())
+		sibling := pathUnder(dir, entry.Name())
 
 		if entry.IsDir() {
 			dirs = append(dirs, sibling)

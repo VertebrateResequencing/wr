@@ -120,7 +120,7 @@ func namedUnder(err error, dir, name string) error {
 
 	under := func(path string) string {
 		if rel, errr := filepath.Rel(dir, path); errr == nil && filepath.IsLocal(rel) {
-			return filepath.Join(name, rel)
+			return pathUnder(name, rel)
 		}
 
 		return path
@@ -142,6 +142,24 @@ func namedUnder(err error, dir, name string) error {
 	}
 
 	return &renamedError{err: err, names: strings.NewReplacer(renames...)}
+}
+
+// pathUnder returns the path of rel, a local path, in the directory name, by
+// appending it, so that a ".." in name, kept as configured (see
+// internal.CleanPath), is kept, and the path names what the kernel reaches,
+// where filepath.Join, cleaning it as text, may name another file. A rel of
+// "." is name itself, and under an empty name, rel itself, as Join gives.
+func pathUnder(name, rel string) string {
+	switch {
+	case rel == ".":
+		return name
+	case name == "":
+		return rel
+	}
+
+	sep := string(filepath.Separator)
+
+	return strings.TrimSuffix(name, sep) + sep + rel
 }
 
 // walkErrors calls fn with err and, while fn returns true for it, every error

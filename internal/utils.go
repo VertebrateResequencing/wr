@@ -272,6 +272,30 @@ func CleanPath(path string) string {
 	return cleaned
 }
 
+// DirOf returns path's directory as filepath.Dir gives it, unless path holds a
+// ".." element (see CleanPath), when it is the text before path's last
+// element, so that it keeps the ".." and names the directory the kernel
+// reaches, which filepath.Dir, cleaning it as text, may not.
+func DirOf(path string) string {
+	if !HoldsDotDot(path) {
+		return filepath.Dir(path)
+	}
+
+	sep := string(filepath.Separator)
+	trimmed := strings.TrimRight(path, sep)
+
+	i := strings.LastIndex(trimmed, sep)
+	if i < 0 {
+		return "."
+	}
+
+	if dir := strings.TrimRight(trimmed[:i], sep); dir != "" {
+		return dir
+	}
+
+	return sep
+}
+
 // HoldsDotDot reports whether path has a ".." element.
 func HoldsDotDot(path string) bool {
 	return slices.Contains(strings.Split(path, string(filepath.Separator)), "..")

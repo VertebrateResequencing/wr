@@ -624,7 +624,7 @@ func (c *boltConversion) checkRoom() error {
 		return err
 	}
 
-	return checkFreeSpaceFor(c.source, c.sourceName(), filepath.Dir(c.dbFile), filepath.Dir(c.name))
+	return checkFreeSpaceFor(c.source, c.sourceName(), filepath.Dir(c.dbFile), internal.DirOf(c.name))
 }
 
 // checkFreeSpaceFor returns errNotEnoughSpace, naming the bytes needed and

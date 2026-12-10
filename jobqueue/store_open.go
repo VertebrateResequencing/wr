@@ -893,7 +893,7 @@ func refuseStoreNamesTaken(dir, name string) error {
 
 	for _, entry := range entries {
 		if isStoreNameTaken(entry) {
-			taken = append(taken, filepath.Join(name, entry.Name()))
+			taken = append(taken, pathUnder(name, entry.Name()))
 		}
 	}
 
@@ -925,7 +925,7 @@ func checkStoreVersion(name string, version []byte) error {
 	switch {
 	case !ok || !hasPrefix || err != nil || v == 0:
 		return fmt.Errorf("%w: %s starts %q, not a store version", errStoreCorrupt,
-			filepath.Join(name, storeVersionFile), version[:min(len(version), storeVersionQuoted)])
+			pathUnder(name, storeVersionFile), version[:min(len(version), storeVersionQuoted)])
 	case v > storeVersion:
 		return fmt.Errorf("store %s is format %d, but this wr reads up to %d: %w", name, v,
 			storeVersion, errStoreVersionTooNew)
@@ -1044,7 +1044,7 @@ func storeIdentity(dir, name string) (string, error) {
 
 	id, ok := parseStoreIdentity(data)
 	if !ok {
-		return "", fmt.Errorf("%w: %s; move it aside", errStoreForeignFile, filepath.Join(name, storeIdentityFile))
+		return "", fmt.Errorf("%w: %s; move it aside", errStoreForeignFile, pathUnder(name, storeIdentityFile))
 	}
 
 	return id, nil

@@ -558,11 +558,11 @@ func (s *logStore) settleWALEnd(ctx context.Context, f *os.File, n uint32, size,
 
 	switch {
 	case limit < 0 && end == 0:
-		clog.Warn(ctx, walTornHeaderLogMsg, "file", wal.SegmentPath(s.name, n), "bytes", size)
+		clog.Warn(ctx, walTornHeaderLogMsg, "file", pathUnder(s.name, wal.SegmentPath("", n)), "bytes", size)
 
 		return true, cut(0)
 	case size > end:
-		return false, truncateWALTail(ctx, f, wal.SegmentPath(s.name, n), size, end, cut)
+		return false, truncateWALTail(ctx, f, pathUnder(s.name, wal.SegmentPath("", n)), size, end, cut)
 	default:
 		return false, nil
 	}
@@ -796,7 +796,7 @@ func (s *logStore) jobsOf(keys []logKey, refs [][2]wal.Ref, found map[wal.Ref][]
 func (s *logStore) replay(ctx context.Context, from uint32) (uint32, historyPos, uint32, error) {
 	files, err := walFilesFrom(s.dir, from)
 	if s.walFromAbsent(err, files, from) {
-		clog.Warn(ctx, walFromAbsentLogMsg, "file", wal.SegmentPath(s.name, from))
+		clog.Warn(ctx, walFromAbsentLogMsg, "file", pathUnder(s.name, wal.SegmentPath("", from)))
 
 		return from, historyPos{file: from}, 0, nil
 	}

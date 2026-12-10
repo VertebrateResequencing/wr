@@ -64,6 +64,38 @@ func TestDBUpgradeStatusFileReplacement(t *testing.T) {
 	})
 }
 
+func TestDBUpgradeStatusDotDotAfterLinkedDir(t *testing.T) {
+	Convey("Given a db file going up out of a linked directory, beside an unwritable directory holding the "+
+		"link", t, func() {
+		root := t.TempDir()
+		sub := filepath.Join(root, "real", "sub")
+		data := filepath.Join(root, "data")
+
+		So(os.MkdirAll(sub, 0o700), ShouldBeNil)
+		So(os.Mkdir(data, 0o700), ShouldBeNil)
+		So(os.Symlink(sub, filepath.Join(data, "link")), ShouldBeNil)
+
+		Reset(func() { So(os.Chmod(data, 0o700), ShouldBeNil) })
+
+		So(os.Chmod(data, 0o500), ShouldBeNil)
+
+		dbFile := filepath.Join(data, "link") + "/../wrdb"
+		original := DBUpgradeStatus{State: DBStartupRecoveryState, Detail: "dotdot"}
+
+		Convey("its status is written and read where the kernel reaches it, the link's target's parent", func() {
+			So(WriteDBUpgradeStatus(dbFile, original), ShouldBeNil)
+
+			status, _, err := ReadDBUpgradeStatus(dbFile)
+			So(err, ShouldBeNil)
+			So(status.Detail, ShouldEqual, original.Detail)
+
+			entries, err := os.ReadDir(filepath.Join(root, "real"))
+			So(err, ShouldBeNil)
+			So(entries, ShouldHaveLength, 2)
+		})
+	})
+}
+
 // TestDBUpgradeStatusTotalRoundTrip covers E4 acceptance test 1: Total is
 // additive, so a file written without it is byte-identical to one written before
 // the field existed and an older reader ignores it.

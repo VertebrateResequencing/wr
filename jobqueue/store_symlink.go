@@ -169,9 +169,15 @@ func linkedPath(link, target string) (string, error) {
 // take it. If its directory does not exist, all of it is left unresolved,
 // unless path holds a ".." element, which the kernel cannot pass through a
 // missing directory, so that is ENOENT, as an open of path fails with, rather
-// than a path lexically cleaned to one path does not lead to.
+// than a path lexically cleaned to one path does not lead to. Trailing
+// separators are trimmed first (but not a lone root), so a missing last
+// element before them is left unresolved like any other.
 func reachedPath(path string) (string, error) {
 	upward := internal.HoldsDotDot(path)
+
+	if trimmed := strings.TrimRight(path, string(filepath.Separator)); trimmed != "" {
+		path = trimmed
+	}
 
 	if !strings.ContainsRune(path, filepath.Separator) {
 		path = "." + string(filepath.Separator) + path

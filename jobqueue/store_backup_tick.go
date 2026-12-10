@@ -241,7 +241,7 @@ func readRecoveryCuts(dir, name string) (map[uint32]int64, error) {
 		if _, err = fmt.Sscanf(line, "%x %d\n", &n, &end); err != nil {
 			return nil, fmt.Errorf("%s holds %q, not a wal file number and offset: %w; the backup may no "+
 				"longer match this store, so move the backup aside (if it has one), then delete %s to let it "+
-				"open", filepath.Join(name, recoveryCutsFile), line, err, filepath.Join(name, recoveryCutsFile))
+				"open", pathUnder(name, recoveryCutsFile), line, err, pathUnder(name, recoveryCutsFile))
 		}
 
 		cuts[n] = end
@@ -482,7 +482,7 @@ func readMergedSegments(dir, name string) (map[uint32]uint32, error) {
 		if errp != nil {
 			return nil, fmt.Errorf("%s holds %q, not a history segment number: %w; delete it to let backups "+
 				"and compaction go on, after which the backup keeps the segments a compaction merged",
-				filepath.Join(name, mergedSegmentsFile), line, errp)
+				pathUnder(name, mergedSegmentsFile), line, errp)
 		}
 
 		if proven {
@@ -2468,7 +2468,7 @@ func (s *logStore) shipNewCheckpoint(ckpt uint32) (bool, error) {
 
 	header, _, f, err := openCheckpoint(s.dir, ckpt)
 	if err != nil {
-		return false, checkpointCorrupt(checkpointPath(s.name, ckpt), err)
+		return false, checkpointCorrupt(pathUnder(s.name, checkpointPath("", ckpt)), err)
 	}
 
 	if err = f.Close(); err != nil {
