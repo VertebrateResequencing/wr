@@ -11492,3 +11492,22 @@
   the cut converts. Only non-wr data can hold one. Decision: also require
   the delimiter at the cut (bytes.Equal), as develop's prefix scan never
   counted such keys; keep the doc. Batch with other pass 24 small items.
+
+## Pass 24, area A8 (server+client), 2026-12-10
+
+- [ ] unreserveChange (serverCLI.go ~160) zeroes ReservedBy when a
+  reservation is abandoned, so after a lost release (ReservedBy still the
+  owner X, X already out of ReleasedBy) an abandoned reservation by
+  another runner drops X, and X's late real report gets ErrMustReserve:
+  its real end state and RAM bump are lost (normally accepted via
+  ackAlreadyReleased -> replaceLostEndState). Reviewer red
+  (TestP24A8AbandonDropsLostOwner, scratch). Decision: an abandoned
+  reservation gives back the previous ReservedBy too (carry it in
+  runDetails, restore it in unreserveChange), since no new run began;
+  amend spec C3 step 4 (which said to clear it) with a dated note.
+- [ ] archiveOutcomeLocked's doc (running_dependent.go ~560) refers to
+  the deleted Job.archiveOutcome, and store.go ~103 points back to it, so
+  the outcome rules (a guard-kept job returns archiveRemovedLive with
+  keepLive true; any other stops being live and the guards note it) are
+  documented nowhere. Decision: restore develop's explanation on
+  archiveOutcomeLocked, reworded for the log store.
