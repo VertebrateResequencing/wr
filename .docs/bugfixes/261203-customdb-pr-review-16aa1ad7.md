@@ -11956,3 +11956,11 @@ A1-A4 of pass 26 were clean at 7ff5ac9d. A5 found two more `..` gaps.
     at the `.` refusal and the `..corrupt` open; mutants (no refusal,
     HEAD's configured-path check, always checked name, always configured
     name) each fail it.
+
+  Fixed in c8a6c168 (refuseCorruptBesideLink checks the `.corrupt` beside
+  the path being followed). Four mutants killed; farmgate runs/p26a6fix
+  race PASS, test failed once only on client
+  TestSchedulerGetSchedulerAlertsAcrossManagerRestart (401 across a
+  restart: delivery-queue row 22, pre-existing with a load-matched A/B),
+  rerun runs/p26a6fix-r2 test PASS. Accepted on the orchestrator's check;
+  pass 27 reviews it fresh.
