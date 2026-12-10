@@ -12202,3 +12202,8 @@ added to the settled list).
     the fold line carries txs, items and holds and no `Lock` field;
     TestWriterStats and TestStatsSplitByTakeAreKept keep their item, hold
     and split-take expectations without the lock values.
+
+  Both fixed in 21c347ff (writerStats lock fields dropped; CHANGELOG
+  bullet for the replaced log lines; latency.py reads the fold "db writer"
+  line; 2g6 note). Farmgate runs/s1a6fix test and race PASS. Accepted on
+  the orchestrator's check; spec-free pass 2 reviews it fresh.
