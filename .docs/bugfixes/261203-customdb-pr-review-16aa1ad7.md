@@ -11394,7 +11394,7 @@
 
 ## Pass 24, area A5 (backup/compact/export), 2026-12-10
 
-- [ ] linkedPath (store_symlink.go ~138) returns filepath.Clean(target)
+- [x] linkedPath (store_symlink.go ~138) returns filepath.Clean(target)
   when the link target's directory does not exist, so `..` is removed by
   text through a missing (or linked) directory: `db -> missing/../other`
   resolves to an existing unrelated path though the kernel gives ENOENT;
@@ -11409,7 +11409,77 @@
   return &fs.PathError{Op: "open", Path: dbFile, Err: syscall.ENOENT} as
   followDBFileLinks does for other lookup errors; otherwise keep the
   current behaviour; correct the doc comment.
-- [ ] restoreCorruptLogStore's success message (store_restore.go ~542)
+  - Red: `go test -tags netgo --count 1 ./jobqueue -run
+    'TestStoreOpenSymlinkedDBFile'` and `./cmd -run 'Cloud'` with the new
+    tests on HEAD's code fail: `--- FAIL: TestStoreOpenSymlinkedDBFile`
+    (Line 3473 x4: ResolveDBFile gave nil, not ENOENT; Line 468 x4: three
+    opens made a store where the link does not lead, the `missing/..`
+    one refused the link's own directory as not a store; Line 3496 x2:
+    PutBackSetAsideDB renamed `shared/q.db.corrupt` to `shared/q.db`),
+    `--- FAIL: TestCloudSymlinkedLocalDB` (Line 1664: Expected "; the
+    local database will be updated from S3 ..." to be empty, as
+    moveLocalDBAsideForS3 moved an unrelated `store` directory aside).
+  - Approach: linkedPath notes whether the link's target text holds a
+    `..` element; if its directory does not exist and it does, it
+    returns syscall.ENOENT, which followDBFileLinks wraps as
+    `&fs.PathError{Op: "open", Path: dbFile, ...}` (dbFile as
+    configured), as for its other lookup errors. Caller audit: openStore
+    (lockStoreResolving) returns it unchanged via unreadableOr, so `open
+    <db>: no such file or directory`, as bbolt's create failed;
+    compactLocked returns it naming the dbFile given; ExportStore and
+    ReadStore never reach it (checkStoreDir's kernel stat of dbDir fails
+    first with `stat <db>: no such file or directory`); PutBackSetAsideDB
+    now treats it as nothing set aside (a deploy then finds no database,
+    as develop's stat did, instead of dying); moveLocalDBAsideForS3 now
+    returns "" for it (no database to move, no warning); uploadLocalDB is
+    reached only after the deploy's stat of the db finds it; syncLocalDB
+    keeps its documented fallback (warns, naming dbFile and the error,
+    and syncs at dbFile itself). Spec E2 gets a 2026-12-10 amendment.
+  - Test: TestStoreOpenSymlinkedDBFile, a table of the reviewer's three
+    targets plus `missing/..`: ResolveDBFile fails with exactly `open
+    <db>: no such file or directory`; an open fails with it creating
+    nothing (dir, other, shared, real/sub unchanged, link kept);
+    PutBackSetAsideDB does nothing, leaving a `.corrupt` beside the
+    lexical path. The plain relative missing-directory case now links
+    `absent/target.db` and asserts ResolveDBFile gives that path and the
+    open still fails at `mkdir <db>`. TestCloudSymlinkedLocalDB: teardown's
+    S3 set-aside adds nothing, logs nothing, and leaves link and store.
+  - Verified: mutants killed: revert linkedPath (TestStoreOpenSymlinkedDBFile
+    and TestCloudSymlinkedLocalDB); refuse every missing directory
+    (TestStoreOpenSymlinkedDBFile's plain missing-directory cases, at
+    ResolveDBFile and at the `mkdir <db>` error); revert
+    moveLocalDBAsideForS3's ENOENT case (TestCloudSymlinkedLocalDB, the
+    warning); revert PutBackSetAsideDB's (TestStoreOpenSymlinkedDBFile's
+    put-back case). go vet clean on all five tag sets; make lint 0
+    issues three times with fresh caches; local `./jobqueue -run
+    'TestStore|TestLogStore|TestBolt|Symlink|Link'` and `./cmd -run
+    'Cloud'` pass; farmgate runs/p24a5fix test PASS (1457 passed) and
+    race PASS (1457 passed).
+- [x] restoreCorruptLogStore's success message (store_restore.go ~542)
   names an S3 backup by its key only (backup.location()), where develop
   printed the full s3:// dbBkFile. Decision: name the backup as
   configured (the dbBkFile the user set) in that message.
+  - Not reproduced: develop (origin/develop d1a4b6d7, jobqueue/db.go)
+    reassigns dbBkFile to the bucket-stripped key before every message
+    (lines 1436-1438: `dbBkFile = filepath.Join(path, ...)`, then
+    `stripBucketFromS3Path`), so its S3 messages are "recreated missing
+    db file <db> from s3 backup file <key>" (1449) and "recreated corrupt
+    (?) db file <db> from backup file <key> ..." (1544), the key with any
+    `.development` suffix, as s3BackupLocation's key is. HEAD's
+    describe() and location() give exactly those, and the dir forms
+    match too. No code change; the decision's premise is false, so it
+    goes back to the owner.
+  - Test (pins develop's form): TestStoreOpenRestoreS3 "with a corrupt
+    store at the db file" asserts the message starts "recreated corrupt
+    (?) db file <db> from backup file wr/db_bk (error with original db
+    file was: ". It passes at HEAD; the decided change (cfg.dbBkFile in
+    the message) fails it with `... from backup file
+    s3://wrtest@bucket/wr/db_bk ...`.
+
+  Item 1 fixed: linkedPath returns ENOENT (as open <db>) when the target's
+  directory doesn't resolve and the target holds `..`; PutBackSetAsideDB
+  and moveLocalDBAsideForS3 treat that as no database, as develop's stat
+  did (accepted). Item 2 decided no change: develop also named an S3
+  backup by its key (db.go stripped the bucket before the messages), so
+  HEAD matches develop; a pin test keeps it. Mutants killed; farmgate
+  runs/p24a5fix test and race PASS. Accepted on the orchestrator's check.

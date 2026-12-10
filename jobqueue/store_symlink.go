@@ -34,6 +34,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 )
@@ -124,10 +125,15 @@ func mayFollowLink(dbFile string, followed int, refuseCorrupt bool) error {
 // relative, with its directory's links followed before any ".." in it, so that
 // one goes up from where a linked directory leads rather than from the link.
 // Its last element is left unresolved, for resolveDBFile to follow if it is a
-// link, as is all of it if its directory does not exist, which no ".." then
-// passes through. A last element of "." or ".." joins the resolved directory
-// as the kernel would take it.
+// link. A last element of "." or ".." joins the resolved directory as the
+// kernel would take it. If its directory does not exist, all of it is left
+// unresolved, unless target holds a ".." element, which the kernel cannot
+// pass through a missing directory, so that is ENOENT, as an open through the
+// link fails with, rather than a path lexically cleaned to one the link does
+// not lead to.
 func linkedPath(link, target string) (string, error) {
+	upward := slices.Contains(strings.Split(target, string(filepath.Separator)), "..")
+
 	if !filepath.IsAbs(target) {
 		target = filepath.Dir(link) + string(filepath.Separator) + target
 	}
@@ -137,6 +143,10 @@ func linkedPath(link, target string) (string, error) {
 
 	resolved, err := filepath.EvalSymlinks(dir)
 	if errors.Is(err, fs.ErrNotExist) {
+		if upward {
+			return "", syscall.ENOENT
+		}
+
 		return filepath.Clean(target), nil
 	}
 

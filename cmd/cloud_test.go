@@ -1643,6 +1643,31 @@ func TestCloudSymlinkedLocalDB(t *testing.T) {
 			So(entries, ShouldBeEmpty)
 		})
 	})
+
+	Convey("Given a db file that is a symbolic link whose \"..\" goes up through a missing directory, which "+
+		"leads nowhere, beside a store directory its target cleans to", t, func() {
+		dir := t.TempDir()
+		link, store := filepath.Join(dir, "db"), filepath.Join(dir, "store")
+
+		So(os.Mkdir(store, ownerReadWriteExecute), ShouldBeNil)
+		So(os.WriteFile(filepath.Join(store, "VERSION"), []byte("1"), ownerReadWrite), ShouldBeNil)
+		So(os.Symlink("missing/../store", link), ShouldBeNil)
+
+		Convey("teardown's rename step for an S3 backup location adds nothing to teardown's message, logs no "+
+			"warning, and leaves the link and the store directory", func() {
+			config = &internal.Config{ManagerDBFile: link, ManagerDBBkFile: cloudTestS3BackupLocation}
+
+			logged := clog.ToBufferAtLevel("warn")
+
+			defer clog.ToDefault()
+
+			So(moveLocalDBAsideForS3(), ShouldBeEmpty)
+			So(logged.String(), ShouldBeEmpty)
+			soLinkTo(link, "missing/../store")
+			soDirHoldsOnly(dir, "db", "store")
+			soDirHoldsOnly(store, "VERSION")
+		})
+	})
 }
 
 // writingCloudTestBackup is a teardown sync's backup that writes

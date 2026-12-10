@@ -2600,6 +2600,17 @@ func TestStoreOpenRestoreS3(t *testing.T) {
 			soNoRestoreLeftovers(f.cfg.dbFile)
 		})
 
+		Convey("with a corrupt store at the db file, an open restores it, naming the backup by its key as "+
+			"develop's bbolt open did", func() {
+			So(os.CopyFS(f.cfg.dbFile, os.DirFS(f.backupDir)), ShouldBeNil)
+			f.corrupt()
+
+			result := openRestoring(ctx, f.cfg)
+			soRestored(result, f.backup)
+			So(result.msg, ShouldStartWith, "recreated corrupt (?) db file "+f.cfg.dbFile+" from backup file "+
+				storeRestoreProdKey+" (error with original db file was: ")
+		})
+
 		Convey("with an old bbolt backup also as the object at the key itself, an open restores the store "+
 			"backup under the key", func() {
 			bolt, _ := boltRestoreBackup(t)
@@ -3411,12 +3422,84 @@ func TestStoreOpenSymlinkedDBFile(t *testing.T) {
 	Convey("Given a db file that is a relative symbolic link to a path in a directory that does not exist", t,
 		func() {
 			cfg, dir := logStoreOpenConfig(t)
-			So(os.Symlink("absent/../absent/target.db", cfg.dbFile), ShouldBeNil)
+			So(os.Symlink("absent/target.db", cfg.dbFile), ShouldBeNil)
+
+			Convey("ResolveDBFile gives that path", func() {
+				resolved, err := ResolveDBFile(cfg.dbFile)
+				So(err, ShouldBeNil)
+				So(resolved, ShouldEqual, filepath.Join(dir, "absent", "target.db"))
+			})
 
 			Convey("an open fails with ENOENT, naming the link, and creates nothing, as bbolt's did", func() {
 				soOpenFailsCreatingNothing(ctx, t, cfg, dir, filepath.Join(dir, "absent"), "mkdir "+cfg.dbFile+": ")
 			})
 		})
+
+	for name, tc := range map[string]struct {
+		target string
+		absent []string
+	}{
+		"missing/../other, with other an existing directory": {
+			target: "missing/../other",
+			absent: []string{filepath.Join("other", storeVersionFile)},
+		},
+		"nothere/../shared/q.db, with shared an existing directory": {
+			target: "nothere/../shared/q.db",
+			absent: []string{filepath.Join("shared", "q.db")},
+		},
+		"l/nothere/../../shared/q.db, with l a link to real/sub and shared an existing directory": {
+			target: "l/nothere/../../shared/q.db",
+			absent: []string{filepath.Join("shared", "q.db"), filepath.Join("real", "shared")},
+		},
+		"missing/.., whose last element goes up through it": {
+			target: "missing/..",
+			absent: []string{storeVersionFile},
+		},
+	} {
+		Convey("Given a db file that is a relative symbolic link to "+name+", so a \"..\" through a "+
+			"directory that does not exist", t, func() {
+			cfg, dir := logStoreOpenConfig(t)
+			So(os.MkdirAll(filepath.Join(dir, "real", "sub"), logStoreDirPerm), ShouldBeNil)
+			So(os.Symlink(filepath.Join(dir, "real", "sub"), filepath.Join(dir, "l")), ShouldBeNil)
+			So(os.Mkdir(filepath.Join(dir, "other"), logStoreDirPerm), ShouldBeNil)
+			So(os.Mkdir(filepath.Join(dir, "shared"), logStoreDirPerm), ShouldBeNil)
+			So(os.Symlink(tc.target, cfg.dbFile), ShouldBeNil)
+
+			opening := "open " + cfg.dbFile + ": " + syscall.ENOENT.Error()
+
+			Convey("ResolveDBFile fails with ENOENT naming the db file as configured, as the kernel's "+
+				"lookup does", func() {
+				_, err := ResolveDBFile(cfg.dbFile)
+				So(err, ShouldWrap, syscall.ENOENT)
+				So(err.Error(), ShouldEqual, opening)
+			})
+
+			Convey("an open fails with ENOENT, naming the link, and creates nothing, as bbolt's did", func() {
+				soOpenFailsCreatingNothing(ctx, t, cfg, dir, filepath.Join(dir, tc.absent[0]), opening)
+
+				for _, absent := range tc.absent[1:] {
+					So(filepath.Join(dir, absent), shouldNotExist)
+				}
+
+				So(dirNames(t, filepath.Join(dir, "other")), ShouldBeEmpty)
+				So(dirNames(t, filepath.Join(dir, "shared")), ShouldBeEmpty)
+				So(dirNames(t, filepath.Join(dir, "real", "sub")), ShouldBeEmpty)
+				soLinkTo(cfg.dbFile, tc.target)
+			})
+
+			if lexical := filepath.Join(dir, tc.target); lexical != dir {
+				Convey("PutBackSetAsideDB, as a cloud deploy calls it, does nothing, leaving a .corrupt beside the "+
+					"path the link's target cleans to", func() {
+					So(os.MkdirAll(lexical+storeCorruptSuffix, logStoreDirPerm), ShouldBeNil)
+
+					So(PutBackSetAsideDB(ctx, cfg.dbFile), ShouldBeNil)
+					So(lexical+storeCorruptSuffix, shouldExist)
+					So(filepath.Join(lexical, storeVersionFile), shouldNotExist)
+					soLinkTo(cfg.dbFile, tc.target)
+				})
+			}
+		})
+	}
 
 	Convey("Given a db file that is a symbolic link to a path two directories below one that does not exist, "+
 		"as a typo in the link's target makes", t, func() {

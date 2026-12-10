@@ -1694,10 +1694,15 @@ func handleManagerFailureDebug(reason string, server *cloud.Server, keyPath, mCm
 // database will be restored from S3 and have the history of what was run in the
 // cloud. A ManagerDBFile that is a symbolic link is kept, and the path it leads
 // to (see jobqueue.ResolveDBFile) is moved aside instead, where a manager start
-// would restore. It returns the message to add to the teardown's, or warns and
-// returns nothing if the database could not be moved.
+// would restore. One that leads through a missing directory leads to no
+// database, so there is nothing to move. It returns the message to add to the
+// teardown's, or warns and returns nothing if the database could not be moved.
 func moveLocalDBAsideForS3() string {
 	dbFile, err := jobqueue.ResolveDBFile(config.ManagerDBFile)
+	if errors.Is(err, fs.ErrNotExist) {
+		return ""
+	}
+
 	if err == nil {
 		if _, errs := os.Stat(dbFile); os.IsNotExist(errs) {
 			return ""

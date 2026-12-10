@@ -209,11 +209,17 @@ func refuseLeftoversNotWrs(dbFile string) error {
 // blocks reading, a named pipe or what a symbolic link at a ".corrupt" or
 // ".sync" leads to. A dbFile that is a symbolic link is worked on at the path
 // ResolveDBFile gives it, as a manager start's is, keeping the link, and its
-// errors and log name dbFile as configured.
+// errors and log name dbFile as configured. One whose path cannot be found,
+// as it goes up through a missing directory, leads to nothing set aside, so
+// nothing is done, as for a missing dbFile with nothing beside it.
 func PutBackSetAsideDB(ctx context.Context, dbFile string) error {
 	dbFile = cleanStorePath(dbFile)
 
 	target, err := resolveDBFile(dbFile)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+
 	if err != nil {
 		return err
 	}

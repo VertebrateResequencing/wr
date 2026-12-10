@@ -3525,6 +3525,15 @@ target, whose directory does not exist fails the open with `ENOENT`, as
 bbolt's open failed, and creates nothing. So a typo in a link's target no
 longer starts a new empty store there. A `dbFile` whose own directory
 does not exist already failed creating the lock beside it.
+Amended 2026-12-10 (PR review pass 24, A5): a link's target holding a
+`..` element, whose directory does not exist, is `ENOENT` naming
+`dbFile` as configured, as the kernel cannot go up through a missing
+directory and bbolt's open failed so; it is not cleaned lexically to a
+path the link does not lead to. An open, compaction or `ResolveDBFile`
+then fails with that error and creates nothing. A cloud teardown's
+S3 set-aside and a deploy's put-back find no database there, as for a
+missing `dbFile`. A target with no `..` in a missing directory is still
+given unresolved, and an open of it fails creating the store directory.
 
 Wiping before the S3 missing-file download loses no dev-mode restore:
 today `initDB` downloads first and then wipes both copies, so the wipe
