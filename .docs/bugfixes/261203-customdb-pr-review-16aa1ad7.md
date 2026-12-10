@@ -12207,3 +12207,30 @@ added to the settled list).
   bullet for the replaced log lines; latency.py reads the fold "db writer"
   line; 2g6 note). Farmgate runs/s1a6fix test and race PASS. Accepted on
   the orchestrator's check; spec-free pass 2 reviews it fresh.
+
+## Spec-free pass 1, area A7 (convert+glue), 2026-12-10
+
+- [ ] A conversion that fails mid-build with an error `failed` passes
+  through (a write error such as ENOSPC, or errConvertPanicked) returns
+  the bare cause: nothing says the bbolt file is kept at
+  `<db>.bolt-pre-<v>`, that starting again resumes, or how to back out;
+  every sibling refusal gives advice, and a panic recurs on every start.
+  Decision: wrap such errors with the state and advice ("the bbolt file is
+  kept at <pre> and the conversion in <converting>; start wr again to
+  resume, or to keep using the bbolt file rename <pre> back to <name> and
+  remove <converting>"), errors.Is kept.
+  - Red: TestS1A7ResumableBuildFailureAdvice (scratch): "write
+    .../queue.db.converting/00000001.hist: no space left on device" and
+    "the database conversion panicked: a conversion bug" do not name
+    queue.db.bolt-pre-dev.
+- [ ] errBoltPreExists says the name is taken but not what to do (e.g.
+  after a rollback by copy rather than rename). Decision: add advice to
+  move it aside (it may be an older copy of the database) and start wr
+  again.
+  - Red: TestS1A7PreTakenAdvice (scratch): message lacks "start wr
+    again".
+- [ ] Two released log lines from the deleted bbolt code are gone without
+  a CHANGELOG note: "Database backup failed" (now "incremental backup
+  failed", at most once a minute) and the per-start "prefetched database"
+  warning (prefetch removed). Decision: extend the replaced-log-lines
+  CHANGELOG bullet to name both.
