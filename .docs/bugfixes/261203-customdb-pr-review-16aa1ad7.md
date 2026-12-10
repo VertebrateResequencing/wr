@@ -12082,3 +12082,31 @@ All nine areas clean at 6de743f3 (A8 and A9 full diff reviews).
 All nine areas clean at 1e489e25, each checked against its spec sections
 (A8 and A9 full diff reviews). The spec-aware review is complete; the
 spec-free passes (code quality and usability) follow.
+
+## Spec-free pass 1, area A5 (backup/compact/export), 2026-12-10
+
+Spec-free pass 1 areas A1-A4 were clean at 239d9b6f (below-the-bar notes
+added to the settled list).
+
+- [ ] A self-contained tar (`wr manager backup -p`) at managerdbbkfile
+  restores the store, but every tick then refuses it with "not a store
+  backup, self-contained backup or bbolt file: backup file ... is not a
+  bbolt file, so it has been left in place" (dirTarget.moveAside, and the
+  S3 uploadBolt twin), which misdescribes it and gives no advice; the tick
+  fails before shipping, so local wal files are never deleted while the
+  tar stays. Decision: keep leaving it in place (never overwrite a backup
+  the operator put there), but refuse accurately: name it a self-contained
+  backup wr does not back up into, and tell the operator to move it aside
+  so backups resume and wal files are freed. Note it in CHANGELOG.
+  - Red: TestS1A5TarAtBackupLocation (scratch): tick error "...is not a
+    bbolt file, so it has been left in place"; wal files 3 -> 8 over 5
+    ticks.
+- [ ] Tick warnings log file numbers in decimal (backupSegmentsKeptLogMsg
+  `segments=[26]`, backupStartedAgainLogMsg `first_wal_file=27`,
+  backupCheckpointKeptLogMsg's file fields; also store_recover.go's
+  walFoldedRewoundLogMsg) while the files are named in 8-digit hex, and
+  dirTarget.describe() calls a backup directory a "backup file". Decision:
+  log the file names (or `%08x`) the operator must find, and describe a
+  directory backup as "backup directory".
+  - Red: TestS1A5LogNumbersHex (scratch): `segments=[26]` with no
+    `0000001a`.
