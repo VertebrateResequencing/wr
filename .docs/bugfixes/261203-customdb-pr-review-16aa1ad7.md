@@ -12072,3 +12072,7 @@ A8 was clean (full diff review) at 72b0723b.
   directory, but `make test`/`make race` run `dbstart/`'s tests (as
   DEVELOPERS.md and developers/README.md already say). Decision: say so.
   Both comment/doc items fixed on the orchestrator's check; farmgate runs/p27a79doc test and race PASS.
+
+## Pass 28, 2026-12-10: CLEAN (spec-aware clean pass 1 of 2)
+
+All nine areas clean at 6de743f3 (A8 and A9 full diff reviews).
