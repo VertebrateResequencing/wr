@@ -7,8 +7,9 @@ in flight. It wraps `developers/wrdev.sh prodsim` (see
 that look for jobs run twice, and releases or buries lost, across manager
 crashes. Two injectors reproduce issues #649 and #654 at soak scale.
 
-Nothing here is part of wr or its tests. `make lint` and `go vet` check the Go
-helpers, and `make test` runs nothing from this directory.
+Nothing here is part of wr. `make lint` and `go vet` check the Go helpers;
+`make test` and `make race` run the tests of `dbstart/`, the one helper here
+with tests.
 
 ## Tools
 

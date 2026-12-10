@@ -12058,8 +12058,17 @@ A1-A4 of pass 27 were clean at 4dd124fe.
 
 A6 was clean at 1d2c9ecd.
 
-- [ ] jobqueue/depgranularity_startup_test.go:1328-1329's comment says the
+- [x] jobqueue/depgranularity_startup_test.go:1328-1329's comment says the
   mismatched keypair "fails in prepareListener, which is after initDB";
   initDB was deleted with db.go. Decision: "after openStore" (Serve opens
   the store, then the startup reporter, then prepareListener). Comment
   only; batched with the next fix.
+
+## Pass 27, area A9 (cmd/tooling/docs), 2026-12-10
+
+A8 was clean (full diff review) at 72b0723b.
+
+- [x] developers/soak/README.md says `make test` runs nothing from that
+  directory, but `make test`/`make race` run `dbstart/`'s tests (as
+  DEVELOPERS.md and developers/README.md already say). Decision: say so.
+  Both comment/doc items fixed on the orchestrator's check; farmgate runs/p27a79doc test and race PASS.

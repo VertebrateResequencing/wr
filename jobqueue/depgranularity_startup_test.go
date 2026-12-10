@@ -1326,7 +1326,7 @@ func TestDepGranularityStartupFailsFastOnMismatchedKeypair(t *testing.T) {
 // moving the removal off Serve's defer uncovered Serve's error path, where
 // neither publication nor shutdown runs, so an error-only removal stays on the
 // defer. The mismatched keypair of E1 acceptance test 7 fails in
-// prepareListener, which is after initDB and so after the sidecar exists.
+// prepareListener, which is after openStore and so after the sidecar exists.
 func TestDepGranularitySidecarRemovedOnFailedStart(t *testing.T) {
 	if runnermode || servermode {
 		return
