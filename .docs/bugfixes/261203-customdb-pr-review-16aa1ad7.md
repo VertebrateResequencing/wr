@@ -11533,3 +11533,23 @@
   on abandon (spec C3 amended); archiveOutcomeLocked doc restored;
   convertSample requires the delimiter. Mutants killed; farmgate
   runs/p24small test and race PASS. Accepted on the orchestrator's check.
+
+## Pass 24, area A9 (cmd/tooling/docs), 2026-12-10
+
+- [ ] internal/config.go convRelativeToAbsPath and jobqueue/store.go
+  cleanStorePath filepath.Clean absolute paths, so an absolute
+  managerdbfile like /data/link/../wrdb (link -> /real/sub) becomes
+  /data/wrdb where the kernel (and develop, which left absolute paths
+  uncleaned) reaches /real/wrdb; a start then opens/restores/creates a
+  store at the wrong path. Also affects the other converted paths (pid,
+  log, upload dir, certs, token). Reviewer red
+  (TestP24A9ConfigDotDotAfterLinkedDir, TestP24A9ResolveDotDotAfterLinkedDir,
+  scratch). Decision: an absolute path holding a `..` element is never
+  cleaned as text — only trailing (and doubled) separators are removed —
+  in both places; paths without `..` are cleaned as now (pass 11's
+  trailing-slash purpose). Amend the spec's Location amendment.
+- [ ] run-demo.sh sets its EXIT trap only after the builds, so a failed
+  or interrupted build leaves DEMO_DIR/base (~20MB) and bin, though the
+  header says they are deleted whether it succeeded or failed, and the
+  non-empty guard then refuses a rerun there. Decision: install the EXIT
+  trap right after DEMO_DIR is created, before the builds.
