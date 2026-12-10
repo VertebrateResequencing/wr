@@ -990,10 +990,10 @@ whether `openStore` (including E2's recovery of `.restoring`), E6 compact,
    Amended 2026-12-09 (PR review pass 23, A2): the note excuses the missing
    file only until the writer makes it again. Only a backup tick deletes
    `backup-cuts`, and a store with no backup never makes one. So an open that
-   serves writes (a manager start) whose `backup-cuts` notes the checkpoint's
-   `walFrom` removed as torn makes a checkpoint before it serves, once the
-   writer has made `walFrom` again, so the checkpoint's `walFrom` moves past
-   the noted file. This holds whether its own recovery removed the file or
+   serves writes (a manager start, and E2's recovery of `.restoring`) whose
+   `backup-cuts` notes the checkpoint's `walFrom` removed as torn makes a
+   checkpoint before it serves, once the writer has made `walFrom` again, so
+   the checkpoint's `walFrom` moves past the noted file. This holds whether its own recovery removed the file or
    an earlier `ReadStore` or `ExportStore` open did, as those make no
    checkpoint, write no records, and leave the note for the next open. A
    compaction makes a checkpoint anyway. The note itself stays until a backup

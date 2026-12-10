@@ -10,12 +10,17 @@
 # free).
 #
 # Usage, from the repo root:
-#   DEMO_DIR=/tmp/wr-demo .docs/customdb/sprint-review/demo/run-demo.sh
+#   DEMO_DIR=$(mktemp -d /tmp/wr-demo.XXXX) .docs/customdb/sprint-review/demo/run-demo.sh
 #
-# It only reads the fixture, runs isolated production-mode managers with
-# their own HOME, ports and managerdir under DEMO_DIR, stops each one it
-# started (by `wr manager stop`, then its verified pid) and deletes
-# DEMO_DIR's large files at the end.
+# DEMO_DIR must be absent or empty; the script refuses any other, and a
+# FIXTURE it cannot read, before building anything. It only reads the
+# fixture, runs isolated production-mode managers with their own HOME, ports
+# and managerdir under DEMO_DIR, and on exit, whether it succeeded or failed,
+# stops each one it started (by `wr manager stop`, then its verified pid).
+# It then deletes DEMO_DIR/base, DEMO_DIR/bin and each side's
+# home-<side>/.wr_production/db* (the fixture copies, the converted store and
+# its backups, about 10-13GB), keeping DEMO_DIR, each side's config and the
+# rest of its .wr_production (manager log, pid and the like).
 set -euo pipefail
 
 REPO=$(git rev-parse --show-toplevel)
@@ -28,6 +33,16 @@ export GOCACHE=${GOCACHE:-/software/hgi/envs/sb10/go/build_cache}
 export GOMODCACHE=${GOMODCACHE:-/software/hgi/envs/sb10/go/pkg/mod}
 export GOPATH=${GOPATH:-/software/hgi/envs/sb10/go}
 
+if [ -e "$DEMO_DIR" ] && { [ ! -d "$DEMO_DIR" ] || [ -n "$(ls -A "$DEMO_DIR")" ]; }; then
+  echo "run-demo.sh: DEMO_DIR $DEMO_DIR exists and is not an empty directory; refusing, as the script deletes what it makes there" >&2
+  exit 1
+fi
+if [ ! -f "$FIXTURE" ] || [ ! -r "$FIXTURE" ]; then
+  echo "run-demo.sh: FIXTURE $FIXTURE is not a readable file" >&2
+  exit 1
+fi
+mkdir -p "$DEMO_DIR"
+DEMO_DIR=$(cd "$DEMO_DIR" && pwd)
 mkdir -p "$DEMO_DIR/bin" "$DEMO_DIR/base"
 cd "$DEMO_DIR"
 
@@ -70,10 +85,13 @@ stop() { # stop <side>, then make sure its verified pid is gone
   timeout 300 env -i PATH=/usr/bin:/bin HOME="$DEMO_DIR/home-$side" "$DEMO_DIR/bin/wr-$side" manager stop --deployment production > /dev/null 2>&1 || true
   if [ -n "$pid" ] && [ -e "/proc/$pid" ] && tr '\0' ' ' < "/proc/$pid/cmdline" | grep -qF "$DEMO_DIR/bin/wr-$side manager start"; then
     sleep 5
-    [ -e "/proc/$pid" ] && kill -9 "$pid"
+    if [ -e "/proc/$pid" ]; then kill -9 "$pid" || true; fi
   fi
 }
-trap 'stop new; stop develop' EXIT
+clean() { # delete the large files this script made under DEMO_DIR
+  rm -rf "$DEMO_DIR/base" "$DEMO_DIR/bin" "$DEMO_DIR"/home-*/.wr_production/db*
+}
+trap 'stop new || true; stop develop || true; clean' EXIT
 
 setup new 53730
 setup develop 53732
@@ -105,5 +123,5 @@ query develop warm
 stop develop
 
 trap - EXIT
-rm -rf "$DEMO_DIR"/home-*/.wr_production/db "$DEMO_DIR"/home-*/.wr_production/db_bk "$DEMO_DIR/bin"
+clean
 say "done"

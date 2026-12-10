@@ -11285,17 +11285,24 @@
 
 ## Pass 23, area A5 (backup/compact/export), 2026-12-09
 
-- [ ] Spec wording: the Recovery step 4 2026-12-09 (pass 23) amendment
+- [x] Spec wording: the Recovery step 4 2026-12-09 (pass 23) amendment
   says the torn-note checkpoint is taken by "an open that serves writes
   (a manager start)", but E2's recovery of `.restoring` (prepareRestore ->
   openLogStore) goes through openBackedLogStore too and would take it.
   Reachable only with a damaged backup, and harmless (the first tick then
   starts the backup again). Decision: add "and E2's recovery of
   .restoring" to the amendment. Doc only; batch with other pass 23 docs.
+  - Approach: spec.md Recovery step 4's pass 23 amendment now reads "an
+    open that serves writes (a manager start, and E2's recovery of
+    `.restoring`)". Checked the path: prepareRestore calls
+    openLogStore(ctx, restoring) (store_restore.go:692), which is
+    openBackedLogStore(ctx, dir, dir, nil) (store_log.go:1752), where the
+    removedAsTorn(s.ckptFrom) checkpoint is taken (store_log.go:546).
+  - Verified: `git diff --check` clean.
 
 ## Pass 23, area A9 (cmd/tooling/docs), 2026-12-10
 
-- [ ] .docs/customdb/sprint-review/demo/run-demo.sh checks only that
+- [x] .docs/customdb/sprint-review/demo/run-demo.sh checks only that
   DEMO_DIR is set, then rm -rf's $DEMO_DIR/base and, on success,
   $DEMO_DIR/bin and the homes' db dirs, so DEMO_DIR=$HOME or any
   non-empty dir loses those; a missing FIXTURE is noticed only after both
@@ -11303,8 +11310,35 @@
   Decision: refuse a DEMO_DIR that exists and is not empty (or work in a
   mktemp dir under it and delete only that), and check FIXTURE is
   readable before building.
-- [ ] run-demo.sh's stop can return 1 (`[ -e /proc/$pid ] && kill`) and
+  - Approach: before anything else the script exits 1 with a message if
+    DEMO_DIR exists and is not an empty directory (a file counts as not
+    empty), or if FIXTURE is not a readable file. It then creates DEMO_DIR
+    and makes it absolute, so the bin paths and the cmdline check still
+    hold after its `cd` for a relative DEMO_DIR. The usage line shows
+    `DEMO_DIR=$(mktemp -d /tmp/wr-demo.XXXX)`, as index.html already does.
+  - Verified: `bash -n` passes (no shellcheck on the host). In a scratch
+    dir: DEMO_DIR holding base/keep was refused with exit 1 and the file
+    kept; a DEMO_DIR that is a file was refused and kept; a missing
+    FIXTURE was refused with exit 1 before DEMO_DIR was even created.
+- [x] run-demo.sh's stop can return 1 (`[ -e /proc/$pid ] && kill`) and
   abort under set -e, skipping `stop develop` in the EXIT trap; and a
   failed run leaves the ~10-13GB of copies though the header says they
   are deleted at the end. Decision: make the kill test non-failing, and
   have the EXIT trap remove the large files after stopping both sides.
+  - Approach: stop's kill is `if [ -e "/proc/$pid" ]; then kill -9 "$pid"
+    || true; fi`, the trap is `stop new || true; stop develop || true;
+    clean`, and clean (also run on success) deletes DEMO_DIR/base,
+    DEMO_DIR/bin and home-*/.wr_production/db* (copies, converted store,
+    db_bk, db.bolt-pre-*, db.converting). The header says what is kept:
+    DEMO_DIR, each side's config and the rest of .wr_production (log, pid).
+  - Verified: a scratch copy with fake wr binaries (a daemon child whose
+    cmdline holds `<bin>/wr-<side> manager start`, db* stand-ins, a
+    `manager stop` that makes the child exit during stop's `sleep 5`) and a
+    forced `false` with both sides running. Fixed script: exit 1, both
+    pids gone, every db* and base/bin removed, configs, log and pid kept.
+    The HEAD script under the same stub left develop running (stop new
+    returned 1 and ended the trap) and all db* files in place.
+
+  Pass 23 A5 spec wording and both A9 demo-script items fixed (guards,
+  non-failing stop, cleanup on any exit); verified with stubbed runs.
+  Accepted on the orchestrator's check.
