@@ -189,12 +189,25 @@ func TestDotDotPaths(t *testing.T) {
 			}
 		})
 
-		Convey("a path without \"..\" is cleaned and given a directory as filepath gives them, and is its own "+
-			"SidecarBase", func() {
+		Convey("SidecarBase of a relative path going up to it from the working directory, through the link, is "+
+			"a path naming it whose last element is its own", func() {
+			t.Chdir(data)
+
+			for _, path := range []string{"link/../wrdb/.", "link/../wrdb/x/..", "link/../wrdb/x/../."} {
+				base := SidecarBase(path)
+				soSameFile(base, store)
+				So(filepath.Base(base), ShouldEqual, "wrdb")
+			}
+		})
+
+		Convey("a path without \"..\" is cleaned and given a directory as filepath gives them, and, its last "+
+			"element a name, is its own SidecarBase", func() {
 			path := store + "/./x//"
 			So(CleanPath(path), ShouldEqual, filepath.Clean(path))
 			So(DirOf(path), ShouldEqual, filepath.Dir(path))
 			So(SidecarBase(path), ShouldEqual, path)
+			So(SidecarBase("queue.db"), ShouldEqual, "queue.db")
+			So(SidecarBase(""), ShouldEqual, "")
 		})
 	})
 }

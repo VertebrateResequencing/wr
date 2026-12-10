@@ -11771,7 +11771,7 @@ A6 was clean at 90c2ac82. A7 found one defect from 25ec20b4.
 
 A8 was clean at a3cfeba7. A9 found one defect in fbe66359's SidecarBase.
 
-- [ ] SidecarBase puts the lock and the `.upgrade` sidecar inside the store
+- [x] SidecarBase puts the lock and the `.upgrade` sidecar inside the store
   when the store path is `.`, `./`, or a relative path ending in `..`
   (`x/..`): `.` has no `..` so it comes back as `.` (lock `..lock` in the
   store), and EvalSymlinks of `x/..` returns `.` likewise; `..` gives
@@ -11791,3 +11791,30 @@ A8 was clean at a3cfeba7. A9 found one defect in fbe66359's SidecarBase.
     ExportStore err=<nil> open err=<nil>; store now holds [..lock ...]";
     TestP25A9SidecarBaseRelativeDot (internal): DBUpgradeStatusPath(".")
     = "..upgrade", inside the store.
+  - Approach: internal.SidecarBase (internal/utils.go) takes any path whose
+    last element, as CleanPath gives it, is `.` or `..` (with or without
+    another `..`) to the absolute path the kernel reaches (new
+    reachedAbsPath: a relative path appended to the working directory, not
+    cleaned as text, then EvalSymlinks; on error the absolute text as
+    CleanPath gives it). Other paths are unchanged (`queue.db` keeps
+    `queue.db.lock`; `""` stays `""`). takeStoreLock and
+    DBUpgradeStatusPath pick it up unchanged; the lockStore and
+    cleanStorePath docs (jobqueue/store_open.go, jobqueue/store.go) now say
+    "`.` or `..`".
+  - Red: `go test -tags netgo --count 1 ./internal -run
+    TestDBUpgradeStatusRelativeDotLast` on HEAD: "Expected:
+    \".../001/wrdb.upgrade\" Actual: \"..upgrade\""; `./jobqueue -run
+    TestStoreDBFileRelativeDotLast`: the open as `.` succeeded ("recovering:
+    opened database db=.") and its error was nil, not ErrDBLocked.
+  - Tests: TestStoreDBFileRelativeDotLast
+    (jobqueue/store_open_dirs_test.go: a store held open at its absolute
+    path, cwd = the store; an open, compaction, export and read as `.`,
+    `./` and `x/..` each fail with ErrDBLocked and add nothing to the store
+    or `x`); TestDBUpgradeStatusRelativeDotLast
+    (internal/db_upgrade_status_test.go: with cwd = the store,
+    DBUpgradeStatusPath of `.`, `./`, `x/..`, `x/../.` is
+    `<parent>/wrdb.upgrade`); TestDotDotPaths (internal/utils_test.go:
+    relative `link/../wrdb/.`, `link/../wrdb/x/..`, `link/../wrdb/x/../.`
+    from beside the link give a base naming the store with last element
+    `wrdb`, pinning the append-not-clean; `queue.db` and `""` are their own
+    SidecarBase).

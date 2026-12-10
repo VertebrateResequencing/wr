@@ -130,6 +130,25 @@ func TestDBUpgradeStatusDotDotLast(t *testing.T) {
 	})
 }
 
+func TestDBUpgradeStatusRelativeDotLast(t *testing.T) {
+	Convey("Given a store directory holding a directory, which is the working directory", t, func() {
+		dbFile := filepath.Join(t.TempDir(), "wrdb")
+		So(os.MkdirAll(filepath.Join(dbFile, "x"), 0o700), ShouldBeNil)
+
+		reached, err := filepath.EvalSymlinks(dbFile)
+		So(err, ShouldBeNil)
+
+		t.Chdir(dbFile)
+
+		Convey("the status path of the db file named relatively with a last \".\" or \"..\" is beside the "+
+			"store, not in it", func() {
+			for _, named := range []string{".", "./", "x/..", "x/../."} {
+				So(DBUpgradeStatusPath(named), ShouldEqual, reached+".upgrade")
+			}
+		})
+	})
+}
+
 // TestDBUpgradeStatusTotalRoundTrip covers E4 acceptance test 1: Total is
 // additive, so a file written without it is byte-identical to one written before
 // the field existed and an older reader ignores it.

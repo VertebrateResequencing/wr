@@ -428,6 +428,54 @@ func TestStoreDBFileDotDotAfterLinkedDir(t *testing.T) {
 		})
 }
 
+func TestStoreDBFileRelativeDotLast(t *testing.T) {
+	if runnermode || servermode {
+		return
+	}
+
+	ctx := context.Background()
+
+	Convey("Given a log store held open at its absolute path, which is the working directory", t, func() {
+		withStoreLockOpenTimeout()
+
+		cfg, _ := logStoreOpenConfig(t)
+		closedLogStoreWithBackup(ctx, cfg)
+		pauseLogFolder()
+
+		holder, err := openLogStoreLocked(ctx, cfg)
+		So(err, ShouldBeNil)
+
+		Reset(func() { So(holder.close(ctx), ShouldBeNil) })
+
+		So(os.Mkdir(filepath.Join(cfg.dbFile, "x"), logStoreDirPerm), ShouldBeNil)
+
+		before := dirEntryNames(cfg.dbFile)
+
+		t.Chdir(cfg.dbFile)
+
+		Convey("an open, a compaction, an export and a read of it, named relatively with a last \".\" or "+
+			"\"..\", each fail with ErrDBLocked, making no lock in the store", func() {
+			for _, dbFile := range []string{".", "./", "x/.."} {
+				second := cfg
+				second.dbFile = dbFile
+
+				result := openStoreBounded(ctx, second)
+				closeOpenResult(ctx, result)
+				So(result.err, ShouldWrap, ErrDBLocked)
+
+				_, err = CompactDBFileStats(dbFile, "")
+				So(err, ShouldWrap, ErrDBLocked)
+
+				So(ExportStore(dbFile, io.Discard), ShouldWrap, ErrDBLocked)
+				So(ReadStore(dbFile, func(bool, *Job) error { return nil }), ShouldWrap, ErrDBLocked)
+			}
+
+			So(dirEntryNames(cfg.dbFile), ShouldResemble, before)
+			So(dirEntryNames(filepath.Join(cfg.dbFile, "x")), ShouldBeEmpty)
+		})
+	})
+}
+
 func TestStoreDevWipeDotDotThroughMissingDir(t *testing.T) {
 	if runnermode || servermode {
 		return

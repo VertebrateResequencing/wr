@@ -706,8 +706,9 @@ type storeLock struct {
 // (see openStoppedStore). A lock another holds is tried again until
 // managerDBOpenTimeout, then ErrDBLocked. Another error is returned as
 // unreadableOr words it. The lock is beside dbFile as given, not resolved,
-// unless its last element is "..", when it is beside the directory the kernel
-// reaches by it (see internal.SidecarBase), not in the directory before that.
+// unless its last element is "." or "..", when it is beside the directory the
+// kernel reaches by it (see internal.SidecarBase), not in it or in the
+// directory before it.
 //
 // The lock is flock(2), as the bbolt store's was: Linux NFS clients carry it
 // to the server as a whole-file POSIX lock, so it excludes managers on other

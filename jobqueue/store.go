@@ -287,10 +287,11 @@ func (cfg storeConfig) cleaned() storeConfig {
 // holding a ".." element keeps it, as wr's config does, so its lock and
 // sidecars are beside the file the kernel reaches through a linked directory
 // before the "..", where resolveDBFile has the store worked on; its "."
-// elements are dropped, and if its last element is "..", the lock and
-// ".upgrade" are made beside the path the kernel reaches by it (see
-// internal.SidecarBase), not in the store. "" (no backup)
-// and an S3 location are returned as they are.
+// elements are dropped. If a path's last element is "." or "..", as a
+// relative "." or "x/.." keeps after cleaning, the lock and ".upgrade" are
+// made beside the absolute path the kernel reaches by it (see
+// internal.SidecarBase), not in the store. "" (no backup) and an S3 location
+// are returned as they are.
 func cleanStorePath(path string) string {
 	if path == "" || internal.InS3(path) {
 		return path

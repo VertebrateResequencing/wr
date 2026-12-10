@@ -251,26 +251,46 @@ func ProcMeminfoMBs() (int, error) {
 
 // SidecarBase returns the path that names made by appending to path, such as
 // a lock or a sidecar file's, are to be made from, so that they are beside
-// what path names, not in it: path, unless it holds a ".." element, when it
-// is path as CleanPath gives it, or, if its last element is "..", the path the
-// kernel reaches by it, symbolic links resolved, as appending to a last ".."
-// would name a file in the directory it names. If that cannot be resolved,
-// the kernel cannot reach it either, and path as CleanPath gives it is
-// returned, for the I/O on the name made from it to fail as the kernel fails
-// it.
+// what path names, not in it. If the last element of path as CleanPath gives
+// it is "." or ".." (as with ".", "./", "x/.." or "/a/link/../b/x/.."),
+// appending to it would name a file in the directory it names, so it is the
+// absolute path the kernel reaches by path, symbolic links resolved, a
+// relative path taken from the working directory, prefixed to it without
+// cleaning. If that cannot be resolved, the kernel cannot reach it either, and
+// the absolute path as CleanPath gives it is returned, for the I/O on the name
+// made from it to fail as the kernel fails it. Otherwise it is path as
+// CleanPath gives it if path holds a ".." element, else path itself, so
+// "queue.db" gives "queue.db"; "" is returned as it is.
 func SidecarBase(path string) string {
-	if !HoldsDotDot(path) {
+	if path == "" {
 		return path
 	}
 
 	cleaned := CleanPath(path)
-	if lastElement(cleaned) != ".." {
+	if last := lastElement(cleaned); last == "." || last == ".." {
+		return reachedAbsPath(cleaned)
+	}
+
+	if HoldsDotDot(path) {
 		return cleaned
 	}
 
-	reached, err := filepath.EvalSymlinks(cleaned)
+	return path
+}
+
+// reachedAbsPath returns the absolute path the kernel reaches by path, a
+// relative one appended to the working directory, symbolic links resolved;
+// or, if that cannot be resolved, the absolute path as CleanPath gives it.
+func reachedAbsPath(path string) string {
+	if !filepath.IsAbs(path) {
+		if wd, err := os.Getwd(); err == nil {
+			path = CleanPath(wd + string(filepath.Separator) + path)
+		}
+	}
+
+	reached, err := filepath.EvalSymlinks(path)
 	if err != nil {
-		return cleaned
+		return path
 	}
 
 	return reached
