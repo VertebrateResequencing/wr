@@ -11708,7 +11708,7 @@ pass 24's `..` path changes, all reproduced with scratch red tests.
 
 A6 was clean at 90c2ac82. A7 found one defect from 25ec20b4.
 
-- [ ] A dbFile with `..` and a trailing `.` or `..` element gets its lock
+- [x] A dbFile with `..` and a trailing `.` or `..` element gets its lock
   inside the store, so two managers can open the same store. CleanPath
   keeps `.` and `..` elements once a path holds `..`, and the lock is
   `configuredDBFile + ".lock"`: `/data/link/../wrdb/.` locks
@@ -11725,3 +11725,39 @@ A6 was clean at 90c2ac82. A7 found one defect from 25ec20b4.
   - Red: TestP25A7DotDotTrailingDotLocksApart / TestP25A7DotDotLastLocksApart
     (scratch): "second open err: <nil> ... a second manager opened the
     store another holds open (lock .../data/link/../wrdb/..lock)".
+  - Approach: internal.CleanPath (internal/utils.go) also drops `.`
+    elements of a path holding `..`. New internal.SidecarBase gives the
+    path that names are appended to: the path itself without `..`; else
+    CleanPath's form, or, when its last element is `..`, the path the
+    kernel reaches (EvalSymlinks; on failure the cleaned text, so the I/O
+    fails as the kernel fails it). takeStoreLock (jobqueue/store_open.go)
+    and internal.DBUpgradeStatusPath (Serve's, the converter's, restore's
+    and `wr manager status`'s `.upgrade`) use it, so the lock of
+    `real/wrdb/x/..` is `real/wrdb.lock`. internal.DirOf works on
+    CleanPath's form and adds a `..` after a last `..`, so checkRoom's and
+    restore's free-space "where" text name the store's directory. Messages
+    still name dbFile as configured. Audit: every other append (`.corrupt`,
+    `.restoring`, `.converting`, `.sync`, `.bolt-pre-*`, cloud `.old`) is
+    made to the resolved dbFile or reached backup path, which holds no
+    `..`; mayFollowLink's `.corrupt` check runs only for a link, which a
+    path ending `..` never reaches; config's convRelativeToAbsPath keeps
+    CleanPath (doc updated).
+  - Red: `go test -tags netgo --count 1 ./internal -run
+    'TestDotDotPaths|TestDBUpgradeStatusDotDotLast'` and `./jobqueue -run
+    TestStoreDBFileDotDotAfterLinkedDir` on HEAD with the new tests (a
+    SidecarBase stub returning its path): internal/utils_test.go "Expected
+    the container NOT to contain: '.'", DirOf not the store's directory,
+    SidecarBase base "." not "wrdb"; db_upgrade_status_test.go "stat
+    .../wrdb.upgrade: no such file or directory"; store_open_dirs_test.go
+    the second open's error nil, not ErrDBLocked.
+  - Tests: TestDotDotPaths (internal/utils_test.go: five spellings
+    reaching a store, through a link and with trailing `.`/`..`; CleanPath
+    keeps `..`, drops `.` and names the store; DirOf names its directory;
+    SidecarBase names it with its own last element; a path without `..`
+    unchanged); TestDBUpgradeStatusDotDotLast
+    (internal/db_upgrade_status_test.go: a status written for `wrdb/x/..`
+    and `wrdb/x/../.` is read for `wrdb`, nothing made in the store);
+    TestStoreDBFileDotDotAfterLinkedDir (jobqueue/store_open_dirs_test.go:
+    with a store held open at `real/wrdb`, an open, compaction, export and
+    read as `link/../wrdb/.`, `real/wrdb/x/..` and `link/../wrdb/x/..` each
+    fail with ErrDBLocked and add nothing to the store).

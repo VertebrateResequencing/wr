@@ -499,7 +499,9 @@ func (c *Config) convRelativeToAbsPaths() {
 // as a managerdbfile of "/x/db/", names what it names without one, and a name
 // made by adding to it, such as the db's lock "/x/db.lock", is beside it, not
 // in it; but one holding a ".." element, such as "/x/link/../db", keeps it, so
-// it names the file the kernel reaches through a linked directory.
+// it names the file the kernel reaches through a linked directory (only its
+// "." elements are dropped; a name made by adding to one whose last element is
+// ".." is made beside what it reaches, see SidecarBase).
 func (c *Config) convRelativeToAbsPath(property *string) {
 	if !filepath.IsAbs(*property) {
 		*property = filepath.Join(c.ManagerDir, *property)

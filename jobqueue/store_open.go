@@ -46,6 +46,8 @@ import (
 	"sync/atomic"
 	"syscall"
 	"time"
+
+	"github.com/VertebrateResequencing/wr/internal"
 )
 
 const (
@@ -703,7 +705,9 @@ type storeLock struct {
 // as do `wr manager compact` (see CompactDBFileStats), an export and a read
 // (see openStoppedStore). A lock another holds is tried again until
 // managerDBOpenTimeout, then ErrDBLocked. Another error is returned as
-// unreadableOr words it. The path is dbFile as given, not resolved.
+// unreadableOr words it. The lock is beside dbFile as given, not resolved,
+// unless its last element is "..", when it is beside the directory the kernel
+// reaches by it (see internal.SidecarBase), not in the directory before that.
 //
 // The lock is flock(2), as the bbolt store's was: Linux NFS clients carry it
 // to the server as a whole-file POSIX lock, so it excludes managers on other
@@ -720,7 +724,7 @@ func lockStore(ctx context.Context, dbFile string) (*storeLock, error) {
 // takeStoreLock is lockStore with an error other than ErrDBLocked as the lock
 // file's open or flock gave it.
 func takeStoreLock(ctx context.Context, dbFile string) (*storeLock, error) {
-	path := dbFile + storeLockSuffix
+	path := internal.SidecarBase(dbFile) + storeLockSuffix
 
 	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE, dbFilePermission)
 	if err != nil {

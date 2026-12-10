@@ -96,6 +96,40 @@ func TestDBUpgradeStatusDotDotAfterLinkedDir(t *testing.T) {
 	})
 }
 
+func TestDBUpgradeStatusDotDotLast(t *testing.T) {
+	Convey("Given a store directory holding a directory", t, func() {
+		dbFile := filepath.Join(t.TempDir(), "wrdb")
+		inside := filepath.Join(dbFile, "x")
+		So(os.MkdirAll(inside, 0o700), ShouldBeNil)
+
+		original := DBUpgradeStatus{State: DBStartupRecoveryState, Detail: "dotdot last"}
+
+		Convey("a status written for the db file named as going up out of that directory is beside the "+
+			"store, read for the db file however named, and makes nothing in the store", func() {
+			for _, named := range []string{inside + "/..", inside + "/../."} {
+				So(WriteDBUpgradeStatus(named, original), ShouldBeNil)
+
+				status, _, err := ReadDBUpgradeStatus(dbFile)
+				So(err, ShouldBeNil)
+				So(status.Detail, ShouldEqual, original.Detail)
+
+				So(RemoveDBUpgradeStatus(named), ShouldBeNil)
+
+				_, err = os.Stat(DBUpgradeStatusPath(dbFile))
+				So(err, ShouldWrap, os.ErrNotExist)
+			}
+
+			entries, err := os.ReadDir(dbFile)
+			So(err, ShouldBeNil)
+			So(entries, ShouldHaveLength, 1)
+
+			entries, err = os.ReadDir(inside)
+			So(err, ShouldBeNil)
+			So(entries, ShouldBeEmpty)
+		})
+	})
+}
+
 // TestDBUpgradeStatusTotalRoundTrip covers E4 acceptance test 1: Total is
 // additive, so a file written without it is byte-identical to one written before
 // the field existed and an older reader ignores it.

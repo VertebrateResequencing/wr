@@ -341,6 +341,59 @@ func TestStoreDBFileDotDotAfterLinkedDir(t *testing.T) {
 		})
 	})
 
+	Convey("Given a log store held open at the path a db file going up out of a linked directory reaches", t,
+		func() {
+			withStoreLockOpenTimeout()
+
+			cfg, root := logStoreOpenConfig(t)
+			sub := filepath.Join(root, "real", "sub")
+			So(os.MkdirAll(sub, 0o700), ShouldBeNil)
+			So(os.Mkdir(filepath.Join(root, "data"), 0o700), ShouldBeNil)
+
+			link := filepath.Join(root, "data", "link")
+			So(os.Symlink(sub, link), ShouldBeNil)
+
+			cfg.dbFile = filepath.Join(root, "real", "wrdb")
+			closedLogStoreWithBackup(ctx, cfg)
+			pauseLogFolder()
+
+			holder, err := openLogStoreLocked(ctx, cfg)
+			So(err, ShouldBeNil)
+
+			Reset(func() { So(holder.close(ctx), ShouldBeNil) })
+
+			So(os.Mkdir(filepath.Join(cfg.dbFile, "x"), logStoreDirPerm), ShouldBeNil)
+
+			before := dirEntryNames(cfg.dbFile)
+
+			spellings := []string{
+				link + "/../wrdb/.",
+				cfg.dbFile + "/x/..",
+				link + "/../wrdb/x/..",
+			}
+
+			Convey("an open, a compaction, an export and a read of it, named with a trailing \".\" or \"..\", "+
+				"each fail with ErrDBLocked, making no lock in the store", func() {
+				for _, dbFile := range spellings {
+					second := cfg
+					second.dbFile = dbFile
+
+					result := openStoreBounded(ctx, second)
+					closeOpenResult(ctx, result)
+					So(result.err, ShouldWrap, ErrDBLocked)
+
+					_, err = CompactDBFileStats(dbFile, "")
+					So(err, ShouldWrap, ErrDBLocked)
+
+					So(ExportStore(dbFile, io.Discard), ShouldWrap, ErrDBLocked)
+					So(ReadStore(dbFile, func(bool, *Job) error { return nil }), ShouldWrap, ErrDBLocked)
+				}
+
+				So(dirEntryNames(cfg.dbFile), ShouldResemble, before)
+				So(dirEntryNames(filepath.Join(cfg.dbFile, "x")), ShouldBeEmpty)
+			})
+		})
+
 	Convey("Given a backup directory configured as an absolute path going up out of a linked directory", t,
 		func() {
 			withManualBackupTicks()

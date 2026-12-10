@@ -32,6 +32,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/VertebrateResequencing/wr/clog"
@@ -141,4 +142,69 @@ func panicsUnderLogPanic(ctx context.Context) {
 	defer LogPanic(ctx, "test goroutine", false)
 
 	panic("deliberate test panic")
+}
+
+func TestDotDotPaths(t *testing.T) {
+	Convey("Given a directory holding a store directory, and a link to a directory beside it", t, func() {
+		root := t.TempDir()
+		sub := filepath.Join(root, "real", "sub")
+		store := filepath.Join(root, "real", "wrdb")
+		data := filepath.Join(root, "data")
+
+		So(os.MkdirAll(sub, 0o700), ShouldBeNil)
+		So(os.MkdirAll(filepath.Join(store, "x"), 0o700), ShouldBeNil)
+		So(os.Mkdir(data, 0o700), ShouldBeNil)
+		So(os.Symlink(sub, filepath.Join(data, "link")), ShouldBeNil)
+
+		link := filepath.Join(data, "link")
+		spellings := []string{
+			link + "/../wrdb/.",
+			link + "/./.././wrdb//.",
+			store + "/x/..",
+			link + "/../wrdb/x/..",
+			link + "/../wrdb/x/../.",
+		}
+
+		Convey("CleanPath of a path going up to it keeps its \"..\" and drops its \".\" elements, naming it", func() {
+			for _, path := range spellings {
+				cleaned := CleanPath(path)
+				So(strings.Split(cleaned, "/"), ShouldNotContain, ".")
+				So(HoldsDotDot(cleaned), ShouldBeTrue)
+				soSameFile(cleaned, store)
+			}
+		})
+
+		Convey("DirOf of a path going up to it names its directory", func() {
+			for _, path := range spellings {
+				soSameFile(DirOf(path), filepath.Join(root, "real"))
+			}
+		})
+
+		Convey("SidecarBase of a path going up to it is a path naming it whose last element is its own, so "+
+			"a name made by appending to that is beside it, not in it", func() {
+			for _, path := range spellings {
+				base := SidecarBase(path)
+				soSameFile(base, store)
+				So(filepath.Base(base), ShouldEqual, "wrdb")
+			}
+		})
+
+		Convey("a path without \"..\" is cleaned and given a directory as filepath gives them, and is its own "+
+			"SidecarBase", func() {
+			path := store + "/./x//"
+			So(CleanPath(path), ShouldEqual, filepath.Clean(path))
+			So(DirOf(path), ShouldEqual, filepath.Dir(path))
+			So(SidecarBase(path), ShouldEqual, path)
+		})
+	})
+}
+
+// soSameFile asserts that path and want name the same existing file.
+func soSameFile(path, want string) {
+	got, err := os.Stat(path)
+	So(err, ShouldBeNil)
+
+	wanted, err := os.Stat(want)
+	So(err, ShouldBeNil)
+	So(os.SameFile(got, wanted), ShouldBeTrue)
 }

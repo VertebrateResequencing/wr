@@ -249,12 +249,40 @@ func ProcMeminfoMBs() (int, error) {
 	return int((v.Total / 1024) / 1024), err
 }
 
+// SidecarBase returns the path that names made by appending to path, such as
+// a lock or a sidecar file's, are to be made from, so that they are beside
+// what path names, not in it: path, unless it holds a ".." element, when it
+// is path as CleanPath gives it, or, if its last element is "..", the path the
+// kernel reaches by it, symbolic links resolved, as appending to a last ".."
+// would name a file in the directory it names. If that cannot be resolved,
+// the kernel cannot reach it either, and path as CleanPath gives it is
+// returned, for the I/O on the name made from it to fail as the kernel fails
+// it.
+func SidecarBase(path string) string {
+	if !HoldsDotDot(path) {
+		return path
+	}
+
+	cleaned := CleanPath(path)
+	if lastElement(cleaned) != ".." {
+		return cleaned
+	}
+
+	reached, err := filepath.EvalSymlinks(cleaned)
+	if err != nil {
+		return cleaned
+	}
+
+	return reached
+}
+
 // CleanPath returns path as filepath.Clean gives it, so that a path given with
 // a trailing slash names what it names without one, unless path holds a ".."
 // element (see HoldsDotDot). Such a path is not cleaned as text, as the kernel
 // goes up from where a symbolic link to a directory before the ".." leads, not
 // from the link, so removing the ".." with the element before it could name a
-// different file; only its trailing and doubled separators are removed.
+// different file; only its trailing and doubled separators and its "."
+// elements, which the kernel takes as the directory they are in, are removed.
 func CleanPath(path string) string {
 	if !HoldsDotDot(path) {
 		return filepath.Clean(path)
@@ -262,7 +290,7 @@ func CleanPath(path string) string {
 
 	sep := string(filepath.Separator)
 	cleaned := strings.Join(slices.DeleteFunc(strings.Split(path, sep), func(element string) bool {
-		return element == ""
+		return element == "" || element == "."
 	}), sep)
 
 	if strings.HasPrefix(path, sep) {
@@ -273,32 +301,42 @@ func CleanPath(path string) string {
 }
 
 // DirOf returns path's directory as filepath.Dir gives it, unless path holds a
-// ".." element (see CleanPath), when it is the text before path's last
-// element, so that it keeps the ".." and names the directory the kernel
-// reaches, which filepath.Dir, cleaning it as text, may not.
+// ".." element, when it is the text of path as CleanPath gives it before its
+// last element, or, if that is "..", with another ".." after it, so that it
+// keeps the ".." and names the directory the kernel reaches, which
+// filepath.Dir, cleaning it as text, may not.
 func DirOf(path string) string {
 	if !HoldsDotDot(path) {
 		return filepath.Dir(path)
 	}
 
 	sep := string(filepath.Separator)
-	trimmed := strings.TrimRight(path, sep)
+	cleaned := CleanPath(path)
 
-	i := strings.LastIndex(trimmed, sep)
+	if lastElement(cleaned) == ".." {
+		return cleaned + sep + ".."
+	}
+
+	i := strings.LastIndex(cleaned, sep)
 	if i < 0 {
 		return "."
 	}
 
-	if dir := strings.TrimRight(trimmed[:i], sep); dir != "" {
-		return dir
+	if i == 0 {
+		return sep
 	}
 
-	return sep
+	return cleaned[:i]
 }
 
 // HoldsDotDot reports whether path has a ".." element.
 func HoldsDotDot(path string) bool {
 	return slices.Contains(strings.Split(path, string(filepath.Separator)), "..")
+}
+
+// lastElement returns the text of path after its last separator.
+func lastElement(path string) string {
+	return path[strings.LastIndex(path, string(filepath.Separator))+1:]
 }
 
 // LogClose is for use to Close() an object during a defer when you don't care

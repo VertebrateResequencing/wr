@@ -222,9 +222,10 @@ func writeDBUpgradeStatusTemp(tmp *os.File, payload []byte) error {
 	return nil
 }
 
-// DBUpgradeStatusPath returns the sidecar status path for a manager DB file.
+// DBUpgradeStatusPath returns the sidecar status path for a manager DB file,
+// beside it (see SidecarBase).
 func DBUpgradeStatusPath(dbFile string) string {
-	return dbFile + ".upgrade"
+	return SidecarBase(dbFile) + ".upgrade"
 }
 
 // RemoveDBUpgradeStatus removes the database upgrade status sidecar.
