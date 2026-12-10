@@ -92,7 +92,7 @@ func followDBFileLinks(dbFile string, refuseCorrupt bool) (string, error) {
 			return path, namedUnder(err, path, dbFile)
 		}
 
-		if err = mayFollowLink(dbFile, followed, refuseCorrupt); err != nil {
+		if err = mayFollowLink(dbFile, path, followed, refuseCorrupt); err != nil {
 			return "", err
 		}
 
@@ -126,6 +126,28 @@ func reachedDBFile(dbFile string) (string, error) {
 	}
 
 	return path, nil
+}
+
+// refuseCorruptBesideLink refuses a ".corrupt" beside link, the path dbFile
+// reaches (see reachedDBFile), rather than one appended to dbFile as
+// configured, which for a "." names an entry in the store. It names the
+// ".corrupt" as configured, beside dbFile, if that is the same path made
+// absolute, else as checked.
+func refuseCorruptBesideLink(dbFile, link string) error {
+	corrupt := link + storeCorruptSuffix
+	if configured := dbFile + storeCorruptSuffix; sameAbsPath(configured, corrupt) {
+		corrupt = configured
+	}
+
+	return refuseCorruptBeside(dbFile, corrupt)
+}
+
+// sameAbsPath reports whether path, made absolute as absDBFile makes it, is
+// abs.
+func sameAbsPath(path, abs string) bool {
+	made, err := absDBFile(path)
+
+	return err == nil && made == abs
 }
 
 // absDBFile returns dbFile if it is absolute or "", else it appended to the
@@ -162,14 +184,14 @@ func linkTarget(path string) (string, error) {
 
 // mayFollowLink returns ELOOP if followDBFileLinks has followed storeMaxLinks
 // links from dbFile already, so as many as Linux follows, and, if
-// refuseCorrupt, before it follows the first refuses a ".corrupt" beside
-// dbFile (see resolveDBFile).
-func mayFollowLink(dbFile string, followed int, refuseCorrupt bool) error {
+// refuseCorrupt, before it follows the first refuses a ".corrupt" beside path,
+// the link dbFile reaches (see resolveDBFile and refuseCorruptBesideLink).
+func mayFollowLink(dbFile, path string, followed int, refuseCorrupt bool) error {
 	switch {
 	case followed == storeMaxLinks:
 		return fmt.Errorf("%s: %w", dbFile, syscall.ELOOP)
 	case followed == 0 && refuseCorrupt:
-		return refuseCorruptBeside(dbFile, dbFile+storeCorruptSuffix)
+		return refuseCorruptBesideLink(dbFile, path)
 	default:
 		return nil
 	}

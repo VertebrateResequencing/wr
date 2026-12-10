@@ -11929,7 +11929,7 @@ A1-A4 of pass 26 were clean at 7ff5ac9d. A5 found two more `..` gaps.
 
 ## Pass 26, area A6 (open/record/stats), 2026-12-10
 
-- [ ] mayFollowLink builds the `.corrupt` it refuses from the configured
+- [x] mayFollowLink builds the `.corrupt` it refuses from the configured
   dbFile, not the path being followed (store_symlink.go:171-172). Opened as
   `.` from a cwd whose `$PWD` is a link to the store (Go API), absDBFile
   gives the link, but the check looks at `..corrupt` inside the store, so
@@ -11943,3 +11943,16 @@ A1-A4 of pass 26 were clean at 7ff5ac9d. A5 found two more `..` gaps.
     . err=<nil> msg="created new empty db file ."; target holds
     [00000001.wal IDENTITY VERSION]" while the absolute spelling wraps
     errCorruptBesideDBFile.
+  - Approach: mayFollowLink now takes the path followDBFileLinks follows
+    and refuses via refuseCorruptBesideLink in jobqueue/store_symlink.go,
+    which checks `path + storeCorruptSuffix`; it names the configured
+    `dbFile + storeCorruptSuffix` when that, made absolute as absDBFile
+    makes it, is the same path (sameAbsPath), else the checked path.
+  - Tests: TestStoreOpenCorruptBesideLinkedWorkingDir in
+    jobqueue/store_open_dirs_test.go (absolute control; relative
+    `queue.db` named as configured; `.` from a cwd whose `$PWD` is the
+    link refused naming the checked path, target left empty; a store
+    holding `..corrupt` opened as `.` through the link opens). Red on HEAD
+    at the `.` refusal and the `..corrupt` open; mutants (no refusal,
+    HEAD's configured-path check, always checked name, always configured
+    name) each fail it.

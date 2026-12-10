@@ -604,6 +604,82 @@ func TestStoreDBFileRelativeDotLast(t *testing.T) {
 	}
 }
 
+func TestStoreOpenCorruptBesideLinkedWorkingDir(t *testing.T) {
+	if runnermode || servermode {
+		return
+	}
+
+	ctx := context.Background()
+
+	Convey("Given a db file that is a link to an empty directory, with a .corrupt beside the link and no backup",
+		t, func() {
+			cfg, root := logStoreOpenConfig(t)
+			cfg.dbBkFile = filepath.Join(root, "absent")
+			target := filepath.Join(root, "elsewhere")
+			So(os.Mkdir(target, logStoreDirPerm), ShouldBeNil)
+			So(os.Symlink(target, cfg.dbFile), ShouldBeNil)
+
+			corrupt := cfg.dbFile + storeCorruptSuffix
+			plantFileHolding(corrupt, "set aside")
+
+			soRefusedKeepingBoth := func(result storeOpenResult, named string) {
+				So(result.err, ShouldWrap, errCorruptBesideDBFile)
+				So(result.err.Error(), ShouldContainSubstring, ": "+named+";")
+				So(dirEntryNames(target), ShouldBeEmpty)
+
+				got, err := os.ReadFile(corrupt)
+				So(err, ShouldBeNil)
+				So(string(got), ShouldEqual, "set aside")
+			}
+
+			Convey("an open of it by its absolute path fails naming both", func() {
+				soRefusedKeepingBoth(openRestoring(ctx, cfg), cfg.dbFile+" and "+corrupt)
+			})
+
+			Convey("an open of it by a relative name fails naming both as configured", func() {
+				t.Chdir(root)
+
+				second := cfg
+				second.dbFile = filepath.Base(cfg.dbFile)
+
+				soRefusedKeepingBoth(openRestoring(ctx, second), second.dbFile+" and "+second.dbFile+storeCorruptSuffix)
+			})
+
+			Convey("an open of it as \".\" from the working directory it links to, reached by the link, "+
+				"fails naming both, as by its absolute path", func() {
+				t.Chdir(cfg.dbFile)
+
+				second := cfg
+				second.dbFile = "."
+
+				soRefusedKeepingBoth(openRestoring(ctx, second), ". and "+corrupt)
+			})
+		})
+
+	Convey("Given a db file that is a link to a store holding an entry named \"..corrupt\"", t, func() {
+		cfg, root := logStoreOpenConfig(t)
+		s, _ := seededLogStore(ctx, cfg)
+		So(s.close(ctx), ShouldBeNil)
+
+		target := filepath.Join(root, "elsewhere")
+		So(os.Rename(cfg.dbFile, target), ShouldBeNil)
+		So(os.Symlink(target, cfg.dbFile), ShouldBeNil)
+		plantFileHolding(filepath.Join(target, "."+storeCorruptSuffix), "mine")
+
+		Convey("an open of it as \".\" from the working directory it links to, reached by the link, "+
+			"opens the store", func() {
+			t.Chdir(cfg.dbFile)
+
+			second := cfg
+			second.dbFile = "."
+
+			result := openRestoring(ctx, second)
+			So(result.err, ShouldBeNil)
+			So(result.s, ShouldNotBeNil)
+		})
+	})
+}
+
 func TestStoreDevWipeDotDotThroughMissingDir(t *testing.T) {
 	if runnermode || servermode {
 		return
