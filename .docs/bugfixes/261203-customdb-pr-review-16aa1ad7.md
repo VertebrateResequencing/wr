@@ -12010,3 +12010,10 @@ A8 had no findings (its files unchanged since a3cfeba7).
     "queue.db.upgrade" (red on HEAD); TestDotDotPaths
     (`internal/utils_test.go`) now expects a path without ".." to be its
     own SidecarBase cleaned (red on HEAD).
+
+  Both fixed in 3fb1cd53 (checkFreeSpaceFor compares with sameAbsPath;
+  SidecarBase returns the cleaned path). A configured dir holding `..`
+  still adds "(on <reached dir>)", as the text differs from the directory
+  measured; kept deliberately (pinned by the test). Six mutants killed;
+  farmgate runs/p26a79fix test and race PASS. Accepted on the
+  orchestrator's check; pass 27 reviews it fresh.
