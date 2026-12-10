@@ -11766,3 +11766,28 @@ A6 was clean at 90c2ac82. A7 found one defect from 25ec20b4.
   lock and `.upgrade` beside the reached store for a trailing `..`).
   Five mutants killed; farmgate runs/p25a7fix test and race PASS.
   Accepted on the orchestrator's check; pass 26 reviews it fresh.
+
+## Pass 25, area A9 (cmd/tooling/docs), 2026-12-10
+
+A8 was clean at a3cfeba7. A9 found one defect in fbe66359's SidecarBase.
+
+- [ ] SidecarBase puts the lock and the `.upgrade` sidecar inside the store
+  when the store path is `.`, `./`, or a relative path ending in `..`
+  (`x/..`): `.` has no `..` so it comes back as `.` (lock `..lock` in the
+  store), and EvalSymlinks of `x/..` returns `.` likewise; `..` gives
+  `...lock` in the cwd. A manager holding the store by its absolute path
+  locks `<store>.lock`, so a second open, compaction, export or read goes
+  ahead (the red test wrote new wal files into the held store). wr's own
+  config makes managerdbfile absolute, but the Go API (Serve's DBFile,
+  ExportStore, ReadStore, CompactDBFileStats) and developers/soak/dbstart
+  take it as given. Decision: SidecarBase treats any path whose cleaned
+  last element is `.` or `..` (with or without another `..`) by working
+  from the absolute path the kernel reaches (cwd prefixed by appending,
+  not cleaning, then EvalSymlinks; on error the cleaned absolute text), so
+  `.` locks `<parent>/<store>.lock`. Other relative paths are unchanged
+  (`queue.db` already locks `queue.db.lock` beside it).
+  - Red: TestP25A9RelativeDotLocksInStore (jobqueue scratch; holder open,
+    cwd = store, dbFile `.`, `x/..`, `./`): "ReadStore err=<nil>
+    ExportStore err=<nil> open err=<nil>; store now holds [..lock ...]";
+    TestP25A9SidecarBaseRelativeDot (internal): DBUpgradeStatusPath(".")
+    = "..upgrade", inside the store.
