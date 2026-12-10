@@ -149,6 +149,17 @@ func TestDBUpgradeStatusRelativeDotLast(t *testing.T) {
 	})
 }
 
+func TestDBUpgradeStatusPathCleaned(t *testing.T) {
+	Convey("The status path of a db file named with a trailing slash, a last \".\" or a doubled separator is "+
+		"beside the store, not in it", t, func() {
+		for _, named := range []string{"/x/wrdb/", "/x/wrdb/.", "/x/wrdb//", "/x/./wrdb"} {
+			So(DBUpgradeStatusPath(named), ShouldEqual, "/x/wrdb.upgrade")
+		}
+
+		So(DBUpgradeStatusPath("queue.db"), ShouldEqual, "queue.db.upgrade")
+	})
+}
+
 // TestDBUpgradeStatusTotalRoundTrip covers E4 acceptance test 1: Total is
 // additive, so a file written without it is byte-identical to one written before
 // the field existed and an older reader ignores it.

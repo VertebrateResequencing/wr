@@ -631,7 +631,8 @@ func (c *boltConversion) checkRoom() error {
 // available, if dir's filesystem has less free space than the size of the
 // bbolt file at boltFile, which a store built from it may take. The error
 // calls the file name and dir configuredDir, the directory of dbFile as
-// configured, adding dir when dbFile is a link leading elsewhere. A failure to
+// configured, adding dir when that, made absolute as absDBFile makes it, is
+// not dir, as when dbFile is a link leading elsewhere. A failure to
 // find the file's size or to measure the free space is ErrDBUnreadable naming
 // name and saying which failed, never damage, as the file is left untouched.
 func checkFreeSpaceFor(boltFile, name, dir, configuredDir string) error {
@@ -650,7 +651,7 @@ func checkFreeSpaceFor(boltFile, name, dir, configuredDir string) error {
 	}
 
 	where := configuredDir
-	if dir != configuredDir {
+	if !sameAbsPath(configuredDir, dir) {
 		where += " (on " + dir + ")"
 	}
 

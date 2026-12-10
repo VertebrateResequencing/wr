@@ -11967,7 +11967,7 @@ A1-A4 of pass 26 were clean at 7ff5ac9d. A5 found two more `..` gaps.
 
 ## Pass 26, area A7 (convert+glue), 2026-12-10
 
-- [ ] Since b82425ec made a relative dbFile absolute, checkFreeSpaceFor's
+- [x] Since b82425ec made a relative dbFile absolute, checkFreeSpaceFor's
   "where" text adds "(on <cwd>)" for a relative dbFile with no link
   (Go API only): `converting queue.db needs 32768 bytes free in . (on
   /tmp/.../001)`; the spec (pass 7 A5 amendment) and its doc add it only
@@ -11978,12 +11978,22 @@ A1-A4 of pass 26 were clean at 7ff5ac9d. A5 found two more `..` gaps.
     queue.db, storeFreeSpaceHook 1, openStore dbFile "queue.db"): message
     has "in . (on /tmp/...)"; with absDBFile stubbed to identity it reads
     "in ., which has 1".
+  - Approach: checkFreeSpaceFor (`jobqueue/store_convert.go`) adds
+    "(on dir)" only when `!sameAbsPath(configuredDir, dir)`; the convert
+    and restore (`jobqueue/store_restore.go`) sites share it. A `..`
+    configured dir keeps its `..` and, as absDBFile keeps the `..`, still
+    adds "(on <reached dir>)".
+  - Tests: TestStoreFreeSpaceWhereRelativeDBFile
+    (`jobqueue/store_convert_test.go`): relative bbolt db file "in .,
+    which has 1" (red on HEAD), relative link "in . (on <target dir>)",
+    "../queue.db" "in .. (on <reached>)", production restore of a bbolt
+    backup to a relative db file "in ., which has 1" (red on HEAD).
 
 ## Pass 26, area A9 (cmd/tooling/docs), 2026-12-10
 
 A8 had no findings (its files unchanged since a3cfeba7).
 
-- [ ] SidecarBase returns an uncleaned path without `..` as given, so
+- [x] SidecarBase returns an uncleaned path without `..` as given, so
   `DBUpgradeStatusPath("/x/wrdb/")` is `/x/wrdb/.upgrade` and `"/x/wrdb/."`
   gives `/x/wrdb/..upgrade`, inside the store, against its own doc. No
   production caller reaches it (all clean first), but it is a cheap
@@ -11991,3 +12001,12 @@ A8 had no findings (its files unchanged since a3cfeba7).
   plain name is unchanged), folding the HoldsDotDot branch into it.
   - Red: TestP26A9 (scratch internal test): "DBUpgradeStatusPath(
     ".../wrdb/") = ".../wrdb/.upgrade", inside the store".
+  - Approach: SidecarBase (`internal/utils.go`) returns path as CleanPath
+    gives it whenever its last element is a name, folding the HoldsDotDot
+    branch in; doc updated with the "/x/wrdb/" examples.
+  - Tests: TestDBUpgradeStatusPathCleaned
+    (`internal/db_upgrade_status_test.go`): "/x/wrdb/", "/x/wrdb/.",
+    "/x/wrdb//", "/x/./wrdb" give "/x/wrdb.upgrade", "queue.db" gives
+    "queue.db.upgrade" (red on HEAD); TestDotDotPaths
+    (`internal/utils_test.go`) now expects a path without ".." to be its
+    own SidecarBase cleaned (red on HEAD).

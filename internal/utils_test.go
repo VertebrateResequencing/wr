@@ -201,11 +201,11 @@ func TestDotDotPaths(t *testing.T) {
 		})
 
 		Convey("a path without \"..\" is cleaned and given a directory as filepath gives them, and, its last "+
-			"element a name, is its own SidecarBase", func() {
+			"element a name, is its own SidecarBase, cleaned", func() {
 			path := store + "/./x//"
 			So(CleanPath(path), ShouldEqual, filepath.Clean(path))
 			So(DirOf(path), ShouldEqual, filepath.Dir(path))
-			So(SidecarBase(path), ShouldEqual, path)
+			So(SidecarBase(path), ShouldEqual, filepath.Clean(path))
 			So(SidecarBase("queue.db"), ShouldEqual, "queue.db")
 			So(SidecarBase(""), ShouldEqual, "")
 		})

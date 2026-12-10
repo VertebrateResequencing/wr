@@ -259,8 +259,8 @@ func ProcMeminfoMBs() (int, error) {
 // cleaning. If that cannot be resolved, the kernel cannot reach it either, and
 // the absolute path as CleanPath gives it is returned, for the I/O on the name
 // made from it to fail as the kernel fails it. Otherwise it is path as
-// CleanPath gives it if path holds a ".." element, else path itself, so
-// "queue.db" gives "queue.db"; "" is returned as it is.
+// CleanPath gives it, so "/x/wrdb/", "/x/wrdb/." and "/x/wrdb//" give
+// "/x/wrdb", and "queue.db" gives "queue.db"; "" is returned as it is.
 func SidecarBase(path string) string {
 	if path == "" {
 		return path
@@ -271,11 +271,7 @@ func SidecarBase(path string) string {
 		return reachedAbsPath(cleaned)
 	}
 
-	if HoldsDotDot(path) {
-		return cleaned
-	}
-
-	return path
+	return cleaned
 }
 
 // reachedAbsPath returns the absolute path the kernel reaches by path, a

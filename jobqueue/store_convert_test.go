@@ -2331,6 +2331,92 @@ func isBoltInvalid(err error) bool {
 	return errors.Is(err, berrors.ErrInvalid)
 }
 
+// TestStoreFreeSpaceWhereRelativeDBFile covers the directory that a refusal
+// for want of free space names, for a db file configured relative to the
+// working directory: the db file's directory as configured, adding the
+// directory whose space it measured only when that is elsewhere, as when a
+// link leads there.
+func TestStoreFreeSpaceWhereRelativeDBFile(t *testing.T) {
+	if runnermode || servermode {
+		return
+	}
+
+	ctx := context.Background()
+
+	original, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	Convey("Given a working directory, and 1 byte of free space", t, func() {
+		Reset(func() { So(os.Chdir(original), ShouldBeNil) })
+
+		wd := t.TempDir()
+
+		reportFreeSpace(1)
+
+		sizeOf := func(path string) int64 {
+			info, err := os.Stat(path)
+			So(err, ShouldBeNil)
+
+			return info.Size()
+		}
+
+		Convey("an open of a bbolt db file in it, named relatively, fails with errNotEnoughSpace naming only "+
+			"the db file's directory as configured", func() {
+			writeConvertFixture(filepath.Join(wd, convertDBName))
+			t.Chdir(wd)
+
+			_, _, err := openStore(ctx, convertStoreConfig(convertDBName))
+			So(err, ShouldWrap, errNotEnoughSpace)
+			So(err.Error(), ShouldEqual, fmt.Sprintf("%s: converting %s needs %d bytes free in ., which has 1",
+				errNotEnoughSpace, convertDBName, sizeOf(convertDBName)))
+		})
+
+		Convey("an open of a db file in it, named relatively, that links to a bbolt file in another directory, "+
+			"fails with errNotEnoughSpace naming the db file's directory as configured, on the target's", func() {
+			target := filepath.Join(t.TempDir(), "target.db")
+			writeConvertFixture(target)
+			So(os.Symlink(target, filepath.Join(wd, convertDBName)), ShouldBeNil)
+			t.Chdir(wd)
+
+			_, _, err := openStore(ctx, convertStoreConfig(convertDBName))
+			So(err, ShouldWrap, errNotEnoughSpace)
+			So(err.Error(), ShouldEqual, fmt.Sprintf("%s: converting %s needs %d bytes free in . (on %s), which "+
+				"has 1", errNotEnoughSpace, convertDBName, sizeOf(target), filepath.Dir(target)))
+		})
+
+		Convey("an open of a bbolt db file in it, named relatively from a directory in it by going up, fails "+
+			"with errNotEnoughSpace naming the db file's directory as configured, keeping its \"..\"", func() {
+			writeConvertFixture(filepath.Join(wd, convertDBName))
+			reached, err := filepath.EvalSymlinks(wd)
+			So(err, ShouldBeNil)
+			So(os.Mkdir(filepath.Join(wd, "sub"), 0o700), ShouldBeNil)
+			t.Chdir(filepath.Join(wd, "sub"))
+
+			dbFile := filepath.Join("..", convertDBName)
+			_, _, err = openStore(ctx, convertStoreConfig(dbFile))
+			So(err, ShouldWrap, errNotEnoughSpace)
+			So(err.Error(), ShouldEqual, fmt.Sprintf("%s: converting %s needs %d bytes free in .. (on %s), which "+
+				"has 1", errNotEnoughSpace, dbFile, sizeOf(dbFile), reached))
+		})
+
+		Convey("a production open of no db file in it, named relatively, restoring an old bbolt backup, fails "+
+			"with errNotEnoughSpace naming only the db file's directory as configured", func() {
+			backup, _ := boltRestoreBackup(t)
+			cfg := storeConfig{dbFile: convertDBName, dbBkFile: backup, deployment: internal.Production}
+
+			t.Chdir(wd)
+
+			result := openRestoring(ctx, cfg)
+			So(result.err, ShouldWrap, errNotEnoughSpace)
+			So(result.err.Error(), ShouldEqual, fmt.Sprintf("%s: converting %s needs %d bytes free in ., which "+
+				"has 1", errNotEnoughSpace, backup, sizeOf(backup)))
+			So(convertDBName, shouldNotExist)
+		})
+	})
+}
+
 // TestStoreConvertSymlinkedDBFileErrors covers spec 2d.2 for a conversion: a
 // db file that is a symbolic link is converted at its target, but the
 // conversion's errors name the db file as configured, except where they are
