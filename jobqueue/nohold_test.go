@@ -2031,6 +2031,31 @@ func TestNoHoldOwnerReportAfterLost(t *testing.T) {
 		So(got.FailBumpsCleared, ShouldEqual, FailBumpRAM)
 	})
 
+	Convey("Given a job released as lost and then ready, whose next reservation by another runner is "+
+		"abandoned as its record failed, the owner's RAM report still bumps its RAM", t, func() {
+		syncs := &reserveTestSyncs{}
+		syncs.install()
+
+		n := newNoHoldTest(ctx, t, noHoldLostRuns)
+		job := n.addJob("c3-abandon-owner", 3, jobOverridePreferSystemReqs)
+
+		owned := n.loseRun(job, "")
+		n.waitReady(job.Key())
+		So(pollUntil(n.server.racIdle), ShouldBeTrue)
+
+		other := n.connect()
+		defer disconnect(other)
+
+		syncs.set(0, 1)
+
+		reserved, err := other.Reserve(noHoldReserveWait)
+		So(err, ShouldBeNil)
+		So(reserved, ShouldBeNil)
+
+		So(n.runner.Release(owned, ownerRAMEndState(), FailReasonRAM), ShouldBeNil)
+		So(n.get(job).Requirements.RAM, ShouldEqual, noHoldBumpedRAM)
+	})
+
 	Convey("Given low learning and a job released as lost and delayed, a run reserved once the owner's RAM "+
 		"report has been applied has the bumped RAM, and the manager keeps it", t, func() {
 		n := newNoHoldTest(ctx, t, noHoldLostRuns, noHoldSlowRetry)

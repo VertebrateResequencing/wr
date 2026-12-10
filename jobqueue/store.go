@@ -100,8 +100,10 @@ const (
 	// archiveRemovedLive recorded the job complete and removed it from the live
 	// jobs.
 	archiveRemovedLive
-	// archiveKeptLive recorded the job complete but kept it live, to run again
-	// (see Job.archiveOutcomeLocked).
+	// archiveKeptLive recorded the job complete but kept it live, as it was
+	// marked to run again once its run ended (Job.RerunAfterRun). A job an add's
+	// rerun guard keeps live is archiveRemovedLive instead (see
+	// Job.archiveOutcomeLocked).
 	archiveKeptLive
 	// archiveAlreadyWritten wrote nothing, because another archive of the same
 	// completion already had (see Job.archivedEndTime).

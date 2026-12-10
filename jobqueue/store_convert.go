@@ -1204,7 +1204,7 @@ func (b *storeBuild) convertSample(kind histSampleKind, key, v []byte) error {
 	value, err := strconv.Atoi(string(v))
 	cut := len(key) - reqStatValueDigits - len(dbDelimiter)
 
-	if err != nil || cut < 0 {
+	if err != nil || cut < 0 || !bytes.Equal(key[cut:cut+len(dbDelimiter)], []byte(dbDelimiter)) {
 		return nil //nolint:nilerr // skipped: not a sample
 	}
 

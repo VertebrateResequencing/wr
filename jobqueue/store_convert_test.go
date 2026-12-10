@@ -467,6 +467,24 @@ func TestStoreConvert(t *testing.T) {
 			So(len(numbers), ShouldBeGreaterThan, len(f.keys))
 		})
 
+		Convey("when a learned-requirement bucket also holds a key of a sample's length with no delimiter "+
+			"before its value, which no wr writes, the conversion skips it, as no load of a req group could "+
+			"read it", func() {
+			const badGroup = "convert-no-delimiter"
+
+			key := badGroup + strings.Repeat("-", len(dbDelimiter)) + fmt.Sprintf("%*d", reqStatValueDigits, 4242)
+			putBoltValue(dbFile, bucketJobRAM, key, []byte("4242"))
+
+			So(convertedAnswers(ctx, dbFile, f), ShouldResemble, fromBolt)
+
+			x, err := loadHistIndex(dbFile)
+			So(err, ShouldBeNil)
+
+			for kind := range histSampleKinds {
+				So(x.sampleValues(badGroup, kind), ShouldBeEmpty)
+			}
+		})
+
 		conveyUnlessRoot("when dbFile is read-only, the manager opens it read-only, converts it, and keeps it "+
 			"at its pre name unchanged", func() {
 			So(os.Chmod(dbFile, 0o444), ShouldBeNil)

@@ -557,8 +557,19 @@ func (r *rerunGuards) archiveFailed(key string) {
 	}
 }
 
-// archiveOutcomeLocked is archiveOutcome for a caller holding at least the
-// job's read lock.
+// archiveOutcomeLocked returns what the archive of the job's successful
+// completion, deciding as write txID (the log store counts each archive as a
+// write of its own), must do with its live record; addStored tells whether an
+// add's first job is stored. A job marked to run again is kept live,
+// and its item stays in the queue (archiveKeptLive). So is a job an add
+// guarding it has stored its jobs for, making it a dependent whose run ended
+// before the add could give it its dependencies; but its item is removed like
+// that of any archived job (archiveRemovedLive), since the add, which will find
+// it gone, queues it again, as it would one whose archive came before its write
+// (see rerunGuard.keeps). Any other job stops being live, and keepLive is
+// false, the adds in flight noting that their writes may have to put the job
+// back (see rerunGuards.archiving). The caller holds at least the job's read
+// lock.
 func (j *Job) archiveOutcomeLocked(txID int, addStored func(member []byte) bool,
 	guards *rerunGuards,
 ) (outcome archiveOutcome, keepLive bool) {

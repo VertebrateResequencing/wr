@@ -11486,16 +11486,21 @@
 
 ## Pass 24, area A7 (convert+glue), 2026-12-10
 
-- [ ] convertSample's doc (store_convert.go ~1185) says a sample whose
+- [x] convertSample's doc (store_convert.go ~1185) says a sample whose
   key or value is not reqStatKey's form is skipped, but the code checks
   only the value and the key's length, so a non-wr key with no `_::_` at
   the cut converts. Only non-wr data can hold one. Decision: also require
   the delimiter at the cut (bytes.Equal), as develop's prefix scan never
   counted such keys; keep the doc. Batch with other pass 24 small items.
+  Red: TestStoreConvert "when a learned-requirement bucket also holds a
+  key of a sample's length with no delimiter before its value" (puts
+  `convert-no-delimiter----` plus a padded 4242 in jobRAM) fails on HEAD
+  with `Expected [4242] to be empty`. Approach: convertSample also skips a
+  key whose bytes at the cut are not `dbDelimiter`.
 
 ## Pass 24, area A8 (server+client), 2026-12-10
 
-- [ ] unreserveChange (serverCLI.go ~160) zeroes ReservedBy when a
+- [x] unreserveChange (serverCLI.go ~160) zeroes ReservedBy when a
   reservation is abandoned, so after a lost release (ReservedBy still the
   owner X, X already out of ReleasedBy) an abandoned reservation by
   another runner drops X, and X's late real report gets ErrMustReserve:
@@ -11505,9 +11510,26 @@
   reservation gives back the previous ReservedBy too (carry it in
   runDetails, restore it in unreserveChange), since no new run began;
   amend spec C3 step 4 (which said to clear it) with a dated note.
-- [ ] archiveOutcomeLocked's doc (running_dependent.go ~560) refers to
+  Red: TestNoHoldOwnerReportAfterLost "Given a job released as lost and
+  then ready, whose next reservation by another runner is abandoned as
+  its record failed" fails on HEAD with `you must Reserve() a Job before
+  passing it to other methods`. Approach: runDetails carries reservedBy,
+  which restoreRunDetailsLocked gives back, and unreserveChange no longer
+  zeroes ReservedBy. RunnerReservation and the runner hold are not given
+  back: the lost release already forgot the hold, and both matter only
+  for a job in the run sub-queue, which every reservation sets afresh.
+- [x] archiveOutcomeLocked's doc (running_dependent.go ~560) refers to
   the deleted Job.archiveOutcome, and store.go ~103 points back to it, so
   the outcome rules (a guard-kept job returns archiveRemovedLive with
   keepLive true; any other stops being live and the guards note it) are
   documented nowhere. Decision: restore develop's explanation on
   archiveOutcomeLocked, reworded for the log store.
+  Approach (doc only, no red): archiveOutcomeLocked's doc restores
+  develop's rules, deciding as write txID instead of in a bbolt
+  transaction; archiveKeptLive's doc in store.go says when it applies and
+  points to archiveOutcomeLocked for the guard-kept case.
+
+  Pass 24 A7 and A8 items fixed: runDetails carries ReservedBy, restored
+  on abandon (spec C3 amended); archiveOutcomeLocked doc restored;
+  convertSample requires the delimiter. Mutants killed; farmgate
+  runs/p24small test and race PASS. Accepted on the orchestrator's check.

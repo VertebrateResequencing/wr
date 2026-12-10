@@ -2521,7 +2521,12 @@ undoes today:
    details of the job's previous run that the reservation cleared (Exited,
    Exitcode, FailReason, Host, HostID, HostIP, Pid, ActualCwd, StartTime,
    EndTime, PeakRAM, PeakDisk, CPUtime and the std tails), so `wr status`
-   still shows why a retrying job last failed;
+   still shows why a retrying job last failed. Amended 2026-12-10 (PR
+   review pass 24, A8): it gives back the previous ReservedBy instead of
+   clearing it (zero only for a job never run before), as no new run
+   began, so the owner of a run released as lost can still report it
+   (`ackAlreadyReleased`) and have its real end state and RAM bump
+   applied;
 5. records the reserved-to-ready change with
    `prepareJobChange`/`queueJobChangeAhead`, or with `queueJobChange` since
    the 2026-11-30 amendment to The store interface. Step 1's queue move is
@@ -2614,7 +2619,8 @@ func reserveDurableWait() time.Duration
 7. Given a job in limit group `"g"` with limit 1 and a sync hook returning
    `EIO` once, when a runner reserves with the job's scheduler group, then
    it gets no job, the item is in the ready sub-queue with Attempts
-   unchanged, State ready, empty ReservedBy and `handingOut` false,
+   unchanged, State ready, empty ReservedBy (the job never ran before) and
+   `handingOut` false,
    `s.limiter.GetRemainingCapacity(ctx, ["g"])` is 1 (usage 0), and the
    status feed received a running-to-ready `jstateCount` delta for it; a
    second reserve with that group gets the job.

@@ -155,12 +155,13 @@ func setSlowRequestThreshold(d time.Duration) {
 }
 
 // unreserveChange returns the change that makes a job whose reservation is
-// abandoned ready again, with no runner and with prev, the details of the run
-// before the reservation, which the reservation cleared.
+// abandoned ready again, with prev, the details of the run before the
+// reservation, which the reservation cleared or replaced. That includes the
+// client that reserved the earlier run (none for a job never run before), so
+// the owner of a run released as lost can still report it.
 func unreserveChange(prev runDetails) func(*Job) {
 	return func(job *Job) {
 		job.State = JobStateReady
-		job.ReservedBy = uuid.UUID{}
 		job.handingOut = false
 		job.restoreRunDetailsLocked(prev)
 	}
@@ -1276,11 +1277,11 @@ func (s *Server) handOutReservation(ctx context.Context, sjob *Job, key string, 
 // reservation would: the item goes back to the ready sub-queue with no delay
 // and no attempt spent (status counts see it move from running to ready), the
 // limit-group usage and runner hold the reservation took are given back, and
-// the job, ready again with no runner and with its earlier run's details (so
-// wr status still shows why it last failed), is recorded without waiting for
-// that. Its scheduler group count is left alone, as the job still wants a
-// runner, and so is the runner's ClaimForReserve claim, as when nothing is
-// ready.
+// the job, ready again with its earlier run's details and reserving client (so
+// wr status still shows why it last failed, and that run's owner can still
+// report it), is recorded without waiting for that. Its scheduler group count
+// is left alone, as the job still wants a runner, and so is the runner's
+// ClaimForReserve claim, as when nothing is ready.
 //
 // A crash after the reservation became durable but before the release did
 // recovers the job as reserved by a runner that never had it, which is then
@@ -1319,7 +1320,8 @@ func (s *Server) abandonReservation(ctx context.Context, sjob *Job, key string, 
 // reserved again, it gives back the reservation's limit groups (a reserve of
 // the item once it is ready notes its own, which a later give-back would take
 // instead), forgets the reservation's runner hold, and makes the job ready with
-// no runner and its earlier run's details prev, queueing that change's write.
+// its earlier run's details and reserving client prev, queueing that change's
+// write.
 //
 // A job marked to run again, because a dep group it depends on gained a member
 // while its reservation was being handed out, waits on its dependencies as they

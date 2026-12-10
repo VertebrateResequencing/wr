@@ -158,11 +158,14 @@ var itemsStateToJobState = map[queue.ItemState]JobState{
 	queue.ItemStateRemoved:   JobStateComplete,
 }
 
-// runDetails is what a run leaves on its Job for users to see: how it ended,
-// where it ran and what it used. resetRunLocked clears it with the rest of the
-// run's fields; a reservation that is abandoned gives it back (see
-// abandonReservation), as no new run began.
+// runDetails is what a run leaves on its Job: how it ended, where it ran and
+// what it used, for users to see, and the client that reserved it. A
+// reservation clears or replaces it (see Server.resetJobForReservation); one
+// that is abandoned gives it back (see abandonReservation), as no new run
+// began, so the owner of a run released as lost can still report it (see
+// Server.ackAlreadyReleased).
 type runDetails struct {
+	reservedBy           uuid.UUID
 	exited               bool
 	exitcode             int
 	failReason           string
@@ -505,7 +508,8 @@ func (j *Job) replaceLostEndStateLocked(jes *JobEndState, failReason string) boo
 // least read-locked.
 func (j *Job) runDetailsLocked() runDetails {
 	return runDetails{
-		exited: j.Exited, exitcode: j.Exitcode, failReason: j.FailReason,
+		reservedBy: j.ReservedBy,
+		exited:     j.Exited, exitcode: j.Exitcode, failReason: j.FailReason,
 		host: j.Host, hostID: j.HostID, hostIP: j.HostIP, pid: j.Pid, actualCwd: j.ActualCwd,
 		startTime: j.StartTime, endTime: j.EndTime,
 		peakRAM: j.PeakRAM, peakDisk: j.PeakDisk, cpuTime: j.CPUtime,
@@ -516,6 +520,7 @@ func (j *Job) runDetailsLocked() runDetails {
 // restoreRunDetailsLocked sets the Job's runDetails to d. Must be called with
 // the Job locked.
 func (j *Job) restoreRunDetailsLocked(d runDetails) {
+	j.ReservedBy = d.reservedBy
 	j.Exited, j.Exitcode, j.FailReason = d.exited, d.exitcode, d.failReason
 	j.Host, j.HostID, j.HostIP, j.Pid, j.ActualCwd = d.host, d.hostID, d.hostIP, d.pid, d.actualCwd
 	j.StartTime, j.EndTime = d.startTime, d.endTime
