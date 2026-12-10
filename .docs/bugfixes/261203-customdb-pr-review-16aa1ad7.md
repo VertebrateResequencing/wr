@@ -12145,3 +12145,10 @@ added to the settled list).
     file", and each file name; `jobqueue/store_recover_test.go`
     TestLogStoreRecoverWALCutBeforeFolded asserts `from_file=` and
     `to_file=` name the wal file.
+
+  Both fixed in dd50d5a0 (errBackupSelfContained with move-aside advice;
+  warnings log file names; dirTarget.describe says "backup directory",
+  also used by the corrupt-restore message; spec E2 and old-backup
+  amendments; CHANGELOG). Twelve mutants killed; farmgate runs/s1a5fix
+  test and race PASS. Accepted on the orchestrator's check; spec-free
+  pass 2 reviews it fresh.
