@@ -263,6 +263,16 @@ func TestStoreDBFileDotDotAfterLinkedDir(t *testing.T) {
 				So(errs, ShouldBeNil)
 				So(os.SameFile(got, want), ShouldBeTrue)
 			}
+
+			t.Chdir(root)
+
+			resolved, err := ResolveDBFile(filepath.Join("data", "link") + "/../wrdb")
+			So(err, ShouldBeNil)
+			So(filepath.IsAbs(resolved), ShouldBeTrue)
+
+			got, err := os.Stat(resolved)
+			So(err, ShouldBeNil)
+			So(os.SameFile(got, want), ShouldBeTrue)
 		})
 
 		Convey("an open makes the store, and its lock beside it, where the kernel reaches it", func() {
@@ -426,6 +436,75 @@ func TestStoreDBFileDotDotAfterLinkedDir(t *testing.T) {
 				So(result.msg, ShouldStartWith, "recreated missing db file "+cfg.dbFile+" from backup")
 			})
 		})
+
+	Convey("Given a backup directory going up out of a link whose target is missing at open, beside a directory "+
+		"of the name it cleans to as text", t, func() {
+		withManualBackupTicks()
+
+		cfg := incBackupConfig(t, internal.Production)
+		root := filepath.Dir(cfg.dbFile)
+		sub := filepath.Join(root, "mnt", "sub")
+		So(os.Mkdir(filepath.Join(root, "mnt"), 0o700), ShouldBeNil)
+		So(os.Mkdir(filepath.Join(root, "data"), 0o700), ShouldBeNil)
+		So(os.Symlink(sub, filepath.Join(root, "data", "link")), ShouldBeNil)
+
+		lexical := filepath.Join(root, "data", "bk")
+		So(os.Mkdir(lexical, 0o700), ShouldBeNil)
+
+		cfg.dbBkFile = filepath.Join(root, "data", "link") + "/../bk"
+		reached := filepath.Join(root, "mnt", "bk")
+
+		s, err := openLogStoreLocked(ctx, cfg)
+		So(err, ShouldBeNil)
+
+		So(os.Mkdir(sub, 0o700), ShouldBeNil)
+
+		Convey("once the target appears, a tick backs up to, and an open restores from, the directory the "+
+			"kernel reaches, writing nothing to the other", func() {
+			So(os.MkdirAll(filepath.Join(reached, "empty"), 0o700), ShouldBeNil)
+
+			addIncTestJobs(ctx, s, "dotdot later", 2)
+			So(s.backupTick(), ShouldBeNil)
+
+			So(s.checkpoint(), ShouldBeNil)
+			So(s.backupTick(), ShouldBeNil)
+
+			oldCkpt := filepath.Base(checkpointPath("", s.checkpointFrom()))
+			So(filepath.Join(reached, oldCkpt), shouldExist)
+			plantFileHolding(filepath.Join(lexical, oldCkpt), "not this backup's")
+
+			addIncTestJobs(ctx, s, "dotdot later again", 2)
+			So(s.checkpoint(), ShouldBeNil)
+			So(s.sealNow(), ShouldBeNil)
+			So(s.backupTick(), ShouldBeNil)
+			So(s.close(ctx), ShouldBeNil)
+
+			So(filepath.Join(reached, storeVersionFile), shouldExist)
+			So(filepath.Join(reached, oldCkpt), shouldNotExist)
+			So(dirEntryNames(lexical), ShouldResemble, []string{oldCkpt})
+
+			So(os.RemoveAll(cfg.dbFile), ShouldBeNil)
+
+			result := openRestoring(ctx, cfg)
+			So(result.err, ShouldBeNil)
+			So(result.msg, ShouldStartWith, "recreated missing db file "+cfg.dbFile+" from backup")
+			So(dirEntryNames(lexical), ShouldResemble, []string{oldCkpt})
+		})
+
+		Convey("once the target appears, a tick refusing a name taken there names it under the backup as "+
+			"configured", func() {
+			So(os.MkdirAll(filepath.Join(reached, storeVersionFile), 0o700), ShouldBeNil)
+
+			addIncTestJobs(ctx, s, "dotdot later taken", 1)
+			err = s.backupTick()
+			So(s.close(ctx), ShouldBeNil)
+
+			So(err, ShouldWrap, errBackupNameTaken)
+			So(err.Error(), ShouldContainSubstring, cfg.dbBkFile+string(filepath.Separator)+storeVersionFile)
+			So(err.Error(), ShouldNotContainSubstring, filepath.Join(lexical, storeVersionFile))
+			So(dirEntryNames(lexical), ShouldBeEmpty)
+		})
+	})
 }
 
 func TestStoreDBFileRelativeDotLast(t *testing.T) {
@@ -474,6 +553,55 @@ func TestStoreDBFileRelativeDotLast(t *testing.T) {
 			So(dirEntryNames(filepath.Join(cfg.dbFile, "x")), ShouldBeEmpty)
 		})
 	})
+
+	Convey("Given a store, which is or holds the working directory", t, func() {
+		cfg, _ := logStoreOpenConfig(t)
+		So(os.MkdirAll(filepath.Join(cfg.dbFile, "x"), logStoreDirPerm), ShouldBeNil)
+
+		Convey("ResolveDBFile of a relative name with a last \".\" or \"..\" gives the store's absolute path", func() {
+			t.Chdir(cfg.dbFile)
+
+			for _, rel := range []string{".", "./", "x/..", "x/../."} {
+				resolved, err := ResolveDBFile(rel)
+				So(err, ShouldBeNil)
+				So(resolved, ShouldEqual, cfg.dbFile)
+			}
+
+			t.Chdir("x")
+
+			resolved, err := ResolveDBFile("..")
+			So(err, ShouldBeNil)
+			So(resolved, ShouldEqual, cfg.dbFile)
+		})
+	})
+
+	for _, rel := range []string{".", "./"} {
+		Convey("Given a damaged store with a backup, named relatively as "+rel+" from the working directory", t,
+			func() {
+				cfg, root := logStoreOpenConfig(t)
+				closedLogStoreWithBackup(ctx, cfg)
+				So(os.WriteFile(filepath.Join(cfg.dbFile, storeVersionFile), []byte("999\n"), dbFilePermission),
+					ShouldBeNil)
+
+				t.Chdir(cfg.dbFile)
+
+				second := cfg
+				second.dbFile = rel
+
+				Convey("an open restores it beside the store, as by its absolute path, leaving nothing in it", func() {
+					result := openRestoring(ctx, second)
+					So(result.err, ShouldBeNil)
+					So(result.msg, ShouldStartWith, "recreated corrupt (?) db file . from backup file ")
+
+					So(filepath.Join(cfg.dbFile, storeVersionFile), shouldExist)
+					So(dirEntryNames(cfg.dbFile), ShouldNotContain, "."+storeRestoringSuffix)
+					So(dirEntryNames(cfg.dbFile), ShouldNotContain, "."+storeCorruptSuffix)
+					So(dirEntryNames(root), ShouldResemble, []string{
+						filepath.Base(cfg.dbFile), filepath.Base(cfg.dbBkFile), filepath.Base(cfg.dbFile) + storeLockSuffix,
+					})
+				})
+			})
+	}
 }
 
 func TestStoreDevWipeDotDotThroughMissingDir(t *testing.T) {

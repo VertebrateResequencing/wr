@@ -835,7 +835,7 @@ func (t dirTarget) readDir() ([]fs.DirEntry, error) {
 
 	for _, entry := range dirEntries {
 		if isBackupNameTaken(entry) {
-			taken = append(taken, filepath.Join(t.path, entry.Name()))
+			taken = append(taken, pathUnder(t.path, entry.Name()))
 		}
 	}
 
@@ -866,7 +866,7 @@ func (t dirTarget) put(name string, write func(w io.Writer) error) error {
 		return err
 	}
 
-	path := filepath.Join(t.path, name)
+	path := pathUnder(t.path, name)
 	tmp := path + storeTmpExt
 
 	if err := refuseNotRegular(path, errBackupNameTaken); err != nil {
@@ -905,7 +905,7 @@ func (t dirTarget) makeDir() error {
 		return err
 	}
 
-	return syncDir(filepath.Dir(t.path))
+	return syncDir(internal.DirOf(t.path))
 }
 
 // putsThroughTmp returns true: put writes through name + ".tmp".
@@ -916,7 +916,7 @@ func (dirTarget) putsThroughTmp() bool {
 // remove deletes name under t.path, if it is there. Something other than a
 // regular file there is errBackupNameTaken, naming it, and is left.
 func (t dirTarget) remove(name string) error {
-	path := filepath.Join(t.path, name)
+	path := pathUnder(t.path, name)
 
 	err := refuseNotRegular(path, errBackupNameTaken)
 	if err == nil {
@@ -963,7 +963,7 @@ func (t dirTarget) moveAside(string) error {
 		return err
 	}
 
-	return syncDir(filepath.Dir(t.path))
+	return syncDir(internal.DirOf(t.path))
 }
 
 // download copies the file name under t.path to local. Something other than a
@@ -973,7 +973,7 @@ func (t dirTarget) moveAside(string) error {
 // through a symbolic link. Something other than a regular file at local is
 // errStoreNameTaken, and is not written through (see openStoreFile).
 func (t dirTarget) download(name, local string) error {
-	path := filepath.Join(t.path, filepath.FromSlash(name))
+	path := pathUnder(t.path, filepath.FromSlash(name))
 
 	if err := refuseNotRegular(path, errBackupNameTaken); err != nil {
 		return err
@@ -1002,7 +1002,7 @@ func (t dirTarget) download(name, local string) error {
 // backup (see readFileStart). Something other than a regular file there is
 // errBackupNameTaken, naming it, and is left, as download refuses it.
 func (t dirTarget) readStart(name string, n int64) ([]byte, error) {
-	path := filepath.Join(t.path, filepath.FromSlash(name))
+	path := pathUnder(t.path, filepath.FromSlash(name))
 
 	if err := refuseNotRegular(path, errBackupNameTaken); err != nil {
 		return nil, err

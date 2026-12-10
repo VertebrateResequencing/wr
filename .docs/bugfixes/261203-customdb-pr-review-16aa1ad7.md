@@ -11828,7 +11828,7 @@ A8 was clean at a3cfeba7. A9 found one defect in fbe66359's SidecarBase.
 
 A1-A4 of pass 26 were clean at 7ff5ac9d. A5 found two more `..` gaps.
 
-- [ ] A local backup whose `..` path is unreachable at open is shipped
+- [x] A local backup whose `..` path is unreachable at open is shipped
   where the kernel does not lead once its directory appears. With
   dbBkFile `/data/link/../bk` and `link`'s target missing at open,
   localBackupTarget falls back to the configured text; form, makeDir and
@@ -11845,7 +11845,31 @@ A1-A4 of pass 26 were clean at 7ff5ac9d. A5 found two more `..` gaps.
     <nil>; lexical .../data/bk holds [00000001.wal.0000000000000000
     IDENTITY VERSION backup-mark]; reached .../mnt/bk holds []; restore
     ... created new empty db file".
-- [ ] A relative dbFile of `.`, `x/..` or `..` (Go API only) resolves to
+  - Red: `go test -tags netgo --count 1 ./jobqueue -run
+    TestStoreDBFileDotDotAfterLinkedDir` on HEAD with the new tests: FAIL,
+    `expected .../mnt/bk/VERSION to exist` (the tick wrote to `data/bk`),
+    and the taken-name refusal named `.../data/bk/VERSION`, not
+    `.../data/link/../bk/VERSION`.
+  - Approach: every path dirTarget builds under t.path appends with
+    pathUnder (jobqueue/store_backup.go: readDir's message, put, remove,
+    download, readStart), and makeDir and moveAside fsync
+    `internal.DirOf(t.path)`, so the kernel resolves the `..` on each
+    call. Audit of what dirTarget reaches: holdsNoData (list's empty
+    subdirectory check) and isStoreWrittenIn/ownedIn
+    (jobqueue/store_content.go) and removeJudged (jobqueue/store_wipe.go)
+    joined names under the backup path too; they now append. Paths
+    without `..` behave as before.
+  - Tests: TestStoreDBFileDotDotAfterLinkedDir
+    (jobqueue/store_open_dirs_test.go) "Given a backup directory going up
+    out of a link whose target is missing at open, beside a directory of
+    the name it cleans to as text": once the target appears, ticks (with an
+    empty subdirectory in the backup, and two checkpoints so the older is
+    removed) ship to and remove from `mnt/bk` only, a file planted in
+    `data/bk` under the old checkpoint's name is kept, and a restore
+    through the configured path succeeds; a directory at `mnt/bk/VERSION`
+    makes the tick fail with errBackupNameTaken naming
+    `<dbBkFile as configured>/VERSION`.
+- [x] A relative dbFile of `.`, `x/..` or `..` (Go API only) resolves to
   `.`/`..`, so `.restoring`, `.corrupt`, `.sync` and wipe leftovers are
   named inside the store or the cwd: a restore of `.` builds `..restoring`
   inside the store and fails every start with "rename . ..corrupt: device
@@ -11857,3 +11881,41 @@ A1-A4 of pass 26 were clean at 7ff5ac9d. A5 found two more `..` gaps.
   - Red: TestP26A5RelativeDotRestore (scratch): ".: err=store is corrupt:
     ./VERSION starts "999\n" ... rename . ..corrupt: device or resource
     busy; store now holds [..restoring ...]".
+  - Red: `go test -tags netgo --count 1 ./jobqueue -run
+    TestStoreDBFileRelativeDotLast` on HEAD with the new tests: FAIL,
+    ResolveDBFile(".") gave `.`, not the store's absolute path, and the
+    opens as `.` and `./` failed (`store is corrupt: ./VERSION starts
+    "999\n" ...`) instead of restoring.
+  - Approach: reachedDBFile (jobqueue/store_symlink.go), shared by
+    resolveDBFile and ResolveDBFile, first makes a relative dbFile
+    absolute with absDBFile: the working directory, a separator and
+    dbFile, as internal.CleanPath gives it (so `.` elements go, and a
+    `..` is kept for reachedPath to resolve as the kernel does), then
+    reaches it as before. Errors still name dbFile as configured. The
+    lock agrees: SidecarBase keeps `queue.db` (the same file as
+    `<cwd>/queue.db`) and, for a last `.` or `..`, gives the reached
+    absolute store, whose `.lock` is the file beside the absolute path
+    resolveDBFile gives (links in its directory reach the same place).
+  - Tests: TestStoreDBFileRelativeDotLast
+    (jobqueue/store_open_dirs_test.go): ResolveDBFile of `.`, `./`,
+    `x/..`, `x/../.` (cwd the store) and `..` (cwd `x` in it) is the
+    store's absolute path; a damaged store with a backup opened as `.` and
+    `./` is restored, the message naming `.`, nothing left in the store,
+    and its parent holding only the store, backup and lock, as for an
+    absolute open. TestStoreDBFileDotDotAfterLinkedDir: a relative
+    `data/link/../wrdb` resolves to an absolute path at `real/wrdb`.
+- Verified (both): mutants killed: put, readDir's message, remove and
+  readStart back to filepath.Join, and holdsNoData back to Join
+  (TestStoreDBFileDotDotAfterLinkedDir); absDBFile returning dbFile
+  unchanged (TestStoreDBFileRelativeDotLast); absDBFile as
+  filepath.Join(wd, dbFile) (TestStoreDBFileDotDotAfterLinkedDir).
+  Survivors, unobservable: makeDir's and moveAside's fsynced parent
+  (DirOf and Dir both name existing directories); a dirTarget's download
+  (only a restore uses it), removeJudged and isStoreWrittenIn (a wipe's),
+  all reached only at open, where an unreachable `..` backup fails its
+  stat or ReadDir first.
+  go vet clean on all five tag sets; make lint 0 issues three times with
+  fresh caches; local `./jobqueue -run
+  'TestStore|TestLogStore|TestBolt|Symlink|Link|Backup|Export|Compact'`
+  and `./cmd -run 'Cloud'` pass; farmgate runs/p26a5fix test PASS (1464
+  passed) and race PASS (1464 passed).

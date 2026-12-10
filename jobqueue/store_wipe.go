@@ -385,7 +385,7 @@ func removeJudged(dir string, removed, kept []string) ([]string, error) {
 			}
 		}
 
-		if err := os.RemoveAll(filepath.Join(dir, name)); err != nil {
+		if err := os.RemoveAll(pathUnder(dir, name)); err != nil {
 			return nil, err
 		}
 	}

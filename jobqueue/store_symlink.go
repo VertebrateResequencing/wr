@@ -50,29 +50,30 @@ const (
 	storeLookupOp = "open"
 )
 
-// ResolveDBFile returns dbFile, or, if it is a symbolic link, the path the
-// last of the links it leads through names, whether or not anything is there,
-// or, if it holds a ".." element, the path the kernel reaches by it (see
-// reachedDBFile), which is where a manager start opens the store (spec E2), so
-// where a cloud teardown or deploy works on it (spec E7). Unlike an open, it
-// does not refuse a ".corrupt" beside a dbFile that is a link, which a teardown
-// never touches and the next open refuses. Its errors name dbFile as
-// configured.
+// ResolveDBFile returns dbFile, absolute (see reachedDBFile), or, if it is a
+// symbolic link, the path the last of the links it leads through names, whether
+// or not anything is there, or, if it holds a ".." element, the path the kernel
+// reaches by it (see reachedDBFile), which is where a manager start opens the
+// store (spec E2), so where a cloud teardown or deploy works on it (spec E7).
+// Unlike an open, it does not refuse a ".corrupt" beside a dbFile that is a
+// link, which a teardown never touches and the next open refuses. Its errors
+// name dbFile as configured.
 func ResolveDBFile(dbFile string) (string, error) {
 	return followDBFileLinks(cleanStorePath(dbFile), false)
 }
 
-// resolveDBFile returns dbFile, or, if it is a symbolic link, the path the
-// last of the links it leads through names, whether or not anything is there,
-// or, if it holds a ".." element, the path the kernel reaches by it (spec E2,
-// see reachedDBFile): the store is opened, converted, restored and wiped
-// there, as the bbolt store opened or created its file at a link's target,
-// while its lock stays beside dbFile. Working at the link itself would rename
-// or replace the link, and build the store beside it rather than where it
-// points. A ".corrupt" beside a dbFile that is a link was not left by a
-// restore, which works at the target, so it is refused as beside any dbFile
-// that is not a store directory (see refuseCorruptBeside). An error looking at a link's target names it as
-// dbFile, as configured, as an error opening dbFile through the links would.
+// resolveDBFile returns dbFile, absolute (see reachedDBFile), or, if it is a
+// symbolic link, the path the last of the links it leads through names, whether
+// or not anything is there, or, if it holds a ".." element, the path the kernel
+// reaches by it (spec E2, see reachedDBFile): the store is opened, converted,
+// restored and wiped there, as the bbolt store opened or created its file at a
+// link's target, while its lock stays beside dbFile. Working at the link itself
+// would rename or replace the link, and build the store beside it rather than
+// where it points. A ".corrupt" beside a dbFile that is a link was not left by
+// a restore, which works at the target, so it is refused as beside any dbFile
+// that is not a store directory (see refuseCorruptBeside). An error looking at
+// a link's target names it as dbFile, as configured, as an error opening dbFile
+// through the links would.
 func resolveDBFile(dbFile string) (string, error) {
 	return followDBFileLinks(dbFile, true)
 }
@@ -101,21 +102,45 @@ func followDBFileLinks(dbFile string, refuseCorrupt bool) (string, error) {
 	}
 }
 
-// reachedDBFile returns dbFile, or, if it holds a ".." element, which
-// cleanStorePath keeps, the path the kernel reaches by it (see reachedPath),
-// so that the paths built from it by joining names to it, which cleans them,
-// name what the kernel reaches. Its error names dbFile, as configured.
+// reachedDBFile returns dbFile, absolute, or, if it holds a ".." element,
+// which cleanStorePath keeps, the path the kernel reaches by it (see
+// reachedPath), so that the paths built from it by joining names to it, which
+// cleans them, name what the kernel reaches, and those built by appending a
+// suffix to it, such as a ".restoring" or ".corrupt", are beside the store,
+// never in it nor in the working directory, as they would be for a relative
+// "." or "..". A relative dbFile is appended to the working directory, not
+// cleaned as text (see internal.CleanPath), so a ".." in it goes up from where
+// the kernel would. Its error names dbFile, as configured.
 func reachedDBFile(dbFile string) (string, error) {
-	if !internal.HoldsDotDot(dbFile) {
-		return dbFile, nil
+	path, err := absDBFile(dbFile)
+	if err != nil {
+		return "", &fs.PathError{Op: storeLookupOp, Path: dbFile, Err: err}
 	}
 
-	path, err := reachedPath(dbFile)
-	if err != nil {
+	if !internal.HoldsDotDot(path) {
+		return path, nil
+	}
+
+	if path, err = reachedPath(path); err != nil {
 		return "", &fs.PathError{Op: storeLookupOp, Path: dbFile, Err: lookupErrno(err)}
 	}
 
 	return path, nil
+}
+
+// absDBFile returns dbFile if it is absolute or "", else it appended to the
+// working directory, as internal.CleanPath gives it.
+func absDBFile(dbFile string) (string, error) {
+	if dbFile == "" || filepath.IsAbs(dbFile) {
+		return dbFile, nil
+	}
+
+	wd, err := os.Getwd()
+	if err != nil {
+		return "", err
+	}
+
+	return internal.CleanPath(wd + string(filepath.Separator) + dbFile), nil
 }
 
 // linkTarget returns the path the symbolic link at path names, as the link

@@ -402,7 +402,7 @@ func holdsNoData(dir string, entry fs.DirEntry) bool {
 		return false
 	}
 
-	return isLostFound(entry) || isEmptyDir(filepath.Join(dir, entry.Name()))
+	return isLostFound(entry) || isEmptyDir(pathUnder(dir, entry.Name()))
 }
 
 // isLostFound reports whether entry is a filesystem's lost+found: a
@@ -451,7 +451,7 @@ func isStoreWrittenIn(dir string, entry fs.DirEntry, storeDir bool) (bool, error
 		return isStoreWrittenEntry(entry), nil
 	}
 
-	data, err := readFileStart(filepath.Join(dir, name), storeVersionQuoted)
+	data, err := readFileStart(pathUnder(dir, name), storeVersionQuoted)
 	if err != nil {
 		return false, err
 	}
@@ -594,7 +594,7 @@ func ownedIn(dir, name string, regular bool) (bool, error) {
 		return false, nil
 	}
 
-	data, err := readFileStart(filepath.Join(dir, name), storeVersionQuoted)
+	data, err := readFileStart(pathUnder(dir, name), storeVersionQuoted)
 
 	switch {
 	case errors.Is(err, errNotRegularFile):
