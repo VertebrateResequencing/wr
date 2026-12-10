@@ -12017,3 +12017,25 @@ A8 had no findings (its files unchanged since a3cfeba7).
   measured; kept deliberately (pinned by the test). Six mutants killed;
   farmgate runs/p26a79fix test and race PASS. Accepted on the
   orchestrator's check; pass 27 reviews it fresh.
+
+## Pass 27, area A5 (backup/compact/export), 2026-12-10
+
+A1-A4 of pass 27 were clean at 4dd124fe.
+
+- [ ] A dev wipe with a local backup path of `.` or `x/..` (Go API, relative)
+  removes a file inside the backup that no store writes: localBackupTarget
+  leaves `.` as given (and reachedPath gives `.` for `x/..`), so
+  boltPreSiblings lists the backup itself for `..bolt-pre-*` and
+  removeOwned deletes such an entry, while storeFilesRemoval logs it as
+  kept. Never delete what wr didn't write. Decision: localBackupTarget
+  makes a relative backup path whose cleaned last element is `.` or `..`
+  absolute at the path the kernel reaches (as SidecarBase does), keeping
+  the configured name for messages.
+  - Red: TestP27A5WipeDotBackupRemovesInside (scratch; store backup in
+    `bk` with `bk/..bolt-pre-x` planted, wipeDevDB, cwd `bk`, dbBkFile
+    `.`): "the wipe removed .../bk/..bolt-pre-x, a file no store writes
+    inside the backup"; the absolute spelling keeps it.
+
+  Not changed: absDBFile making a plain relative dbFile absolute fails
+  with ENAMETOOLONG when the cwd's absolute path exceeds PATH_MAX (Go API
+  only, contrived); recorded in the settled list.
