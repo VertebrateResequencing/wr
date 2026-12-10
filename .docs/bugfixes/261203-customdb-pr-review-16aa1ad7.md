@@ -11919,3 +11919,10 @@ A1-A4 of pass 26 were clean at 7ff5ac9d. A5 found two more `..` gaps.
   'TestStore|TestLogStore|TestBolt|Symlink|Link|Backup|Export|Compact'`
   and `./cmd -run 'Cloud'` pass; farmgate runs/p26a5fix test PASS (1464
   passed) and race PASS (1464 passed).
+
+  Both fixed in b82425ec (dirTarget and the content/wipe helpers it
+  reaches append under the backup path; reachedDBFile makes a relative
+  dbFile absolute via absDBFile). Seven mutants killed, five survivors
+  unobservable as explained in the item notes; farmgate runs/p26a5fix test
+  and race PASS. Accepted on the orchestrator's check; pass 27 reviews it
+  fresh.
