@@ -11703,3 +11703,25 @@ pass 24's `..` path changes, all reproduced with scratch red tests.
   `.upgrade` sidecar temp dir, found while auditing). Seven mutants
   killed; farmgate runs/p25a5fix test and race PASS. Accepted on the
   orchestrator's check; pass 26 reviews it fresh.
+
+## Pass 25, area A7 (convert+glue), 2026-12-10
+
+A6 was clean at 90c2ac82. A7 found one defect from 25ec20b4.
+
+- [ ] A dbFile with `..` and a trailing `.` or `..` element gets its lock
+  inside the store, so two managers can open the same store. CleanPath
+  keeps `.` and `..` elements once a path holds `..`, and the lock is
+  `configuredDBFile + ".lock"`: `/data/link/../wrdb/.` locks
+  `/data/link/../wrdb/..lock` (inside the store) and `/real/wrdb/x/..`
+  locks `/real/wrdb/x/...lock`, while both open the store at `/real/wrdb`,
+  which a manager configured as `/real/wrdb` locks at `/real/wrdb.lock`.
+  The `.upgrade` sidecar, checkRoom's DirOf "where" text and config's
+  convRelativeToAbsPath share the gap. Decision (contrived configs, but a
+  silent double open): CleanPath also drops `.` elements, as the kernel
+  and filepath.Clean do; for a path whose last element is `..`, the lock
+  and sidecars are taken beside the path the kernel reaches (reachedPath,
+  which holds no `..`), not beside the configured text; messages keep
+  naming dbFile as configured.
+  - Red: TestP25A7DotDotTrailingDotLocksApart / TestP25A7DotDotLastLocksApart
+    (scratch): "second open err: <nil> ... a second manager opened the
+    store another holds open (lock .../data/link/../wrdb/..lock)".
