@@ -11978,3 +11978,16 @@ A1-A4 of pass 26 were clean at 7ff5ac9d. A5 found two more `..` gaps.
     queue.db, storeFreeSpaceHook 1, openStore dbFile "queue.db"): message
     has "in . (on /tmp/...)"; with absDBFile stubbed to identity it reads
     "in ., which has 1".
+
+## Pass 26, area A9 (cmd/tooling/docs), 2026-12-10
+
+A8 had no findings (its files unchanged since a3cfeba7).
+
+- [ ] SidecarBase returns an uncleaned path without `..` as given, so
+  `DBUpgradeStatusPath("/x/wrdb/")` is `/x/wrdb/.upgrade` and `"/x/wrdb/."`
+  gives `/x/wrdb/..upgrade`, inside the store, against its own doc. No
+  production caller reaches it (all clean first), but it is a cheap
+  contract fix. Decision: return the cleaned path (filepath.Clean of a
+  plain name is unchanged), folding the HoldsDotDot branch into it.
+  - Red: TestP26A9 (scratch internal test): "DBUpgradeStatusPath(
+    ".../wrdb/") = ".../wrdb/.upgrade", inside the store".
