@@ -11607,3 +11607,48 @@
   VERSION. Demo EXIT trap set before the builds. Six mutants killed;
   farmgate runs/p24a9fix test and race PASS. Accepted on the
   orchestrator's check; pass 25 A5/A6/A9 review it fresh.
+
+## Pass 25, area A5 (backup/compact/export), 2026-12-10
+
+Areas A1-A4 of pass 25 were clean at 25ec20b4. A5 found three defects in
+pass 24's `..` path changes, all reproduced with scratch red tests.
+
+- [ ] The dev wipe deletes `.bolt-pre-*` files beside the text-cleaned path
+  when a `..` backup path cannot be reached. With dbBkFile
+  `/data/missing/../bk` and `missing` absent, localBackupTarget keeps the
+  `..` path; removeOwned -> boltPreSiblings takes `filepath.Dir`, which
+  cleans it to `/data`, lists that and removes every `/data/bk.bolt-pre-*`
+  (for example another manager's kept bbolt backup), though the kernel
+  cannot reach `/data/missing/../bk.bolt-pre-*`. Never delete what wr did
+  not write. Decision: boltPreSiblings takes the directory as the text
+  before the last separator and appends each name, so ReadDir of
+  `/data/missing/..` gets ENOENT (already "none").
+  - Red: TestP25A5WipeBoltPreThroughMissingDir (wipeDevDB, dbBkFile
+    `<root>/data/missing/../bk`, `<root>/data/bk.bolt-pre-v0.38.0` planted,
+    openRestoring): "expected .../data/bk.bolt-pre-v0.38.0 to exist: lstat
+    ...: no such file or directory".
+- [ ] Errors that name store files as configured clean a `..` as text, so
+  they name a file the kernel does not reach: namedUnder's
+  `filepath.Join(name, rel)` turns `/data/link/../wrdb` + `VERSION` into
+  `/data/wrdb/VERSION` (neither the configured nor the real path). Same
+  pattern at store_backup_tick.go `filepath.Join(name, recoveryCutsFile)` /
+  `mergedSegmentsFile`, `checkpointPath(s.name, ...)` message uses, and
+  store_open.go / store_checkpoint.go / store_backlog.go /
+  store_recover.go (`wal.SegmentPath(s.name, ...)`) message sites, and
+  store_restore.go's `filepath.Dir(cfg.configuredDBFile)` "where" text.
+  Errors name dbFile as configured. Decision: one helper that appends
+  (`name + sep + rel`) for every message path built under the configured
+  name; behaviour unchanged.
+  - Red: TestP25A5NamedUnderDotDot ("Expected 'open /data/wrdb/VERSION:
+    permission denied' to contain substring '/data/link/../wrdb/VERSION'");
+    TestP25A5OpenRefusalNamesDotDot (store via `data/link/../wrdb`, VERSION
+    a directory): refusal names `.../data/wrdb/VERSION`.
+- [ ] reachedPath refuses a link target with `..` and a trailing slash
+  whose last element is missing (`sub/../wrdb/`, `sub` present): base is
+  empty, so the missing `wrdb` lands in dir, EvalSymlinks gets ENOENT and
+  the `..` makes it ENOENT, though `mkdir sub/../wrdb/` succeeds and
+  `sub/wrdb/` works. Decision: trim trailing separators (not a lone "/")
+  before splitting.
+  - Red: TestP25A5LinkTrailingSlashDotDot (dbFile a symlink to
+    `sub/../wrdb/`): resolved "" err "open .../queue.db: no such file or
+    directory", while `sub/wrdb/` resolves and opens.
