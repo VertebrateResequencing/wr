@@ -11698,3 +11698,8 @@ pass 24's `..` path changes, all reproduced with scratch red tests.
   clean on all five tag sets; make lint 0 issues three times with fresh
   caches; farmgate runs/p25a5fix test PASS (1460 passed) and race PASS
   (1460 passed).
+
+  All three fixed in de6cf7a6 (internal.DirOf, pathUnder; plus the
+  `.upgrade` sidecar temp dir, found while auditing). Seven mutants
+  killed; farmgate runs/p25a5fix test and race PASS. Accepted on the
+  orchestrator's check; pass 26 reviews it fresh.
