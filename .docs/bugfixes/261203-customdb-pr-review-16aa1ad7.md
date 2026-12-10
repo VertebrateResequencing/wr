@@ -12152,3 +12152,22 @@ added to the settled list).
   amendments; CHANGELOG). Twelve mutants killed; farmgate runs/s1a5fix
   test and race PASS. Accepted on the orchestrator's check; spec-free
   pass 2 reviews it fresh.
+
+## Spec-free pass 1, area A6 (open/record/stats), 2026-12-10
+
+- [ ] Three released manager-log lines are gone without a CHANGELOG note:
+  the periodic "archive fold" line (its own doc called it the contract
+  operators grep for) and the two "reservation ... not yet recorded on
+  disk" warnings; they are replaced by "db writer" (writer=log/fold), "add
+  wait" and "reservation wait" lines, with a breach counted as notDurable.
+  developers/soak/latency.py still parses `msg="archive fold"`, so its
+  archives/min figure silently vanishes. Decision: add a Changed bullet
+  naming the old and new lines; update latency.py to the new line.
+- [ ] writerStats' lock fields (meanLock/maxLock, lockNanos, the `asked`
+  parameter) are always 0: the folder, the only user, calls
+  `observe(items, began, began)`; the header comment calls them
+  meaningful, tests only cover hand-built values, and a gate write-up
+  (phase2-gate-2g6.md) drew a conclusion from the 0. Decision: drop the
+  lock fields from writerStats and the fold line (`observe(items,
+  begun)`), update the comment and tests; note in the 2g6 write-up that
+  the field was always 0.
