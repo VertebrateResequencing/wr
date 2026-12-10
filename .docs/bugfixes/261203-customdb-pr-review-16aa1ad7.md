@@ -11823,3 +11823,37 @@ A8 was clean at a3cfeba7. A9 found one defect in fbe66359's SidecarBase.
   to the absolute path the kernel reaches). Five mutants killed (M6
   equivalent); farmgate runs/p25a9fix test and race PASS. Accepted on the
   orchestrator's check; pass 26 reviews it fresh.
+
+## Pass 26, area A5 (backup/compact/export), 2026-12-10
+
+A1-A4 of pass 26 were clean at 7ff5ac9d. A5 found two more `..` gaps.
+
+- [ ] A local backup whose `..` path is unreachable at open is shipped
+  where the kernel does not lead once its directory appears. With
+  dbBkFile `/data/link/../bk` and `link`'s target missing at open,
+  localBackupTarget falls back to the configured text; form, makeDir and
+  list use it raw (kernel-resolved), but put, remove, download and
+  readStart `filepath.Join(t.path, name)`, cleaning the `..` as text. When
+  the target appears, makeDir creates the reached `bk` but every file goes
+  to `/data/bk` (overwriting another manager's backup there), the tick
+  reports success, and a restore finds the reached backup empty and starts
+  an empty db. makeDir/moveAside also fsync `filepath.Dir(t.path)`, and
+  readDir's message Joins. Decision: every path under t.path in dirTarget
+  is built by appending (pathUnder), and the fsynced parents use
+  internal.DirOf, so the kernel resolves the `..` on every call.
+  - Red: TestP26A5BackupDotDotLinkTargetAppearsLater (scratch): "tick err:
+    <nil>; lexical .../data/bk holds [00000001.wal.0000000000000000
+    IDENTITY VERSION backup-mark]; reached .../mnt/bk holds []; restore
+    ... created new empty db file".
+- [ ] A relative dbFile of `.`, `x/..` or `..` (Go API only) resolves to
+  `.`/`..`, so `.restoring`, `.corrupt`, `.sync` and wipe leftovers are
+  named inside the store or the cwd: a restore of `.` builds `..restoring`
+  inside the store and fails every start with "rename . ..corrupt: device
+  or resource busy", where the same store by its absolute path restores.
+  Develop could not open a `.` dbFile at all (EISDIR). Decision:
+  resolveDBFile returns an absolute path for a relative dbFile (the cwd
+  prefixed by appending, then reached as now), so every dbFile+suffix name
+  is beside the store, consistent with SidecarBase.
+  - Red: TestP26A5RelativeDotRestore (scratch): ".: err=store is corrupt:
+    ./VERSION starts "999\n" ... rename . ..corrupt: device or resource
+    busy; store now holds [..restoring ...]".
