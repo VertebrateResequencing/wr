@@ -1049,7 +1049,7 @@ func (s *logStore) foldIntoSegment(f *historyFold) error {
 	s.publishOpenSamples(update)
 	s.dropFolded(f)
 	s.foldTo = f.to
-	s.foldStats.observe(f.items(), began, began)
+	s.foldStats.observe(f.items(), began)
 
 	return s.sealIfDue()
 }

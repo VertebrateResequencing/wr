@@ -122,25 +122,23 @@ func TestWaitHistogram(t *testing.T) {
 }
 
 func TestWriterStats(t *testing.T) {
-	Convey("Given a writer's two transactions with fixed asks and begins", t, func() {
+	Convey("Given a writer's two transactions with fixed begins", t, func() {
 		var w writerStats
 
 		firstBegun := time.Now()
-		w.observe(5, firstBegun.Add(-2*time.Second), firstBegun)
+		w.observe(5, firstBegun)
 
 		secondBegun := time.Now()
-		w.observe(2, secondBegun.Add(-time.Second), secondBegun)
+		w.observe(2, secondBegun)
 
 		ended := time.Now()
 		elapsed := uint64(ended.Sub(firstBegun))             //nolint:gosec // elapsed time
 		elapsedSinceSecond := uint64(ended.Sub(secondBegun)) //nolint:gosec // elapsed time
 
-		Convey("take() sums their items and locks, keeps the longest, and resets", func() {
+		Convey("take() sums their items and holds, keeps the longest, and resets", func() {
 			summary := w.take()
 			So(summary.txs, ShouldEqual, 2)
 			So(summary.items, ShouldEqual, 7)
-			So(summary.lockNanos, ShouldEqual, uint64(3*time.Second))
-			So(summary.maxLock, ShouldEqual, uint64(2*time.Second))
 			So(summary.holdNanos, ShouldBeLessThanOrEqualTo, elapsed+elapsedSinceSecond)
 			So(summary.maxHold, ShouldBeLessThanOrEqualTo, elapsed)
 			So(summary.maxHold, ShouldBeLessThanOrEqualTo, summary.holdNanos)
@@ -153,18 +151,17 @@ func TestWriterStats(t *testing.T) {
 		var w writerStats
 
 		begun := time.Now().Add(-time.Second)
-		w.observe(1, begun, begun)
+		w.observe(1, begun)
 
 		summary := w.take()
 		So(summary.holdNanos, ShouldBeGreaterThanOrEqualTo, uint64(time.Second))
 		So(summary.maxHold, ShouldEqual, summary.holdNanos)
-		So(summary.lockNanos, ShouldEqual, 0)
 	})
 
 	Convey("A transaction that never began records nothing", t, func() {
 		var w writerStats
 
-		w.observe(3, time.Now(), time.Time{})
+		w.observe(3, time.Time{})
 
 		So(w.take(), ShouldResemble, writerSummary{})
 	})
@@ -178,8 +175,6 @@ func TestStatsSplitByTakeAreKept(t *testing.T) {
 		var w writerStats
 
 		w.items.Add(5)
-		w.lockNanos.Add(uint64(3 * time.Second))
-		w.maxLock.Store(uint64(2 * time.Second))
 		w.holdNanos.Add(uint64(4 * time.Second))
 		w.maxHold.Store(uint64(time.Second))
 
@@ -190,8 +185,6 @@ func TestStatsSplitByTakeAreKept(t *testing.T) {
 		So(w.take(), ShouldResemble, writerSummary{
 			txs:       1,
 			items:     5,
-			lockNanos: uint64(3 * time.Second),
-			maxLock:   uint64(2 * time.Second),
 			holdNanos: uint64(4 * time.Second),
 			maxHold:   uint64(time.Second),
 		})
@@ -238,13 +231,13 @@ func TestStatsSplitByTakeAreKept(t *testing.T) {
 func TestStoreStatsReport(t *testing.T) {
 	ctx := context.Background()
 
-	Convey("A writer's report carries its lock and hold separately", t, func() {
+	Convey("A writer's report carries its transactions, items and holds, and no lock wait", t, func() {
 		logPath, logCtx := managerLogContext(t, ctx)
 
 		var stats writerStats
 
 		begun := time.Now()
-		stats.observe(4, begun.Add(-2*time.Second), begun)
+		stats.observe(4, begun)
 		stats.report(logCtx, foldWriterName, time.Minute)
 
 		elapsed := time.Since(begun)
@@ -254,8 +247,7 @@ func TestStoreStatsReport(t *testing.T) {
 		So(logLineValue(lines[0], "writer"), ShouldEqual, foldWriterName)
 		So(logLineValue(lines[0], "txs"), ShouldEqual, "1")
 		So(logLineValue(lines[0], "items"), ShouldEqual, "4")
-		So(storeStatsDuration(t, lines[0], "meanLock"), ShouldEqual, 2*time.Second)
-		So(storeStatsDuration(t, lines[0], "maxLock"), ShouldEqual, 2*time.Second)
+		So(lines[0], ShouldNotContainSubstring, "Lock")
 		So(storeStatsDuration(t, lines[0], "meanHold"), ShouldBeLessThanOrEqualTo, elapsed+statsDurationPrecision)
 		So(storeStatsDuration(t, lines[0], "maxHold"), ShouldBeLessThanOrEqualTo, elapsed+statsDurationPrecision)
 		So(storeStatsDuration(t, lines[0], "interval"), ShouldEqual, time.Minute)
@@ -272,10 +264,10 @@ func TestStoreStatsReport(t *testing.T) {
 			lagged.observeLag(3 * time.Second)
 			lagged.observeLag(7 * time.Second)
 			lagged.observeLag(time.Second)
-			lagged.observe(1, now, now)
+			lagged.observe(1, now)
 			lagged.report(logCtx, foldWriterName, time.Minute)
 
-			unlagged.observe(1, now, now)
+			unlagged.observe(1, now)
 			unlagged.report(logCtx, logWriterName, time.Minute)
 
 			lines := logLinesContaining(readLogFile(t, logPath), dbWriterLogMatch)
@@ -294,7 +286,7 @@ func TestStoreStatsReport(t *testing.T) {
 		w.report(logCtx, foldWriterName, time.Minute)
 
 		now := time.Now()
-		w.observe(1, now, now)
+		w.observe(1, now)
 		w.report(logCtx, foldWriterName, time.Minute)
 
 		lines := logLinesContaining(readLogFile(t, logPath), dbWriterLogMatch)
@@ -302,21 +294,19 @@ func TestStoreStatsReport(t *testing.T) {
 		So(storeStatsDuration(t, lines[0], "maxLag"), ShouldEqual, 5*time.Second)
 	})
 
-	Convey("A writer's report gives its mean lock and hold per transaction", t, func() {
+	Convey("A writer's report gives its mean hold per transaction", t, func() {
 		logPath, logCtx := managerLogContext(t, ctx)
 
 		var stats writerStats
 
 		now := time.Now()
-		stats.observe(1, now.Add(-6*time.Second), now.Add(-4*time.Second))
-		stats.observe(1, now.Add(-3*time.Second), now.Add(-2*time.Second))
+		stats.observe(1, now.Add(-4*time.Second))
+		stats.observe(1, now.Add(-2*time.Second))
 		stats.report(logCtx, foldWriterName, time.Minute)
 
 		lines := logLinesContaining(readLogFile(t, logPath), dbWriterLogMatch)
 		So(lines, ShouldHaveLength, 1)
 		So(logLineValue(lines[0], "txs"), ShouldEqual, "2")
-		So(storeStatsDuration(t, lines[0], "meanLock"), ShouldEqual, 1500*time.Millisecond)
-		So(storeStatsDuration(t, lines[0], "maxLock"), ShouldEqual, 2*time.Second)
 
 		// the holds were at least 4s and 2s, so their mean is at least 3s and,
 		// being a mean, no more than their max, which is at least 4s.

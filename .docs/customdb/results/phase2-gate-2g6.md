@@ -747,6 +747,12 @@ The hypotheses the review named:
   7.17s (run 1) and 2.58s (run 23) with `maxLock` 0, and the dumps show
   it waiting in its own fsync: it waited on the same stall and held no
   lock that adds need.
+
+  Note added 2026-12-10: the folder recorded every transaction with its
+  lock wait starting when its body began, so `maxLock` was always 0 by
+  construction and says nothing about locking. The dumps alone support
+  the conclusion that the fold held no lock adds need. The field has
+  since been removed from the line.
 - **Dependents becoming ready:** run 1's pauses and the sweep's first
   fell in that phase, but the phase passed without a pause in the other
   28 runs, and the sweep's last two and run 23's came after the

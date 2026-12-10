@@ -105,6 +105,15 @@ project adheres to [Semantic Versioning](http://semver.org/).
   `JobsUnreadable` and `UnreadableKeys` fields; `jobqueue.CompactDBFileStats`
   now takes the backup location (`managerdbbkfile`, "" for none) as a second
   argument.
+- The manager log's periodic "archive fold" line is replaced by "db writer"
+  lines, one with `writer=log` for writes to the log and one with
+  `writer=fold` for moving completed commands into history, and by "add wait"
+  and "reservation wait" lines saying how long adds and reservations waited
+  to be recorded on disk. The "reservation not yet recorded on disk" and
+  "reservation handed out before it was recorded on disk" warnings are gone:
+  a job is now handed out only once its reservation is recorded, and one
+  handed out before that is counted as `notDurable` on the "reservation wait"
+  line.
 
 ### Fixed
 Grouped by when each bug could affect you, most likely first.

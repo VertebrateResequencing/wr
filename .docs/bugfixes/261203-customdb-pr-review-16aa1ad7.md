@@ -12155,7 +12155,7 @@ added to the settled list).
 
 ## Spec-free pass 1, area A6 (open/record/stats), 2026-12-10
 
-- [ ] Three released manager-log lines are gone without a CHANGELOG note:
+- [x] Three released manager-log lines are gone without a CHANGELOG note:
   the periodic "archive fold" line (its own doc called it the contract
   operators grep for) and the two "reservation ... not yet recorded on
   disk" warnings; they are replaced by "db writer" (writer=log/fold), "add
@@ -12163,7 +12163,24 @@ added to the settled list).
   developers/soak/latency.py still parses `msg="archive fold"`, so its
   archives/min figure silently vanishes. Decision: add a Changed bullet
   naming the old and new lines; update latency.py to the new line.
-- [ ] writerStats' lock fields (meanLock/maxLock, lockNanos, the `asked`
+  - Approach: CHANGELOG.md bullet at the end of Unreleased Changed: the
+    "archive fold" line is replaced by "db writer" lines (`writer=log`,
+    `writer=fold`), "add wait" and "reservation wait"; the two released
+    warnings ("reservation not yet recorded on disk" from
+    `jobqueue/serverCLI.go` and "reservation handed out before it was
+    recorded on disk" from `jobqueue/db.go`, both v0.39.0) are gone, as a
+    job is handed out only once its reservation is recorded, a breach
+    counted as `notDurable`. `developers/soak/latency.py` now reads the
+    `writer=fold` line's `items` over its `interval` as folded records per
+    minute, its header saying those records are completions plus their
+    lookups, samples and removed deps, so they track the archive rate but
+    read higher.
+  - Tests: none in Go (no product behaviour changed). latency.py run on a
+    synthetic manager.log (a 1m fold line with items=4239, a 30s one with
+    items=600, a log-writer line and an old "archive fold" line) printed
+    "folded records/min over 2 intervals with a fold: mean=2720 p50=4239
+    ... max=4239", ignoring the other lines.
+- [x] writerStats' lock fields (meanLock/maxLock, lockNanos, the `asked`
   parameter) are always 0: the folder, the only user, calls
   `observe(items, began, began)`; the header comment calls them
   meaningful, tests only cover hand-built values, and a gate write-up
@@ -12171,3 +12188,17 @@ added to the settled list).
   lock fields from writerStats and the fold line (`observe(items,
   begun)`), update the comment and tests; note in the 2g6 write-up that
   the field was always 0.
+  - Red: the updated `jobqueue/store_stats_test.go` failed to build
+    against `observe(items int, asked, begun time.Time)`.
+  - Approach: `writerStats` and `writerSummary` (`jobqueue/store_stats.go`)
+    lose `lockNanos` and `maxLock`, `observe` becomes `observe(items,
+    begun)` and the fold line loses `meanLock`/`maxLock`; its one caller
+    (`jobqueue/store_seal.go`) and the header comment updated. No parser
+    or doc in `developers/` or DEVELOPERS.md read those fields. Dated note
+    in `.docs/customdb/results/phase2-gate-2g6.md` that `maxLock` was
+    always 0 by construction, so only the dumps support its no-lock
+    conclusion.
+  - Tests: `jobqueue/store_stats_test.go` TestStoreStatsReport asserts
+    the fold line carries txs, items and holds and no `Lock` field;
+    TestWriterStats and TestStatsSplitByTakeAreKept keep their item, hold
+    and split-take expectations without the lock values.

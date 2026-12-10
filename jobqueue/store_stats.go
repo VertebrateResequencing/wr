@@ -39,9 +39,8 @@ package jobqueue
 //   - "db writer" (dbWriterStatsLogMsg): the log store's writer has a line,
 //     writer=log, with the batches, records and bytes it made durable and
 //     meanSync/maxSync (logWriterReport); and its folder a line of the
-//     writerStats form, txs and items, meanLock/maxLock (waiting before the
-//     transaction body ran), meanHold/maxHold (the transaction itself) and
-//     maxLag.
+//     writerStats form, writer=fold, with txs and items, meanHold/maxHold (the
+//     transaction itself) and maxLag.
 //   - "add wait" (addWaitLogMsg): n, p50, p99 and max of how long adds waited
 //     for storeNewJobsGuarded.
 //   - "reservation wait" (reservationWaitLogMsg): n, p50, p99 and max of how
@@ -70,8 +69,8 @@ const (
 	reservationWaitLogMsg = "reservation wait"
 
 	// statsDurationPrecision is what the summaries round durations to. Finer than
-	// a millisecond, because a healthy add, reservation or transaction lock
-	// wait is well under one.
+	// a millisecond, because a healthy add or reservation wait is well under
+	// one.
 	statsDurationPrecision = time.Microsecond
 
 	// histogramSubBits is log2 of the number of linear sub-buckets each power of
@@ -109,9 +108,9 @@ var archiveFoldReportInterval = time.Minute
 
 // writerSummary is one interval's worth of a writerStats.
 type writerSummary struct {
-	txs, items                             uint64
-	lockNanos, maxLock, holdNanos, maxHold uint64
-	maxLag                                 uint64
+	txs, items         uint64
+	holdNanos, maxHold uint64
+	maxLag             uint64
 }
 
 // writerStats accumulates one writer's transactions, lock-free: callers only
@@ -123,8 +122,6 @@ type writerSummary struct {
 type writerStats struct {
 	txs       atomic.Uint64
 	items     atomic.Uint64
-	lockNanos atomic.Uint64
-	maxLock   atomic.Uint64
 	holdNanos atomic.Uint64
 	maxHold   atomic.Uint64
 
@@ -155,17 +152,15 @@ func storeMax(target *atomic.Uint64, value uint64) {
 	}
 }
 
-// observe records one transaction, holding the given number of items, that was
-// asked for at asked, whose body began at begun (after any wait for its turn),
-// and which has just ended. A zero begun means the
-// transaction never began, so there is nothing to record.
-func (w *writerStats) observe(items int, asked, begun time.Time) {
+// observe records one transaction, holding the given number of items, that
+// began at begun and has just ended. A zero begun means the transaction never
+// began, so there is nothing to record.
+func (w *writerStats) observe(items int, begun time.Time) {
 	if begun.IsZero() {
 		return
 	}
 
 	w.items.Add(uint64(max(items, 0)))
-	addDuration(&w.lockNanos, &w.maxLock, begun.Sub(asked))
 	addDuration(&w.holdNanos, &w.maxHold, time.Since(begun))
 	w.txs.Add(1)
 }
@@ -191,8 +186,6 @@ func (w *writerStats) take() writerSummary {
 	summary := writerSummary{
 		txs:       w.txs.Swap(0),
 		items:     w.items.Swap(0),
-		lockNanos: w.lockNanos.Swap(0),
-		maxLock:   w.maxLock.Swap(0),
 		holdNanos: w.holdNanos.Swap(0),
 		maxHold:   w.maxHold.Swap(0),
 		maxLag:    w.maxLag.Swap(0),
@@ -200,8 +193,6 @@ func (w *writerStats) take() writerSummary {
 
 	if summary.txs == 0 {
 		w.items.Add(summary.items)
-		w.lockNanos.Add(summary.lockNanos)
-		storeMax(&w.maxLock, summary.maxLock)
 		w.holdNanos.Add(summary.holdNanos)
 		storeMax(&w.maxHold, summary.maxHold)
 		storeMax(&w.maxLag, summary.maxLag)
@@ -222,8 +213,6 @@ func (w *writerStats) report(ctx context.Context, name string, interval time.Dur
 		"writer", name,
 		"txs", summary.txs,
 		"items", summary.items,
-		"meanLock", nanosDuration(summary.lockNanos / summary.txs),
-		"maxLock", nanosDuration(summary.maxLock),
 		"meanHold", nanosDuration(summary.holdNanos / summary.txs),
 		"maxHold", nanosDuration(summary.maxHold),
 	}

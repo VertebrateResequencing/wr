@@ -13,7 +13,10 @@ Latency is the outcome line's time (whole seconds, rounded down) minus the E mar
 figure can read up to 1s low, and a negative one means under a second; compare rounds with this
 same script. Runs whose end falls in a manager outage (from a stop's start to the next start in
 restarts.tsv) or up to 60s before a stop are left out of the "steady" figures. Throughput: E
-markers per minute by outcome, and the manager log's "archive fold" archives per minute.
+markers per minute by outcome, and the records per minute the manager folded into its history, from
+its log's "db writer" writer=fold lines (items over interval). Those records are completions plus
+their rep-group lookups, requirement samples and removed deps, so they track the archive rate but
+read higher than it.
 """
 import collections
 import datetime
@@ -115,13 +118,21 @@ if mins:
     for k in ('rc0', 'rc3'):
         v = sorted(per_min[m][k] for m in mins)
         print(f'{k} ends per minute over {span} min: mean={sum(v) / span:.1f} p50={q(v, .5)} p90={q(v, .9)} max={v[-1]}')
-arch = []
-for p in [os.path.join(d, 'manager.log')]:
-    for l in open(p, errors='replace'):
-        m = re.search(r'msg="archive fold" txs=(\d+) archives=(\d+)', l)
-        if m:
-            arch.append(int(m.group(2)))
-if arch:
-    a = sorted(arch)
-    print(f'archive fold archives/min over {len(a)} min: mean={sum(a) / len(a):.0f} p50={q(a, .5)} p90={q(a, .9)} max={a[-1]} '
-          f'(={a[-1] / 60:.1f}/s peak)')
+FOLD = re.compile(r'msg="db writer" writer=fold .*?\bitems=(\d+) .*?\binterval=(\S+)')
+DUR = re.compile(r'(\d+(?:\.\d+)?)(h|ms|us|µs|ns|m|s)')
+UNIT = {'h': 3600, 'm': 60, 's': 1, 'ms': 1e-3, 'us': 1e-6, 'µs': 1e-6, 'ns': 1e-9}
+
+
+def seconds(go_duration):
+    return sum(float(n) * UNIT[u] for n, u in DUR.findall(go_duration))
+
+
+fold = []
+for l in open(os.path.join(d, 'manager.log'), errors='replace'):
+    m = FOLD.search(l)
+    if m and seconds(m.group(2)) > 0:
+        fold.append(int(m.group(1)) * 60 / seconds(m.group(2)))
+if fold:
+    a = sorted(fold)
+    print(f'folded records/min over {len(a)} intervals with a fold: mean={sum(a) / len(a):.0f} p50={q(a, .5):.0f} '
+          f'p90={q(a, .9):.0f} max={a[-1]:.0f} (={a[-1] / 60:.1f}/s peak)')
