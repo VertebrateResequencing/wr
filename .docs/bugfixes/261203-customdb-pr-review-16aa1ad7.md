@@ -11818,3 +11818,8 @@ A8 was clean at a3cfeba7. A9 found one defect in fbe66359's SidecarBase.
     from beside the link give a base naming the store with last element
     `wrdb`, pinning the append-not-clean; `queue.db` and `""` are their own
     SidecarBase).
+
+  Fixed in aa7cb90f (SidecarBase resolves any path ending in `.` or `..`
+  to the absolute path the kernel reaches). Five mutants killed (M6
+  equivalent); farmgate runs/p25a9fix test and race PASS. Accepted on the
+  orchestrator's check; pass 26 reviews it fresh.
