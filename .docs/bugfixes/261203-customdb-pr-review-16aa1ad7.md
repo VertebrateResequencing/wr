@@ -11483,3 +11483,12 @@
   backup by its key (db.go stripped the bucket before the messages), so
   HEAD matches develop; a pin test keeps it. Mutants killed; farmgate
   runs/p24a5fix test and race PASS. Accepted on the orchestrator's check.
+
+## Pass 24, area A7 (convert+glue), 2026-12-10
+
+- [ ] convertSample's doc (store_convert.go ~1185) says a sample whose
+  key or value is not reqStatKey's form is skipped, but the code checks
+  only the value and the key's length, so a non-wr key with no `_::_` at
+  the cut converts. Only non-wr data can hold one. Decision: also require
+  the delimiter at the cut (bytes.Equal), as develop's prefix scan never
+  counted such keys; keep the doc. Batch with other pass 24 small items.
