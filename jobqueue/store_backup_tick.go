@@ -572,7 +572,12 @@ func (s *logStore) warnSegmentsKept(unproven []uint32) {
 
 	b.keptWarned = unproven
 
-	clog.Warn(s.ctx, backupSegmentsKeptLogMsg, "backup", b.target.describe(), "segments", unproven)
+	names := make([]string, len(unproven))
+	for i, n := range unproven {
+		names[i] = filepath.Base(histSegmentPath("", n))
+	}
+
+	clog.Warn(s.ctx, backupSegmentsKeptLogMsg, "backup", b.target.describe(), "segments", names)
 }
 
 // forgetMergedSegments drops from mergedSegmentsFile, durably, the numbers the
@@ -2016,7 +2021,8 @@ func (s *logStore) checkBackupFiles(entries []backupEntry, non backupNonFiles) (
 func (s *logStore) startBackupAgain(first uint32) error {
 	b := s.inc
 
-	clog.Warn(s.ctx, backupStartedAgainLogMsg, "backup", b.target.describe(), "first_wal_file", first)
+	clog.Warn(s.ctx, backupStartedAgainLogMsg, "backup", b.target.describe(), "first_wal_file",
+		wal.SegmentPath("", first))
 
 	if err := b.remove(storeVersionFile); err != nil {
 		return err
@@ -2455,8 +2461,9 @@ func (s *logStore) keepCheckpoint(ckpt uint32, histFrom historyPos) {
 
 	shipped := s.inc.shippedFolded()
 
-	clog.Warn(s.ctx, backupCheckpointKeptLogMsg, "checkpoint", ckpt, "hist_from_file", histFrom.file,
-		"hist_from_offset", histFrom.off, "folded_file", shipped.file, "folded_offset", shipped.off)
+	clog.Warn(s.ctx, backupCheckpointKeptLogMsg, "checkpoint", filepath.Base(checkpointPath("", ckpt)),
+		"hist_from_file", wal.SegmentPath("", histFrom.file), "hist_from_offset", histFrom.off,
+		"folded_file", wal.SegmentPath("", shipped.file), "folded_offset", shipped.off)
 }
 
 // shipNewCheckpoint ships checkpoint ckpt if its histFrom is at or below the

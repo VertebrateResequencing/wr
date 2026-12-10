@@ -84,6 +84,12 @@ var errBackupNameTaken = errors.New("the backup holds entries other than regular
 // directory to stage the file in.
 var errBackupNoStage = errors.New("s3 backup has no staging directory")
 
+// errBackupSelfContained is a tick's error for a self-contained backup at the
+// backup location: a restore reads it, but a tick neither ships into it nor
+// replaces it, so it is left until the operator moves it aside.
+var errBackupSelfContained = errors.New("the backup is a self-contained backup, which wr restores from but " +
+	"does not back up into")
+
 // backupUploadName is the name in a store's directory of the file an S3
 // backup's put stages before it uploads it; recovery deletes it, as a .tmp
 // file, if a crash leaves it.
@@ -234,8 +240,9 @@ type backupTarget interface {
 	// ".bolt-pre-" + v, as E1 keeps a converted bbolt file, so that a store
 	// backup can take its place. Anything it downloads goes in dir. It returns
 	// an error wrapping errBoltPreExists, naming that name, if it is taken,
-	// and one wrapping errNotABackup if the backup is not bbolt, in either
-	// case changing nothing.
+	// one wrapping errBackupSelfContained if the backup is a self-contained
+	// one, and one wrapping errNotABackup if it is otherwise not bbolt, in
+	// each case changing nothing.
 	moveAside(dir string) error
 
 	// download copies the store backup's file name to the local path local,
@@ -251,8 +258,8 @@ type backupTarget interface {
 	// itself, or a download of it into dir, which done removes.
 	fetchFile(dir string) (path string, done func() error, err error)
 
-	// describe names the backup as restore messages do: "backup file <path>"
-	// or "s3 backup file <key>".
+	// describe names the backup as restore messages do: "backup directory
+	// <path>", "backup file <path>" or "s3 backup file <key>".
 	describe() string
 
 	// location is the backup's path, or its key in its bucket.
@@ -430,7 +437,7 @@ func (t s3Target) moveAside(dir string) error {
 
 // uploadBolt uploads the bbolt file at path to the object pre, then deletes
 // the object key it was downloaded from. A file that is not bbolt is
-// errNotABackup.
+// notBoltBackupError's error.
 func uploadBolt(objects s3Objects, path, pre, key string) error {
 	isBolt, err := hasBoltMagic(path, path)
 	if err != nil {
@@ -438,8 +445,7 @@ func uploadBolt(objects s3Objects, path, pre, key string) error {
 	}
 
 	if !isBolt {
-		return fmt.Errorf("%w: s3 backup file %s is not a bbolt file, so it has been left in place", errNotABackup,
-			key)
+		return notBoltBackupError(path, "s3 backup file "+key)
 	}
 
 	if err = objects.UploadFile(path, pre, ""); err != nil {
@@ -965,8 +971,7 @@ func (t dirTarget) moveAside(string) error {
 	}
 
 	if !isBolt {
-		return fmt.Errorf("%w: backup file %s is not a bbolt file, so it has been left in place", errNotABackup,
-			t.path)
+		return notBoltBackupError(t.path, "backup file "+t.path)
 	}
 
 	if err = storeRename(t.path, pre); err != nil {
@@ -974,6 +979,24 @@ func (t dirTarget) moveAside(string) error {
 	}
 
 	return syncDir(internal.DirOf(t.path))
+}
+
+// notBoltBackupError is moveAside's error for the one-file backup at path, which
+// is not bbolt, and which it calls what: errBackupSelfContained, advising
+// that it be moved aside, if it is a self-contained backup, else errNotABackup;
+// either way it has been left in place.
+func notBoltBackupError(path, what string) error {
+	isTar, err := hasTarMagic(path, path)
+	if err != nil {
+		return err
+	}
+
+	if isTar {
+		return fmt.Errorf("%w: %s has been left in place; move it aside to let backups resume and free the "+
+			"local wal files kept for them", errBackupSelfContained, what)
+	}
+
+	return fmt.Errorf("%w: %s is not a bbolt file, so it has been left in place", errNotABackup, what)
 }
 
 // download copies the file name under t.path to local. Something other than a
@@ -1026,8 +1049,13 @@ func (t dirTarget) fetchFile(string) (string, func() error, error) {
 	return t.path, func() error { return nil }, nil
 }
 
-// describe returns "backup file <location>".
+// describe returns "backup directory <location>" if t.path is a directory,
+// else "backup file <location>".
 func (t dirTarget) describe() string {
+	if form, err := t.form(); err == nil && form == backupStore {
+		return "backup directory " + t.location()
+	}
+
 	return "backup file " + t.location()
 }
 

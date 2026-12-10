@@ -1524,7 +1524,7 @@ func TestStoreOpenRestore(t *testing.T) {
 
 			result := openRestoring(ctx, f.cfg)
 			soRestored(result, f.backup)
-			So(result.msg, ShouldEqual, "recreated missing db file "+f.cfg.dbFile+" from backup file "+f.backupDir)
+			So(result.msg, ShouldEqual, "recreated missing db file "+f.cfg.dbFile+" from backup directory "+f.backupDir)
 			So(storeDirIdentity(t, f.backupDir), ShouldResemble, before)
 			soNoRestoreLeftovers(f.cfg.dbFile)
 		})
@@ -1900,7 +1900,7 @@ func TestStoreOpenRestore(t *testing.T) {
 
 				result := openRestoring(ctx, f.cfg)
 				soRestored(result, f.backup)
-				So(result.msg, ShouldStartWith, "recreated corrupt (?) db file "+f.cfg.dbFile+" from backup file "+
+				So(result.msg, ShouldStartWith, "recreated corrupt (?) db file "+f.cfg.dbFile+" from backup directory "+
 					f.backupDir+" (error with original db file was: ")
 				So(result.msg, ShouldContainSubstring, errStoreCorrupt.Error())
 				soNoCorruptFileRemains(f.dir)
@@ -2241,7 +2241,7 @@ func TestStoreOpenRestore(t *testing.T) {
 
 				result := openRestoring(ctx, f.cfg)
 				soRestored(result, f.backup)
-				So(result.msg, ShouldEqual, "recreated missing db file "+f.cfg.dbFile+" from backup file "+
+				So(result.msg, ShouldEqual, "recreated missing db file "+f.cfg.dbFile+" from backup directory "+
 					f.backupDir)
 				So(filepath.Join(f.cfg.dbFile, storeVersionFile), shouldExist)
 				soNoRestoreLeftovers(f.cfg.dbFile)
@@ -2607,7 +2607,7 @@ func TestStoreOpenRestoreS3(t *testing.T) {
 
 			result := openRestoring(ctx, f.cfg)
 			soRestored(result, f.backup)
-			So(result.msg, ShouldStartWith, "recreated corrupt (?) db file "+f.cfg.dbFile+" from backup file "+
+			So(result.msg, ShouldStartWith, "recreated corrupt (?) db file "+f.cfg.dbFile+" from s3 backup file "+
 				storeRestoreProdKey+" (error with original db file was: ")
 		})
 
@@ -3381,7 +3381,7 @@ func TestStoreOpenSymlinkedDBFile(t *testing.T) {
 		Convey("an open restores the backup at the target, leaving the link", func() {
 			result := openRestoring(ctx, f.cfg)
 			soRestored(result, f.backup)
-			So(result.msg, ShouldStartWith, "recreated corrupt (?) db file "+f.cfg.dbFile+" from backup file ")
+			So(result.msg, ShouldStartWith, "recreated corrupt (?) db file "+f.cfg.dbFile+" from backup directory ")
 			soLinkTo(f.cfg.dbFile, target)
 			So(filepath.Join(target, storeRestoreMarker), shouldNotExist)
 			soNoRestoreLeftovers(target)

@@ -228,7 +228,7 @@ func TestStoreDBFileTrailingSlash(t *testing.T) {
 		Convey("an open restores it, naming the backup without the slash", func() {
 			result := openRestoring(ctx, f.cfg)
 			soRestored(result, f.backup)
-			So(result.msg, ShouldEqual, "recreated missing db file "+f.cfg.dbFile+" from backup file "+
+			So(result.msg, ShouldEqual, "recreated missing db file "+f.cfg.dbFile+" from backup directory "+
 				f.backupDir)
 		})
 	})
@@ -595,7 +595,7 @@ func TestStoreDBFileRelativeDotLast(t *testing.T) {
 				Convey("an open restores it beside the store, as by its absolute path, leaving nothing in it", func() {
 					result := openRestoring(ctx, second)
 					So(result.err, ShouldBeNil)
-					So(result.msg, ShouldStartWith, "recreated corrupt (?) db file . from backup file ")
+					So(result.msg, ShouldStartWith, "recreated corrupt (?) db file . from backup directory ")
 
 					So(filepath.Join(cfg.dbFile, storeVersionFile), shouldExist)
 					So(dirEntryNames(cfg.dbFile), ShouldNotContain, "."+storeRestoringSuffix)
@@ -784,7 +784,7 @@ func TestStoreOpenEmptyDirectory(t *testing.T) {
 
 				result := openRestoring(ctx, f.cfg)
 				soRestored(result, f.backup)
-				So(result.msg, ShouldEqual, "recreated missing db file "+f.cfg.dbFile+" from backup file "+
+				So(result.msg, ShouldEqual, "recreated missing db file "+f.cfg.dbFile+" from backup directory "+
 					f.backupDir)
 				soNoRestoreLeftovers(f.cfg.dbFile)
 			})

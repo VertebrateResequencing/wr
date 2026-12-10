@@ -1798,7 +1798,16 @@ with `failures`; it never stops the manager.
   and bytes, as a crash between the copy and the delete leaves, has the
   tick finish the move instead. A one-file backup that is not bbolt is
   likewise left in place and nothing shipped, the error wrapping
-  `errNotABackup`. Restore also accepts such a backup (E2).
+  `errNotABackup`. Restore also accepts such a backup (E2). Amended
+  2026-12-10 (spec-free PR review pass 1, A5): a one-file backup that is
+  a self-contained backup (a tar, as `wr manager backup -p` writes, which
+  E2 restores from) is left in place and nothing shipped too, but the
+  error wraps `errBackupSelfContained` instead: it names the file as a
+  self-contained backup, which wr restores from but does not back up
+  into, and says to move it aside to let backups resume and free the
+  local wal files kept for them. Before this it said the file was not a
+  bbolt file and gave no advice, though every tick fails and no wal file
+  is deleted until it is moved.
 - `daemonStopWait` (`cmd/root.go`) adds its 1s per 50MiB for the total
   size of the regular files under the `dbFile` directory (walked
   recursively, a symlink at `dbFile` followed) instead of
@@ -4015,6 +4024,17 @@ replaced that might be the only copy of data:
   writes since the backup, and deleted the file; with a checkpoint the
   open deleted a planted `00000000.wal` as redundant, and recovery
   deleted any `00000000` `.tmp`.
+- Amended 2026-12-10 (spec-free PR review pass 1, A5): a restore's
+  message names a backup directory as "backup directory <backup>", so a
+  restore from one says "recreated missing db file <dbFile> from backup
+  directory <backup>"; a one-file backup is still "backup file <backup>"
+  and an S3 one "s3 backup file <key>". The "recreated corrupt (?) db
+  file" message names the backup the same way. Every tick warning and
+  error naming a local backup does too, and the tick and recovery
+  warnings name the wal files, checkpoints and history segments they
+  report by their file names, such as `0000001b.wal`, not by decimal
+  numbers. Before this, every local backup was a "backup file", and the
+  corrupt message called an S3 backup "backup file <key>".
 
 **Package:** `jobqueue/`
 **File:** `jobqueue/store_open.go`, `jobqueue/store_restore.go`,
@@ -4075,11 +4095,11 @@ replaced that might be the only copy of data:
     byte-identical to before, and no `.restoring` exists.
 16. Given `dbFile` an empty regular file and a store-directory backup, when
     opened, then the store equals the backup and the message is
-    `"recreated missing db file <dbFile> from backup file <backup>"`; with
-    no backup, `dbFile` becomes an empty store, the message is `"created
-    new empty db file <dbFile>"` and it opens again; with `dbFile` a link
-    to an empty file and no backup, the store is made at the target and
-    the link kept; with a test hook writing to the file, or replacing it
+    `"recreated missing db file <dbFile> from backup directory <backup>"`;
+    with no backup, `dbFile` becomes an empty store, the message is
+    `"created new empty db file <dbFile>"` and it opens again; with `dbFile`
+    a link to an empty file and no backup, the store is made at the target
+    and the link kept; with a test hook writing to the file, or replacing it
     with a named pipe or a symbolic link to another empty file, after it
     was found empty, the open fails with
     `errDBFileChanged` naming `dbFile` and leaves what is there; with a
@@ -4123,9 +4143,10 @@ replaced that might be the only copy of data:
 20. Given an empty store directory at `dbFile`, or one holding only
     `VERSION.tmp`, `IDENTITY.tmp` and a backup stage, and a store-directory
     backup, when opened, then the store equals the backup, the message is
-    "recreated missing db file <dbFile> from backup file <backup>" and no
-    restore leftovers remain; with no backup, the store is made in the same
-    directory and the message is "created new empty db file <dbFile>"; with
+    "recreated missing db file <dbFile> from backup directory <backup>"
+    and no restore leftovers remain; with no backup, the store is made in
+    the same directory and the message is "created new empty db file
+    <dbFile>"; with
     a crash after the restored store recovered, the next open restores the
     backup; with a test hook writing `notes.txt` into the directory after
     the open found it empty, the open fails with `errDBFileChanged` and

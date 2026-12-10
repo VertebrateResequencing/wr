@@ -995,7 +995,11 @@ func TestLogStoreRecoverWALCutBeforeFolded(t *testing.T) {
 					reopened.mu.RUnlock()
 
 					So(rewound, ShouldResemble, historyPos{file: folded.file, off: wal.FrameHeader + wal.HeaderLen})
-					So(logLinesContaining(readLogFile(t, logPath), walFoldedRewoundLogMsg), ShouldHaveLength, 1)
+
+					lines := logLinesContaining(readLogFile(t, logPath), walFoldedRewoundLogMsg)
+					So(lines, ShouldHaveLength, 1)
+					So(lines[0], ShouldContainSubstring, "from_file="+filepath.Base(path))
+					So(lines[0], ShouldContainSubstring, "to_file="+filepath.Base(path))
 
 					Convey("and the checkpoints after it no longer hold that job's live entry, which the reopen "+
 						"dropped", func() {

@@ -55,6 +55,10 @@ project adheres to [Semantic Versioning](http://semver.org/).
   wr restores when started with that file as its `managerdbfile`. An older wr
   cannot open it, so go back to an older wr with the `.bolt-pre-<version>`
   files, not with such a backup.
+- Such a backup at `managerdbbkfile` restores a missing or corrupt
+  database, but the manager does not back up into it: each backup fails,
+  saying to move it aside, and the database directory keeps the files those
+  backups need until you do.
 - The resources of a command waiting to run again after a failure are now
   worked out afresh from the failed run each time, rather than only ever
   raised. With `--override 1`, a later, lower learned value can now lower

@@ -12088,7 +12088,7 @@ spec-free passes (code quality and usability) follow.
 Spec-free pass 1 areas A1-A4 were clean at 239d9b6f (below-the-bar notes
 added to the settled list).
 
-- [ ] A self-contained tar (`wr manager backup -p`) at managerdbbkfile
+- [x] A self-contained tar (`wr manager backup -p`) at managerdbbkfile
   restores the store, but every tick then refuses it with "not a store
   backup, self-contained backup or bbolt file: backup file ... is not a
   bbolt file, so it has been left in place" (dirTarget.moveAside, and the
@@ -12101,7 +12101,22 @@ added to the settled list).
   - Red: TestS1A5TarAtBackupLocation (scratch): tick error "...is not a
     bbolt file, so it has been left in place"; wal files 3 -> 8 over 5
     ticks.
-- [ ] Tick warnings log file numbers in decimal (backupSegmentsKeptLogMsg
+  - Approach: `dirTarget.moveAside` and the S3 `uploadBolt` share
+    `notBoltBackupError` (`jobqueue/store_backup.go`), which checks the
+    non-bbolt file with `hasTarMagic`: a tar is left in place with an error
+    wrapping the new `errBackupSelfContained`, naming it a self-contained
+    backup wr restores from but does not back up into, and saying to move
+    it aside to let backups resume and free the local wal files kept for
+    them; any other file keeps the `errNotABackup` "not a bbolt file"
+    error. CHANGELOG.md bullet under Changed; dated spec amendment in
+    `.docs/customdb/spec.md` (old-backup bullet), which had said every
+    non-bbolt one-file backup wraps `errNotABackup`.
+  - Tests: `jobqueue/store_backup_tick_test.go`
+    TestLogStoreIncrementalBackupOfConverted, "its self-contained backup at
+    a local db_bk" (two ticks) and "at an S3 db_bk": each tick wraps
+    `errBackupSelfContained`, names the file, says "move it aside", not
+    "not a bbolt file", and leaves the file byte-identical.
+- [x] Tick warnings log file numbers in decimal (backupSegmentsKeptLogMsg
   `segments=[26]`, backupStartedAgainLogMsg `first_wal_file=27`,
   backupCheckpointKeptLogMsg's file fields; also store_recover.go's
   walFoldedRewoundLogMsg) while the files are named in 8-digit hex, and
@@ -12110,3 +12125,23 @@ added to the settled list).
   directory backup as "backup directory".
   - Red: TestS1A5LogNumbersHex (scratch): `segments=[26]` with no
     `0000001a`.
+  - Approach: backupSegmentsKeptLogMsg, backupStartedAgainLogMsg and
+    backupCheckpointKeptLogMsg (`jobqueue/store_backup_tick.go`) and
+    walFoldedRewoundLogMsg (`jobqueue/store_recover.go`) log names from
+    `histSegmentPath("", n)`, `wal.SegmentPath("", n)` and
+    `checkpointPath("", n)`. `dirTarget.describe()` says "backup
+    directory <location>" when `form()` finds a directory, else "backup
+    file <location>"; the corrupt-restore message
+    (`jobqueue/store_restore.go`) now uses `describe()` too instead of a
+    hard-coded "backup file <location>", so a directory restore says
+    "from backup directory" and an S3 one "from s3 backup file". Pinned
+    restore-message expectations for directory and S3 backups updated in
+    `jobqueue/store_open_test.go` and `jobqueue/store_open_dirs_test.go`
+    (one-file backups keep "backup file"); dated spec amendment in E2 and
+    acceptance tests 16 and 20 reworded.
+  - Tests: `jobqueue/store_backup_tick_test.go`
+    TestLogStoreIncrementalBackupWarningsNameFiles (numbers 0x1a-0x1d, so
+    decimal or `%08d` fails) asserts "backup directory <path>", no "backup
+    file", and each file name; `jobqueue/store_recover_test.go`
+    TestLogStoreRecoverWALCutBeforeFolded asserts `from_file=` and
+    `to_file=` name the wal file.

@@ -544,8 +544,8 @@ func restoreCorruptLogStore(ctx context.Context, cfg storeConfig, cause error) (
 
 	s, err := openLogStoreFor(ctx, cfg)
 
-	return s, fmt.Sprintf("recreated corrupt (?) db file %s from backup file %s (error with original db file "+
-		"was: %s)", cfg.configuredDBFile, backup.location(), cause), err
+	return s, fmt.Sprintf("recreated corrupt (?) db file %s from %s (error with original db file "+
+		"was: %s)", cfg.configuredDBFile, backup.describe(), cause), err
 }
 
 // backupToRestore returns the backup cfg names, or nil if there is none,

@@ -28,6 +28,7 @@ package jobqueue
 // Tests of the log store's incremental backups (spec E4).
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -1730,6 +1731,54 @@ func TestLogStoreIncrementalBackupOfConverted(t *testing.T) {
 			})
 		})
 
+	Convey("Given a log store in production deployment and its self-contained backup at a local db_bk", t,
+		func() {
+			withManualBackupTicks()
+
+			cfg := incBackupConfig(t, internal.Production)
+			s := openIncBackupStore(ctx, cfg)
+			addIncTestJobs(ctx, s, "inc tar", 5)
+
+			var tarball bytes.Buffer
+			So(s.backup(&tarball), ShouldBeNil)
+			So(os.WriteFile(cfg.dbBkFile, tarball.Bytes(), dbFilePermission), ShouldBeNil)
+
+			Convey("each tick fails naming it a self-contained backup to move aside, leaving it in place and "+
+				"shipping nothing", func() {
+				for range 2 {
+					soSelfContainedRefused(s.backupTick(), "backup file "+cfg.dbBkFile)
+				}
+
+				So(cfg.dbBkFile+storeBoltPreInfix+convertVersion(), shouldNotExist)
+
+				got, err := os.ReadFile(cfg.dbBkFile)
+				So(err, ShouldBeNil)
+				So(got, ShouldResemble, tarball.Bytes())
+			})
+		})
+
+	Convey("Given a log store in production deployment and its self-contained backup at an S3 db_bk", t,
+		func() {
+			withManualBackupTicks()
+
+			fake := withFakeS3Objects()
+
+			cfg := incBackupConfig(t, internal.Production)
+			cfg.dbBkFile = storeWipeS3Backup
+			s := openIncBackupStore(ctx, cfg)
+			addIncTestJobs(ctx, s, "inc s3 tar", 5)
+
+			var tarball bytes.Buffer
+			So(s.backup(&tarball), ShouldBeNil)
+			fake.putData(storeWipeS3ProdKey, tarball.Bytes())
+
+			Convey("a tick fails naming it a self-contained backup to move aside, leaving it in place and "+
+				"shipping nothing", func() {
+				soSelfContainedRefused(s.backupTick(), "s3 backup file "+storeWipeS3ProdKey)
+				So(fake.keys(), ShouldResemble, []string{storeWipeS3ProdKey})
+			})
+		})
+
 	Convey("Given a store converted from bbolt in production deployment and no backup", t, func() {
 		withManualBackupTicks()
 
@@ -1856,6 +1905,16 @@ func TestLogStoreIncrementalBackupOfConverted(t *testing.T) {
 				So(fake.keys(), ShouldResemble, []string{storeWipeS3ProdKey})
 			})
 		})
+}
+
+// soSelfContainedRefused asserts that err is a tick's refusal of the
+// self-contained backup at the backup location it calls name: it says what the
+// file is and to move it aside, not that it is not bbolt.
+func soSelfContainedRefused(err error, name string) {
+	So(err, ShouldWrap, errBackupSelfContained)
+	So(err.Error(), ShouldContainSubstring, name+" ")
+	So(err.Error(), ShouldContainSubstring, "move it aside")
+	So(err.Error(), ShouldNotContainSubstring, "not a bbolt file")
 }
 
 func TestLogStoreIncrementalBackupAfterRecoveryCut(t *testing.T) {
@@ -4666,5 +4725,36 @@ func TestLogStoreBackupTickRefusalsUnderName(t *testing.T) {
 			So(err, ShouldWrap, errBackupStageTaken)
 			So(err.Error(), ShouldEqual, errBackupStageTaken.Error()+": "+filepath.Join(cfg.dbFile, backupStageName))
 		})
+	})
+}
+
+func TestLogStoreIncrementalBackupWarningsNameFiles(t *testing.T) {
+	ctx := context.Background()
+
+	Convey("Given a log store in production deployment that has made a backup directory", t, func() {
+		withManualBackupTicks()
+
+		cfg := incBackupConfig(t, internal.Production)
+		s := openIncBackupStore(ctx, cfg)
+		addIncTestJobs(ctx, s, "inc names", 3)
+		So(s.backupTick(), ShouldBeNil)
+
+		capture := captureLogsAtLevel("warn")
+
+		Convey("its tick warnings name that directory and the files they are about as they are named on disk",
+			func() {
+				s.warnSegmentsKept([]uint32{0x1a})
+				So(s.startBackupAgain(0x1b), ShouldBeNil)
+				s.keepCheckpoint(0x1c, historyPos{file: 0x1d, off: 1})
+
+				logged := capture.String()
+				So(logged, ShouldContainSubstring, "backup directory "+cfg.dbBkFile)
+				So(logged, ShouldNotContainSubstring, "backup file")
+				So(logged, ShouldContainSubstring, filepath.Base(histSegmentPath("", 0x1a)))
+				So(logged, ShouldContainSubstring, "first_wal_file="+wal.SegmentPath("", 0x1b))
+				So(logged, ShouldContainSubstring, "checkpoint="+filepath.Base(checkpointPath("", 0x1c)))
+				So(logged, ShouldContainSubstring, "hist_from_file="+wal.SegmentPath("", 0x1d))
+				So(logged, ShouldContainSubstring, "folded_file="+wal.SegmentPath("", s.inc.shippedFolded().file))
+			})
 	})
 }
