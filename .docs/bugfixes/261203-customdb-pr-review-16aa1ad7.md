@@ -12076,3 +12076,9 @@ A8 was clean (full diff review) at 72b0723b.
 ## Pass 28, 2026-12-10: CLEAN (spec-aware clean pass 1 of 2)
 
 All nine areas clean at 6de743f3 (A8 and A9 full diff reviews).
+
+## Pass 29, 2026-12-10: CLEAN (spec-aware clean pass 2 of 2)
+
+All nine areas clean at 1e489e25, each checked against its spec sections
+(A8 and A9 full diff reviews). The spec-aware review is complete; the
+spec-free passes (code quality and usability) follow.
