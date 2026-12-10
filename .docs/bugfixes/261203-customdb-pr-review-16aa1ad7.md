@@ -11292,3 +11292,19 @@
   Reachable only with a damaged backup, and harmless (the first tick then
   starts the backup again). Decision: add "and E2's recovery of
   .restoring" to the amendment. Doc only; batch with other pass 23 docs.
+
+## Pass 23, area A9 (cmd/tooling/docs), 2026-12-10
+
+- [ ] .docs/customdb/sprint-review/demo/run-demo.sh checks only that
+  DEMO_DIR is set, then rm -rf's $DEMO_DIR/base and, on success,
+  $DEMO_DIR/bin and the homes' db dirs, so DEMO_DIR=$HOME or any
+  non-empty dir loses those; a missing FIXTURE is noticed only after both
+  builds. Reviewer repro: a precious file under DEMO_DIR/base deleted.
+  Decision: refuse a DEMO_DIR that exists and is not empty (or work in a
+  mktemp dir under it and delete only that), and check FIXTURE is
+  readable before building.
+- [ ] run-demo.sh's stop can return 1 (`[ -e /proc/$pid ] && kill`) and
+  abort under set -e, skipping `stop develop` in the EXIT trap; and a
+  failed run leaves the ~10-13GB of copies though the header says they
+  are deleted at the end. Decision: make the kill test non-failing, and
+  have the EXIT trap remove the large files after stopping both sides.
