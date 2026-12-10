@@ -11926,3 +11926,20 @@ A1-A4 of pass 26 were clean at 7ff5ac9d. A5 found two more `..` gaps.
   unobservable as explained in the item notes; farmgate runs/p26a5fix test
   and race PASS. Accepted on the orchestrator's check; pass 27 reviews it
   fresh.
+
+## Pass 26, area A6 (open/record/stats), 2026-12-10
+
+- [ ] mayFollowLink builds the `.corrupt` it refuses from the configured
+  dbFile, not the path being followed (store_symlink.go:171-172). Opened as
+  `.` from a cwd whose `$PWD` is a link to the store (Go API), absDBFile
+  gives the link, but the check looks at `..corrupt` inside the store, so
+  a set-aside `.corrupt` beside the link is ignored and a new empty store
+  is made (spec 2d.1 refuses it for the absolute spelling); an entry named
+  `..corrupt` in the store would refuse spuriously. Decision: check
+  `path + storeCorruptSuffix` for the path being followed; the message
+  still names the `.corrupt` as configured where that names the same file
+  (else the checked path).
+  - Red: TestP26A6DotFromLinkedCwdSkipsCorruptRefusal (scratch): "open as
+    . err=<nil> msg="created new empty db file ."; target holds
+    [00000001.wal IDENTITY VERSION]" while the absolute spelling wraps
+    errCorruptBesideDBFile.
