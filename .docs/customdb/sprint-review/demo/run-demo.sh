@@ -43,6 +43,25 @@ if [ ! -f "$FIXTURE" ] || [ ! -r "$FIXTURE" ]; then
 fi
 mkdir -p "$DEMO_DIR"
 DEMO_DIR=$(cd "$DEMO_DIR" && pwd)
+
+# Installed before the builds, so a failed or interrupted build leaves no
+# DEMO_DIR/base or bin either. Before setup there is no manager to stop.
+stop() { # stop <side>, then make sure its verified pid is gone
+  local side=$1 pid
+  # no config: setup has not run, so no manager was started on this side
+  [ -f "$DEMO_DIR/home-$side/.wr_config.production.yml" ] || return 0
+  pid=$(cat "$DEMO_DIR/home-$side/.wr_production/pid" 2>/dev/null || true)
+  timeout 300 env -i PATH=/usr/bin:/bin HOME="$DEMO_DIR/home-$side" "$DEMO_DIR/bin/wr-$side" manager stop --deployment production > /dev/null 2>&1 || true
+  if [ -n "$pid" ] && [ -e "/proc/$pid" ] && tr '\0' ' ' < "/proc/$pid/cmdline" | grep -qF "$DEMO_DIR/bin/wr-$side manager start"; then
+    sleep 5
+    if [ -e "/proc/$pid" ]; then kill -9 "$pid" || true; fi
+  fi
+}
+clean() { # delete the large files this script made under DEMO_DIR
+  rm -rf "$DEMO_DIR/base" "$DEMO_DIR/bin" "$DEMO_DIR"/home-*/.wr_production/db*
+}
+trap 'stop new || true; stop develop || true; clean' EXIT
+
 mkdir -p "$DEMO_DIR/bin" "$DEMO_DIR/base"
 cd "$DEMO_DIR"
 
@@ -79,19 +98,6 @@ query() { # query <side> <label>
   t1=$(now)
   echo "$side: wr status -i $RG -z --limit 1 ($label) $(ms "$t0" "$t1") ms, $n lines"
 }
-stop() { # stop <side>, then make sure its verified pid is gone
-  local side=$1 pid
-  pid=$(cat "$DEMO_DIR/home-$side/.wr_production/pid" 2>/dev/null || true)
-  timeout 300 env -i PATH=/usr/bin:/bin HOME="$DEMO_DIR/home-$side" "$DEMO_DIR/bin/wr-$side" manager stop --deployment production > /dev/null 2>&1 || true
-  if [ -n "$pid" ] && [ -e "/proc/$pid" ] && tr '\0' ' ' < "/proc/$pid/cmdline" | grep -qF "$DEMO_DIR/bin/wr-$side manager start"; then
-    sleep 5
-    if [ -e "/proc/$pid" ]; then kill -9 "$pid" || true; fi
-  fi
-}
-clean() { # delete the large files this script made under DEMO_DIR
-  rm -rf "$DEMO_DIR/base" "$DEMO_DIR/bin" "$DEMO_DIR"/home-*/.wr_production/db*
-}
-trap 'stop new || true; stop develop || true; clean' EXIT
 
 setup new 53730
 setup develop 53732

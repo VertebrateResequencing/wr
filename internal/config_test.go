@@ -706,6 +706,33 @@ func TestConfig(t *testing.T) {
 			So(defConfig.ManagerDBBkFile, ShouldEqual, filepath.Join(dir, "db_bk"))
 		})
 
+		Convey("it leaves an absolute path holding .. naming what the kernel reaches through a linked "+
+			"directory, removing only trailing and doubled separators", func() {
+			root := t.TempDir()
+			sub := filepath.Join(root, "real", "sub")
+			So(os.MkdirAll(sub, 0o700), ShouldBeNil)
+			So(os.Mkdir(filepath.Join(root, "data"), 0o700), ShouldBeNil)
+			So(os.Symlink(sub, filepath.Join(root, "data", "link")), ShouldBeNil)
+
+			dotDot := filepath.Join(root, "data", "link") + "/../wrdb"
+			So(os.WriteFile(dotDot, []byte("db"), 0o600), ShouldBeNil)
+
+			reached, err := os.Stat(filepath.Join(root, "real", "wrdb"))
+			So(err, ShouldBeNil)
+
+			defConfig.ManagerDBFile = dotDot
+			defConfig.ManagerDBBkFile = filepath.Join(root, "data", "link") + "/..//db_bk/"
+
+			defConfig.convRelativeToAbsPaths()
+
+			So(defConfig.ManagerDBFile, ShouldEqual, dotDot)
+			So(defConfig.ManagerDBBkFile, ShouldEqual, filepath.Join(root, "data", "link")+"/../db_bk")
+
+			named, err := os.Stat(defConfig.ManagerDBFile)
+			So(err, ShouldBeNil)
+			So(os.SameFile(named, reached), ShouldBeTrue)
+		})
+
 		Convey("it can convert the relative to an actual Abs path", func() {
 			tempHome := t.TempDir()
 

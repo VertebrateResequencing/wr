@@ -122,7 +122,9 @@ func openStoppedStore(dbDir string) (*logStore, error) {
 // has no VERSION, rather than one that would become a new, empty store. Any
 // entry at VERSION counts, so that one that is not a regular file, even a
 // dangling symbolic link, is refused as such when the store is opened (see
-// refuseStoreNamesTaken).
+// refuseStoreNamesTaken). VERSION is looked for by appending it to dir, not
+// joining it, which would clean a ".." in dir as text, so it is looked for in
+// the directory the kernel reaches, as dir is stat'd (see cleanStorePath).
 func checkStoreDir(dir, name string) error {
 	info, err := os.Stat(dir)
 	if err != nil {
@@ -133,7 +135,7 @@ func checkStoreDir(dir, name string) error {
 		return fmt.Errorf("%w: %s", errNotStoreDir, name)
 	}
 
-	if _, err = os.Lstat(filepath.Join(dir, storeVersionFile)); errors.Is(err, fs.ErrNotExist) {
+	if _, err = os.Lstat(dir + string(filepath.Separator) + storeVersionFile); errors.Is(err, fs.ErrNotExist) {
 		return fmt.Errorf("%w: %s has no %s", errNotStoreDir, name, storeVersionFile)
 	}
 

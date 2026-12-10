@@ -230,6 +230,107 @@ func TestStoreDBFileTrailingSlash(t *testing.T) {
 	})
 }
 
+func TestStoreDBFileDotDotAfterLinkedDir(t *testing.T) {
+	if runnermode || servermode {
+		return
+	}
+
+	ctx := context.Background()
+
+	Convey("Given a db file configured as an absolute path going up out of a linked directory", t, func() {
+		cfg, root := logStoreOpenConfig(t)
+		sub := filepath.Join(root, "real", "sub")
+		So(os.MkdirAll(sub, 0o700), ShouldBeNil)
+		So(os.Mkdir(filepath.Join(root, "data"), 0o700), ShouldBeNil)
+		So(os.Symlink(sub, filepath.Join(root, "data", "link")), ShouldBeNil)
+
+		cfg.dbFile = filepath.Join(root, "data", "link") + "/../wrdb"
+		cfg.dbBkFile = filepath.Join(root, "absent")
+		reached := filepath.Join(root, "real", "wrdb")
+		lexical := filepath.Join(root, "data", "wrdb")
+
+		Convey("ResolveDBFile, with or without a trailing slash, names the file the kernel reaches", func() {
+			plantFileHolding(cfg.dbFile, "db")
+
+			want, err := os.Stat(reached)
+			So(err, ShouldBeNil)
+
+			for _, dbFile := range []string{cfg.dbFile, cfg.dbFile + "/"} {
+				resolved, errr := ResolveDBFile(dbFile)
+				So(errr, ShouldBeNil)
+
+				got, errs := os.Stat(resolved)
+				So(errs, ShouldBeNil)
+				So(os.SameFile(got, want), ShouldBeTrue)
+			}
+		})
+
+		Convey("an open makes the store, and its lock beside it, where the kernel reaches it", func() {
+			result := openRestoring(ctx, cfg)
+			So(result.err, ShouldBeNil)
+
+			So(filepath.Join(reached, storeVersionFile), shouldExist)
+			So(reached+storeLockSuffix, shouldExist)
+			So(lexical, shouldNotExist)
+			So(lexical+storeLockSuffix, shouldNotExist)
+		})
+
+		Convey("with a store there, an export, a read and a compaction of it work on that store", func() {
+			reachedCfg := cfg
+			reachedCfg.dbFile = reached
+			closedLogStoreWithBackup(ctx, reachedCfg)
+
+			So(ExportStore(cfg.dbFile, io.Discard), ShouldBeNil)
+
+			read := 0
+
+			So(ReadStore(cfg.dbFile, func(bool, *Job) error {
+				read++
+
+				return nil
+			}), ShouldBeNil)
+			So(read, ShouldEqual, 1)
+
+			_, err := CompactDBFileStats(cfg.dbFile, "")
+			So(err, ShouldBeNil)
+			So(lexical, shouldNotExist)
+		})
+	})
+
+	Convey("Given a backup directory configured as an absolute path going up out of a linked directory", t,
+		func() {
+			withManualBackupTicks()
+
+			cfg := incBackupConfig(t, internal.Production)
+			root := filepath.Dir(cfg.dbFile)
+			sub := filepath.Join(root, "real", "sub")
+			So(os.MkdirAll(sub, 0o700), ShouldBeNil)
+			So(os.Mkdir(filepath.Join(root, "data"), 0o700), ShouldBeNil)
+			So(os.Symlink(sub, filepath.Join(root, "data", "link")), ShouldBeNil)
+
+			cfg.dbBkFile = filepath.Join(root, "data", "link") + "/../bk/"
+			reached := filepath.Join(root, "real", "bk")
+
+			Convey("a tick backs up to, and an open restores from, the directory the kernel reaches", func() {
+				s, err := openLogStoreLocked(ctx, cfg)
+				So(err, ShouldBeNil)
+
+				addIncTestJobs(ctx, s, "dotdot backup", 2)
+				So(s.backupTick(), ShouldBeNil)
+				So(s.close(ctx), ShouldBeNil)
+
+				So(filepath.Join(reached, storeVersionFile), shouldExist)
+				So(filepath.Join(root, "data", "bk"), shouldNotExist)
+
+				So(os.RemoveAll(cfg.dbFile), ShouldBeNil)
+
+				result := openRestoring(ctx, cfg)
+				So(result.err, ShouldBeNil)
+				So(result.msg, ShouldStartWith, "recreated missing db file "+cfg.dbFile+" from backup")
+			})
+		})
+}
+
 func TestStoreOpenEmptyDirectory(t *testing.T) {
 	if runnermode || servermode {
 		return

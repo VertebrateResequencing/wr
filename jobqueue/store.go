@@ -31,7 +31,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"path/filepath"
 	"slices"
 	"time"
 
@@ -276,22 +275,25 @@ func (cfg storeConfig) cleaned() storeConfig {
 	return cfg
 }
 
-// cleanStorePath returns path, a dbFile or a dbBkFile, as filepath.Clean gives
-// it, so that a path configured with a trailing slash, such as "queue.db/",
+// cleanStorePath returns path, a dbFile or a dbBkFile, as internal.CleanPath
+// gives it, so that a path configured with a trailing slash, such as "queue.db/",
 // names the same file as one without, and the names made by adding to it,
 // such as its lock (dbFile + ".lock"), and the ".corrupt", ".restoring" and
 // ".upgrade" beside it, are beside it, not in it: else two managers, one
 // configured with the slash, would each lock a different file and open the
 // same store. Every entry point that takes a dbFile cleans it first, and its
 // messages and errors name it cleaned, as wr's config already gives a
-// relative path joined to the manager directory, which cleans it. "" (no
-// backup) and an S3 location are returned as they are.
+// relative path joined to the manager directory, which cleans it. A path
+// holding a ".." element keeps it, as wr's config does, so its lock and
+// sidecars are beside the file the kernel reaches through a linked directory
+// before the "..", where resolveDBFile has the store worked on. "" (no backup)
+// and an S3 location are returned as they are.
 func cleanStorePath(path string) string {
 	if path == "" || internal.InS3(path) {
 		return path
 	}
 
-	return filepath.Clean(path)
+	return internal.CleanPath(path)
 }
 
 // lockStoreResolving takes the lock of the store cfg names, beside its dbFile

@@ -45,6 +45,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"runtime/debug"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -246,6 +247,34 @@ func ProcMeminfoMBs() (int, error) {
 	// convert bytes to MB
 	//nolint:gosec // total memory in MB always fits in an int on supported platforms
 	return int((v.Total / 1024) / 1024), err
+}
+
+// CleanPath returns path as filepath.Clean gives it, so that a path given with
+// a trailing slash names what it names without one, unless path holds a ".."
+// element (see HoldsDotDot). Such a path is not cleaned as text, as the kernel
+// goes up from where a symbolic link to a directory before the ".." leads, not
+// from the link, so removing the ".." with the element before it could name a
+// different file; only its trailing and doubled separators are removed.
+func CleanPath(path string) string {
+	if !HoldsDotDot(path) {
+		return filepath.Clean(path)
+	}
+
+	sep := string(filepath.Separator)
+	cleaned := strings.Join(slices.DeleteFunc(strings.Split(path, sep), func(element string) bool {
+		return element == ""
+	}), sep)
+
+	if strings.HasPrefix(path, sep) {
+		return sep + cleaned
+	}
+
+	return cleaned
+}
+
+// HoldsDotDot reports whether path has a ".." element.
+func HoldsDotDot(path string) bool {
+	return slices.Contains(strings.Split(path, string(filepath.Separator)), "..")
 }
 
 // LogClose is for use to Close() an object during a defer when you don't care

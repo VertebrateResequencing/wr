@@ -1374,6 +1374,17 @@ with `failures`; it never stops the manager.
   configured with the slash and one without could open one store at once,
   and `.corrupt`, `.restoring` and the `.upgrade` sidecar landed inside it
   too; develop's bbolt open failed on `queue.db/`.
+  Amended 2026-12-10 (PR review pass 24, A9): a path holding a `..`
+  element is not cleaned as text, by the config or at those entry points;
+  only its trailing and doubled separators are removed (`internal.CleanPath`).
+  The kernel goes up from where a linked directory before the `..` leads,
+  so `/data/link/../wrdb`, with `link` leading to `/real/sub`, is
+  `/real/wrdb`, which develop opened, where cleaning gave `/data/wrdb`.
+  The lock and the `.upgrade` sidecar are built from that spelling, so
+  they are beside the file the kernel reaches. `resolveDBFile` (and
+  `ResolveDBFile`) and a local backup directory follow the links before a
+  `..` as the kernel does, so the store and its backup are worked on
+  there, as joining names to a path holding `..` would clean it.
 - At open, `dbFile` may be: absent; a store directory; a bbolt file (bbolt meta
   magic `0xED0CDAED` on its first meta page, or, as bbolt falls back to it, on
   its second meta page at one of the page sizes bbolt tries, 1KiB to 16MiB, with

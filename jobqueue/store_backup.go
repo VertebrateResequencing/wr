@@ -268,10 +268,14 @@ type backupTarget interface {
 }
 
 // backupTargetAt returns the backupTarget of dbBkFile, a local path or an S3
-// url (see s3BackupLocation) for a manager of the given deployment.
+// url (see s3BackupLocation) for a manager of the given deployment. A local
+// path holding a ".." element, which cleanStorePath keeps, is worked on at the
+// path the kernel reaches by it (see reachedPath), named as configured, so that
+// the paths joined to it, which joining cleans, are in the directory made or
+// read there; one the kernel cannot reach is kept, failing as the kernel does.
 func backupTargetAt(dbBkFile, deployment string) (backupTarget, error) {
 	if !internal.InS3(dbBkFile) {
-		return dirTarget{path: dbBkFile}, nil
+		return localBackupTarget(dbBkFile), nil
 	}
 
 	objects, key, err := s3BackupLocation(dbBkFile, deployment)
@@ -727,6 +731,21 @@ func (t s3Target) walkUnder(prefix string, fn func(entry muxfys.RemoteAttr) erro
 type dirTarget struct {
 	path string
 	name string
+}
+
+// localBackupTarget returns the dirTarget of dbBkFile, a local path (see
+// backupTargetAt).
+func localBackupTarget(dbBkFile string) dirTarget {
+	if !internal.HoldsDotDot(dbBkFile) {
+		return dirTarget{path: dbBkFile}
+	}
+
+	path, err := reachedPath(dbBkFile)
+	if err != nil {
+		path = dbBkFile
+	}
+
+	return dirTarget{path: path, name: dbBkFile}
 }
 
 // removeAll removes the backup at t.path, a file, or a directory's files a

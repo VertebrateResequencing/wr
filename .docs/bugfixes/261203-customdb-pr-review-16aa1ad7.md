@@ -11536,7 +11536,7 @@
 
 ## Pass 24, area A9 (cmd/tooling/docs), 2026-12-10
 
-- [ ] internal/config.go convRelativeToAbsPath and jobqueue/store.go
+- [x] internal/config.go convRelativeToAbsPath and jobqueue/store.go
   cleanStorePath filepath.Clean absolute paths, so an absolute
   managerdbfile like /data/link/../wrdb (link -> /real/sub) becomes
   /data/wrdb where the kernel (and develop, which left absolute paths
@@ -11548,8 +11548,62 @@
   cleaned as text — only trailing (and doubled) separators are removed —
   in both places; paths without `..` are cleaned as now (pass 11's
   trailing-slash purpose). Amend the spec's Location amendment.
-- [ ] run-demo.sh sets its EXIT trap only after the builds, so a failed
+  - Red command: `go test -tags netgo --count 1 ./internal -run
+    'TestConfig$'` and `go test -tags netgo --count 1 ./jobqueue -run
+    TestStoreDBFileDotDotAfterLinkedDir` on HEAD with the new tests: FAIL.
+    config_test.go line 728: ManagerDBFile `.../data/wrdb`, expected
+    `.../data/link/../wrdb`; store_open_dirs_test.go line 263:
+    ResolveDBFile gave `.../data/wrdb` (stat: no such file), line 272: the
+    open made no `.../real/wrdb/VERSION`; line 283 (once the open passed):
+    ExportStore said `.../data/link/../wrdb has no VERSION`; line 318 (once
+    the config kept `..`, before the backup fix): a backup tick to
+    `link/../bk/` failed `open .../data/bk/IDENTITY.tmp: no such file`, as
+    makeDir made the kernel's `real/bk` but joins named the cleaned one.
+  - Approach: `internal.CleanPath` (internal/utils.go) is filepath.Clean
+    unless the path holds a `..` element (`internal.HoldsDotDot`); then
+    only trailing and doubled separators are removed. convRelativeToAbsPath
+    uses it for absolute paths (relative ones are still joined to the
+    manager directory, which cleans them, as develop did); cleanStorePath
+    uses it (S3 and "" untouched), so config, lock, `.upgrade` sidecar
+    (Serve's, the converter's via configuredDBFile, and `wr manager
+    status`'s read) share one spelling. As every store path is joined to
+    dbFile, and joining cleans, resolveDBFile/ResolveDBFile now start from
+    the path the kernel reaches (reachedDBFile: the directory's links
+    followed by EvalSymlinks, last element kept; ENOENT through a missing
+    directory, as before for link targets; reachedPath shared with
+    linkedPath). A local backup directory holding `..` is worked on at the
+    reached path, named as configured (localBackupTarget). checkStoreDir
+    appends VERSION rather than joining it. Audit: other dbFile users are
+    cmd/cloud.go (all via ResolveDBFile), cmd/root.go dbFileSize
+    (EvalSymlinks), cmd/manager.go (CompactDBFileStats, ReadDBUpgradeStatus
+    of config.ManagerDBFile); no other Clean of dbFile/dbBkFile. Spec
+    Location amendment gains a 2026-12-10 note.
+  - Tests: TestConfig's new `..` case (internal/config_test.go: value kept,
+    names the kernel's file, trailing and doubled separators removed);
+    TestStoreDBFileDotDotAfterLinkedDir (store_open_dirs_test.go:
+    ResolveDBFile with and without a trailing slash; open makes the store
+    and lock at `real/wrdb`, nothing at `data/wrdb`; export, read and
+    compaction; backup tick and restore through `link/../bk/`). The
+    trailing-slash tests (TestStoreDBFileTrailingSlash, TestConfig's
+    absolute-path case) still pass.
+- [x] run-demo.sh sets its EXIT trap only after the builds, so a failed
   or interrupted build leaves DEMO_DIR/base (~20MB) and bin, though the
   header says they are deleted whether it succeeded or failed, and the
   non-empty guard then refuses a rerun there. Decision: install the EXIT
   trap right after DEMO_DIR is created, before the builds.
+  - Red: HEAD's script with a fake failing `go` first on PATH, a dummy
+    FIXTURE and an empty scratch DEMO_DIR: rc=3, DEMO_DIR left holding
+    base/ (20M) and bin/.
+  - Approach: stop, clean and the EXIT trap now sit right after DEMO_DIR is
+    made absolute, before the builds. stop returns at once when the side
+    has no config yet (setup has not run, so no manager was started),
+    rather than running a possibly missing binary with no config. Same
+    check after: rc=3, DEMO_DIR empty; `bash -n` passes.
+
+  Both fixed: internal.CleanPath keeps `..` paths (only separators
+  trimmed) in config and cleanStorePath; the store and a local backup are
+  then worked on at the path the kernel reaches (reachedDBFile,
+  localBackupTarget; ENOENT through a missing dir); checkStoreDir appends
+  VERSION. Demo EXIT trap set before the builds. Six mutants killed;
+  farmgate runs/p24a9fix test and race PASS. Accepted on the
+  orchestrator's check; pass 25 A5/A6/A9 review it fresh.

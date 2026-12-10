@@ -34,34 +34,44 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"syscall"
+
+	"github.com/VertebrateResequencing/wr/internal"
 )
 
-// storeMaxLinks is how many symbolic links resolveDBFile follows before it
-// gives up, as Linux's path lookup does.
-const storeMaxLinks = 40
+const (
+	// storeMaxLinks is how many symbolic links resolveDBFile follows before it
+	// gives up, as Linux's path lookup does.
+	storeMaxLinks = 40
+
+	// storeLookupOp is the op of the error a lookup of dbFile through its
+	// links fails with, as an open of dbFile would.
+	storeLookupOp = "open"
+)
 
 // ResolveDBFile returns dbFile, or, if it is a symbolic link, the path the
 // last of the links it leads through names, whether or not anything is there,
-// which is where a manager start opens the store (spec E2), so where a cloud
-// teardown or deploy works on it (spec E7). Unlike an open, it does not refuse
-// a ".corrupt" beside a dbFile that is a link, which a teardown never touches
-// and the next open refuses. Its errors name dbFile as configured.
+// or, if it holds a ".." element, the path the kernel reaches by it (see
+// reachedDBFile), which is where a manager start opens the store (spec E2), so
+// where a cloud teardown or deploy works on it (spec E7). Unlike an open, it
+// does not refuse a ".corrupt" beside a dbFile that is a link, which a teardown
+// never touches and the next open refuses. Its errors name dbFile as
+// configured.
 func ResolveDBFile(dbFile string) (string, error) {
 	return followDBFileLinks(cleanStorePath(dbFile), false)
 }
 
 // resolveDBFile returns dbFile, or, if it is a symbolic link, the path the
-// last of the links it leads through names, whether or not anything is there
-// (spec E2): the store is opened, converted, restored and wiped there, as the
-// bbolt store opened or created its file at a link's target, while its lock
-// stays beside dbFile. Working at the link itself would rename or replace the
-// link, and build the store beside it rather than where it points. A ".corrupt"
-// beside a dbFile that is a link was not left by a restore, which works at the
-// target, so it is refused as beside any dbFile that is not a store directory
-// (see refuseCorruptBeside). An error looking at a link's target names it as
+// last of the links it leads through names, whether or not anything is there,
+// or, if it holds a ".." element, the path the kernel reaches by it (spec E2,
+// see reachedDBFile): the store is opened, converted, restored and wiped
+// there, as the bbolt store opened or created its file at a link's target,
+// while its lock stays beside dbFile. Working at the link itself would rename
+// or replace the link, and build the store beside it rather than where it
+// points. A ".corrupt" beside a dbFile that is a link was not left by a
+// restore, which works at the target, so it is refused as beside any dbFile
+// that is not a store directory (see refuseCorruptBeside). An error looking at a link's target names it as
 // dbFile, as configured, as an error opening dbFile through the links would.
 func resolveDBFile(dbFile string) (string, error) {
 	return followDBFileLinks(dbFile, true)
@@ -70,7 +80,10 @@ func resolveDBFile(dbFile string) (string, error) {
 // followDBFileLinks is resolveDBFile, refusing a ".corrupt" beside a dbFile
 // that is a link only if refuseCorrupt.
 func followDBFileLinks(dbFile string, refuseCorrupt bool) (string, error) {
-	path := dbFile
+	path, err := reachedDBFile(dbFile)
+	if err != nil {
+		return "", err
+	}
 
 	for followed := 0; ; followed++ {
 		target, err := linkTarget(path)
@@ -83,9 +96,26 @@ func followDBFileLinks(dbFile string, refuseCorrupt bool) (string, error) {
 		}
 
 		if path, err = linkedPath(path, target); err != nil {
-			return "", &fs.PathError{Op: "open", Path: dbFile, Err: lookupErrno(err)}
+			return "", &fs.PathError{Op: storeLookupOp, Path: dbFile, Err: lookupErrno(err)}
 		}
 	}
+}
+
+// reachedDBFile returns dbFile, or, if it holds a ".." element, which
+// cleanStorePath keeps, the path the kernel reaches by it (see reachedPath),
+// so that the paths built from it by joining names to it, which cleans them,
+// name what the kernel reaches. Its error names dbFile, as configured.
+func reachedDBFile(dbFile string) (string, error) {
+	if !internal.HoldsDotDot(dbFile) {
+		return dbFile, nil
+	}
+
+	path, err := reachedPath(dbFile)
+	if err != nil {
+		return "", &fs.PathError{Op: storeLookupOp, Path: dbFile, Err: lookupErrno(err)}
+	}
+
+	return path, nil
 }
 
 // linkTarget returns the path the symbolic link at path names, as the link
@@ -121,25 +151,34 @@ func mayFollowLink(dbFile string, followed int, refuseCorrupt bool) error {
 }
 
 // linkedPath returns the path that target, read from the symbolic link at
-// link, names, as the kernel resolves it: relative to link's directory if it is
-// relative, with its directory's links followed before any ".." in it, so that
-// one goes up from where a linked directory leads rather than from the link.
-// Its last element is left unresolved, for resolveDBFile to follow if it is a
-// link. A last element of "." or ".." joins the resolved directory as the
-// kernel would take it. If its directory does not exist, all of it is left
-// unresolved, unless target holds a ".." element, which the kernel cannot
-// pass through a missing directory, so that is ENOENT, as an open through the
-// link fails with, rather than a path lexically cleaned to one the link does
-// not lead to.
+// link, names, as the kernel resolves it (see reachedPath): relative to link's
+// directory if it is relative.
 func linkedPath(link, target string) (string, error) {
-	upward := slices.Contains(strings.Split(target, string(filepath.Separator)), "..")
-
 	if !filepath.IsAbs(target) {
 		target = filepath.Dir(link) + string(filepath.Separator) + target
 	}
 
-	i := strings.LastIndexByte(target, filepath.Separator) // target holds one now
-	dir, base := target[:i+1], target[i+1:]
+	return reachedPath(target)
+}
+
+// reachedPath returns the path that path names as the kernel resolves it, with
+// its directory's links followed before any ".." in it, so that one goes up
+// from where a linked directory leads rather than from the link. Its last
+// element is left unresolved, for resolveDBFile to follow if it is a link. A
+// last element of "." or ".." joins the resolved directory as the kernel would
+// take it. If its directory does not exist, all of it is left unresolved,
+// unless path holds a ".." element, which the kernel cannot pass through a
+// missing directory, so that is ENOENT, as an open of path fails with, rather
+// than a path lexically cleaned to one path does not lead to.
+func reachedPath(path string) (string, error) {
+	upward := internal.HoldsDotDot(path)
+
+	if !strings.ContainsRune(path, filepath.Separator) {
+		path = "." + string(filepath.Separator) + path
+	}
+
+	i := strings.LastIndexByte(path, filepath.Separator)
+	dir, base := path[:i+1], path[i+1:]
 
 	resolved, err := filepath.EvalSymlinks(dir)
 	if errors.Is(err, fs.ErrNotExist) {
@@ -147,7 +186,7 @@ func linkedPath(link, target string) (string, error) {
 			return "", syscall.ENOENT
 		}
 
-		return filepath.Clean(target), nil
+		return filepath.Clean(path), nil
 	}
 
 	if err != nil {
