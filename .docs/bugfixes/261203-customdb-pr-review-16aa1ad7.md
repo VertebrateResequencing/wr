@@ -11964,3 +11964,17 @@ A1-A4 of pass 26 were clean at 7ff5ac9d. A5 found two more `..` gaps.
   restart: delivery-queue row 22, pre-existing with a load-matched A/B),
   rerun runs/p26a6fix-r2 test PASS. Accepted on the orchestrator's check;
   pass 27 reviews it fresh.
+
+## Pass 26, area A7 (convert+glue), 2026-12-10
+
+- [ ] Since b82425ec made a relative dbFile absolute, checkFreeSpaceFor's
+  "where" text adds "(on <cwd>)" for a relative dbFile with no link
+  (Go API only): `converting queue.db needs 32768 bytes free in . (on
+  /tmp/.../001)`; the spec (pass 7 A5 amendment) and its doc add it only
+  when a link leads elsewhere. Same call in store_restore.go:905.
+  Decision: add "(on dir)" only when the configured dir, made absolute as
+  absDBFile does, is not dir (sameAbsPath), at both sites.
+  - Red: TestP26A7RelativeFreeSpaceWhere (scratch; cwd holds a bbolt
+    queue.db, storeFreeSpaceHook 1, openStore dbFile "queue.db"): message
+    has "in . (on /tmp/...)"; with absDBFile stubbed to identity it reads
+    "in ., which has 1".
