@@ -1001,6 +1001,15 @@ whether `openStore` (including E2's recovery of `.restoring`), E6 compact,
    note excused `walFrom` going missing at any later open: a reopen after the
    removal wrote acknowledged jobs into the remade `walFrom`, and losing it
    before a newer checkpoint opened silently without those jobs.
+   Amended 2026-12-10 (PR review pass 24, A1): that checkpoint failing fails
+   the open only while `backup-cuts` still notes the newest checkpoint's
+   `walFrom` removed as torn, as when it failed before publishing. One that
+   failed after publishing, so that `walFrom` moved past the noted file (its
+   Refs left unswapped, or a file it made redundant not deleted), is logged
+   as the checkpointer logs a failed checkpoint, and the store is served.
+   Before this, any failure failed the open with an error that did not
+   mention the torn file, though the note no longer applied, and the next
+   start succeeded.
    Amended 2026-12-05 (PR review pass 6, A2): with no checkpoint and no
    wal file at all, F past file 1's start is a missing file number, so
    `errStoreCorrupt`: history folded records of a file 1 that is gone,

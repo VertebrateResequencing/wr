@@ -1620,6 +1620,15 @@ func (s *logStore) removeRecordFile(file uint32) (bool, error) {
 	return errRm == nil, errors.Join(err, errRm)
 }
 
+// checkpointFrom returns the walFrom of the newest checkpoint, or 0 if there is
+// none.
+func (s *logStore) checkpointFrom() uint32 {
+	s.ckptMu.Lock()
+	defer s.ckptMu.Unlock()
+
+	return s.ckptFrom
+}
+
 // startCheckpointer starts the checkpointer goroutine, which close stops.
 func (s *logStore) startCheckpointer() {
 	s.ckptStop = make(chan struct{})

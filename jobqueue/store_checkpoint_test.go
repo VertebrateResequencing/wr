@@ -3070,12 +3070,3 @@ func checkpointedRecord(s *logStore, ref wal.Ref, typ logRecordType, k logKey) (
 
 	return parsed, err
 }
-
-// checkpointFrom returns the walFrom of the newest checkpoint, or 0 if there is
-// none.
-func (s *logStore) checkpointFrom() uint32 {
-	s.ckptMu.Lock()
-	defer s.ckptMu.Unlock()
-
-	return s.ckptFrom
-}

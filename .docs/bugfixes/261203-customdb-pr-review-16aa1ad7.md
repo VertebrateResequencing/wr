@@ -11345,7 +11345,7 @@
 
 ## Pass 24, area A1 (live log), 2026-12-10
 
-- [ ] openBackedLogStore's torn-note checkpoint (6cd52611) fails the open
+- [x] openBackedLogStore's torn-note checkpoint (6cd52611) fails the open
   on any checkpoint error, including those checkpointLocked returns after
   publishing and moving ckptFrom (errCheckpointRefsUnswapped, a failed
   deleteRedundant unlink), which the periodic checkpointer only logs; the
@@ -11355,3 +11355,39 @@
   after a failed checkpoint, fail the open only if the note still applies
   (removedAsTorn of the current checkpointFrom); otherwise log the error
   as runCheckpointer does and return the store.
+  - Red: `go test -tags netgo --count 1 ./jobqueue -run
+    'TestLogStoreTornWALFromNoteCheckpointFails'` at HEAD fails in the
+    cleanup case (the pre-publish case passes):
+    `Line 833: Expected: nil Actual: 'remove
+    /tmp/TestLogStoreTornWALFromNoteCheckpointFails544467865/004/store/00000002.ckpt:
+    directory not empty'`, `--- FAIL:
+    TestLogStoreTornWALFromNoteCheckpointFails (0.04s)`.
+  - Approach: openBackedLogStore reads the note through walFromNotedTorn
+    (removedAsTorn of checkpointFrom, under ckptMu, holding the backup's
+    tickMu if it has one, since a tick's forgetRecoveryCuts clears the map
+    without ckptMu). After a failed checkpoint it fails the open only if
+    walFromNotedTorn still holds; otherwise it logs checkpointFailedLogMsg
+    via checkpointFailures.note with s.underName(err), as runCheckpointer
+    does, and returns the store. checkpointFrom moved from
+    store_checkpoint_test.go to store_checkpoint.go. Spec Recovery step 4
+    gets a 2026-12-10 amendment.
+  - Test: TestLogStoreTornWALFromNoteCheckpointFails (store_recover_test.go)
+    covers a checkpoint failing before publishing (logCheckpointWriteHook
+    ENOSPC: the open fails wrapping ENOSPC; the next open succeeds with
+    the checkpoint past walFrom and 3 live jobs) and one that publishes
+    but cannot delete the old checkpoint (the reviewer's rename hook: the
+    open succeeds past walFrom, logs one checkpoint-failed line naming
+    "directory not empty", serves an add, and reopens with 6 live jobs).
+  - Verified: mutants (revert; never fail the open; note checked against
+    the ckptFrom captured before the checkpoint) are each killed by
+    TestLogStoreTornWALFromNoteCheckpointFails, the only failure in the
+    local `TestStore|TestLogStore|TestBolt|WALFrom|Torn|Recover` run. go
+    vet clean on all five tag sets; make lint 0 issues three times with
+    fresh caches; the local targeted run passes; farmgate
+    runs/p24a1fix test PASS (1457 passed) and race PASS (1457 passed).
+
+  Fixed: walFromNotedTorn (under inc.tickMu when backed, then ckptMu via
+  checkpointFrom) decides; a failed open checkpoint fails the open only
+  while the note still applies, else is logged as checkpoint failed.
+  Three mutants killed; farmgate runs/p24a1fix test and race PASS.
+  Accepted on the orchestrator's check.

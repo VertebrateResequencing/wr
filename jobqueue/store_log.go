@@ -505,6 +505,18 @@ func (s *logStore) addNewJobs(jobs []*Job, ignoreAdded bool, guard *rerunGuard) 
 	return stored, err
 }
 
+// walFromNotedTorn reports whether backup-cuts notes the newest checkpoint's
+// walFrom removed as torn (see removedAsTorn), holding the backup's tickMu, if
+// it has one, as a tick may forget the cuts.
+func (s *logStore) walFromNotedTorn() bool {
+	if s.inc != nil {
+		s.inc.tickMu.Lock()
+		defer s.inc.tickMu.Unlock()
+	}
+
+	return s.removedAsTorn(s.checkpointFrom())
+}
+
 // jobOfFlat returns the job of a flat spec, decoded with ch, and a flat run
 // state.
 func jobOfFlat(spec, state []byte, ch codec.Handle) (*Job, error) {
@@ -535,23 +547,36 @@ func jobOfFlat(spec, state []byte, ch codec.Handle) (*Job, error) {
 // the note no longer names the checkpoint's walFrom: else it would excuse
 // losing every wal file from walFrom on, with the writes they hold, as the
 // absent file a torn header's removal leaves (see walFromAbsent), until a
-// backup tick forgets it, which a store with no backup never makes.
+// backup tick forgets it, which a store with no backup never makes. That
+// checkpoint failing fails the open only while the note still names the
+// newest checkpoint's walFrom: one that failed after publishing, as when it
+// could not delete a file it made redundant, is logged as the checkpointer
+// logs its failures, and the store is returned.
 func openBackedLogStore(ctx context.Context, dir, name string, inc *incBackup) (*logStore, error) {
 	s, err := recoverLogStore(ctx, dir, name, inc, deleteRedundantFiles)
 	if err != nil {
 		return nil, err
 	}
 
-	// read before the backup ticker starts, as a tick may forget the cuts.
-	tornNoted := s.removedAsTorn(s.ckptFrom)
+	tornNoted := s.walFromNotedTorn()
 
 	s.startBackground()
 
-	if tornNoted {
-		if err = s.checkpoint(); err != nil {
-			return nil, namedUnder(errors.Join(err, s.close(ctx)), dir, name)
-		}
+	if !tornNoted {
+		return s, nil
 	}
+
+	if err = s.checkpoint(); err == nil {
+		return s, nil
+	}
+
+	if s.walFromNotedTorn() {
+		return nil, namedUnder(errors.Join(err, s.close(ctx)), dir, name)
+	}
+
+	var failed checkpointFailures
+
+	failed.note(ctx, s.underName(err))
 
 	return s, nil
 }

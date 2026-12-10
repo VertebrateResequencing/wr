@@ -764,6 +764,94 @@ func TestLogStoreTornWALFromNoteOutlived(t *testing.T) {
 	}
 }
 
+// TestLogStoreTornWALFromNoteCheckpointFails checks how an open whose
+// checkpoint past a noted torn walFrom (see TestLogStoreTornWALFromNoteOutlived)
+// fails decides: one that failed before publishing, so that the note still
+// names the checkpoint's walFrom, fails the open, while one that published, so
+// that it no longer does, and then failed to delete a file it made redundant
+// is logged as the checkpointer logs it, and the store is served.
+func TestLogStoreTornWALFromNoteCheckpointFails(t *testing.T) {
+	if runnermode || servermode {
+		return
+	}
+
+	ctx := context.Background()
+
+	Convey("Given a closed log store whose checkpoint's walFrom, its last wal file, has a torn header", t, func() {
+		logPath, logCtx := managerLogContext(t, ctx)
+		s, dir := openTestLogStore(t, logCtx)
+
+		_, err := s.storeNewJobsGuarded(ctx, testLogJobs("before", "torn", 3), false, nil)
+		So(err, ShouldBeNil)
+		So(s.checkpoint(), ShouldBeNil)
+
+		walFrom := s.checkpointFrom()
+		So(s.close(ctx), ShouldBeNil)
+		So(os.Truncate(wal.SegmentPath(dir, walFrom), int64(wal.LenFlagsLen+1)), ShouldBeNil)
+
+		Convey("an open whose checkpoint fails before publishing fails, and the next open succeeds", func() {
+			failing := func() error { return syscall.ENOSPC }
+			logCheckpointWriteHook.Store(&failing)
+			Reset(func() { logCheckpointWriteHook.Store(nil) })
+
+			reopened, erro := openLogStore(logCtx, dir)
+			if reopened != nil {
+				Reset(func() { So(reopened.close(ctx), ShouldBeNil) })
+			}
+
+			So(erro, ShouldWrap, syscall.ENOSPC)
+
+			logCheckpointWriteHook.Store(nil)
+
+			again, erra := openLogStore(logCtx, dir)
+			So(erra, ShouldBeNil)
+			So(again.checkpointFrom(), ShouldBeGreaterThan, walFrom)
+			So(inspectedCount(again, kindLive), ShouldEqual, 3)
+			So(again.close(ctx), ShouldBeNil)
+		})
+
+		Convey("an open whose checkpoint publishes but cannot delete the old checkpoint logs that "+
+			"and serves the store, which reopens", func() {
+			old := checkpointPath(dir, walFrom)
+			undeletable := func() error {
+				if errr := os.Remove(old); errr != nil {
+					return errr
+				}
+
+				if errm := os.Mkdir(old, 0o700); errm != nil {
+					return errm
+				}
+
+				return os.WriteFile(filepath.Join(old, "x"), nil, 0o600)
+			}
+			logCheckpointRenameHook.Store(&undeletable)
+			Reset(func() { logCheckpointRenameHook.Store(nil) })
+
+			reopened, erro := openLogStore(logCtx, dir)
+
+			logCheckpointRenameHook.Store(nil)
+
+			So(erro, ShouldBeNil)
+			So(reopened.checkpointFrom(), ShouldBeGreaterThan, walFrom)
+
+			failed := logLinesContaining(readLogFile(t, logPath), `msg="`+checkpointFailedLogMsg+`"`)
+			So(failed, ShouldHaveLength, 1)
+			So(failed[0], ShouldContainSubstring, "directory not empty")
+
+			_, err = reopened.storeNewJobsGuarded(ctx, testLogJobs("after", "torn", 3), false, nil)
+			So(err, ShouldBeNil)
+			So(inspectedCount(reopened, kindLive), ShouldEqual, 6)
+			So(reopened.close(ctx), ShouldBeNil)
+			So(os.RemoveAll(old), ShouldBeNil)
+
+			again, erra := openLogStore(logCtx, dir)
+			So(erra, ShouldBeNil)
+			So(inspectedCount(again, kindLive), ShouldEqual, 6)
+			So(again.close(ctx), ShouldBeNil)
+		})
+	})
+}
+
 // TestLogStoreRecoverReopenedRelease covers spec C5 test 8: a release made
 // after a reopen outranks the reservation recovered by it at the next reopen,
 // with or without a checkpoint between the two reopens, and when the first
