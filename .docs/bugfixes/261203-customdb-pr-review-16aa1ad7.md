@@ -12053,3 +12053,13 @@ A1-A4 of pass 27 were clean at 4dd124fe.
   absolute path for a relative backup path ending `.` or `..`). Three
   mutants killed; farmgate runs/p27a5fix test and race PASS. Accepted on
   the orchestrator's check; pass 28 reviews it fresh.
+
+## Pass 27, area A7 (convert+glue), 2026-12-10
+
+A6 was clean at 1d2c9ecd.
+
+- [ ] jobqueue/depgranularity_startup_test.go:1328-1329's comment says the
+  mismatched keypair "fails in prepareListener, which is after initDB";
+  initDB was deleted with db.go. Decision: "after openStore" (Serve opens
+  the store, then the startup reporter, then prepareListener). Comment
+  only; batched with the next fix.
