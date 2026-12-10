@@ -11342,3 +11342,16 @@
   Pass 23 A5 spec wording and both A9 demo-script items fixed (guards,
   non-failing stop, cleanup on any exit); verified with stubbed runs.
   Accepted on the orchestrator's check.
+
+## Pass 24, area A1 (live log), 2026-12-10
+
+- [ ] openBackedLogStore's torn-note checkpoint (6cd52611) fails the open
+  on any checkpoint error, including those checkpointLocked returns after
+  publishing and moving ckptFrom (errCheckpointRefsUnswapped, a failed
+  deleteRedundant unlink), which the periodic checkpointer only logs; the
+  note no longer applies then, so the start fails once with an error that
+  doesn't mention the torn file, and the next start succeeds. Reviewer red
+  (TestP24A1OpenCheckpointCleanupFailureFailsOpen, scratch). Decision:
+  after a failed checkpoint, fail the open only if the note still applies
+  (removedAsTorn of the current checkpointFrom); otherwise log the error
+  as runCheckpointer does and return the store.
