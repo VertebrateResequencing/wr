@@ -12791,3 +12791,9 @@ A6 was clean at e10361ae.
 
   Not changed: depReader.depGroupEverSeen has no production caller (tests
   and replay use it); recorded in the settled list.
+
+  Fixed in eab230a7 (renameIntoPlace returns errConvertDBFileTaken when
+  something is at dbFile; failedLeft passes it through; other publish
+  errors keep the kept/back-out advice; E1 amendment revised). Four
+  mutants killed; farmgate runs/s3a7fix test and race PASS. Accepted on
+  the orchestrator's check; the next spec-free pass reviews it fresh.
