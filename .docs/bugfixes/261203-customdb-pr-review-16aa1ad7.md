@@ -12816,3 +12816,23 @@ A6 was clean at e10361ae.
   Decision: say so.
 
 Batched with the A9 findings.
+
+## Spec-free pass 3, area A9 (cmd/tooling/docs), 2026-12-11
+
+- [ ] `wr manager compact` on a managerdbfile that is a self-contained
+  backup file (as a non-S3 teardown or `wr manager backup -p` leaves until
+  the next start) fails with a bare "not a store directory: /x/db" (and
+  leaves a db.lock beside it); develop compacted the bbolt copy it had
+  there. Decision: refuse with a clear error saying it is a self-contained
+  backup the manager restores on its next start, so start the manager once
+  and then compact; say so in compact's help.
+  - Red: TestS3A9CompactSelfContained (scratch): "not a store directory:
+    .../db".
+- [ ] uploadLocalDB's comment names only a bbolt file and a store
+  directory, but any regular file (e.g. a teardown's self-contained
+  backup) is uploaded unchanged. Decision: say so.
+- [ ] DEVELOPERS.md §6's code map does not name a dozen store files
+  (store_add, store_runstate, store_stats, store_backlog, store_limits,
+  store_log_claims, store_barriers, store_facets, store_files,
+  store_record_learned, store_convert_progress, reqstat_samples,
+  backup_stream). Decision: add a short clause for each.
