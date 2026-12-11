@@ -12904,3 +12904,24 @@ Batched with the A9 findings.
   orchestrator's check.
 
 Spec-free pass 3 is complete with findings; spec-free pass 4 follows.
+
+## Spec-free pass 4, area A5 (backup/compact/export), 2026-12-11
+
+A1-A4 of spec-free pass 4 were clean at 4d04362b (minor dead code
+settled).
+
+- [ ] c2a4c5e2's "12-byte ranged reads" are open-ended GETs: muxfys
+  OpenFile sends `Range: bytes=off-` (or no Range at offset 0), so each
+  failing tick on a non-bbolt, non-tar object at an S3 db_bk makes 16 GETs
+  that each stream until the body is closed (1.8-3.8MB per tick over
+  loopback); the fake's counter counts bytes read, not sent, so the pin
+  cannot see it. The s3Objects interface cannot bound a range. Decision:
+  remember a refused object's identity (size plus MTime/MD5 from the
+  listing objectSize already makes) on the incremental backup, and refuse
+  a later tick's unchanged object without any GET, so egress is per
+  change of the object, not per tick; fix the headHasBoltMagic /
+  readObjectAt / stageFirstPage / readBackupIdentity docs to say reads
+  are not bounded transfers; pin with a test that counts GETs over ticks.
+  - Red: TestS4A5HeadHasBoltMagicRealClientEgress (scratch; real muxfys
+    client against an httptest fake S3): "GETs of the object: 16 ...
+    bytes the server sent for one headHasBoltMagic: 1839200".
