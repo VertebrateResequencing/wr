@@ -3362,16 +3362,28 @@ the file have been cut short since, that start's step 0 finds it corrupt.
 A fault is not the converter's own panic, so it is never
 `errConvertPanicked`.
 
-Amended 2026-12-10 (spec-free pass 1, A7): a step 4 failure returned as
-it is, for the next start to resume, also says where the bbolt file is
-kept and the conversion left, and what to do: start wr again to resume
-it, or rename the pre name back to `dbFile` and remove `.converting` to
-keep using the bbolt file. It still wraps its cause. One that says what
-to do already, as a manager start's advice does for `errStoreNameTaken`,
-is not advised twice. Step 1's `errBoltPreExists` says the file at the
-pre name may be an older copy of the database and to move it aside, and
-a manager start adds "and start wr again". Before, neither said what to
-do.
+Amended 2026-12-10 (spec-free pass 1, A7), revised 2026-12-11 (spec-free
+pass 2, A7): a failure of step 4, or of step 5 before its rename is done,
+that leaves the conversion for the next open to resume says where the
+bbolt file is kept and the conversion left, and what to do: nothing, as
+it resumes when the database is next opened (once the reported problem is
+resolved, for `ErrDBUnreadable`, such as an EIO opening the kept file), or
+rename the pre name back to `dbFile` and remove `.converting` to keep
+using the bbolt file. That includes an error reading the bbolt file that
+is not taken for corruption, so not abandoned. A manager start adds
+", then start wr again"; `wr manager compact` does not. It still wraps its
+cause. One that says what to do already, as a manager start's advice does
+for `errStoreNameTaken`, is not advised twice, and an `ErrDBUnreadable` is
+given this advice in place of a manager start's "so resolve the reported
+problem and start wr again". Step 1's `errBoltPreExists` says the file at
+the pre name may be an older copy of the database and to move it aside;
+for a resumed conversion, whose bbolt file is at `dbFile`, it says instead
+that `SOURCE` names the pre name as where the conversion keeps the bbolt
+file, that `dbFile` is a bbolt file and one of the two was written since
+the conversion was interrupted, and to move aside whichever is not the
+database to use, never calling either an older copy, as either may be
+the database. A manager start adds "and start wr again" to both. Before,
+neither said what to do.
 
 Accepts bbolt schema 0, 1 and 2. In step 0 it reads the stamp as
 `readOnlyDBFileSchemaVersion` does and refuses, renaming nothing and creating no

@@ -574,7 +574,7 @@ func TestStoreConvert(t *testing.T) {
 				So(err.Error(), ShouldContainSubstring, "a converter fault")
 				So(err.Error(), ShouldNotContainSubstring, "goroutine ")
 				soResumable(dbFile, err)
-				soResumeAdvised(dbFile, err)
+				soResumeAdvised(dbFile, err, false)
 			})
 
 			Convey("its context cancelled between jobs", func() {
@@ -592,7 +592,7 @@ func TestStoreConvert(t *testing.T) {
 				_, _, err := openStore(cctx, convertStoreConfig(dbFile))
 				So(err, ShouldWrap, context.Canceled)
 				soResumable(dbFile, err)
-				soResumeAdvised(dbFile, err)
+				soResumeAdvised(dbFile, err, false)
 			})
 
 			Convey("a write error on the new store", func() {
@@ -607,7 +607,24 @@ func TestStoreConvert(t *testing.T) {
 				_, _, err := openStore(ctx, convertStoreConfig(dbFile))
 				So(err, ShouldWrap, syscall.ENOSPC)
 				soResumable(dbFile, err)
-				soResumeAdvised(dbFile, err)
+				soResumeAdvised(dbFile, err, false)
+			})
+
+			Convey("a write error on the new store as `wr manager compact` converts, whose advice does not say "+
+				"to start wr again, as a compaction starts no manager", func() {
+				setConvertHook(func(at convertPoint) error {
+					if at == convertAtCounting {
+						return failWritesTo(checkpointPath(dbFile+storeConvertingSuffix, convertWalFrom))
+					}
+
+					return nil
+				})
+
+				_, err := CompactDBFileStats(dbFile, "")
+				So(err, ShouldWrap, syscall.ENOSPC)
+				soResumable(dbFile, err)
+				So(err.Error(), ShouldEndWith, resumeAdvice(dbFile, false))
+				So(err.Error(), ShouldNotContainSubstring, "start wr again")
 			})
 
 			Convey("a refusal that says what to do already, which is not advised twice", func() {
@@ -770,9 +787,90 @@ func TestStoreConvert(t *testing.T) {
 
 			_, _, err = openStore(ctx, convertStoreConfig(dbFile))
 			So(err, ShouldWrap, errBoltPreExists)
-			So(err.Error(), ShouldContainSubstring, pre)
+			So(err.Error(), ShouldEqual, resumedPreTakenError(dbFile))
 			So(sha256Of(pre), ShouldEqual, preSum)
 			So(sha256Of(dbFile), ShouldEqual, original)
+
+			Convey("and moving the file at the pre name aside, as dbFile is the database to use, converts it", func() {
+				So(os.Rename(pre, filepath.Join(dir, "aside")), ShouldBeNil)
+
+				So(convertedAnswers(ctx, dbFile, f), ShouldResemble, fromBolt)
+				So(sha256Of(pre), ShouldEqual, original)
+			})
+		})
+
+		Convey("when the conversion crashes after step 3 and something, such as an older wr manager, then "+
+			"makes a new empty bbolt database at dbFile, the resumed conversion fails with errBoltPreExists, "+
+			"not calling the kept bbolt file an older copy, and moving the new one aside converts the kept "+
+			"one", func() {
+			crashConvertAt(convertAtRenamed, 1)
+
+			_, _, err := openStore(ctx, convertStoreConfig(dbFile))
+			So(err, ShouldWrap, errConvertTestCrash)
+
+			logConvertHook.Store(nil)
+
+			pre := dbFile + convertPreSuffix
+			So(sha256Of(pre), ShouldEqual, original)
+
+			fresh, err := bolt.Open(dbFile, dbFilePermission, nil)
+			So(err, ShouldBeNil)
+			So(fresh.Close(), ShouldBeNil)
+
+			_, _, err = openStore(ctx, convertStoreConfig(dbFile))
+			So(err, ShouldWrap, errBoltPreExists)
+			So(err.Error(), ShouldEqual, resumedPreTakenError(dbFile))
+			So(sha256Of(pre), ShouldEqual, original)
+
+			So(os.Rename(dbFile, filepath.Join(dir, "aside")), ShouldBeNil)
+
+			So(convertedAnswers(ctx, dbFile, f), ShouldResemble, fromBolt)
+			So(sha256Of(pre), ShouldEqual, original)
+		})
+
+		Convey("when step 4's open of the kept bbolt file fails with EIO, starting fails with ErrDBUnreadable "+
+			"naming it, not as corrupt, leaving the conversion to resume, and says so once", func() {
+			pre := dbFile + convertPreSuffix
+
+			setConvertHook(func(at convertPoint) error {
+				if at == convertAtRenamed {
+					invalidateBoltMetaPages(pre)
+					failBoltSourceByte(pre, boltFaultInPage, syscall.EIO)
+				}
+
+				return nil
+			})
+
+			_, _, err := openStore(ctx, convertStoreConfig(dbFile))
+			So(err, ShouldWrap, ErrDBUnreadable)
+			So(err, ShouldWrap, errConvertSourceRead)
+			So(err, ShouldWrap, syscall.EIO)
+			soResumable(dbFile, err)
+			So(err.Error(), ShouldEqual, fmt.Sprintf("%s %s (%s: read at offset 0: %s); it has been left "+
+				"untouched%s, then start wr again", ErrDBUnreadable, pre, errConvertSourceRead, syscall.EIO,
+				resumeAdvice(dbFile, true)))
+		})
+
+		Convey("when step 5's rename fails as something is put at dbFile while the store is built, starting "+
+			"fails saying where the bbolt file is kept, and once that is moved away the next start "+
+			"converts", func() {
+			setConvertHook(func(at convertPoint) error {
+				if at == convertAtPublishing {
+					return os.WriteFile(dbFile, []byte("x"), dbFilePermission)
+				}
+
+				return nil
+			})
+
+			_, _, err := openStore(ctx, convertStoreConfig(dbFile))
+			So(err, ShouldWrap, syscall.ENOTDIR)
+			soResumeAdvised(dbFile, err, false)
+
+			logConvertHook.Store(nil)
+
+			So(os.Remove(dbFile), ShouldBeNil)
+			So(convertedAnswers(ctx, dbFile, f), ShouldResemble, fromBolt)
+			So(sha256Of(dbFile+convertPreSuffix), ShouldEqual, original)
 		})
 
 		Convey("when the conversion crashes after step 3 and a corrupt source cannot be renamed back to dbFile, "+
@@ -2011,14 +2109,41 @@ func soResumable(dbFile string, err error) {
 }
 
 // soResumeAdvised asserts that err, a failed start's that soResumable
-// accepts, says where the conversion of the bbolt file at dbFile was left and
-// what to do: start again to resume it, or put the bbolt file back.
-func soResumeAdvised(dbFile string, err error) {
+// accepts, ends saying where the conversion of the bbolt file at dbFile was
+// left and what to do: let the next open resume it, once the reported problem
+// is resolved if unreadable, or put the bbolt file back, then start wr again.
+func soResumeAdvised(dbFile string, err error, unreadable bool) {
+	So(err.Error(), ShouldEndWith, resumeAdvice(dbFile, unreadable)+", then start wr again")
+}
+
+// resumeAdvice is how the error of a conversion of the bbolt file at dbFile
+// left to resume ends, without the advice a manager start adds: where the
+// bbolt file and the conversion are, and what to do, which for an unreadable
+// error includes resolving the reported problem.
+func resumeAdvice(dbFile string, unreadable bool) string {
 	pre, converting := dbFile+convertPreSuffix, dbFile+storeConvertingSuffix
 
-	So(err.Error(), ShouldEndWith, fmt.Sprintf("; the bbolt file is kept at %s and the conversion in %s, so "+
-		"start wr again to resume it, or rename %s back to %s and remove %s to keep using the bbolt file",
-		pre, converting, pre, dbFile, converting))
+	once := ""
+	if unreadable {
+		once = " once the reported problem is resolved"
+	}
+
+	return fmt.Sprintf("; the bbolt file is kept at %s and the conversion in %s, which resumes when the "+
+		"database is next opened%s, or rename %s back to %s and remove %s to keep using the bbolt file",
+		pre, converting, once, pre, dbFile, converting)
+}
+
+// resumedPreTakenError is a start's errBoltPreExists for a resumed conversion
+// of the bbolt file at dbFile whose pre name is taken while a bbolt file is at
+// dbFile: either may be the database, so it says to move aside the one that is
+// not, and start wr again.
+func resumedPreTakenError(dbFile string) string {
+	pre := dbFile + convertPreSuffix
+
+	return fmt.Sprintf("%s: %s; %s names it as where this interrupted conversion keeps the bbolt file, but %s "+
+		"is a bbolt file, and one of the two was written since the conversion was interrupted, so move aside "+
+		"whichever is not the database to use and start wr again", errBoltPreExists, pre,
+		filepath.Join(dbFile+storeConvertingSuffix, storeConvertSourceFile), dbFile)
 }
 
 // zeroBoltBucketRoot pads the bucket name of the closed bbolt file at path
@@ -2699,6 +2824,8 @@ func TestStoreConvertSourceFault(t *testing.T) {
 			So(errors.Is(err, errConvertPanicked), ShouldBeFalse)
 			So(err.Error(), ShouldContainSubstring, dbFile+convertPreSuffix)
 			soResumable(dbFile, err)
+			soResumeAdvised(dbFile, err, true)
+			So(err.Error(), ShouldNotContainSubstring, "so resolve the reported problem")
 
 			logConvertHook.Store(nil)
 

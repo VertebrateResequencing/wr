@@ -341,27 +341,21 @@ func adviseStart(err error, dbFile string) error {
 	return fmt.Errorf("%w; move %s aside or configure another managerdbfile, and start wr again", err, dbFile)
 }
 
-// hasStartAdvice reports whether adviseStart adds advice to err, as its
-// message says what to do already or, for errNotStoreOrFile, adviseStart says
-// it.
-func hasStartAdvice(err error) bool {
-	unreadable, ok := errors.AsType[*dbUnreadableError](err)
-
-	return startAdvice(err) != "" || (ok && unreadable != nil) || errors.Is(err, errNotStoreOrFile)
-}
-
 // startAdvice returns what a manager start adds to the advice of a refusal
 // that says what to do but not to start wr again: " and start wr again" to
 // that of errStoreNameTaken, errStoreForeignFile, a restore's
 // errBackupNameTaken or errLeftoverNotWrs, or a conversion's
 // errBoltPreExists, to move their entries aside, and
-// ", and start wr again" to errCorruptBesideDBFile's list of what to do; or,
-// to errDBFileChanged, which says nothing of what to do, what that is; or ""
-// for any other error.
+// ", and start wr again" to errCorruptBesideDBFile's list of what to do, and
+// ", then start wr again" to that of a conversion left to resume (see
+// convertLeftError); or, to errDBFileChanged, which says nothing of what to
+// do, what that is; or "" for any other error.
 func startAdvice(err error) string {
 	switch {
 	case errors.Is(err, errCorruptBesideDBFile):
 		return ", and start wr again"
+	case isConvertLeft(err):
+		return ", then start wr again"
 	case errors.Is(err, errDBFileChanged):
 		return "; stop what else writes to it, and start wr again"
 	case slices.ContainsFunc([]error{errStoreNameTaken, errStoreForeignFile, errBackupNameTaken,

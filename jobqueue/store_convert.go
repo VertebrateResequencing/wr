@@ -269,6 +269,31 @@ var (
 	boltSizeStatHook atomic.Pointer[func(path string) (fs.FileInfo, error)] //nolint:gochecknoglobals // a test seam
 )
 
+// convertLeftError is the error of a conversion left for a later open to
+// resume (see failedLeft): err, then advice saying where the bbolt file and
+// the conversion are, and what to do.
+type convertLeftError struct {
+	err    error
+	advice string
+}
+
+// Error is err's message, then the advice.
+func (e *convertLeftError) Error() string {
+	return e.err.Error() + e.advice
+}
+
+// Unwrap returns err.
+func (e *convertLeftError) Unwrap() error {
+	return e.err
+}
+
+// isConvertLeft reports whether err is, or wraps, a convertLeftError.
+func isConvertLeft(err error) bool {
+	left, ok := errors.AsType[*convertLeftError](err)
+
+	return ok && left != nil
+}
+
 // boltConversion is one conversion of a bbolt file at dbFile: the name an
 // unreadable dbFile's error gives it (see readFileAt), where it builds the
 // store, the pre name it keeps the bbolt file under, where the bbolt file is
@@ -551,25 +576,43 @@ func boltOpenErrorThatIsNotCorruption(err error, dbFile string) error {
 	return openErrorThatIsNotCorruption(err, dbFile)
 }
 
-// buildFailed is failed for err, step 4's error, adding to one it leaves to
-// resume where the bbolt file, at its pre name since step 3, and
-// ".converting" are, and what to do: start wr again to resume, or put the
-// bbolt file back at dbFile and remove ".converting" to keep using it. One
-// that says what to do already (see hasStartAdvice) is returned unchanged.
-func (c *boltConversion) buildFailed(err error) error {
-	if err == nil || !resumable(err) || hasStartAdvice(err) {
-		return c.failed(err)
+// failedLeft is failed for err, an error of step 4 or of step 5 before its
+// rename is done, adding to one failed leaves for a later open to resume (see
+// resumable) where the bbolt file, at its pre name since step 3, and
+// ".converting" are, and what to do: nothing, for the next open to resume it,
+// once the reported problem is resolved if it is ErrDBUnreadable, or put the
+// bbolt file back at dbFile and remove ".converting" to keep using it. A
+// manager start adds that it is to start wr again (see startAdvice). One whose
+// refusal says what to do already (see startAdvice), or that a manager start
+// advises itself, as errNotStoreOrFile, is returned unchanged.
+func (c *boltConversion) failedLeft(err error) error {
+	failure := c.failed(err)
+	if failure == nil || !c.resumable(err) || startAdvice(failure) != "" || errors.Is(failure, errNotStoreOrFile) {
+		return failure
 	}
 
-	return fmt.Errorf("%w; the bbolt file is kept at %s and the conversion in %s, so start wr again to resume "+
-		"it, or rename %s back to %s and remove %s to keep using the bbolt file", err, c.pre, c.converting,
-		c.pre, c.dbFile, c.converting)
+	once := ""
+	if errors.Is(failure, ErrDBUnreadable) {
+		once = " once the reported problem is resolved"
+	}
+
+	return &convertLeftError{err: failure, advice: fmt.Sprintf("; the bbolt file is kept at %s and the "+
+		"conversion in %s, which resumes when the database is next opened%s, or rename %s back to %s and "+
+		"remove %s to keep using the bbolt file", c.pre, c.converting, once, c.pre, c.dbFile, c.converting)}
 }
 
-// resumable reports whether failed returns err unchanged, leaving the
-// conversion for a later open to resume.
-func resumable(err error) bool {
-	return !errors.Is(err, errConvertSourceRead) && !errors.Is(err, errBoltUnconvertible)
+// resumable reports whether failed leaves the conversion for a later open to
+// resume, not abandoning it: for an error reading the bbolt file, only one
+// that boltOpenErrorThatIsNotCorruption claims, and never errBoltUnconvertible.
+func (c *boltConversion) resumable(err error) bool {
+	switch {
+	case errors.Is(err, errConvertSourceRead):
+		return boltOpenErrorThatIsNotCorruption(err, c.sourceName()) != nil
+	case errors.Is(err, errBoltUnconvertible):
+		return false
+	}
+
+	return true
 }
 
 // sourceName names the bbolt file being converted in an error about reading
@@ -687,6 +730,19 @@ func checkFreeSpaceFor(boltFile, name, dir, configuredDir string) error {
 	}
 
 	return nil
+}
+
+// renameIntoPlace makes ".converting" durable and renames it to dbFile.
+func (c *boltConversion) renameIntoPlace() error {
+	if err := syncDir(c.converting); err != nil {
+		return err
+	}
+
+	if err := callConvertHook(convertAtPublishing); err != nil {
+		return err
+	}
+
+	return storeRename(c.converting, c.dbFile)
 }
 
 // panicOnSourceFault makes a memory fault of the calling goroutine a panic,
@@ -1353,21 +1409,29 @@ func freeSpace(dir string) (uint64, error) {
 	return uint64(st.Bavail) * uint64(st.Bsize), nil //nolint:gosec,unconvert // types vary by platform
 }
 
-// checkPreFree returns errBoltPreExists, naming the pre name and advising
-// that what is there, which may be an older copy of the database, be moved
-// aside, if the bbolt file is still at dbFile and its pre name is taken.
+// checkPreFree returns errBoltPreExists, naming the pre name and what to move
+// aside, if the bbolt file is still at dbFile and its pre name is taken: what
+// is at the pre name, which may be an older copy of the database; or, if the
+// conversion is resumed, whichever of that and dbFile is not the database to
+// use, as either may be: one was written since the conversion was
+// interrupted, which is the one at dbFile if step 3 ran.
 func (c *boltConversion) checkPreFree() error {
 	if c.source != c.dbFile {
 		return nil
 	}
 
 	_, err := os.Lstat(c.pre)
-	if err == nil {
+
+	switch {
+	case err == nil && c.resumed:
+		return fmt.Errorf("%w: %s; %s names it as where this interrupted conversion keeps the bbolt file, but "+
+			"%s is a bbolt file, and one of the two was written since the conversion was interrupted, so move "+
+			"aside whichever is not the database to use", errBoltPreExists, c.pre,
+			filepath.Join(c.converting, storeConvertSourceFile), c.dbFile)
+	case err == nil:
 		return fmt.Errorf("%w: %s; it may be an older copy of the database, so move it aside", errBoltPreExists,
 			c.pre)
-	}
-
-	if errors.Is(err, fs.ErrNotExist) {
+	case errors.Is(err, fs.ErrNotExist):
 		return nil
 	}
 
@@ -1423,17 +1487,10 @@ func (c *boltConversion) setAside() error {
 
 // publish is step 5: it makes ".converting" durable, renames it to dbFile,
 // durably, then deletes SOURCE from it, which recovery deletes if a crash
-// leaves it.
+// leaves it. An error before the rename is done is advised as step 4's (see
+// failedLeft).
 func (c *boltConversion) publish() error {
-	if err := syncDir(c.converting); err != nil {
-		return err
-	}
-
-	if err := callConvertHook(convertAtPublishing); err != nil {
-		return err
-	}
-
-	if err := storeRename(c.converting, c.dbFile); err != nil {
+	if err := c.failedLeft(c.renameIntoPlace()); err != nil {
 		return err
 	}
 
@@ -1490,7 +1547,7 @@ func convertBoltDB(ctx context.Context, dbFile, name string, upgrade *dbUpgradeR
 		c.begin,
 		c.setAside,
 		func() error {
-			return c.buildFailed(buildStoreFromBolt(ctx, c.source, c.sourceName(), c.converting, upgrade))
+			return c.failedLeft(buildStoreFromBolt(ctx, c.source, c.sourceName(), c.converting, upgrade))
 		},
 		func() error { return callConvertHook(convertAtBuilt) },
 		c.publish,

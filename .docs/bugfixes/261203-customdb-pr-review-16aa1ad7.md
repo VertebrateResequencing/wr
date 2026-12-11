@@ -12463,7 +12463,7 @@ line by 21c347ff; a dated amendment now says so (docs only).
 
 ## Spec-free pass 2, area A7 (convert+glue), 2026-12-11
 
-- [ ] eb46da0c's errBoltPreExists advice is wrong on a resumed conversion:
+- [x] eb46da0c's errBoltPreExists advice is wrong on a resumed conversion:
   after a crash past step 3, the file at the pre name is the bbolt file
   this conversion kept (SOURCE names it), so when something then writes a
   bbolt file at dbFile (an older wr manager creating a fresh db, or a
@@ -12476,25 +12476,110 @@ line by 21c347ff; a dated amendment now says so (docs only).
   call the pre file an older copy.
   - Red: TestS2A7PreTakenOnResume (scratch): advice given, then "open ok,
     0 live jobs recovered" after following it.
-- [ ] resumable's doc says it is false when failed abandons, but a claimed
+  - Approach: `checkPreFree` (`jobqueue/store_convert.go`) words a
+    resumed conversion's errBoltPreExists as "<pre>; <converting>/SOURCE
+    names it as where this interrupted conversion keeps the bbolt file,
+    but <dbFile> is a bbolt file, and one of the two was written since the
+    conversion was interrupted, so move aside whichever is not the
+    database to use" (a manager start adds " and start wr again"). It does
+    not say which file was written since, as a crash before step 3
+    followed by something at the pre name gives the same state with the
+    roles swapped (E1 test 8's resumed case), so naming the pre file the
+    kept one there would lead to the same loss the other way. "Move aside"
+    rather than remove, as the fresh case says, so a wrong pick loses
+    nothing. The fresh case's wording is unchanged. Spec E1 amendment
+    revised.
+  - Tests: `jobqueue/store_convert_test.go` TestStoreConvert, new case
+    "when the conversion crashes after step 3 and something, such as an
+    older wr manager, then makes a new empty bbolt database at dbFile":
+    asserts the exact message (`resumedPreTakenError`), then moves the new
+    dbFile aside as advised and asserts the next start converts the kept
+    file to answers equal to bbolt's (`convertedAnswers` ShouldResemble
+    `fromBolt`, so no 0-job store). E1 test 8's resumed case (crash after
+    step 2) now asserts the same exact message and, moving the pre file
+    aside as dbFile is the database there, that it converts. Red on HEAD:
+    both got "...; it may be an older copy of the database, so move it
+    aside and start wr again".
+- [x] resumable's doc says it is false when failed abandons, but a claimed
   errConvertSourceRead (EIO/ESTALE opening the kept file at step 4) is not
   abandoned, yet gets no kept/back-out advice. Decision: resumable means
   "failed does not abandon"; give those errors the kept/back-out wording
   without doubling adviseStart's dbUnreadableError advice.
   - Red: TestS2A7Messages "EIO reading the kept bbolt file as step 4 opens
     it" (scratch): message lacks queue.db.converting.
-- [ ] buildFailed's error says "start wr again", which `wr manager compact`
+  - Approach: `resumable` (`jobqueue/store_convert.go`) is now a method
+    mirroring `failed`'s switch: an errConvertSourceRead is resumable
+    exactly when `boltOpenErrorThatIsNotCorruption` claims it, and
+    errBoltUnconvertible never. `failedLeft` (was buildFailed) advises
+    the error `failed` returns, adding " once the reported problem is
+    resolved" after "which resumes when the database is next opened" when
+    it is ErrDBUnreadable. Its advice is a `convertLeftError`, which
+    `startAdvice` (`jobqueue/store.go`) matches before `adviseStart`'s
+    dbUnreadableError branch, so a manager start adds only ", then start
+    wr again", not also ", so resolve the reported problem and start wr
+    again". `hasStartAdvice` is gone: its only caller now skips just
+    refusals `startAdvice` advises and errNotStoreOrFile. Message: "could
+    not open the database <pre> (could not read the bbolt database being
+    converted: read at offset 0: input/output error); it has been left
+    untouched; the bbolt file is kept at <pre> and the conversion in
+    <converting>, which resumes when the database is next opened once the
+    reported problem is resolved, or rename <pre> back to <dbFile> and
+    remove <converting> to keep using the bbolt file, then start wr
+    again". Step 0's claimed read errors on a resumed conversion are not
+    advised (unchanged).
+  - Tests: `jobqueue/store_convert_test.go` TestStoreConvert new case
+    "when step 4's open of the kept bbolt file fails with EIO" asserts
+    that exact message and soResumable; TestStoreConvertSourceFault's
+    step-4 page-fault case now also asserts `soResumeAdvised(..., true)`
+    and no "so resolve the reported problem". Red on HEAD: both ended
+    "...; it has been left untouched, so resolve the reported problem and
+    start wr again".
+- [x] buildFailed's error says "start wr again", which `wr manager compact`
   then shows, against the rule that only a manager start adds it.
   Decision: end the error at the state and back-out ("...; it resumes
   when the database is next opened") and let startAdvice add " and start
   wr again" for the start path.
   - Red: TestS2A7Messages "compact: ..." (scratch).
-- [ ] A step-5 failure before publish's rename returns a bare error,
+  - Approach: `failedLeft`'s advice (`jobqueue/store_convert.go`) ends
+    "; the bbolt file is kept at <pre> and the conversion in <converting>,
+    which resumes when the database is next opened, or rename <pre> back
+    to <dbFile> and remove <converting> to keep using the bbolt file".
+    `startAdvice` (`jobqueue/store.go`) gives a `convertLeftError`
+    ", then start wr again" (either choice is followed by a start), which
+    `adviseStart` adds on the manager start path only; `wr manager
+    compact` shows the error as it is.
+  - Tests: `jobqueue/store_convert_test.go` `soResumeAdvised` now takes
+    the start path's ", then start wr again" ending (panic, cancelled
+    context and ENOSPC cases), and new case "a write error on the new
+    store as `wr manager compact` converts" asserts CompactDBFileStats's
+    error ends with `resumeAdvice` and has no "start wr again". Red on
+    HEAD: all four failed (old "so start wr again to resume it" wording).
+- [x] A step-5 failure before publish's rename returns a bare error,
   without naming the kept bbolt file. Decision: route step 5's
   pre-rename errors through the same advice as buildFailed.
   - Red: TestS2A7PreTakenOnResume second Convey (scratch): "rename
+    .../queue.db.converting .../queue.db: not a directory".
+  - Approach: `publish` (`jobqueue/store_convert.go`) returns
+    `failedLeft(c.renameIntoPlace())`, where `renameIntoPlace` is its
+    sync of `.converting`, the convertAtPublishing hook and the rename;
+    errors after the rename (the store is then at dbFile) are unchanged.
+  - Tests: `jobqueue/store_convert_test.go` TestStoreConvert new case
+    "when step 5's rename fails as something is put at dbFile while the
+    store is built": ShouldWrap ENOTDIR and `soResumeAdvised`, then
+    removing the file at dbFile, the next start converts to bbolt's
+    answers with the pre file unchanged. Red on HEAD: bare "rename
     .../queue.db.converting .../queue.db: not a directory".
 
   Not changed: an errStoreNameTaken raised inside .converting in step 4
   (needs something else writing there) keeps its move-aside advice;
   recorded in the settled list.
+
+  Mutants (scratch copy, `TestStoreConvert|TestStoreCompact`) all killed:
+  resumed pre wording dropped, claimed errConvertSourceRead not resumable,
+  start suffix dropped, "start wr again" put in the error itself, publish
+  not advised, the unreadable "once" clause dropped, the startAdvice
+  refusal guard dropped, errBoltUnconvertible taken as resumable. The
+  reviewer's scratch reds now pass but for two expected failures: its
+  step-4 errStoreNameTaken case (not changed, above) and its
+  TestS2A7PreTakenOnResume first Convey, which follows the old advice
+  (moving the kept pre file aside) and still converts the empty file.
