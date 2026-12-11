@@ -13381,7 +13381,7 @@ Mutation sweep of 28 mutants (scripts and logs in
 against the full package. A2, A3 and A4 were clean (19/20, 23/25 and 31/31
 killed; the survivors are equivalent).
 
-- [ ] registerRerunGuard (store_log.go ~2393) starts a new guard with every
+- [x] registerRerunGuard (store_log.go ~2393) starts a new guard with every
   in-flight archive noted as archived, so an add that reads its dependents
   while a dependency's archive is appended but not settled still reruns
   them. Nothing tests it: mutant M27 (the loop body
@@ -13393,6 +13393,17 @@ killed; the survivors are equivalent).
   dependent is rerun; it must fail under M27.
   - Red: M27 survives `go test` of the full jobqueue package at 915c9f93
     (s7a1/out/summary, M27 rc=0 secs=1158).
+  - Fixed (test only): jobqueue/store_log_guard_test.go,
+    TestLogStoreRerunGuardHeldBatches gains "Given running job d depending on
+    dep group g, whose archive is held before its commit, then running job
+    x's archive, appended behind it, the last archive decided": d's archive
+    is held at its wal sync, x's archive decides and appends behind it (so
+    the guards' scanKeys hold x alone, which is why the existing held-commit
+    case, where d's archive is the last decided, could not tell M27 apart),
+    then the add of m registers its guard and must still put d back, also
+    after reopen. awaitInFlight waits for x's archive to be in flight. M27
+    in a scratch copy fails it at the put-back assertion (Expected true,
+    Actual false, store_log_guard_test.go:234); it passes as the code is.
 
 Batched with the 2g.3 gate failure fix.
 
@@ -13401,7 +13412,7 @@ Batched with the 2g.3 gate failure fix.
 Evidence: .docs/customdb/results/phase2-gate-2g3.md, Run 1 (soak of
 5beb5f91), "Why `wr status -i portal -z --limit 1` grew".
 
-- [ ] `wr status -i <rep group> -z --limit 1` grows with the history, so
+- [x] `wr status -i <rep group> -z --limit 1` grows with the history, so
   item 2b.3's "independent of history size" does not hold and gate 2g.3
   fails: on the soak it took 59ms at the first start and 7.2s to 22.7s at
   the six starts from 17:27 (B2, the warm repeat, up to 25.1s), against the
@@ -13436,4 +13447,76 @@ Evidence: .docs/customdb/results/phase2-gate-2g3.md, Run 1 (soak of
     twice as long. At 915c9f93 on farm22-ibackup01, 3 of 3 runs: "Expected
     '40' to be less than '8'" and "Expected '81.247742ms' to be less than
     '6.052286ms'" (warm 26.4x-28.0x slower at 10x history in 10x segments,
-    10.8x-12.7x in the same 2 segments; decodes stay 1).
+    10.8x-12.7x in the same 2 segments; decodes stay 1). Rerun at cc369808
+    (farm22-ibackup01, 3 of 3): 40-41 frames against 4, warm 79.7-81.1ms
+    against 2.85-3.0ms (27.0x-28.4x).
+  - Fixed: the query no longer visits each key. Each commit to a segment
+    (histSegmentWriter.commit, so the folder, a conversion and a merge alike)
+    derives, from the rglookups, modifies and completions it adds and the
+    history before them, each rep group's count deltas by class (state, exit
+    code, fail reason, lost) and an attribution of each key's newest
+    completion to each rep group it newly counts in (seq, exact start and
+    end, class): taken out of its rep groups before and put in those after,
+    attributed anew on a new completion or after a modify of its key
+    (histFoldDelta.derive, store_history_counts.go). The fold frame holds
+    both, so recovery derives nothing; a sealed footer (version 5) holds
+    their sum, a frame of each rep group's attributions sorted oldest-started
+    first with each class's earliest bound, its rglookups by key (so a commit
+    finds a key's rep groups; about 20 bytes an rglookup in memory), and, of
+    a merged segment, the first segment it merged, so that inputs a
+    compaction stopped before deleting stop counting. The index sums the
+    sealed count deltas. The query (store_history_select.go) counts each
+    class from those sums plus the open segment's, correcting them only for
+    the keys whose answer differs from the folded one (overlay entries,
+    rglookups and modifies not yet folded, and live keys with a history
+    entry, a set the reducer keeps from what spec writers know, recovery
+    finds once, store_records.go), retried until no commit to the open
+    segment came meanwhile; it finds each group's oldest-started by merging
+    attributions, oldest-started first, from the segments whose bound for a
+    class it needs could come first, checking each against its key's newest
+    completion. `getrs` without details counts the same way; with details it
+    still visits each key (not a 2g.3 criterion). A query's group must now
+    depend on a job's class alone (completeJobsQuery doc); every server
+    grouper does, the bbolt recordings' replay answers by class, and the
+    tests that grouped by times observe through the per-key walk, kept as an
+    oracle in store_history_walk_test.go. Spec D2/D3 amended.
+    developers/soak/dbstart/testdata/store.tar.gz regenerated with
+    TestWriteDBStartFixture for footer version 5 (hist 640 -> 864 bytes;
+    with the old tar TestRunPrintsBboltColumns fails on the version 4
+    footer).
+  - Tests: TestHistoryLimitQueryAcrossSegments (the red test made real: 1
+    decode, 1 record block and no more footer sections at 10x the history in
+    10x the segments, warm under 5x; 1 section each, warm 26-31us against
+    35-50us); TestHistoryLimitQueryIndependentOfHistory over 0, 1 and 4
+    segments, later segments completing jobs the first looked up;
+    TestHistoryCountsAgreeWithWalk (24 generated histories of 160 steps:
+    adds, re-adds of complete jobs, adds under another rep group while
+    queued, archives with varied classes, some kept live to run again,
+    deletes, modifies, folds, seals, reopens; every rep group's limited
+    queries and status count equal the walk's after every step and in a
+    crash copy every 20 steps); TestHistoryCountsSurviveCrashes (crash copies
+    once a fold has written its records before committing, once committed
+    before dropping them from memory, and once a seal is durable before it
+    is published: recovered counts equal the walk's and the store's).
+    Mutants killed: no take-out of a key's old class, no live-with-history
+    set, no newest-completion check, modifies ignored, no re-attribution
+    after a modify, unlooked keys counted, live keys kept live by their
+    archive not noted, drops ignored in the open segment, fold frames
+    without counts, sealed counts not summed at open (all by the two count
+    tests), merged inputs counted twice (TestStoreCompactDirectory).
+  - Numbers (1.5M completions of one rep group in 60 sealed segments,
+    reopened, farm22-hgi01): limit 1 query 9.81-9.96s and 480 footer
+    sections at cc369808, 7.1ms cold (2 sections) and 0.17-0.23ms warm after;
+    status count 7.43-7.56s, 20-33us after. Open 301ms to 403ms and heap
+    after open +46MB to +75MB (the rglookups by key). Folding 20,000 adds
+    then their 20,000 archives with 60 sealed segments (farm22-hgi01):
+    43-52ms and 202-216ms at cc369808, 103-119ms and 489-533ms after (the
+    derivation searches each touched key in every segment, as an add's
+    history check does), so about 0.6s of folder CPU a minute at 20,000
+    completions a minute; add (0.72-0.79s) and archive (0.29-0.34s) of
+    20,000 unchanged.
+  - Gates (farmgate, all remote): test 1483 passed, race 1483 passed, lint
+    0 issues (3 runs, fresh caches), vet 5 tag sets clean; speed PASS
+    against the bbolt base (no benchmark or scenario worse by over 10% at
+    p<0.05 beyond its limit; the only accepted entries are
+    RepGroupFullDetails cold, item 15's existing limits).
