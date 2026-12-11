@@ -12283,3 +12283,22 @@ added to the settled list).
   advice; CHANGELOG bullet extended; E1 amendment). Six mutants killed;
   farmgate runs/s1a7fix test and race PASS. Accepted on the orchestrator's
   check; spec-free pass 2 reviews it fresh.
+
+## Spec-free pass 1, area A8 (server+client), 2026-12-11
+
+- [ ] The replaced-log-lines CHANGELOG bullet omits four more released
+  lines and the two new warnings: the "could not record a reservation on
+  disk; ... may run it twice" error (v0.39.0 serverCLI.go) and the three
+  "recovering: ... job run-state record(s)" warnings (v0.39.0 server.go
+  decodePriorJobs; the log store never drops run-state records) are gone,
+  and a reservation not recorded in time is now put back and logged as
+  "reservation not recorded on disk in time; the job was not handed out
+  and is ready again" (or "... was buried as killed"). Decision: extend
+  the bullet with both.
+- [ ] rerunGuards keeps dead bbolt machinery: scanTx/scanKeys and the txID
+  parameter threaded through archiveOutcomeLocked and archiving reset to
+  one key on every call (archiveTxs is incremented per archive), and
+  registerRerunGuard already notes every in-flight archive, as the doc
+  comment itself says. Decision: drop scanTx, scanKeys and the txID
+  parameter; register only creates the guard. Concurrency-adjacent: gets a
+  fresh look in spec-free pass 2.
