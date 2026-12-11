@@ -12277,3 +12277,9 @@ added to the settled list).
     `openBoltPrefetched`) and `jobqueue/store_backup_tick.go`
     (`backupFailedLogMsg`, `backupFailedLogEvery`).
   - Tests: none (no product behaviour changed).
+
+  All three fixed in eb46da0c (buildFailed adds resume/back-out advice to
+  pass-through step-4 errors, guarded by hasStartAdvice; errBoltPreExists
+  advice; CHANGELOG bullet extended; E1 amendment). Six mutants killed;
+  farmgate runs/s1a7fix test and race PASS. Accepted on the orchestrator's
+  check; spec-free pass 2 reviews it fresh.
