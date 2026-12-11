@@ -12894,3 +12894,13 @@ Batched with the A9 findings.
     store_convert_progress before the backups; backup_stream after them;
     store_record_learned under the record/replay harness.
   - Tests: none, docs.
+
+  All six fixed in c319c741 (CompactDBFileStats refuses a self-contained
+  backup before any lock, with compact help; CHANGELOG lines for the
+  concurrent-modify fix, backup version/stream limit and chunked backup;
+  reserve docs; uploadLocalDB comment; DEVELOPERS.md map). Three mutants
+  killed; farmgate runs/s3a89fix2 test and race PASS (runs/s3a89fix
+  failed only on the help-order test, fixed). Accepted on the
+  orchestrator's check.
+
+Spec-free pass 3 is complete with findings; spec-free pass 4 follows.
