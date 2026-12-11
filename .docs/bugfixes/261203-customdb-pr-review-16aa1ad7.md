@@ -12737,3 +12737,9 @@ A1-A4 of spec-free pass 3 were clean at 50e74e68.
     (red on HEAD: 50334723 served; 3612 after). Kills (scratch copy) an
     unbounded io.Copy second stage (100666368 served) and, in the
     damaged-first-meta bbolt case, a probe at off+1 and an ignored size.
+
+  Fixed in c2a4c5e2 (second-meta places probed with 12-byte ranged reads
+  through the shared secondBoltMetaIn; 3 failing ticks serve 3612 bytes,
+  was 50334723). Three mutants killed; farmgate runs/s3a5fix test and race
+  PASS. Accepted on the orchestrator's check; the next spec-free pass
+  reviews it fresh.
