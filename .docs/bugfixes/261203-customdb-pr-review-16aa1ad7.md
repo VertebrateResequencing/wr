@@ -13215,3 +13215,27 @@ TestLogStoreCheckpointBacklogFramesSpanBlocks, the second hangs it).
     rename .../queue.db.bolt-pre-dev back to .../queue.db ...".
 
 Batched with later findings of this pass.
+
+## Soak tooling, from 1g.3 run 3 (ec2c5ac3), 2026-12-11
+
+- [ ] soakgate.py's KILLED matcher (developers/soak/soakgate.py ~115)
+  matches only `killed by user request"`, but jobqueue/client.go's
+  execProblems.resultErr appends recorded problems to a killed job's
+  reason (`; killing the cmd also failed: os: process already
+  finished`), so a run killed at a clean stop counts as a double run
+  `outside`; its docstring claims the opposite. Decision: widen the
+  matcher to allow that suffix and correct the docstring.
+  - Red: testdata runner log whose first reservation ends `killed by
+    user request; killing the cmd also failed: os: process already
+    finished` plus its doubles.tsv row: counts outside=1, should print
+    `killed`. Run 3 evidence: phase1-gate-1g3/run3-soakgate.txt vs
+    run3-soakgate-suffix.txt.
+- [ ] bsubpack: the daemon logged `pack gone` for 1 of the 7 packs LSF
+  killed with TERM_MEMLIMIT in run 3; log every pack end it sees,
+  whichever path (agent report or bjobs) notices it. Also daemon.go:339
+  encodeJSON triggers "http: superfluous response.WriteHeader call"
+  (seen in the 2g.3 soak's daemon.log): fix the double WriteHeader.
+- [ ] README "Packing runners into fewer LSF jobs": BSUBPACK_SLOT_MEM
+  must cover the runners' own scheduler memory (results_portal runners
+  are 1024MB); 512 caused 7 TERM_MEMLIMIT pack kills in run 3. Say so
+  in the sizing advice.
