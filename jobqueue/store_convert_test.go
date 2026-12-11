@@ -1415,8 +1415,8 @@ func TestStoreConvert(t *testing.T) {
 		})
 
 		Convey("when a page of the stdout bucket is damaged, which step 4 first reads for a live job, bbolt "+
-			"panics and the source is corrupt: starting fails with errStoreCorrupt and the bbolt file is back at "+
-			"dbFile unchanged", func() {
+			"panics and the source is corrupt: starting fails with errStoreCorrupt, with no advice that the "+
+			"conversion resumes, and the bbolt file is back at dbFile unchanged", func() {
 			zeroBoltBucketRoot(dbFile, bucketStdO)
 
 			damaged := sha256Of(dbFile)
@@ -1424,6 +1424,8 @@ func TestStoreConvert(t *testing.T) {
 			_, _, err := openStore(ctx, convertStoreConfig(dbFile))
 			So(err, ShouldWrap, errStoreCorrupt)
 			So(err, ShouldWrap, errBoltPanicked)
+			So(isConvertLeft(err), ShouldBeFalse)
+			So(err.Error(), ShouldNotContainSubstring, "resumes when the database is next opened")
 			So(sha256Of(dbFile), ShouldEqual, damaged)
 			So(besideDBFile(dbFile), ShouldResemble, []string{convertDBName, convertLockName})
 		})
