@@ -3363,7 +3363,7 @@ A fault is not the converter's own panic, so it is never
 `errConvertPanicked`.
 
 Amended 2026-12-10 (spec-free pass 1, A7), revised 2026-12-11 (spec-free
-pass 2, A7): a failure of step 4, or of step 5 before its rename is done,
+passes 2 and 3, A7): a failure of step 4, or of step 5 before its rename is done,
 that leaves the conversion for the next open to resume says where the
 bbolt file is kept and the conversion left, and what to do: nothing, as
 it resumes when the database is next opened (once the reported problem is
@@ -3372,7 +3372,12 @@ rename the pre name back to `dbFile` and remove `.converting` to keep
 using the bbolt file. That includes an error reading the bbolt file that
 is not taken for corruption, so not abandoned. A manager start adds
 ", then start wr again"; `wr manager compact` does not. It still wraps its
-cause. One that says what to do already, as a manager start's advice does
+cause. A failure of step 5's rename while something is at `dbFile`, such as
+a new database an older wr manager made while the store was built, is
+instead the `errConvertDBFileTaken` a resumed conversion's start gives
+(amended 2026-12-04), saying to move it away to resume, as the next start
+cannot resume until it is, and renaming the pre name back would fail or
+replace it. One that says what to do already, as a manager start's advice does
 for `errStoreNameTaken`, is not advised twice, and an `ErrDBUnreadable` is
 given this advice in place of a manager start's "so resolve the reported
 problem and start wr again". Step 1's `errBoltPreExists` says the file at

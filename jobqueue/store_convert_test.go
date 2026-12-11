@@ -536,6 +536,7 @@ func TestStoreConvert(t *testing.T) {
 			_, _, err := openStore(ctx, convertStoreConfig(dbFile))
 			So(err, ShouldWrap, errConvertTestCrash)
 			soResumable(dbFile, err)
+			soResumeAdvised(dbFile, err, false)
 
 			logConvertHook.Store(nil)
 
@@ -851,24 +852,60 @@ func TestStoreConvert(t *testing.T) {
 				resumeAdvice(dbFile, true)))
 		})
 
-		Convey("when step 5's rename fails as something is put at dbFile while the store is built, starting "+
-			"fails saying where the bbolt file is kept, and once that is moved away the next start "+
-			"converts", func() {
+		for _, occupant := range []struct {
+			name  string
+			place func(path string)
+		}{
+			{"a file", func(path string) { plantFileHolding(path, convertForeignContent) }},
+			{"a new bbolt database, as an older wr manager makes", func(path string) {
+				logConvertHook.Store(nil)
+				writeConvertFixture(path)
+			}},
+		} {
+			Convey("when step 5's rename fails as "+occupant.name+" is put at dbFile while the store is built, "+
+				"starting fails with errConvertDBFileTaken saying to move it away, and once that is done the "+
+				"next start converts", func() {
+				setConvertHook(func(at convertPoint) error {
+					if at == convertAtPublishing {
+						occupant.place(dbFile)
+					}
+
+					return nil
+				})
+
+				_, _, err := openStore(ctx, convertStoreConfig(dbFile))
+				So(err, ShouldWrap, errConvertDBFileTaken)
+				So(err.Error(), ShouldEqual, dbFileTakenError(dbFile))
+
+				So(sha256Of(dbFile+convertPreSuffix), ShouldEqual, original)
+
+				logConvertHook.Store(nil)
+
+				So(os.Rename(dbFile, filepath.Join(dir, "aside")), ShouldBeNil)
+
+				So(convertedAnswers(ctx, dbFile, f), ShouldResemble, fromBolt)
+				So(sha256Of(dbFile+convertPreSuffix), ShouldEqual, original)
+			})
+		}
+
+		conveyUnlessRoot("when step 5's rename fails with nothing at dbFile, starting fails saying where the "+
+			"bbolt file is kept, and the next start converts", func() {
 			setConvertHook(func(at convertPoint) error {
 				if at == convertAtPublishing {
-					return os.WriteFile(dbFile, []byte("x"), dbFilePermission)
+					return os.Chmod(dir, 0o500)
 				}
 
 				return nil
 			})
+			Reset(func() { So(os.Chmod(dir, logStoreDirPerm), ShouldBeNil) })
 
 			_, _, err := openStore(ctx, convertStoreConfig(dbFile))
-			So(err, ShouldWrap, syscall.ENOTDIR)
+			So(err, ShouldWrap, fs.ErrPermission)
 			soResumeAdvised(dbFile, err, false)
 
 			logConvertHook.Store(nil)
 
-			So(os.Remove(dbFile), ShouldBeNil)
+			So(os.Chmod(dir, logStoreDirPerm), ShouldBeNil)
 			So(convertedAnswers(ctx, dbFile, f), ShouldResemble, fromBolt)
 			So(sha256Of(dbFile+convertPreSuffix), ShouldEqual, original)
 		})
@@ -2144,6 +2181,15 @@ func resumedPreTakenError(dbFile string) string {
 		"is a bbolt file, and one of the two was written since the conversion was interrupted, so move aside "+
 		"whichever is not the database to use and start wr again", errBoltPreExists, pre,
 		filepath.Join(dbFile+storeConvertingSuffix, storeConvertSourceFile), dbFile)
+}
+
+// dbFileTakenError is the error of a start finding something the conversion
+// of the bbolt file at dbFile did not write at dbFile once the bbolt file is
+// at its pre name: what to move away to resume.
+func dbFileTakenError(dbFile string) string {
+	return fmt.Sprintf("%s: %s; the bbolt file is left at %s and the conversion in %s, to resume once "+
+		"whatever is at %s is moved away", errConvertDBFileTaken, dbFile, dbFile+convertPreSuffix,
+		dbFile+storeConvertingSuffix, dbFile)
 }
 
 // zeroBoltBucketRoot pads the bucket name of the closed bbolt file at path

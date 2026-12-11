@@ -584,10 +584,16 @@ func boltOpenErrorThatIsNotCorruption(err error, dbFile string) error {
 // bbolt file back at dbFile and remove ".converting" to keep using it. A
 // manager start adds that it is to start wr again (see startAdvice). One whose
 // refusal says what to do already (see startAdvice), or that a manager start
-// advises itself, as errNotStoreOrFile, is returned unchanged.
+// advises itself, as errNotStoreOrFile, is returned unchanged, as is
+// errConvertDBFileTaken, whose advice to move away what is at dbFile is the
+// only way to resume.
 func (c *boltConversion) failedLeft(err error) error {
 	failure := c.failed(err)
-	if failure == nil || !c.resumable(err) || startAdvice(failure) != "" || errors.Is(failure, errNotStoreOrFile) {
+	if failure == nil || !c.resumable(err) || startAdvice(failure) != "" {
+		return failure
+	}
+
+	if errors.Is(failure, errNotStoreOrFile) || errors.Is(failure, errConvertDBFileTaken) {
 		return failure
 	}
 
@@ -732,7 +738,11 @@ func checkFreeSpaceFor(boltFile, name, dir, configuredDir string) error {
 	return nil
 }
 
-// renameIntoPlace makes ".converting" durable and renames it to dbFile.
+// renameIntoPlace makes ".converting" durable and renames it to dbFile. Step
+// 3 left nothing at dbFile, so a rename failing with something there, as an
+// older wr manager makes a new database while the store is built, returns
+// checkDBFileFree's errConvertDBFileTaken in place of the rename's error, as
+// the next open refuses the same way until it is moved away.
 func (c *boltConversion) renameIntoPlace() error {
 	if err := syncDir(c.converting); err != nil {
 		return err
@@ -742,7 +752,16 @@ func (c *boltConversion) renameIntoPlace() error {
 		return err
 	}
 
-	return storeRename(c.converting, c.dbFile)
+	err := storeRename(c.converting, c.dbFile)
+	if err == nil {
+		return nil
+	}
+
+	if taken := c.checkDBFileFree(); errors.Is(taken, errConvertDBFileTaken) {
+		return taken
+	}
+
+	return err
 }
 
 // panicOnSourceFault makes a memory fault of the calling goroutine a panic,
@@ -1488,7 +1507,7 @@ func (c *boltConversion) setAside() error {
 // publish is step 5: it makes ".converting" durable, renames it to dbFile,
 // durably, then deletes SOURCE from it, which recovery deletes if a crash
 // leaves it. An error before the rename is done is advised as step 4's (see
-// failedLeft).
+// failedLeft), unless something was put at dbFile (see renameIntoPlace).
 func (c *boltConversion) publish() error {
 	if err := c.failedLeft(c.renameIntoPlace()); err != nil {
 		return err

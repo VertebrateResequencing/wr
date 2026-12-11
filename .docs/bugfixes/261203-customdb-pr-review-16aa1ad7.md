@@ -12748,7 +12748,7 @@ A1-A4 of spec-free pass 3 were clean at 50e74e68.
 
 A6 was clean at e10361ae.
 
-- [ ] db6efa70 routes publish's rename failure through failedLeft, but
+- [x] db6efa70 routes publish's rename failure through failedLeft, but
   that rename usually fails because something was put at dbFile during
   the build (an older wr manager creating a fresh db): the advice then
   says it "resumes when the database is next opened" (it does not: the
@@ -12763,6 +12763,31 @@ A6 was clean at e10361ae.
   - Red: TestS3A7PublishTakenAdvice / TestS3A7PublishTakenByBolt
     (scratch): following the first error's advice, the second start fails
     with errConvertDBFileTaken / the resumed errBoltPreExists.
+  - Approach: `renameIntoPlace` (`jobqueue/store_convert.go`), when its
+    rename fails, calls `checkDBFileFree` and, if that finds something at
+    dbFile, returns its errConvertDBFileTaken in place of the rename's
+    error (whose ENOTDIR or EEXIST it explains), so the first start gives
+    the same message as the starts after it: "something a database
+    conversion did not write is at the database's path: <dbFile>; the
+    bbolt file is left at <pre> and the conversion in <converting>, to
+    resume once whatever is at <dbFile> is moved away". `failedLeft`
+    returns errConvertDBFileTaken unchanged, so it gets no kept/back-out
+    advice and no ", then start wr again", as no start of it does
+    elsewhere. Any other publish error before the rename is done keeps
+    that advice. Spec E1 amendment (2026-12-10) revised.
+  - Tests: `jobqueue/store_convert_test.go` TestStoreConvert, the step-5
+    case is now two, "when step 5's rename fails as <a file|a new bbolt
+    database, as an older wr manager makes> is put at dbFile while the
+    store is built ...": each asserts ShouldWrap errConvertDBFileTaken and
+    the exact message (`dbFileTakenError`), the pre file unchanged, then
+    moves dbFile aside as advised and asserts the next start converts to
+    bbolt's answers. New `conveyUnlessRoot` case "when step 5's rename
+    fails with nothing at dbFile" (dbFile's directory made read-only at
+    convertAtPublishing) asserts EACCES with `soResumeAdvised`, then
+    converts; the step-5 crash case now also asserts `soResumeAdvised`.
+    Red on HEAD: both occupant cases got "rename <converting> <dbFile>:
+    not a directory; the bbolt file is kept at ... which resumes when the
+    database is next opened, ..., then start wr again".
 
   Not changed: depReader.depGroupEverSeen has no production caller (tests
   and replay use it); recorded in the settled list.
