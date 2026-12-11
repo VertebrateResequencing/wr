@@ -13095,3 +13095,44 @@ A3 and A4 were clean at 46e6e709.
   - Accepted on the orchestrator's check (6dbd6078).
 
 Batched with the A2 test fix after the soak runner-packing work.
+
+## Spec-free pass 5, area A9 (cmd+tooling+docs), 2026-12-11
+
+A6, A7 and A8 were clean at 9ad15d8f. Both A9 findings are in the soak-only
+bsubpack stand-in (681ec23e); the third item is the orchestrator's own
+observation from the 1g.3 run 3 soak.
+
+- [ ] bsubpack lsf.go `states` drops any `*exec.ExitError` from the real
+  bjobs, so an LSF outage (stderr only, exit 255) or a bjobs killed at
+  lsfTimeout returns an empty or partial map with a nil error;
+  applyPackStates then takes every UP pack older than missingGrace as
+  gone, markDead reports all its elements EXIT 137 and addKills orders
+  the agents to kill those live runners. Real LSF keeps jobs running
+  through an outage, so one LSF hiccup would fake mass lost jobs in a
+  soak. Decision: return an error on timeout and on a non-zero exit
+  whose stderr holds anything but "Job <id> is not found" lines
+  (capture stderr separately); treat a pack as gone only when bjobs
+  listed it as ended or said it is not found.
+  - Red: scratch TestRedStatesOnFailedBjobs (stub bjobs printing
+    "LSF is down. Please wait..." to stderr, exit 255): "a failed bjobs
+    was taken as success: pack now DEAD, its running runner now EXIT
+    exit 137".
+- [ ] bsubpack saves state every 10s, so after a daemon crash a runner
+  bsubbed after the last save is unknown to the restarted daemon, and
+  sync.go's Running loop orders its agent to kill it; README's
+  "Fidelity limits" says agents keep their runners across a daemon
+  crash. Decision: save state before replying to a bsub (or otherwise
+  make every handed-out id durable before the reply) so the README
+  holds.
+  - Red: scratch TestRedRestartKillsUnsavedRunner: "restarted daemon
+    told the agent to kill its live runner(s) [900000001[1]]".
+- [ ] bsubpack's daemon oscillates under wr's bsub/bkill churn: it
+  submits new packs, then "bkilling surplus queued packs" picks the
+  oldest queued packs (e.g. 826011[*], 826595[*] at 12:32 in the 1g.3
+  run 3 first try), the ones nearest to starting in LSF's queue, while
+  newer ones just submitted wait behind 33k pending jobs. Packs took
+  ~16 minutes to start. Decision: when bkilling surplus queued packs,
+  kill the newest first, and only submit new packs when the pending
+  shortfall persists past one provisioning interval (hysteresis), so
+  queued packs keep their queue position.
+  - Evidence: bsubpack/soak-1g3r3/abort1/daemon.log 12:32:12-12:32:24.
