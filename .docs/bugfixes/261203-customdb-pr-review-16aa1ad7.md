@@ -12583,3 +12583,13 @@ line by 21c347ff; a dated amendment now says so (docs only).
   step-4 errStoreNameTaken case (not changed, above) and its
   TestS2A7PreTakenOnResume first Convey, which follows the old advice
   (moving the kept pre file aside) and still converts the empty file.
+
+  All four fixed in db6efa70 (resumed pre-taken message names both files
+  without guessing which is newer, since the code cannot tell; failedLeft
+  and convertLeftError replace buildFailed/hasStartAdvice, with ",
+  then start wr again" added on start only; claimed source-read errors
+  get one merged message; publish's pre-rename errors advised; E1
+  amendment revised). Eight mutants killed; farmgate runs/s2a7fix test
+  and race PASS. Accepted on the orchestrator's check; the next spec-free
+  pass reviews it fresh. A claimed read error at step 0 of a resumed
+  conversion keeps the plain unreadable advice (settled).
