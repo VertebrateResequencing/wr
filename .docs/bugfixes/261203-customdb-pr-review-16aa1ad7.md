@@ -13220,6 +13220,7 @@ TestLogStoreCheckpointBacklogFramesSpanBlocks, the second hangs it).
     farm22-hgi01 with resumable's errConvertSourceRead case mutated to
     `return true`, TestStoreConvert fails at store_convert_test.go:1427
     (Expected false, Actual true); unmutated it passes.
+  - Accepted on the orchestrator's check (9262af7b..ab2b44f8).
 
 Batched with later findings of this pass.
 
@@ -13251,6 +13252,7 @@ Batched with later findings of this pass.
     each phrase, the escape alternative, the suffix's `?`, the closing
     quote) each fail a case; KILLED taking any `; <text>: ` is equivalent
     on real output and listed in run.sh. 39 of 39 cases pass.
+  - Accepted on the orchestrator's check (9262af7b..ab2b44f8).
 - [x] bsubpack: the daemon logged `pack gone` for 1 of the 7 packs LSF
   killed with TERM_MEMLIMIT in run 3; log every pack end it sees,
   whichever path (agent report or bjobs) notices it. Also daemon.go:339
@@ -13276,6 +13278,7 @@ Batched with later findings of this pass.
     failed at that read (its line 418), this tree 12 of 30 (line 491), so
     the flake predates these changes. It now waits for all 3 pid files
     (each written after its env file): 0 of 30.
+  - Accepted on the orchestrator's check (9262af7b..ab2b44f8).
 - [x] README "Packing runners into fewer LSF jobs": BSUBPACK_SLOT_MEM
   must cover the runners' own scheduler memory (results_portal runners
   are 1024MB); 512 caused 7 TERM_MEMLIMIT pack kills in run 3. Say so
@@ -13287,6 +13290,7 @@ Batched with later findings of this pass.
     TERM_MEMLIMIT kills at 512, and the example conf and 6,000-runner
     sizing now use 1024 (40GB per pack). The code default stays 512. Docs
     only, no test.
+  - Accepted on the orchestrator's check (9262af7b..ab2b44f8).
 
 ## Spec-free pass 6, area A8 (server+client), 2026-12-11
 
@@ -13313,6 +13317,7 @@ Batched with later findings of this pass.
     HEAD` copy on farm22-hgi01 it fails at line 518 with "jobqueue
     jrelease(...): you must Reserve() a Job before passing it to other
     methods"; unmutated it passes 10 of 10, and 3 of 3 under -race.
+  - Accepted on the orchestrator's check (9262af7b..ab2b44f8).
 
 Batched with later findings of this pass.
 
@@ -13347,6 +13352,7 @@ daemon_test-rig.patch).
     farm22-hgi01 (it passed once when run with the package's other new
     tests, so the race is not certain at HEAD). Fixed: the package passes
     3 of 3 and under -race.
+  - Accepted on the orchestrator's check (9262af7b..ab2b44f8).
 - [x] bsubpack packs.go trimQueued keeps one surplusSince timer for
   "some pack is surplus", so once any pack has been surplus for
   surplusAge, every currently surplus pack is bkilled, including older
@@ -13365,3 +13371,4 @@ daemon_test-rig.patch).
     scratch test, plus a nested case that the older two are bkilled,
     newest first, once they have been surplus for surplusAge). Red at
     HEAD: Expected ["300[1]"], Actual ["300[1]", "200[1]", "100[1]"].
+  - Accepted on the orchestrator's check (9262af7b..ab2b44f8).
