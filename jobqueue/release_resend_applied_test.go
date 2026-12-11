@@ -482,6 +482,46 @@ func TestReleaseResendApplied(t *testing.T) {
 	})
 }
 
+// TestReleaseResendAppliedAfterAbandon proves that the owner of a run the
+// manager released as lost can still report it after another runner's
+// reservation of the job is abandoned, as runDetails promises: the abandon
+// gives the job back its lost run's details, including who reserved it.
+func TestReleaseResendAppliedAfterAbandon(t *testing.T) {
+	if runnermode || servermode {
+		return
+	}
+
+	Convey("Given a log store whose manager released runner A's run itself", t, func() {
+		syncs := &reserveTestSyncs{}
+		syncs.install()
+
+		f := newReleaseResendFixture(t, releaseDurabilityRetries, false, releasedByManager)
+		defer f.stop()
+
+		item, err := f.server.q.Get(f.key)
+		So(err, ShouldBeNil)
+		So(pollUntilFor(releaseResendReserveWait, func() bool {
+			return item.Stats().State == queue.ItemStateReady
+		}), ShouldBeTrue)
+
+		Convey("when runner B's reservation of the job is abandoned, as every sync fails, A's report is "+
+			"still acknowledged", func() {
+			syncs.set(0, -1)
+
+			reserved, errr := f.other.Reserve(2 * time.Second)
+
+			syncs.set(0, 0)
+			So(errr, ShouldBeNil)
+			So(reserved, ShouldBeNil)
+			So(pollUntilFor(releaseResendReserveWait, func() bool {
+				return item.Stats().State == queue.ItemStateReady
+			}), ShouldBeTrue)
+
+			So(f.resend(), ShouldBeNil)
+		})
+	})
+}
+
 // TestReleaseResendAppliedOlderBury proves that a re-sent bury of a job buried
 // by a manager that kept no ReleasedBy, as one before it did, is still
 // acknowledged while the job stays buried and reserved by its runner, and that
