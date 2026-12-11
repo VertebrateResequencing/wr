@@ -12342,3 +12342,21 @@ added to the settled list).
 
 Spec-free pass 1 is complete with findings (A5-A9); spec-free pass 2
 follows.
+
+## Spec-free pass 2, area A2 (wal+recovery), 2026-12-11
+
+A1 was clean at fe9657fc.
+
+- [ ] dd50d5a0's TestLogStoreRecoverWALCutBeforeFolded cannot tell
+  from_file from to_file (both are the truncated file), so a swap or a
+  wrong file in either survives; and the rewound warning logs a bare
+  `00000002.wal` where its siblings name the file under dbFile
+  (pathUnder). Decision: add a case with distinct files (folded position
+  in file 2, wal files from it deleted: from_file 00000002.wal, to_file
+  00000001.wal) and name both files under dbFile as the siblings do.
+  - Red: mutant from_file=logEnd.file passes the existing test
+    (TestS2A2RewoundNamesDistinctFiles, scratch, kills it).
+- [ ] keepCheckpoint's warning logs `folded_file` via
+  wal.SegmentPath("", shipped.file) even when nothing has been shipped
+  (historyPos{}), giving `00000000.wal`, a name wr never writes.
+  Decision: log the file only when something was shipped (else say none).
