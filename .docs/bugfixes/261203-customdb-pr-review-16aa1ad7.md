@@ -13002,7 +13002,7 @@ Batched with any A8/A9 findings.
 
 ## Spec-free pass 4, area A8 (server+client), 2026-12-11
 
-- [ ] 14ffc717's chunked item lookup trusts a nil item found up to 1023
+- [x] 14ffc717's chunked item lookup trusts a nil item found up to 1023
   candidates earlier: a chunk lookup during a `wr mod`'s window (key
   changed in memory before changeModifiedQueueKeys moves the item) finds
   no item; the modify finishes, a runner reserves the job, and the cycle
