@@ -13239,3 +13239,23 @@ Batched with later findings of this pass.
   must cover the runners' own scheduler memory (results_portal runners
   are 1024MB); 512 caused 7 TERM_MEMLIMIT pack kills in run 3. Say so
   in the sizing advice.
+
+## Spec-free pass 6, area A8 (server+client), 2026-12-11
+
+- [ ] restoreRunDetailsLocked's `j.ReservedBy = d.reservedBy`
+  (job.go:524), reached on reservation abandon via unreserveChange,
+  keeps the promise in runDetails' doc (job.go:161-166) that a run
+  released as lost can still be reported by its owner after another
+  runner's reservation of the job is abandoned. No test checks it: the
+  mutant `j.ReservedBy = uuid.UUID{}` passes the suite (1 survivor of 29
+  mutants on A8's risky paths), and under it the lost run's owner's
+  report gets "you must Reserve()" and is dropped. Decision (test only):
+  add a test: manager releases runner A's run as lost; another runner's
+  reservation is abandoned (every sync failing); A's release succeeds.
+  - Red: mutant above; scratch TestS6A8AbandonKeepsLostRunOwner (kept at
+    <scratchpad>/s6-a8/s6a8_abandon_owner_test.go, built on
+    newReleaseResendFixture with releasedByManager plus
+    reserveTestSyncs) fails with "jobqueue jrelease(...): you must
+    Reserve() a Job before passing it to other methods".
+
+Batched with later findings of this pass.
