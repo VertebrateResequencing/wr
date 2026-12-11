@@ -12377,3 +12377,8 @@ A1 was clean at fe9657fc.
     folded_offset while nothing is shipped (red on HEAD: 00000000.wal), and
     a new case asserts the shipped file and offset after a seal is shipped.
     Both kill the inverted-condition mutant.
+
+  Both fixed in 55ca38f9 (rewound warning names files under dbFile, with
+  a distinct-files case killing both swap mutants; keepCheckpoint logs
+  folded_file=none when nothing shipped). Farmgate runs/s2a2fix test and
+  race PASS. Accepted on the orchestrator's check.
