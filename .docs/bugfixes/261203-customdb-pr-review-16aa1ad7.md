@@ -13030,3 +13030,11 @@ Batched with any A8/A9 findings.
 
 No verified findings (two below-the-bar notes settled). Spec-free pass 4
 is complete with findings (A5, A7, A8).
+
+  All three fixed in 763e3d77 (renameIntoPlace doc and E1 amendment
+  name both next-start refusals; setAside's post-rename errors go through
+  failedLeft; rac trusts only a non-nil chunk item and looks a nil one up
+  again by the job's current key). Mutants killed except the test-only
+  convertAtRenamed hook (no production behaviour); rac benchmarks
+  unchanged within noise; farmgate runs/s4a78fix test and race PASS.
+  Accepted on the orchestrator's check; spec-free pass 5 reviews it fresh.
