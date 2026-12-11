@@ -1955,13 +1955,15 @@ func TestLogStoreRecoverCheckpointChoice(t *testing.T) {
 		So(os.Rename(newest+storeTmpExt, newest), ShouldBeNil)
 		So(checkpointFiles(crashed), ShouldResemble, []uint32{first, second})
 
-		soReopensWith := func(n uint32) {
+		soReopensWith := func(n uint32) *logStore {
 			reopened := openLogStoreIn(ctx, crashed)
 
 			Reset(func() { So(reopened.close(ctx), ShouldBeNil) })
 
 			So(reopened.checkpointFrom(), ShouldEqual, n)
 			So(liveViews(reopened), ShouldResemble, want)
+
+			return reopened
 		}
 
 		Convey("a reopen uses the newest checkpoint and deletes the older one and the wal files before it", func() {
@@ -2010,15 +2012,23 @@ func TestLogStoreRecoverCheckpointChoice(t *testing.T) {
 			{"has zeros in place of its trailer frame's header", func(path string) {
 				writeCheckpointAt(path, uint64(checkpointTrailerStart(path)), make([]byte, wal.FrameHeader)) //nolint:gosec
 			}},
-			{"names another walFrom", func(path string) {
-				So(copyFile(checkpointPath(crashed, first), path), ShouldBeNil)
-			}},
 		} {
 			Convey("a reopen uses the previous checkpoint if the newest "+damage.name, func() {
 				damage.fn(newest)
 				soReopensWith(first)
 			})
 		}
+
+		Convey("a reopen uses the previous checkpoint if the newest names another walFrom, and a checkpoint "+
+			"after a write to it succeeds", func() {
+			So(copyFile(checkpointPath(crashed, first), newest), ShouldBeNil)
+
+			reopened := soReopensWith(first)
+
+			_, err = reopened.storeNewJobsGuarded(ctx, testLogJobs("c6 choice after", "c6", 5), false, nil)
+			So(err, ShouldBeNil)
+			So(reopened.checkpoint(), ShouldBeNil)
+		})
 
 		Convey("a reopen fails with errStoreCorrupt if no checkpoint is valid", func() {
 			truncateLastByte(newest)
