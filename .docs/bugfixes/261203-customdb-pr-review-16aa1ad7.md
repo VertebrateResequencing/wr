@@ -12286,7 +12286,7 @@ added to the settled list).
 
 ## Spec-free pass 1, area A8 (server+client), 2026-12-11
 
-- [ ] The replaced-log-lines CHANGELOG bullet omits four more released
+- [x] The replaced-log-lines CHANGELOG bullet omits four more released
   lines and the two new warnings: the "could not record a reservation on
   disk; ... may run it twice" error (v0.39.0 serverCLI.go) and the three
   "recovering: ... job run-state record(s)" warnings (v0.39.0 server.go
@@ -12295,10 +12295,30 @@ added to the settled list).
   "reservation not recorded on disk in time; the job was not handed out
   and is ready again" (or "... was buried as killed"). Decision: extend
   the bullet with both.
-- [ ] rerunGuards keeps dead bbolt machinery: scanTx/scanKeys and the txID
+  - Approach: CHANGELOG.md's replaced-log-lines bullet now also says the
+    "could not record a reservation on disk" error (v0.39.0
+    `jobqueue/serverCLI.go`) and the three "recovering: ... job run-state
+    record(s)" warnings (v0.39.0 `jobqueue/server.go`) are gone, and that
+    a reservation not recorded within 10 seconds (less under a short
+    client request timeout; `reserveDurableWait` in
+    `jobqueue/serverCLI.go`) is put back, its runner getting no job, and
+    logged as `reserveAbandonedLogMsg` or `reserveAbandonedKilledLogMsg`.
+  - Tests: none (no product behaviour changed).
+- [x] rerunGuards keeps dead bbolt machinery: scanTx/scanKeys and the txID
   parameter threaded through archiveOutcomeLocked and archiving reset to
   one key on every call (archiveTxs is incremented per archive), and
   registerRerunGuard already notes every in-flight archive, as the doc
   comment itself says. Decision: drop scanTx, scanKeys and the txID
   parameter; register only creates the guard. Concurrency-adjacent: gets a
   fresh look in spec-free pass 2.
+  - Decision: keep (develop parity); doc comment corrected. scanKeys is
+    not dead: it seeds each new guard with the last archive's key even
+    after that archive settles, which registerRerunGuard's inFlight notes
+    do not. If that job is still live when an add reads it (kept live by
+    a guard, re-added, or its archive write failed), then is removed or
+    modified before the add writes, the add's write puts it back.
+    Removing scanKeys would drop that put-back, so it stays.
+  - Approach: the rerunGuards doc comment in
+    `jobqueue/running_dependent.go` now says what scanKeys add, in place
+    of "add nothing to that".
+  - Tests: none (comment only).

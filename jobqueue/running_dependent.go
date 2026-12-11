@@ -473,8 +473,12 @@ func (g *rerunGuard) keptLive(key string) bool {
 // before the registration has either settled, its write applied or failed, so
 // the read sees what it did, or is still in flight, in logStore.inFlight, whose
 // keys the registration notes on the guard as archived. scanKeys, which
-// register also notes, add nothing to that: the log store counts each archive
-// as a write of its own (archiveTxs), so they hold only the last archive's key.
+// register also notes, hold only the last archive's key, as the log store
+// counts each archive as a write of its own (archiveTxs). They are not needed
+// to miss no archive, but they do add that key once its archive has settled:
+// if the job is still live when the add reads it, then is removed or modified
+// before the add writes, the add's write puts it back. This is kept as the
+// bbolt store's behaviour.
 type rerunGuards struct {
 	mu     sync.Mutex
 	guards map[*rerunGuard]struct{}
