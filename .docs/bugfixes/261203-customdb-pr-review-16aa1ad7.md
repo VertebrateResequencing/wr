@@ -12960,3 +12960,23 @@ settled).
   object vanishes is fine (a match needs the same listed version).
   Accepted on the orchestrator's check; the next spec-free pass reviews it
   fresh.
+
+## Spec-free pass 4, area A7 (convert+glue), 2026-12-11
+
+A6 was clean at 3840d9e4.
+
+- [ ] renameIntoPlace's doc (and the E1 amendment / eab230a7 entry) say a
+  later open refuses the same way when dbFile is taken, but with a bbolt
+  file at dbFile the next start gives the resumed errBoltPreExists
+  instead. Both messages are data-safe. Decision: reword the doc and the
+  amendment to say so.
+  - Red: TestS4A7PublishTakenByBoltNextStartSame (scratch).
+- [ ] A failure after step 3's rename (the directory fsync, or the
+  convertAtRenamed hook) returns a bare error though the bbolt file has
+  moved to its pre name and dbFile is gone. Decision: return
+  c.failedLeft(err) for errors after c.source = c.pre in setAside, as
+  step 5's pre-rename errors are.
+  - Red: TestS4A7Step3SyncFailureAdvice (scratch): "open .../001:
+    permission denied" with no kept/back-out advice.
+
+Batched with any A8/A9 findings.
