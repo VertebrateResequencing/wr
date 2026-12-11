@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>customdb sprint review</title>
+<title>wr customdb report</title>
 <style>
 :root {
   color-scheme: light;
@@ -105,6 +105,8 @@ ul.tight li { margin: 4px 0; }
 .chart svg { display: block; width: 100%; height: auto; min-width: 480px; }
 #daily svg, #areas svg { min-width: 860px; }
 #demochart svg { min-width: 0; }
+#stallchart svg { min-width: 760px; }
+#goal .scroll-x table.data, #next .scroll-x table.data { min-width: 680px; }
 .chart text { fill: var(--text-2); font-size: 12px; }
 .chart .ax { stroke: var(--grid); }
 .chart .lbl { fill: var(--text); font-weight: 600; }
@@ -139,6 +141,7 @@ ul.tight li { margin: 4px 0; }
 .arch .box { fill: var(--surface-2); stroke: var(--border); stroke-width: 1.5; }
 .arch .hot { fill: color-mix(in srgb, var(--crit) 12%, var(--surface)); stroke: color-mix(in srgb, var(--crit) 60%, transparent); }
 .arch .cool { fill: color-mix(in srgb, var(--new) 12%, var(--surface)); stroke: color-mix(in srgb, var(--new) 60%, transparent); }
+.arch .crit { fill: color-mix(in srgb, var(--crit) 26%, var(--surface)); stroke: var(--crit); stroke-width: 2; }
 .arch .okb { fill: color-mix(in srgb, var(--good) 12%, var(--surface)); stroke: color-mix(in srgb, var(--good) 55%, transparent); }
 .arch .ln { stroke: var(--text-2); stroke-width: 1.6; fill: none; }
 .arch .lnr { stroke: var(--crit); stroke-width: 1.6; fill: none; stroke-dasharray: 5 4; }
@@ -167,13 +170,14 @@ footer { padding: 40px 0 60px; color: var(--muted); font-size: 13px; }
   <div class="wrap">
     <div class="brand">wr · customdb</div>
     <nav aria-label="Sections">
-      <a href="#why">What &amp; why</a>
+      <a href="#goal">Main goal</a>
+      <a href="#why">Design</a>
       <a href="#plan">Plan vs achieved</a>
       <a href="#time">Where the time went</a>
       <a href="#demo">bbolt vs new store</a>
       <a href="#live">Live demo</a>
       <a href="#quality">Quality</a>
-      <a href="#next">Next</a>
+      <a href="#next">Status &amp; completion</a>
     </nav>
     <button id="theme" type="button" aria-label="Toggle light or dark theme">Theme</button>
   </div>
@@ -183,20 +187,146 @@ footer { padding: 40px 0 60px; color: var(--muted); font-size: 13px; }
 
 <!-- ============================== HERO ============================== -->
 <section id="top" style="padding-top:40px">
-  <p class="kicker">Sprint review · 2026-12-10 · branch <span class="mono">customdb-f397b547</span> @ <span class="mono">4d9b50a5</span></p>
+  <p class="kicker">Report on the customdb work · updated 2026-12-11 · branch <span class="mono">customdb-f397b547</span> @ <span class="mono">838a945f</span></p>
   <h1>Replacing bbolt with a purpose-built store for wr's manager</h1>
-  <p class="lede">Phases 0-2 are implemented and gated, except two crash soaks waiting for farm capacity. bbolt is gone from the running manager; the only remaining bbolt code is the one-off converter. The PR review loop is still running.</p>
+  <p class="lede">The goal: make the manager's database fast enough that it never stalls long enough for runner requests to hit the 60 s client timeout, where jobs get marked lost, rerun and their results thrown away. Phases 0-2 are implemented and gated, except two crash soaks waiting for farm capacity. bbolt is gone from the running manager; the only remaining bbolt code is the one-off converter. The spec-aware review is finished; the spec-free review is on its fifth pass.</p>
   <div class="grid g4">
-    <div class="card kpi"><div class="v">58<small> / 60</small></div><div class="l">plan items implemented and reviewed (18 phase files)</div><div class="src">phases/*.md checkboxes</div></div>
+    <div class="card kpi"><div class="v">207 ms <span class="from">→</span> 15 ms</div><div class="l">worst archive with 1,143 concurrent archivers on a production-sized store (the 60 s floor is 60,000 ms)</div><div class="src">results/phase2-gate-2g8.md, 2026-12-02</div></div>
+    <div class="card kpi"><div class="v">2.43% <span class="from">→</span> 0</div><div class="l">runs handed out before their reservation was on disk, the cause of double runs after a crash, at 4,000-6,000 LSF runners</div><div class="src">reserve-runstate/spec.md (battery10); results/phase1-gate-1g3.md</div></div>
     <div class="card kpi"><div class="v">45.5s <span class="from">→</span> 1.35s</div><div class="l">cold <code>wr status -i</code> on production's biggest rep group</div><div class="src">results/phase2-gate-2g7.md, 2026-12-01</div></div>
-    <div class="card kpi"><div class="v">5.1 GB <span class="from">→</span> 0.94 GB</div><div class="l">production fixture on disk, after conversion</div><div class="src">results/phase2-gate-2g7.md</div></div>
-    <div class="card kpi"><div class="v">1,456</div><div class="l">tests passing in both <code>make test</code> and <code>make race</code> on the latest fix</div><div class="src">farmgate runs/p23a2fix/summary.txt, 2026-12-09</div></div>
+    <div class="card kpi"><div class="v">58<small> / 60</small></div><div class="l">plan items implemented and reviewed; the 2 left are the crash soaks</div><div class="src">phases/*.md checkboxes</div></div>
   </div>
 </section>
 
-<!-- ============================== 1. WHY ============================== -->
+<!-- ============================== 1. GOAL ============================== -->
+<section id="goal">
+  <p class="kicker">1 · The main goal</p>
+  <h2>Stop database stalls reaching the 60 s client floor, where jobs are lost and rerun</h2>
+  <p class="sub">Every runner request (reserve, start, touch, archive, release) waits for the manager, and the manager waits for the database. Under production load bbolt's commits stalled for long enough that requests passed the 60 s <code>ClientMinRequestTimeout</code> floor. Past that point the runner gives up, the manager still thinks the job is running, its TTR runs out, and it is marked lost, released and run again. When the first run's report arrives late it is rejected as a bad job and its result is thrown away. The reruns add load, so the stall feeds itself. Making the store fast was the means; never getting near that floor was the goal.</p>
+
+  <div class="card">
+    <div class="legend" style="margin-top:0"><span><i style="background:color-mix(in srgb,var(--crit) 40%,var(--surface))"></i>bbolt failure chain</span><span><i style="background:color-mix(in srgb,var(--new) 40%,var(--surface))"></i>customdb</span><span><i style="background:color-mix(in srgb,var(--good) 40%,var(--surface))"></i>measured outcome</span></div>
+    <div class="scroll-x">
+    <svg class="arch" viewBox="0 0 1120 360" role="img" aria-label="How a database stall turns into lost and rerun jobs on bbolt, and the same load on customdb" style="min-width:760px;width:100%;height:auto">
+      <defs>
+        <marker id="ah2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="currentColor" style="color:var(--text-2)"/></marker>
+        <marker id="ahr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="currentColor" style="color:var(--crit)"/></marker>
+      </defs>
+      <text x="20" y="24" style="font-weight:700;font-size:15px">bbolt (develop and its predecessors)</text>
+      <rect class="hot" x="20" y="40" width="190" height="96" rx="8"/>
+      <text x="115" y="66" text-anchor="middle" style="font-weight:600">Load arrives</text>
+      <text x="115" y="88" text-anchor="middle" class="t2">1,000+ completions, an</text>
+      <text x="115" y="104" text-anchor="middle" class="t2">un-suspend, an add burst,</text>
+      <text x="115" y="120" text-anchor="middle" class="t2">a whole-file backup copy</text>
+      <path class="ln" d="M210,88 L243,88" marker-end="url(#ah2)"/>
+      <rect class="hot" x="245" y="40" width="190" height="96" rx="8"/>
+      <text x="340" y="66" text-anchor="middle" style="font-weight:600">Commits stall</text>
+      <text x="340" y="88" text-anchor="middle" class="t2">one write lock; each commit</text>
+      <text x="340" y="104" text-anchor="middle" class="t2">rewrites scattered pages</text>
+      <text x="340" y="120" text-anchor="middle" class="t2">and fdatasyncs them on NFS</text>
+      <path class="ln" d="M435,88 L468,88" marker-end="url(#ah2)"/>
+      <rect class="hot" x="470" y="40" width="190" height="96" rx="8"/>
+      <text x="565" y="66" text-anchor="middle" style="font-weight:600">Requests queue</text>
+      <text x="565" y="88" text-anchor="middle" class="t2">archive, reserve, start,</text>
+      <text x="565" y="104" text-anchor="middle" class="t2">touch wait behind it:</text>
+      <text x="565" y="120" text-anchor="middle" class="t2">seconds, then minutes</text>
+      <path class="ln" d="M660,88 L693,88" marker-end="url(#ah2)"/>
+      <rect class="crit" x="695" y="40" width="190" height="96" rx="8"/>
+      <text x="790" y="66" text-anchor="middle" style="font-weight:600">60 s floor reached</text>
+      <text x="790" y="88" text-anchor="middle" class="t2">the runner gives up:</text>
+      <text x="790" y="104" text-anchor="middle" class="t2">"receive time out";</text>
+      <text x="790" y="120" text-anchor="middle" class="t2">its report is lost</text>
+      <path class="ln" d="M885,88 L918,88" marker-end="url(#ah2)"/>
+      <rect class="hot" x="920" y="40" width="190" height="96" rx="8"/>
+      <text x="1015" y="66" text-anchor="middle" style="font-weight:600">Jobs rerun</text>
+      <text x="1015" y="88" text-anchor="middle" class="t2">TTR expires: lost, released,</text>
+      <text x="1015" y="104" text-anchor="middle" class="t2">run again; the late report</text>
+      <text x="1015" y="120" text-anchor="middle" class="t2">is rejected as a bad job</text>
+      <path class="lnr" d="M1015,136 L1015,160 L115,160 L115,138" marker-end="url(#ahr)"/>
+      <text x="565" y="184" text-anchor="middle" class="t2">reruns, retries and released jobs add load: the stall feeds itself and does not recover on its own</text>
+
+      <text x="20" y="226" style="font-weight:700;font-size:15px">customdb (this branch)</text>
+      <rect class="cool" x="20" y="242" width="190" height="96" rx="8"/>
+      <text x="115" y="268" text-anchor="middle" style="font-weight:600">Same load</text>
+      <text x="115" y="290" text-anchor="middle" class="t2">completions, adds;</text>
+      <text x="115" y="306" text-anchor="middle" class="t2">backups ship only</text>
+      <text x="115" y="322" text-anchor="middle" class="t2">files not yet shipped</text>
+      <path class="ln" d="M210,290 L243,290" marker-end="url(#ah2)"/>
+      <rect class="cool" x="245" y="242" width="190" height="96" rx="8"/>
+      <text x="340" y="268" text-anchor="middle" style="font-weight:600">One group-commit log</text>
+      <text x="340" y="290" text-anchor="middle" class="t2">~200-byte transitions</text>
+      <text x="340" y="306" text-anchor="middle" class="t2">appended in one batch,</text>
+      <text x="340" y="322" text-anchor="middle" class="t2">one fdatasync per batch</text>
+      <path class="ln" d="M435,290 L468,290" marker-end="url(#ah2)"/>
+      <rect class="cool" x="470" y="242" width="190" height="96" rx="8"/>
+      <text x="565" y="268" text-anchor="middle" style="font-weight:600">Answered in ms</text>
+      <text x="565" y="290" text-anchor="middle" class="t2">archive p99 1.9 ms,</text>
+      <text x="565" y="306" text-anchor="middle" class="t2">max 15 ms with 1,143</text>
+      <text x="565" y="322" text-anchor="middle" class="t2">archivers (2g.8)</text>
+      <path class="ln" d="M660,290 L693,290" marker-end="url(#ah2)"/>
+      <rect class="okb" x="695" y="242" width="190" height="96" rx="8"/>
+      <text x="790" y="268" text-anchor="middle" style="font-weight:600">Floor not approached</text>
+      <text x="790" y="290" text-anchor="middle" class="t2">0 requests over 60 s</text>
+      <text x="790" y="306" text-anchor="middle" class="t2">in every gate and</text>
+      <text x="790" y="322" text-anchor="middle" class="t2">farm soak so far</text>
+      <path class="ln" d="M885,290 L918,290" marker-end="url(#ah2)"/>
+      <rect class="okb" x="920" y="242" width="190" height="96" rx="8"/>
+      <text x="1015" y="268" text-anchor="middle" style="font-weight:600">Jobs run once</text>
+      <text x="1015" y="290" text-anchor="middle" class="t2">0 early hand-outs and</text>
+      <text x="1015" y="306" text-anchor="middle" class="t2">0 double runs outside</text>
+      <text x="1015" y="322" text-anchor="middle" class="t2">kills (1g.3 soaks)</text>
+    </svg>
+    </div>
+    <p class="src">Mechanism: reliable4/prod-freeze-pprof-diagnosis.md (2026-07-28), reliable4/reportstorm.md, reliable4/prod-validation-260827.md ("TTR expiry releases and re-runs them"), reserve-runstate/spec.md ("a crash then runs those jobs twice"). customdb figures: results/phase2-gate-2g8.md, results/phase1-gate-1g3.md.</p>
+  </div>
+
+  <div class="card" style="margin-top:16px">
+    <h3>Worst stall, against the 60 s floor</h3>
+    <p class="why" style="margin-top:0">Log scale. Each row names its statistic, since the sources record different ones (a maximum, a mean, a p99). The dashed line is the 60 s client floor.</p>
+    <div class="legend"><span><i style="background:var(--old)"></i>bbolt</span><span><i style="background:var(--new)"></i>customdb</span><span><i style="background:var(--crit)"></i>60 s floor</span></div>
+    <div class="chart" id="stallchart"></div>
+    <div class="src">Hover a bar for its source. Production rows come from the HGI production manager on branch reliable4 (July-August 2026); "LSF" rows are farm soaks and scenarios with real runners; "in-process" rows run on one host without LSF.</div>
+  </div>
+
+  <div class="card" style="margin-top:16px">
+    <h3>What the stalls caused, and what the new store measured</h3>
+    <div class="scroll-x">
+    <table class="data">
+      <tr><th>Consequence</th><th>bbolt</th><th>customdb</th></tr>
+      <tr><td>Final-state reports lost to the 60 s timeout</td><td><b>470 in one minute</b>, 2.5% of the run's 18,690 completions; archive latency pinned at 59.6-60.0 s for 4 minutes (production, 1,143 runners, 2026-08-27)<div class="src">reliable4/prod-validation-260827.md</div></td><td><b>0</b>: report-storm-lsf drained 100,000 jobs with 0 bad-job, 0 lost, 0 delayed; archive-ceiling and archive-capacity had 0 archives over the floor<div class="src">results/phase2-gate-2g6.md; results/phase2-gate-2g8.md</div></td></tr>
+      <tr><td>Reservations handed out before they were on disk, so a crash runs the job twice</td><td><b>23,586</b>, 2.43% of 972k runs, after waiting the full 10 s write limit (battery10 soak, 6,104 LSF runners); 1.39% after #684<div class="src">reserve-runstate/spec.md; customdb/requirements.md</div></td><td><b>0</b> of 853,677 and 0 of 884,856 runs outside injected stalls (1g.3 runs 1-2, 4,110 and 4,968 LSF runners, 3 h each, 18 manager stops in run 1)<div class="src">results/phase1-gate-1g3.md</div></td></tr>
+      <tr><td>Double runs</td><td>The battery10 hand-outs above are the jobs a crash runs twice<div class="src">reserve-runstate/spec.md</div></td><td><code>doubles outside=0</code> in both 1g.3 runs; the one double <code>markers.py</code> found was a run killed by a clean stop, which the check excuses<div class="src">results/phase1-gate-1g3.md</div></td></tr>
+      <tr><td>Finished work discarded and rerun</td><td>A write storm left archive requests waiting up to 14 min; runners timed out, jobs were re-reserved and the late archives rejected. After the operator suspended the batch, goroutines grew from 119k to 438,395 (production, 2026-07-28)<div class="src">reliable4/prod-freeze-pprof-diagnosis.md</div></td><td>9 and 5 runs flagged as rerun in the two 1g.3 soaks, out of 0.85-0.88M runs, each a runner whose final report reached a manager just killed or stalled by the soak<div class="src">results/phase1-gate-1g3.md</div></td></tr>
+      <tr><td>Adds slow enough to back up submitters</td><td>1,000-job portal add p50 <b>6.9-8.5 s</b> (battery10)<div class="src">results/phase1-gate-1g3.md, "offered load" table</div></td><td>162-222 ms at 4,110-4,968 runners (1g.3); 22.5-25.7 ms on daytime NFS (2g.5)<div class="src">results/phase1-gate-1g3.md; results/phase2-gate-2g5.md</div></td></tr>
+      <tr><td>Slow restart after a crash or stop</td><td>34.7 s of a 36.4 s production recovery spent decoding 151,280 jobs from a 7.3 GB file (2026-08-27)<div class="src">reliable4/prod-validation-260827.md</div></td><td>118,203 live jobs decoded in 0.9 s against develop's 8.2 s on the production fixture; start 8.0 s → 3.3 s<div class="src">results/phase2-gate-2g7.md; demo/captured-2026-12-10.txt</div></td></tr>
+    </table>
+    </div>
+    <p class="why">The August 2026 out-of-memory kills (four at 175-181 GB) and the 42 min 56 s recovery came from per-job copies of dependency-group membership, not from storage, and develop fixed them separately (recovery 42m56s → 36.4s). <span class="src" style="display:inline">reliable4/prod-restart-260825.md; reliable4/prod-validation-260827.md</span></p>
+  </div>
+
+  <div class="grid g2" style="margin-top:16px">
+    <div class="card">
+      <h3>What is measured where</h3>
+      <ul class="tight why">
+        <li><b>Production</b> figures are from bbolt builds on branch reliable4, July-August 2026. Each stall was then fixed or eased on bbolt (one coalescing writer <code>ed763b0</code>, archive group commit <code>f7e36bc</code>, backup coordination <code>f51af04</code>, write turns #692), and each time the next production run found the next ceiling. develop still copies the whole file at every backup; on 2026-08-27, after compaction, every request still paid 11-13 s.</li>
+        <li><b>In-process</b>, develop also stays far under the floor today (slowest archive 207.5 ms in 2g.8). In-process runs never reproduced production's crossing (worst 16.5 s in reportstorm.md; 1.62-5.10 s in prod-validation-260827.md), so in-process numbers show headroom, not a crossing avoided.</li>
+        <li><b>On the farm</b>, the new store has run 1g.3 runs 1-2 (phase 1 log store, history still in bbolt; 4,110 and 4,968 runners; injected kills and NFS stalls), 2g.5 (final store, 2,738 runners, daytime NFS) and 2g.6's LSF scenarios. None reached production's ~6,000 runners.</li>
+        <li><b>Still to measure:</b> the crash soaks at ~6,000 runners: 1g.3 run 3, and 2g.3, which runs the final store with its incremental backup. Both wait for ~6,500 free LSF slots (Status, below).</li>
+        <li><b>No store removes an NFS stall.</b> In 1g.3 run 1's injected 206 s commit stall, 189 reservations waited the 10 s limit and were abandoned, not handed out early; run 2 abandoned 733 in a stall the soak did not inject.</li>
+      </ul>
+    </div>
+    <div class="card">
+      <h3>Can the live demo show this?</h3>
+      <p class="why" style="margin-top:0">Not in a few minutes on one host. The stall needs production's whole shape at once: thousands of LSF runners, a multi-GB store on NFS, a whole-file backup running, and hours of load. In-process on this host develop's slowest archive is 207.5 ms, far from 60 s, so a short local run would show only a tail-latency ratio that 2g.8 already measured over 4 interleaved rounds (archive p99 121 ms → 1.9 ms). A 6.9 GB fixture copy per side plus two builds would also take longer than the ~15 minutes available for the demo.</p>
+      <p class="why">The evidence for the goal is the recorded production incidents and the farm soaks above; the live demo below shows the restart and status speed-up, which a single host can show.</p>
+      <div class="src">results/phase2-gate-2g8.md; results/phase2-gate-2g6.md (archive-ceiling run time 407 s per side); reliable4/prod-validation-260827.md</div>
+    </div>
+  </div>
+</section>
+
+<!-- ============================== 2. DESIGN ============================== -->
 <section id="why">
-  <p class="kicker">1 · What customdb is and why</p>
+  <p class="kicker">2 · Design: what customdb is</p>
   <h2>bbolt's write pattern on NFS was the bottleneck, and there was only one write lock</h2>
   <p class="sub">The manager already holds every live job in memory. The database is a redo record plus the history of finished jobs. bbolt rewrote thousands of scattered B+tree pages per commit on NFS while holding its only write lock, and backed up by copying the whole file.</p>
 
@@ -273,9 +403,9 @@ footer { padding: 40px 0 60px; color: var(--muted); font-size: 13px; }
   </div>
 </section>
 
-<!-- ============================== 2. PLAN ============================== -->
+<!-- ============================== 3. PLAN ============================== -->
 <section id="plan">
-  <p class="kicker">2 · Plan vs achieved</p>
+  <p class="kicker">3 · Plan vs achieved</p>
   <h2>Phases 0-2: 58 of 60 items done; the two crash soaks are waiting for the farm</h2>
   <p class="sub">Each square is one plan item, ticked when both "implemented" and "reviewed" are checked in its phase file. Phases 3 and 4 were never in this delivery's scope.</p>
   <div class="legend"><span><i style="background:var(--good)"></i>implemented + reviewed</span><span><i style="border:2px dashed var(--warn)"></i>open</span><span><i style="border:2px dashed var(--border)"></i>future, not in scope</span></div>
@@ -295,24 +425,24 @@ footer { padding: 40px 0 60px; color: var(--muted); font-size: 13px; }
     </div>
     <div class="card">
       <span class="pill">in progress</span>
-      <h3 style="margin-top:8px">PR review loop, then PR to develop</h3>
-      <p class="why">23 review passes over 9 areas so far. The PR to <code>develop</code> is not opened yet; Copilot and human review follow.</p>
+      <h3 style="margin-top:8px">Review loop, then PR to develop</h3>
+      <p class="why">Spec-aware review finished on 2026-12-10 after 29 passes over 9 areas, the last two clean. Spec-free passes 1-4 are done; pass 5 is next. The PR to <code>develop</code> is not opened yet; Copilot and human review follow.</p>
       <div class="src">.docs/bugfixes/261203-customdb-pr-review-16aa1ad7.md</div>
     </div>
   </div>
-  <p class="note">The README estimated phases 0-2 at "about 3-4 months" of agent-driven delivery. From the first spec commit (2026-10-27) to today is 6 weeks, with the two soaks and the PR still to go.</p>
+  <p class="note">The README estimated phases 0-2 at "about 3-4 months" of agent-driven delivery. From the first spec commit (2026-10-27) to 2026-12-11 is 6.5 weeks, with the review, the two soaks and the PR still to go (estimate in Status, below).</p>
 </section>
 
-<!-- ============================== 3. TIME ============================== -->
+<!-- ============================== 4. TIME ============================== -->
 <section id="time">
-  <p class="kicker">3 · Where the time went</p>
-  <h2>342 commits in 64 days; half of them in the last week of review</h2>
+  <p class="kicker">4 · Where the time went</p>
+  <h2>427 commits in 66 days; 252 of them in review since 3 December</h2>
   <p class="sub">Commits on <code>origin/develop..HEAD</code>, bucketed by the stretch of the plan they fall in (exploration, spec, each phase's implementation, each gate) and, from 2026-12-03, by whether a review commit changed code or only logged a finding. Commit counts are a proxy for effort: a one-line doc fix and a week-long soak both count as one.</p>
   <div class="card">
     <h3>Commits per day, by activity</h3>
     <div class="legend" id="actlegend"></div>
     <div class="chart" id="daily"></div>
-    <div class="src">git log --date=iso origin/develop..HEAD (342 commits, 2026-10-07 to 2026-12-09). No commits 2026-10-09 to 10-26; the owner accepted the recommendation on 2026-10-27 (README.md).</div>
+    <div class="src">git log --date=iso origin/develop..HEAD (427 commits, 2026-10-07 to 2026-12-11 08:53). No commits 2026-10-09 to 10-26; the owner accepted the recommendation on 2026-10-27 (README.md).</div>
   </div>
   <div class="grid g2" style="margin-top:16px">
     <div class="card">
@@ -324,40 +454,40 @@ footer { padding: 40px 0 60px; color: var(--muted); font-size: 13px; }
       <h3>Size of the change</h3>
       <table class="data">
         <tr><th>What</th><th class="r">Files</th><th class="r">+ lines</th><th class="r">− lines</th></tr>
-        <tr><td>Go, production code</td><td class="r">116</td><td class="r">42,472</td><td class="r">10,470</td></tr>
-        <tr><td>Go, tests</td><td class="r">204</td><td class="r">85,283</td><td class="r">23,739</td></tr>
-        <tr><td>Whole branch (incl. 1,028 files of docs, results and evidence)</td><td class="r">1,644</td><td class="r">281,186</td><td class="r">35,164</td></tr>
+        <tr><td>Go, production code</td><td class="r">117</td><td class="r">43,240</td><td class="r">10,476</td></tr>
+        <tr><td>Go, tests</td><td class="r">206</td><td class="r">87,003</td><td class="r">23,740</td></tr>
+        <tr><td>Whole branch (incl. docs, results and evidence)</td><td class="r">1,651</td><td class="r">286,576</td><td class="r">35,184</td></tr>
       </table>
-      <p class="why" style="margin-top:12px"><b>586</b> test and fuzz functions added, <b>144</b> removed (most with bbolt). <b>9</b> bugfix checklists opened on the branch for gate and review defects.</p>
-      <div class="src">git diff --shortstat origin/develop...HEAD; .docs/bugfixes/261110-* to 261203-*</div>
+      <p class="why" style="margin-top:12px"><b>600</b> test and fuzz functions added, <b>144</b> removed (most with bbolt). <b>9</b> bugfix checklists opened on the branch for gate and review defects.</p>
+      <div class="src">git diff --shortstat d1a4b6d7 838a945f; .docs/bugfixes/261110-* to 261203-*</div>
     </div>
   </div>
 
   <div class="grid g2" style="margin-top:16px">
     <div class="card">
-      <h3>PR review: findings per pass</h3>
+      <h3>Review: findings per pass</h3>
       <div class="legend"><span><i style="background:var(--s1)"></i>fixed</span><span><i style="background:var(--old)"></i>decided, no code change</span></div>
       <div class="chart" id="passes"></div>
-      <p class="why">Mean findings per pass: <b>12.0</b> in passes 1-6, <b>9.7</b> in 7-12, <b>5.5</b> in 13-18, <b>3.2</b> in 19-23. Falling, but not yet at zero: pass 22 still found 6. A further 17 findings came from implementors and reviewers of fixes (incidental, no pass).</p>
-      <div class="src">Items in .docs/bugfixes/261203-customdb-pr-review-16aa1ad7.md (196 total, 195 ticked), attributed to the pass named in their section heading or "Source" line.</div>
+      <p class="why">Spec-aware passes 1-29 check the code against spec.md; mean findings per pass fell from <b>12.0</b> (1-6) to <b>9.7</b> (7-12), <b>5.5</b> (13-18), <b>3.6</b> (19-23) and <b>3.5</b> (24-29), and passes 28 and 29 were clean. Spec-free passes S1-S4 review code quality and usability without the spec, so they start a new count: 10, 15, 8 and 4 findings, in 5, 6, 4 and 3 of the 9 areas. A further 17 findings came from implementors and reviewers of fixes (incidental, no pass).</p>
+      <div class="src">Items in .docs/bugfixes/261203-customdb-pr-review-16aa1ad7.md (256 at 838a945f, all fixed or decided), attributed to the pass named in their section heading or "Source" line. Passes 24 on and S1-S4 are split into fixed and decided by whether the item records no code change.</div>
     </div>
     <div class="card">
       <h3>What kind of bugs review found</h3>
       <div class="chart" id="kinds"></div>
       <p class="why">Late passes are mostly docs and spec drift: <b>9 of 16</b> findings in passes 19-23. Data-safety findings fell from 21 (passes 7-12) to 4 (19-23); those 4 are backup and recovery edge cases.</p>
-      <div class="src">Hand-classified by the first sentence of each of the 196 findings (an estimate; categories overlap).</div>
+      <div class="src">Hand-classified by the first sentence of each of the first 196 findings, to 2026-12-09 (an estimate; categories overlap); not updated for later passes.</div>
     </div>
   </div>
   <div class="card" style="margin-top:16px">
     <h3>Findings by review area</h3>
     <div class="chart" id="areas"></div>
-    <div class="src">Areas A1-A9 from the review brief (prr-areas.md). 34 early findings name no area.</div>
+    <div class="src">Areas A1-A9 from the review brief (prr-areas.md); the first 196 findings, to 2026-12-09. 34 early findings name no area.</div>
   </div>
 </section>
 
-<!-- ============================== 4. DEMO ============================== -->
+<!-- ============================== 5. DEMO ============================== -->
 <section id="demo">
-  <p class="kicker">4 · bbolt vs the new store</p>
+  <p class="kicker">5 · bbolt vs the new store</p>
   <h2>Measured head to head on the production fixture and at production load</h2>
   <p class="sub">Every bar below is a measured number from a gate run in the repo, with develop at <code>d1a4b6d7</code> (bbolt) against this branch. Grey is bbolt, blue is the new store.</p>
   <div class="legend"><span><i style="background:var(--old)"></i>develop (bbolt)</span><span><i style="background:var(--new)"></i>customdb (new store)</span></div>
@@ -367,7 +497,7 @@ footer { padding: 40px 0 60px; color: var(--muted); font-size: 13px; }
 <!-- ============================== LIVE ============================== -->
 <section id="live">
   <p class="kicker">Live demo</p>
-  <h2>Run it in the meeting: start + <code>wr status</code> on a copy of production's database</h2>
+  <h2>Run it yourself: start + <code>wr status</code> on a copy of production's database</h2>
   <p class="sub">A cut-down rerun of gate 2g.7: one manager start per side instead of ten. Both managers are isolated production-mode managers (own HOME, ports and managerdir), run on local disk with <code>-s local --max_cores 1 --max_ram 1</code> so no job can run. 3 minutes here with a warm build cache; allow up to 15. Needs ≈13 GB free.</p>
   <div class="grid g2">
     <div>
@@ -380,7 +510,7 @@ export GOCACHE=/software/hgi/envs/sb10/go/build_cache \
 df -h /tmp            <span class="p"># keep &gt; 45 GB free</span>
 uptime                <span class="p"># wait if load &gt; 8</span>
 DEMO_DIR=$(mktemp -d /tmp/wr-demo.XXXX) \
-  .docs/customdb/sprint-review/demo/run-demo.sh</pre>
+  .docs/customdb/report/demo/run-demo.sh</pre>
     </div>
     <div>
       <h3>What to expect</h3>
@@ -390,14 +520,14 @@ DEMO_DIR=$(mktemp -d /tmp/wr-demo.XXXX) \
         <li>New store: start ≈3 s, cold and warm status ≈1 s.</li>
         <li>develop: start ≈8-10 s, cold status ≈45-55 s, warm ≈2 s.</li>
       </ul>
-      <div class="src">Script: .docs/customdb/sprint-review/demo/run-demo.sh. Fixture read only: /nfs/hgi/wr/sb10-bigdb/runstate-gate/fixtures/prod.db.</div>
+      <div class="src">Script: .docs/customdb/report/demo/run-demo.sh. Fixture read only: /nfs/hgi/wr/sb10-bigdb/runstate-gate/fixtures/prod.db.</div>
     </div>
   </div>
   <h3 style="margin-top:20px">Captured run (fallback screenshot)</h3>
   <div class="grid g32">
     <div>
       <div class="termbar"><i></i><i></i><i></i></div>
-<pre class="term" id="demoout" style="font-size:11.5px"><span class="p">$ DEMO_DIR=$(mktemp -d /tmp/wr-demo.XXXX) .docs/customdb/sprint-review/demo/run-demo.sh</span>
+<pre class="term" id="demoout" style="font-size:11.5px"><span class="p">$ DEMO_DIR=$(mktemp -d /tmp/wr-demo.XXXX) .docs/customdb/report/demo/run-demo.sh</span>
 <span class="hd">== build develop (d1a4b6d7) and this branch (4d9b50a5)</span>
 <span class="hd">== copy the production fixture (1.9G) for both sides</span>   <span class="p"># du: allocated; 5.1G apparent</span>
 <span class="hd">== new store: first start converts bbolt to the new store</span>
@@ -424,15 +554,15 @@ develop: wr status -i ip13.bsftools_stats -z --limit 1 (warm) 1996 ms, 10 lines
   </div>
 </section>
 
-<!-- ============================== 5. QUALITY ============================== -->
+<!-- ============================== 6. QUALITY ============================== -->
 <section id="quality">
-  <p class="kicker">5 · Quality evidence</p>
+  <p class="kicker">6 · Quality evidence</p>
   <h2>Test-first fixes, crash and replay harnesses, and a full farm gate per fix round</h2>
   <div class="grid g4">
-    <div class="card kpi"><div class="v">1,456</div><div class="l">tests pass in <code>test</code> and in <code>race</code> (37 packages)</div><div class="src">farmgate runs/p23a2fix: test 6m54s, race 10m3s</div></div>
-    <div class="card kpi"><div class="v">224</div><div class="l">farmgate runs (test + race, often speed) recorded during delivery</div><div class="src">/nfs/hgi/wr/sb10-bigdb/customdb/farmgate/runs/</div></div>
-    <div class="card kpi"><div class="v">151 <small>/ 196</small></div><div class="l">review findings with a recorded red test or red command</div><div class="src">review checklist, items mentioning "red"</div></div>
-    <div class="card kpi"><div class="v">123 <small>/ 196</small></div><div class="l">review findings whose record names a mutant run against the fix's new test</div><div class="src">review checklist, items mentioning "mutant"</div></div>
+    <div class="card kpi"><div class="v">1,470</div><div class="l">tests pass in <code>test</code> and in <code>race</code> (37 packages)</div><div class="src">farmgate runs/s4a78fix (2026-12-11): test 7m33s, race 9m57s</div></div>
+    <div class="card kpi"><div class="v">251</div><div class="l">farmgate runs (test + race, often speed) recorded during delivery</div><div class="src">/nfs/hgi/wr/sb10-bigdb/customdb/farmgate/runs/</div></div>
+    <div class="card kpi"><div class="v">189 <small>/ 256</small></div><div class="l">review findings with a recorded red test or red command</div><div class="src">review checklist, items mentioning "red"</div></div>
+    <div class="card kpi"><div class="v">150 <small>/ 256</small></div><div class="l">review findings whose record names a mutant run against the fix's new test</div><div class="src">review checklist, items mentioning "mutant"</div></div>
   </div>
   <div class="grid g3" style="margin-top:16px">
     <div class="card">
@@ -473,21 +603,46 @@ develop: wr status -i ip13.bsftools_stats -z --limit 1 (warm) 1996 ms, 10 lines
   </div>
 </section>
 
-<!-- ============================== 6. NEXT ============================== -->
+<!-- ============================== 7. STATUS ============================== -->
 <section id="next">
-  <p class="kicker">6 · What's next</p>
-  <h2>Finish review, run the soaks, open the PR</h2>
+  <p class="kicker">7 · Status and estimated completion</p>
+  <h2>Review should finish on 11 December; the soaks depend on the farm</h2>
+  <p class="sub">State at 2026-12-11 09:00 GMT (<span class="mono">838a945f</span>): the spec-aware review finished on 2026-12-10 with passes 28 and 29 clean; spec-free passes 1-4 are done and pass 5 is next. Nothing else is in progress.</p>
   <ol class="steps">
-    <li class="now"><div><b>Finish the review loop</b><div class="d">Two clean spec-aware passes in a row, then two clean spec-free passes.</div></div><span class="pill">in progress</span></li>
-    <li><div><b>Run the 1g.3 and 2g.3 crash soaks</b><div class="d">When a probe finds ≈6,500 free farm job slots (a weekend night); they run from fixed exports so each tests its phase's code.</div></div><span class="pill wait">needs farm</span></li>
-    <li><div><b>Open the PR to develop</b><div class="d">With the gate evidence and CHANGELOG; then Copilot and human review through <code>pr-resolver</code>.</div></div><span class="pill">queued</span></li>
-    <li><div><b>Merge, release, convert production</b><div class="d">First start converts bbolt automatically and keeps <code>db.bolt-pre-&lt;version&gt;</code> for rollback (no downgrade once a converted store has run).</div></div><span class="pill">after merge</span></li>
+    <li class="now"><div><b>Finish the spec-free review</b><div class="d">Two clean spec-free passes in a row over all 9 areas. Passes 1-4 found issues in 5, 6, 4 and 3 areas.</div></div><span class="pill">in progress</span></li>
+    <li><div><b>Run the 1g.3 run 3 and 2g.3 crash soaks</b><div class="d">Each needs ≈6,500 free LSF slots at its start and runs 3 h at ≈6,000 runners with injected kills and NFS stalls. They run from fixed exports, so each tests its phase's code.</div></div><span class="pill wait">needs farm</span></li>
+    <li><div><b>Open the PR to develop</b><div class="d">With the gate evidence and CHANGELOG; then CI, Copilot and human review through <code>pr-resolver</code>.</div></div><span class="pill">queued</span></li>
+    <li><div><b>Owner merges; release; production converts</b><div class="d">First start converts bbolt automatically and keeps <code>db.bolt-pre-&lt;version&gt;</code> for rollback (no downgrade once a converted store has run).</div></div><span class="pill">owner</span></li>
     <li><div><b>Later phases, only if needed</b><div class="d">Phase 3, lazy specs (D3): not needed at production shape (118k live jobs recover in &lt;1 s); needed only if hundreds of thousands of 10 KB jobs queue at once. Phase 4 was dropped by the owner on 2026-10-27.</div></div><span class="pill future">future</span></li>
   </ol>
+
+  <div class="card" style="margin-top:16px">
+    <h3>Estimate at the current rate</h3>
+    <div class="scroll-x">
+    <table class="data">
+      <tr><th>Step</th><th>Basis</th><th>Estimate</th></tr>
+      <tr><td><b>Spec-free review</b></td><td>A pass with findings took 1 h 43 min to 4 h 14 min (S1 2 h 20 min, S2 4 h 14 min, S3 2 h 25 min, S4 1 h 43 min); a clean pass 42-53 min (passes 28 and 29). Areas with findings fell 5 → 6 → 4 → 3. The spec-aware tail, from pass 24 to the second clean pass, took 6 passes and 10 h 14 min.</td><td><b>2026-12-11, 11:00-21:00 GMT.</b> Best: S5 and S6 clean, ~2 h. Central: two more passes with findings, then two clean, ~6 h (≈15:00). Slow: a tail like spec-aware's, ~11-12 h.</td></tr>
+      <tr><td><b>Crash soaks, full scale</b></td><td>3 h of soak each (1g.3 run 1: 23:34-02:40; run 2: 13:00-16:02), plus build, ramp and analysis: allow ~4 h each, one after the other, as each needs the slots. A probe every 15 min since 2026-11-28 20:27 (1,202 readings) never saw 6,500 free; the most was 5,465, on Monday 2026-11-30 at 09:27.</td><td><b>Cannot be dated.</b> No start window in 12.5 days of probing; ~8 h of farm time once one appears.</td></tr>
+      <tr><td><b>Crash soaks, reduced scale</b> (owner's call)</td><td>Run 1 passed every soak criterion at 4,110 runners. With the same ≈500 headroom, a ≈3,000-runner target needs ≈3,500 free: seen on 4 of the 13 full days (11-29, 11-30, 12-01, 12-09), each a morning spike of 0.5-2.25 h, so about one day in three gives a start. A ≈4,000-runner target needs ≈4,500, seen only on 11-30. Each soak needs its own start.</td><td><b>2026-12-13 to 2026-12-21</b>, at a ≈3,000-runner target; about 6 days at one window in three, longer if the farm stays as busy as 12-04 to 12-08.</td></tr>
+      <tr><td><b>PR to develop</b></td><td>No measured basis on this branch: CI plus Copilot rounds through <code>pr-resolver</code>, on a 1,651-file diff. An assumption, not a measurement.</td><td>~1-2 days after the soaks; less if opened while the soaks wait (below).</td></tr>
+      <tr><td><b>Merge</b></td><td>The owner's review and decision.</td><td>Not estimated.</td></tr>
+    </table>
+    </div>
+    <p class="why"><b>Overall:</b> with reduced-scale soaks, ready for the owner's merge between about <b>2026-12-14 and 2026-12-23</b>. With full-scale soaks the date is set by when the farm next has ≈6,500 free slots, which has not happened since probing began.</p>
+    <p class="why"><b>Options for the owner:</b> (1) accept the soaks at what the farm gives (≈3,000 runners, below run 1's 4,110); (2) run only 2g.3, since it tests the final store and 1g.3 tests the phase 1 store that phase 2 replaced, which halves the windows needed; (3) open the PR once the review is clean, so Copilot and human review run while the soaks wait.</p>
+    <div class="src">Pass times from <code>git log --date=iso</code> "Log ... pass" and "Accept ..." commits, 2026-12-10 11:57 to 2026-12-11 08:53; findings per pass from .docs/bugfixes/261203-customdb-pr-review-16aa1ad7.md; soak times from results/phase1-gate-1g3.md; ≈6,500 threshold from phases/phase1-gate.md; free slots from the <code>bhosts</code> probe log kept with this session (not in the repo).</div>
+  </div>
+
+  <div class="card" style="margin-top:16px">
+    <h3>Free LSF slots: highest reading each day</h3>
+    <div class="legend"><span><i style="background:var(--s1)"></i>daily maximum free slots</span><span><i style="background:var(--crit)"></i>≈6,500 needed for ≈6,000 runners</span><span><i style="background:var(--warn)"></i>≈3,500 for a ≈3,000-runner soak</span></div>
+    <div class="chart" id="slotchart"></div>
+    <div class="src">bhosts probe every 15 min, 2026-11-28 20:27 to 2026-12-11 08:44 GMT; 28 Nov and 11 Dec are part days. The ≈3,500 line assumes the same ≈500 headroom as the full-scale threshold.</div>
+  </div>
 </section>
 
 <footer>
-  <p>Built 2026-12-10 from the repository at <span class="mono">4d9b50a5</span>. All numbers are copied from files in the repo (cited under each figure) except the live-demo capture, which was run for this page. Prototype numbers (benchmarks.md) are marked as such; every other comparison uses the real implementation. Charts are drawn in-page; no network access needed.</p>
+  <p>First built 2026-12-10 at <span class="mono">4d9b50a5</span>; updated 2026-12-11 at <span class="mono">838a945f</span>. All numbers are copied from files in the repo (cited under each figure) except the live-demo capture, which was run for this page on 2026-12-10, and the free-slot probe. Prototype numbers (benchmarks.md) are marked as such; every other comparison uses the real implementation. Charts are drawn in-page; no network access needed.</p>
 </footer>
 </main>
 
@@ -586,15 +741,15 @@ window.DEMO_DATA = [
     ['g2', 'Phase 2 gate + fixes', 'var(--s7)'],
     ['review', 'PR review', 'var(--s8)']
   ];
-  var daily = {"2026-10-07": {"explore": 1}, "2026-10-08": {"explore": 1}, "2026-10-27": {"explore": 5, "spec": 24}, "2026-10-28": {"spec": 11, "p0": 5}, "2026-10-29": {"p0": 2, "p1": 4}, "2026-10-30": {"p1": 3}, "2026-10-31": {"p1": 3}, "2026-11-02": {"p1": 2}, "2026-11-04": {"p1": 6}, "2026-11-05": {"p1": 6}, "2026-11-06": {"p1": 6}, "2026-11-07": {"p1": 4}, "2026-11-08": {"p1": 7}, "2026-11-09": {"p1": 10, "g1": 4}, "2026-11-10": {"g1": 4}, "2026-11-11": {"g1": 4}, "2026-11-14": {"g1": 4}, "2026-11-18": {"g1": 5}, "2026-11-19": {"g1": 2}, "2026-11-20": {"g1": 3}, "2026-11-23": {"g1": 2}, "2026-11-24": {"g1": 7}, "2026-11-25": {"g1": 3}, "2026-11-26": {"g1": 1, "p2": 2}, "2026-11-27": {"p2": 5}, "2026-11-28": {"p2": 1}, "2026-11-29": {"p2": 4}, "2026-11-30": {"p2": 3, "g2": 4}, "2026-12-01": {"g2": 12}, "2026-12-02": {"g2": 3}, "2026-12-03": {"g2": 2, "review": 2}, "2026-12-04": {"review": 20}, "2026-12-05": {"review": 18}, "2026-12-06": {"review": 11}, "2026-12-07": {"review": 21}, "2026-12-08": {"review": 18}, "2026-12-09": {"review": 77}};
+  var daily = {"2026-10-07": {"explore": 1}, "2026-10-08": {"explore": 1}, "2026-10-27": {"explore": 5, "spec": 24}, "2026-10-28": {"spec": 11, "p0": 5}, "2026-10-29": {"p0": 2, "p1": 4}, "2026-10-30": {"p1": 3}, "2026-10-31": {"p1": 3}, "2026-11-02": {"p1": 2}, "2026-11-04": {"p1": 6}, "2026-11-05": {"p1": 6}, "2026-11-06": {"p1": 6}, "2026-11-07": {"p1": 4}, "2026-11-08": {"p1": 7}, "2026-11-09": {"p1": 10, "g1": 4}, "2026-11-10": {"g1": 4}, "2026-11-11": {"g1": 4}, "2026-11-14": {"g1": 4}, "2026-11-18": {"g1": 5}, "2026-11-19": {"g1": 2}, "2026-11-20": {"g1": 3}, "2026-11-23": {"g1": 2}, "2026-11-24": {"g1": 7}, "2026-11-25": {"g1": 3}, "2026-11-26": {"g1": 1, "p2": 2}, "2026-11-27": {"p2": 5}, "2026-11-28": {"p2": 1}, "2026-11-29": {"p2": 4}, "2026-11-30": {"p2": 3, "g2": 4}, "2026-12-01": {"g2": 12}, "2026-12-02": {"g2": 3}, "2026-12-03": {"g2": 2, "review": 2}, "2026-12-04": {"review": 20}, "2026-12-05": {"review": 18}, "2026-12-06": {"review": 11}, "2026-12-07": {"review": 21}, "2026-12-08": {"review": 18}, "2026-12-09": {"review": 77}, "2026-12-10": {"review": 45}, "2026-12-11": {"review": 40}};
   var shares = { // commits, active days
-    explore: [7, 3], spec: [35, 2], p0: [7, 2], p1: [51, 10], g1: [39, 11], p2: [15, 5], g2: [21, 4], review: [167, 7]
+    explore: [7, 3], spec: [35, 2], p0: [7, 2], p1: [51, 10], g1: [39, 11], p2: [15, 5], g2: [21, 4], review: [252, 9]
   };
   var leg = document.getElementById('actlegend');
   acts.forEach(function (a) { var s = document.createElement('span'); s.innerHTML = '<i style="background:' + a[2] + '"></i>' + a[1]; leg.appendChild(s); });
 
   (function dailyChart() {
-    var start = new Date('2026-10-07T00:00:00Z'), end = new Date('2026-12-09T00:00:00Z');
+    var start = new Date('2026-10-07T00:00:00Z'), end = new Date('2026-12-11T00:00:00Z');
     var days = []; for (var d = new Date(start); d <= end; d.setUTCDate(d.getUTCDate() + 1)) days.push(d.toISOString().slice(0, 10));
     var W = 1100, H = 300, L = 36, R = 8, T = 14, B = 40, n = days.length;
     var bw = (W - L - R) / n, max = 80;
@@ -635,7 +790,7 @@ window.DEMO_DATA = [
     var W = 520, rowH = 44, L = 150, R = 52, T = 8;
     var H = T + acts.length * rowH + 30;
     var s = svg(document.getElementById('share'), W, H, 'Share of commits and active days by activity');
-    var tc = 342, td = 0; acts.forEach(function (a) { td += shares[a[0]][1]; });
+    var tc = 427, td = 0; acts.forEach(function (a) { td += shares[a[0]][1]; });
     var pw = W - L - R;
     acts.forEach(function (a, i) {
       var y = T + i * rowH, c = shares[a[0]][0], d = shares[a[0]][1];
@@ -646,7 +801,7 @@ window.DEMO_DATA = [
       el('text', { x: L + w1 + 6, y: y + 15, class: 'val' }, s, Math.round(100 * c / tc) + '%');
       el('text', { x: L + w2 + 6, y: y + 31, class: 'valm' }, s, Math.round(100 * d / td) + '%');
       var hit = el('rect', { x: 0, y: y, width: W, height: rowH - 4, class: 'hit' }, s);
-      hit.setAttribute('data-tip', '<b>' + a[1] + '</b>' + c + ' of 342 commits<br>' + d + ' active days');
+      hit.setAttribute('data-tip', '<b>' + a[1] + '</b>' + c + ' of 427 commits<br>' + d + ' active days');
     });
     el('rect', { x: L, y: H - 18, width: 12, height: 10, rx: 2, fill: 'var(--text-2)' }, s);
     el('text', { x: L + 18, y: H - 9, style: 'font-size:11.5px' }, s, 'commits');
@@ -655,18 +810,20 @@ window.DEMO_DATA = [
   })();
 
   // ---------------- review passes ----------------
-  var passes = [[15,0],[8,1],[11,0],[12,0],[11,0],[14,0],[6,0],[11,0],[7,1],[9,1],[11,1],[8,3],[5,0],[4,1],[4,1],[5,2],[6,1],[3,1],[2,0],[2,0],[1,1],[6,0],[4,0]];
+  var passes = [[15,0],[8,1],[11,0],[12,0],[11,0],[14,0],[6,0],[11,0],[7,1],[9,1],[11,1],[8,3],[5,0],[4,1],[4,1],[5,2],[6,1],[3,1],[2,0],[2,0],[1,1],[6,0],[6,0],[7,1],[5,0],[5,0],[3,0],[0,0],[0,0],[10,0],[14,1],[8,0],[4,0]];
+  var passName = function (i) { return i < 29 ? String(i + 1) : 'S' + (i - 28); };
   (function passChart() {
-    var W = 520, H = 250, L = 30, R = 8, T = 14, B = 34, n = passes.length, max = 16;
+    var W = 520, H = 250, L = 30, R = 8, T = 14, B = 34, n = passes.length, max = 16, gap = 10;
     var s = svg(document.getElementById('passes'), W, H, 'Review findings per pass');
-    var ph = H - T - B, bw = (W - L - R) / n;
+    var ph = H - T - B, bw = (W - L - R - gap) / n;
+    var px = function (i) { return L + i * bw + (i >= 29 ? gap : 0); };
     [0, 4, 8, 12, 16].forEach(function (v) {
       var y = T + ph * (1 - v / max);
       el('line', { x1: L, x2: W - R, y1: y, y2: y, class: 'ax' }, s);
       el('text', { x: L - 6, y: y + 4, 'text-anchor': 'end' }, s, v);
     });
     passes.forEach(function (p, i) {
-      var x = L + i * bw + 2, w = bw - 4, base = T + ph;
+      var x = px(i) + 1.5, w = bw - 3, base = T + ph;
       var h1 = ph * p[0] / max, h2 = ph * p[1] / max;
       if (p[1]) {
         el('rect', { x: x, y: base - h1, width: w, height: h1, fill: 'var(--s1)' }, s);
@@ -674,18 +831,19 @@ window.DEMO_DATA = [
       } else {
         el('path', { d: vbarPath(x, base, w, h1), fill: 'var(--s1)' }, s);
       }
-      el('text', { x: x + w / 2, y: base - h1 - h2 - 6, 'text-anchor': 'middle', class: 'valm', style: 'font-size:10.5px' }, s, p[0] + p[1]);
-      if ((i + 1) % 2 === 1 || i === n - 1) el('text', { x: x + w / 2, y: base + 16, 'text-anchor': 'middle', style: 'font-size:11px' }, s, i + 1);
-      var hit = el('rect', { x: L + i * bw, y: T, width: bw, height: ph, class: 'hit' }, s);
-      hit.setAttribute('data-tip', '<b>Pass ' + (i + 1) + '</b>' + p[0] + ' fixed<br>' + p[1] + ' decided, no change');
+      el('text', { x: x + w / 2, y: base - h1 - h2 - 5, 'text-anchor': 'middle', class: 'valm', style: 'font-size:9.5px' }, s, p[0] + p[1]);
+      if (i >= 29 || i % 4 === 0 || i === 28) el('text', { x: x + w / 2, y: base + 15, 'text-anchor': 'middle', style: 'font-size:10px' }, s, passName(i));
+      var hit = el('rect', { x: px(i), y: T, width: bw, height: ph, class: 'hit' }, s);
+      hit.setAttribute('data-tip', '<b>' + (i < 29 ? 'Spec-aware pass ' + (i + 1) : 'Spec-free pass ' + (i - 28)) + '</b>' + (p[0] + p[1] ? p[0] + ' fixed<br>' + p[1] + ' decided, no change' : 'clean: no findings in any of the 9 areas'));
     });
     // band means
-    [[0, 6, 12.0], [6, 12, 9.7], [12, 18, 5.5], [18, 23, 3.2]].forEach(function (b) {
+    [[0, 6, 12.0], [6, 12, 9.7], [12, 18, 5.5], [18, 23, 3.6], [23, 29, 3.5], [29, 33, 9.25]].forEach(function (b) {
       var y = T + ph * (1 - b[2] / max);
-      el('line', { x1: L + b[0] * bw, x2: L + b[1] * bw, y1: y, y2: y, stroke: 'var(--text)', 'stroke-width': 2, 'stroke-dasharray': '4 3' }, s);
+      el('line', { x1: px(b[0]), x2: px(b[1] - 1) + bw, y1: y, y2: y, stroke: 'var(--text)', 'stroke-width': 2, 'stroke-dasharray': '4 3' }, s);
     });
+    el('line', { x1: px(29) - gap / 2, x2: px(29) - gap / 2, y1: T, y2: T + ph + 4, stroke: 'var(--text-2)', 'stroke-dasharray': '2 3' }, s);
     el('line', { x1: L, x2: W - R, y1: T + ph, y2: T + ph, stroke: 'var(--text-2)' }, s);
-    el('text', { x: L, y: H - 2, style: 'font-size:11px' }, s, 'pass number · dashed = mean of each band of passes');
+    el('text', { x: L, y: H - 2, style: 'font-size:11px' }, s, 'spec-aware pass 1-29, then spec-free S1-S4 · dashed = band mean');
   })();
 
   function simpleBars(id, rows, color, label, total) {
@@ -780,6 +938,74 @@ window.DEMO_DATA = [
     var src = document.createElement('div'); src.className = 'src'; src.textContent = c.src; card.appendChild(src);
     cg.appendChild(card);
   });
+
+  // ---------------- 1. worst stall vs the 60 s floor (log scale) ----------------
+  (function stallChart() {
+    // [label, ms, bbolt?, value text, source]
+    var rows = [
+      ['Production, 2026-07-28: longest archive wait behind a write storm', 840000, 1, '14 min', 'reliable4/prod-freeze-pprof-diagnosis.md (block profile bwmax = 14 minutes)'],
+      ['Production: archives frozen while bbolt copied a 6 GB backup', 108000, 1, '108 s', 'reliable4/reinvestigation.md'],
+      ['Production, 2026-08-27, 1,143 runners: archive latency pinned at the floor; 470 reports lost', 60000, 1, '59.6-60 s', 'reliable4/prod-validation-260827.md'],
+      ['Production, 2026-08-17: mean archive wait on the write lock, ~600 queued', 43000, 1, '43 s mean', 'reliable4/prod-run-20260817.md, Finding 2'],
+      ['Production, 2026-08-27, limit 500, after compaction: every request', 13000, 1, '11-13 s', 'reliable4/prod-validation-260827.md'],
+      ['LSF soak battery10, 6,104 runners: 23,586 reservations waited the full limit, then went out early', 10000, 1, '10 s', 'reserve-runstate/spec.md; customdb/requirements.md (ReserveWriteWait=10s)'],
+      ['LSF soak battery10: 1,000-job portal add p50', 8500, 1, '6.9-8.5 s', 'results/phase1-gate-1g3.md, offered-load table'],
+      ['In-process on develop today, 1,143 archivers: slowest archive', 207.5, 1, '207.5 ms', 'results/phase2-gate-2g8.md (archive-ceiling, median of 4 rounds)'],
+      ['LSF crash soak 1g.3 run 2, 4,968 runners: 1,000-job portal add p50', 222, 0, '205-222 ms', 'results/phase1-gate-1g3.md (phase 1 log store)'],
+      ['LSF add-storm with kill -9 and restart: slowest add', 162, 0, '162 ms', 'results/phase2-gate-2g6.md (add-storm-lsf)'],
+      ['LSF report-storm, 100,000 jobs: slowest status request; 0 lost, 0 bad-job', 149, 0, '149 ms', 'results/phase2-gate-2g6.md (report-storm-lsf)'],
+      ['LSF daytime NFS soak, 2,738 runners: worst per-minute reservation-wait p99', 17.3, 0, '17.3 ms', 'results/phase2-gate-2g5.md (61 of 61 lines at or under it)'],
+      ['In-process, 1,143 archivers, aged production-size store: slowest archive (p99 1.9 ms)', 14.5, 0, '14.5 ms', 'results/phase2-gate-2g8.md (archive-ceiling, median of 4 rounds)']
+    ];
+    var W = 1100, L = 10, R = 10, T = 22, rowH = 40;
+    var H = T + rows.length * rowH + 30;
+    var s = svg(document.getElementById('stallchart'), W, H, 'Worst stall per incident or run against the 60 second client floor, log scale');
+    var lo = Math.log10(1), hi = Math.log10(1000000), pw = W - L - R;
+    var xs = function (ms) { return L + pw * (Math.log10(ms) - lo) / (hi - lo); };
+    [[1, '1 ms'], [10, '10 ms'], [100, '100 ms'], [1000, '1 s'], [10000, '10 s'], [100000, '100 s'], [1000000, '1000 s']].forEach(function (t) {
+      var x = xs(t[0]);
+      el('line', { x1: x, x2: x, y1: T - 4, y2: H - 26, class: 'ax' }, s);
+      el('text', { x: x, y: H - 10, 'text-anchor': t[0] === 1 ? 'start' : t[0] === 1000000 ? 'end' : 'middle', style: 'font-size:11px' }, s, t[1]);
+    });
+    var fx = xs(60000);
+    el('line', { x1: fx, x2: fx, y1: T - 14, y2: H - 26, stroke: 'var(--crit)', 'stroke-width': 2, 'stroke-dasharray': '6 4' }, s);
+    el('text', { x: fx - 4, y: T - 8, 'text-anchor': 'end', style: 'font-size:11.5px;font-weight:700;fill:var(--crit)' }, s, '60 s client floor');
+    rows.forEach(function (r, i) {
+      var y = T + i * rowH, w = Math.max(3, xs(r[1]) - L);
+      if (i === 8) el('line', { x1: L, x2: W - R, y1: y - 3, y2: y - 3, stroke: 'var(--text-2)', 'stroke-width': 1 }, s);
+      el('text', { x: L, y: y + 12, class: 'lbl', style: 'font-size:12px' }, s, r[0]);
+      el('path', { d: hbarPath(L, y + 17, w, 14), fill: r[2] ? 'var(--old)' : 'var(--new)' }, s);
+      var tx = L + w + 6, anchor = 'start';
+      if (tx > W - 70) { tx = L + w - 6; anchor = 'end'; }
+      el('text', { x: tx, y: y + 28, 'text-anchor': anchor, class: 'val', style: 'font-size:11.5px;font-weight:600' }, s, r[3]);
+      el('rect', { x: 0, y: y, width: W, height: rowH, class: 'hit', 'data-tip': '<b>' + r[0] + '</b>' + (r[2] ? 'bbolt' : 'customdb') + ': ' + r[3] + '<br>' + r[4] }, s);
+    });
+  })();
+
+  // ---------------- 7. free slots per day ----------------
+  (function slotChart() {
+    var days = [['28 Nov', 376], ['29', 4281], ['30', 5465], ['1 Dec', 4181], ['2', 2954], ['3', 2995], ['4', 486], ['5', 3080], ['6', 54], ['7', 221], ['8', 604], ['9', 4339], ['10', 894], ['11', 1973]];
+    var W = 1100, H = 240, L = 44, R = 8, T = 14, B = 30, max = 7000, n = days.length;
+    var s = svg(document.getElementById('slotchart'), W, H, 'Highest free LSF slot count each day against the thresholds');
+    var ph = H - T - B, bw = (W - L - R) / n;
+    [0, 2000, 4000, 6000].forEach(function (v) {
+      var y = T + ph * (1 - v / max);
+      el('line', { x1: L, x2: W - R, y1: y, y2: y, class: 'ax' }, s);
+      el('text', { x: L - 6, y: y + 4, 'text-anchor': 'end', style: 'font-size:11px' }, s, fmt(v));
+    });
+    days.forEach(function (d, i) {
+      var x = L + i * bw + 4, w = bw - 8, h = ph * d[1] / max, base = T + ph;
+      el('path', { d: vbarPath(x, base, w, Math.max(1, h)), fill: 'var(--s1)' }, s);
+      el('text', { x: x + w / 2, y: base - h - 5, 'text-anchor': 'middle', class: 'valm', style: 'font-size:10.5px' }, s, fmt(d[1]));
+      el('text', { x: x + w / 2, y: base + 16, 'text-anchor': 'middle', style: 'font-size:11px' }, s, d[0]);
+      el('rect', { x: L + i * bw, y: T, width: bw, height: ph, class: 'hit', 'data-tip': '<b>' + d[0] + '</b>highest free-slot reading: ' + fmt(d[1]) }, s);
+    });
+    [[6500, 'var(--crit)'], [3500, 'var(--warn)']].forEach(function (t) {
+      var y = T + ph * (1 - t[0] / max);
+      el('line', { x1: L, x2: W - R, y1: y, y2: y, stroke: t[1], 'stroke-width': 2, 'stroke-dasharray': '6 4' }, s);
+    });
+    el('line', { x1: L, x2: W - R, y1: T + ph, y2: T + ph, stroke: 'var(--text-2)' }, s);
+  })();
 
   // ---------------- live demo chart ----------------
   var demo = window.DEMO_DATA;

@@ -10,7 +10,7 @@
 # free).
 #
 # Usage, from the repo root:
-#   DEMO_DIR=$(mktemp -d /tmp/wr-demo.XXXX) .docs/customdb/sprint-review/demo/run-demo.sh
+#   DEMO_DIR=$(mktemp -d /tmp/wr-demo.XXXX) .docs/customdb/report/demo/run-demo.sh
 #
 # DEMO_DIR must be absent or empty; the script refuses any other, and a
 # FIXTURE it cannot read, before building anything. It only reads the

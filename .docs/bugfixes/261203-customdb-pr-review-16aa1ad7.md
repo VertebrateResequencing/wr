@@ -11302,7 +11302,7 @@
 
 ## Pass 23, area A9 (cmd/tooling/docs), 2026-12-10
 
-- [x] .docs/customdb/sprint-review/demo/run-demo.sh checks only that
+- [x] .docs/customdb/report/demo/run-demo.sh checks only that
   DEMO_DIR is set, then rm -rf's $DEMO_DIR/base and, on success,
   $DEMO_DIR/bin and the homes' db dirs, so DEMO_DIR=$HOME or any
   non-empty dir loses those; a missing FIXTURE is noticed only after both
