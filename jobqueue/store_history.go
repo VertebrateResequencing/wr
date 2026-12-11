@@ -120,6 +120,10 @@ const (
 
 	// histSectionFacets is a facets frame (see store_facets.go).
 	histSectionFacets
+
+	// histSectionAttrs is a rep group's attributions frame (see
+	// store_history_counts.go).
+	histSectionAttrs
 )
 
 // only returns a footer holding only f's section, with nothing aliasing the
@@ -133,7 +137,7 @@ func (f *histFooter) only(section histSection) (*histFooter, int64) {
 		only.endTimes = f.endTimes
 	case histSectionRevDeps:
 		only.revDeps, names = clonedHistPostings(f.revDeps)
-	case histSectionRepGroups, histSectionFacets:
+	case histSectionRepGroups, histSectionFacets, histSectionAttrs:
 		// each is in frames of its own (see histFooter)
 	}
 
@@ -170,6 +174,20 @@ type histSegment struct {
 	postings       map[string]uint64
 	facetOffs      []uint64
 	open           *histOpen
+
+	// postingNames are the rep groups of its postings, sorted, which its
+	// rglookups by key, lookupKeys, index, and attrs the directory entry of
+	// each rep group's attributions frame (see store_history_counts.go).
+	postingNames []string
+	lookupKeys   []histLookupKey
+	attrs        map[string]*histAttrDir
+
+	// counts are its count deltas, and repeated whether a merged segment
+	// the index holds repeats it, a compaction having stopped before
+	// deleting it, so that neither its count deltas nor its attributions
+	// count (see histIndex.addCountSections).
+	counts   []histCountDelta
+	repeated bool
 }
 
 // newHistSegment returns what the history index holds of sealed segment n,
@@ -177,7 +195,9 @@ type histSegment struct {
 // frames, which add notes.
 func newHistSegment(n uint32, off uint64, footer *histFooter) *histSegment {
 	seg := &histSegment{n: n, blocks: footer.blocks, footerOff: off, keys: footer.keys, maxSeq: footer.maxSeq,
-		postings: make(map[string]uint64, len(footer.repGroups)), facetOffs: footer.facetOffs}
+		postings: make(map[string]uint64, len(footer.repGroups)), facetOffs: footer.facetOffs,
+		postingNames: make([]string, len(footer.repGroups)), lookupKeys: footer.lookupKeys,
+		attrs: make(map[string]*histAttrDir, len(footer.attrDir))}
 
 	if len(footer.endTimes) > 0 {
 		seg.endMin, seg.endMax = footer.endTimes[0].end, footer.endTimes[len(footer.endTimes)-1].end
@@ -494,6 +514,13 @@ type histIndex struct {
 	// time in seconds, as was the bbolt store's repgroupEndTime.
 	groupEnds map[string]int64
 
+	// counts is the sum of the sealed segments' count deltas, by rep group
+	// and class, and attrSegs each rep group to the numbers of the sealed
+	// segments holding attributions of it, ascending (see
+	// store_history_counts.go).
+	counts   map[string]map[histClass]int64
+	attrSegs map[string][]uint32
+
 	// dropped is each key a modify dropped the rglookups and reverse dep
 	// group postings of to the number of the last segment it did so in: such
 	// a posting of the key in an earlier segment is dropped.
@@ -546,6 +573,8 @@ func newHistIndex(dir string) *histIndex {
 		repGroups:  make(map[string][]uint32),
 		revDeps:    make(map[string][]uint32),
 		groupEnds:  make(map[string]int64),
+		counts:     make(map[string]map[histClass]int64),
+		attrSegs:   make(map[string][]uint32),
 		dropped:    make(map[logKey]uint32),
 		samples:    make(map[string]*histSamples),
 		footers:    newHistLRU[histSectionKey, *histFooter](histFooterCacheBytes),
@@ -573,6 +602,7 @@ func (x *histIndex) withSegment(n uint32) (*histIndex, []histSample, error) {
 	}
 
 	c.repGroups, c.revDeps = clippedHistGroups(x.repGroups), clippedHistGroups(x.revDeps)
+	c.counts, c.attrSegs = maps.Clone(x.counts), clippedHistGroups(x.attrSegs)
 	c.groupEnds, c.dropped = maps.Clone(x.groupEnds), maps.Clone(x.dropped)
 	c.samples = maps.Clone(x.samples)
 
@@ -631,8 +661,10 @@ func (x *histIndex) add(n uint32, off uint64, footer *histFooter) {
 	for i, p := range footer.repGroups {
 		name := addHistGroupSegment(x.repGroups, p.name, n)
 		seg.postings[name] = footer.repGroupOffs[i]
+		seg.postingNames[i] = name
 	}
 
+	x.addCountSections(seg, n, footer)
 	addHistGroupSegments(x.revDeps, footer.revDeps, n)
 
 	for _, g := range footer.repGroupEnds {

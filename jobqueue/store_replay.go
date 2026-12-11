@@ -39,6 +39,7 @@ import (
 	"os"
 	"reflect"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/VertebrateResequencing/wr/jobqueue/wal"
@@ -75,6 +76,10 @@ var skippedReplays = map[string]bool{
 	legacyMoveJobChangeAhead:    true,
 	legacyDiscardJobChangeAhead: true,
 }
+
+// facetsKeyTimes is how many fields a facetsKey starts with, its times,
+// before its class's.
+const facetsKeyTimes = 2
 
 // replayFunc replays one recorded call from its Binc arguments, returning the
 // digest of its results.
@@ -877,6 +882,10 @@ func (rp *replayer) replayedJobsQuery(a *recOldest) completeJobsQuery {
 		group: func(facets *archivedJobFacets) (string, bool) {
 			answer, ok := a.Groups[facetsKey(facets)]
 			if !ok {
+				answer, ok = classAnswer(a, facets)
+			}
+
+			if !ok {
 				rp.unrecorded = true
 			}
 
@@ -898,6 +907,24 @@ func (rp *replayer) replayedJobsQuery(a *recOldest) completeJobsQuery {
 func facetsKey(facets *archivedJobFacets) string {
 	return fmt.Sprintf("%s|%s|%s|%d|%q|%t", facets.StartTime.UTC().Format(time.RFC3339Nano),
 		facets.EndTime.UTC().Format(time.RFC3339Nano), facets.State, facets.Exitcode, facets.FailReason, facets.Lost)
+}
+
+// classAnswer returns the recorded answer of a's group func for an archived
+// job of facets' class, ignoring times: a store asks the group of each class
+// once, with facets holding no times (see historyRead.selectOldest), while a
+// recording made against the bbolt store asked it of each job, with its times.
+// Every group func a server gives depends on a job's class alone (see
+// Server.archivedJobGrouper), so each answer of a class is the same.
+func classAnswer(a *recOldest, facets *archivedJobFacets) (recGroupAnswer, bool) {
+	want := facetsClassKey(facetsKey(facets))
+
+	for key, answer := range a.Groups {
+		if facetsClassKey(key) == want {
+			return answer, true
+		}
+	}
+
+	return recGroupAnswer{}, false
 }
 
 // reserve reserves job in the store being replayed against, as a server does,
@@ -970,4 +997,11 @@ func (g replayedDepGroups) liveCommandVariants(commandKey string) []string {
 	}
 
 	return variants
+}
+
+// facetsClassKey returns the part of key, a facetsKey, after its times.
+func facetsClassKey(key string) string {
+	parts := strings.SplitN(key, "|", facetsKeyTimes+1)
+
+	return parts[len(parts)-1]
 }

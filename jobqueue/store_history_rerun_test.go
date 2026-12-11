@@ -681,28 +681,17 @@ func rerunQueries(s *logStore) map[string]func() ([]time.Time, int, error) {
 			return jobEnds(jobs), len(jobs), err
 		},
 		"oldest page": func() ([]time.Time, int, error) {
-			// grouping by EndTime shows which completion each count counted
+			// a group depends on a job's class alone, so the page's jobs show
+			// which completion it counted
 			page, err := s.retrieveOldestCompleteJobsByRepGroup(rerunTestRepGroup, completeJobsQuery{
-				group: func(f *archivedJobFacets) (string, bool) { return f.EndTime.UTC().Format(time.RFC3339), true },
+				group: func(*archivedJobFacets) (string, bool) { return "", true },
 				limit: func(string) int { return 10 },
 			})
 			if err != nil {
 				return nil, 0, err
 			}
 
-			ends, n := jobEnds(page.jobs), 0
-
-			for group, count := range page.counted {
-				end, errp := time.Parse(time.RFC3339, group)
-				if errp != nil {
-					return nil, 0, errp
-				}
-
-				ends = append(ends, end.UTC())
-				n += count
-			}
-
-			return ends, n, nil
+			return jobEnds(page.jobs), page.counted[""], nil
 		},
 		"recent": func() ([]time.Time, int, error) {
 			jobs, err := s.retrieveCompleteJobsRecent(rerunCutoff)

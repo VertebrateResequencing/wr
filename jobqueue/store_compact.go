@@ -321,6 +321,7 @@ func (m *histMerge) write(n uint32) error {
 // fill adds to w the records and footer of the merge.
 func (m *histMerge) fill(w *histSegmentWriter) error {
 	b := &w.open.foot
+	b.mergedFrom = m.x.segs[0].n
 
 	for i := range m.footers {
 		if err := m.noteGroups(b, i); err != nil {
@@ -376,6 +377,29 @@ func (m *histMerge) noteGroups(b *histFooterBuilder, i int) error {
 	m.noteRevDeps(b, i)
 	m.noteSections(b, footer)
 
+	return m.noteAttrs(b, i)
+}
+
+// noteAttrs notes in b the attributions of the run's segment i whose key no
+// later segment of the run drops, as standing whatever drops b notes, as
+// those it should not stand by are not noted; the footer leaves out those of
+// a completion a later one of its key outranks (see attrStands).
+func (m *histMerge) noteAttrs(b *histFooterBuilder, i int) error {
+	seg := m.x.segs[i]
+
+	for _, d := range m.footers[i].attrDir {
+		attrs, err := m.x.attrList(seg, d.name, seg.attrs[d.name])
+		if err != nil {
+			return err
+		}
+
+		for _, a := range attrs {
+			if m.postingValid(a.key, i) {
+				b.addAttr(&histRGAttr{repGroup: d.name, histAttr: a, ev: math.MaxUint64})
+			}
+		}
+	}
+
 	return nil
 }
 
@@ -410,9 +434,15 @@ func (m *histMerge) noteRevDeps(b *histFooterBuilder, i int) {
 	}
 }
 
-// noteSections notes in b footer's drops, rep group end times, samples and
-// highest seq.
+// noteSections notes in b footer's drops, rep group end times, samples,
+// highest seq and count deltas, whose sum over the run is what the run
+// changes of each rep group's counts, as the merge leaves every query's
+// answer as it was.
 func (m *histMerge) noteSections(b *histFooterBuilder, footer *histFooter) {
+	for _, c := range footer.counts {
+		b.addCount(c.repGroup, c.class, c.delta)
+	}
+
 	for _, k := range footer.drops {
 		b.drops[k] = 0
 	}

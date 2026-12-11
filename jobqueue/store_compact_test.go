@@ -176,7 +176,9 @@ func timeAnswers(s *logStore, repGroup string) compactTimes {
 		answers.recent = append(answers.recent, job.Key())
 	}
 
-	_, err = s.retrieveOldestCompleteJobsByRepGroup(repGroup, completeJobsQuery{
+	// the per-key walk gives its group func each completion's facets, as a
+	// store's query, which asks it of each class alone, does not
+	_, err = walkRetrieveOldest(s, repGroup, completeJobsQuery{
 		group: func(f *archivedJobFacets) (string, bool) {
 			answers.facets = append(answers.facets, fmt.Sprintf("%+v", *f))
 

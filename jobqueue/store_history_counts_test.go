@@ -1,0 +1,480 @@
+/*******************************************************************************
+ * Copyright (c) 2026 Genome Research Ltd.
+ *
+ * Author: Sendu Bala <sb10@sanger.ac.uk>
+ *
+ * Permission is hereby granted, free of charge, to any person obtaining
+ * a copy of this software and associated documentation files (the
+ * "Software"), to deal in the Software without restriction, including
+ * without limitation the rights to use, copy, modify, merge, publish,
+ * distribute, sublicense, and/or sell copies of the Software, and to
+ * permit persons to whom the Software is furnished to do so, subject to
+ * the following conditions:
+ *
+ * The above copyright notice and this permission notice shall be included
+ * in all copies or substantial portions of the Software.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
+ * EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+ * MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
+ * IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+ * CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,
+ * TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
+ * SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+ ******************************************************************************/
+
+package jobqueue
+
+import (
+	"context"
+	"fmt"
+	"maps"
+	"math/rand/v2"
+	"slices"
+	"sync"
+	"testing"
+	"time"
+
+	. "github.com/smartystreets/goconvey/convey"
+)
+
+const (
+	// histCountsSeeds is how many generated histories the count tests check,
+	// histCountsSteps how many operations each makes and histCountsCmds how
+	// many commands they draw jobs from.
+	histCountsSeeds = 24
+	histCountsSteps = 160
+	histCountsCmds  = 36
+
+	// histCountsCrashSeeds is how many generated histories the crash test
+	// takes a copy of at each crash point, and histCountsCrashTail how many
+	// adds and archives each makes for history to fold before then.
+	histCountsCrashSeeds = 6
+	histCountsCrashTail  = 6
+)
+
+// histCountsRepGroups are the rep groups generated histories add jobs under.
+var histCountsRepGroups = []string{"rga", "rgb", "rgc"} //nolint:gochecknoglobals // a constant table
+
+// histCountsHistory generates a history in a log store: adds of jobs, some
+// again under other rep groups while queued, re-adds of complete jobs to run
+// again, archives of live and deleted jobs with varied classes and start
+// times, some keeping their jobs live to run again, deletes, modifies that
+// move a job to a new key, folds, seals and reopens, from a seeded generator.
+type histCountsHistory struct {
+	ctx   context.Context //nolint:containedctx // a test's
+	rng   *rand.Rand
+	s     *logStore
+	jobs  map[string]*Job // by cmd, as last added or modified
+	live  map[string]bool // by cmd
+	moved int
+	start time.Time
+}
+
+// newHistCountsHistory returns a generator of seed's history in a new store,
+// closed when the Convey block ends.
+func newHistCountsHistory(ctx context.Context, t *testing.T, seed uint64) *histCountsHistory {
+	t.Helper()
+
+	h := &histCountsHistory{ctx: ctx, rng: rand.New(rand.NewPCG(seed, seed^0x9e3779b97f4a7c15)), //nolint:gosec // a test's
+		s: openLogStoreIn(ctx, t.TempDir()), jobs: make(map[string]*Job), live: make(map[string]bool),
+		start: time.Date(2026, 12, 11, 0, 0, 0, 0, time.UTC)}
+
+	Reset(func() { So(h.s.close(ctx), ShouldBeNil) })
+
+	return h
+}
+
+// cmds returns n distinct commands, from those live if live, else from any.
+func (h *histCountsHistory) cmds(n int, live bool) []string {
+	var pool []string
+
+	for i := range histCountsCmds {
+		cmd := fmt.Sprintf("echo counts %d", i)
+		if !live || h.live[cmd] {
+			pool = append(pool, cmd)
+		}
+	}
+
+	h.rng.Shuffle(len(pool), func(i, j int) { pool[i], pool[j] = pool[j], pool[i] })
+
+	return pool[:min(n, len(pool))]
+}
+
+// repGroup returns one of histCountsRepGroups.
+func (h *histCountsHistory) repGroup() string {
+	return histCountsRepGroups[h.rng.IntN(len(histCountsRepGroups))]
+}
+
+// step makes one operation of the history.
+func (h *histCountsHistory) step() error {
+	switch op := h.rng.IntN(13); {
+	case op < 3:
+		return h.add()
+	case op == 3:
+		return h.relookup()
+	case op < 7:
+		return h.archive()
+	case op == 7:
+		return h.deleteLive()
+	case op == 8:
+		return h.modify()
+	case op < 11:
+		return h.s.foldNow()
+	case op == 11:
+		if err := h.s.foldNow(); err != nil {
+			return err
+		}
+
+		return h.s.sealNow()
+	default:
+		return h.reopen()
+	}
+}
+
+// add adds a few jobs under a rep group, skipping those already complete or,
+// half the time, adding them again to run again.
+func (h *histCountsHistory) add() error {
+	rg := h.repGroup()
+
+	var jobs []*Job
+
+	for _, cmd := range h.cmds(1+h.rng.IntN(5), false) {
+		if h.live[cmd] {
+			continue
+		}
+
+		job := testDBJob(cmd, rg)
+		jobs = append(jobs, job)
+		h.jobs[cmd] = job
+		h.live[cmd] = true
+	}
+
+	_, err := h.s.storeNewJobsGuarded(h.ctx, jobs, h.rng.IntN(2) == 0, nil)
+	if err != nil {
+		return err
+	}
+
+	for _, job := range jobs {
+		if _, live, errl := h.s.liveJob(job.Key()); errl == nil && !live {
+			h.live[job.Cmd] = false
+		}
+	}
+
+	return nil
+}
+
+// relookup adds a few queued jobs again under another rep group.
+func (h *histCountsHistory) relookup() error {
+	cmds := h.cmds(1+h.rng.IntN(3), true)
+	jobs := make([]*Job, 0, len(cmds))
+
+	for _, cmd := range cmds {
+		job := testDBJob(cmd, h.repGroup())
+		jobs = append(jobs, job)
+	}
+
+	return h.s.storeRepGroupLookups(h.ctx, jobs)
+}
+
+// archive archives a few jobs, mostly live ones, a few of those marked to run
+// again, so kept live, with a class and start time drawn from a few, so that
+// classes repeat and starts tie.
+func (h *histCountsHistory) archive() error {
+	var jobs, kept []*Job
+
+	for _, cmd := range h.cmds(1+h.rng.IntN(6), h.rng.IntN(5) > 0) {
+		job, ok := h.jobs[cmd]
+		if !ok {
+			continue
+		}
+
+		job.RerunAfterRun = h.live[cmd] && h.rng.IntN(5) == 0
+		if job.RerunAfterRun {
+			kept = append(kept, job)
+		}
+
+		job.State, job.Exited = JobStateComplete, true
+		job.Exitcode = []int{0, 0, 1}[h.rng.IntN(3)]
+		job.FailReason = []string{"", "", FailReasonRAM}[h.rng.IntN(3)]
+		job.Lost = h.rng.IntN(6) == 0
+		job.StartTime = h.start.Add(time.Duration(h.rng.IntN(12)) * time.Second)
+		job.EndTime = job.StartTime.Add(time.Duration(h.rng.IntN(3)) * time.Second)
+		jobs = append(jobs, job)
+		h.live[cmd] = job.RerunAfterRun
+	}
+
+	if err := archiveJobsInStore(h.s, jobs); err != nil {
+		return err
+	}
+
+	// a job's archive is written once (see Job.completionArchived), so one
+	// kept live archives again as a job of its own
+	for _, job := range kept {
+		h.jobs[job.Cmd] = testDBJob(job.Cmd, job.RepGroup)
+	}
+
+	return nil
+}
+
+// deleteLive deletes a few live jobs.
+func (h *histCountsHistory) deleteLive() error {
+	cmds := h.cmds(1+h.rng.IntN(2), true)
+	keys := make([]string, 0, len(cmds))
+
+	for _, cmd := range cmds {
+		keys = append(keys, h.jobs[cmd].Key())
+		h.live[cmd] = false
+	}
+
+	return h.s.deleteLiveJobs(h.ctx, keys)
+}
+
+// modify moves a live job to a new key, a command not drawn from otherwise,
+// under a rep group, dropping its old key's rglookups.
+func (h *histCountsHistory) modify() error {
+	cmds := h.cmds(1, true)
+	if len(cmds) == 0 {
+		return nil
+	}
+
+	old := h.jobs[cmds[0]]
+	h.moved++
+	job := testDBJob(fmt.Sprintf("echo counts moved %d", h.moved), h.repGroup())
+
+	if err := h.s.modifyLiveJobs(h.ctx, []string{old.Key()}, []*Job{job}); err != nil {
+		return err
+	}
+
+	h.live[cmds[0]] = false
+	h.jobs[job.Cmd] = job
+	h.live[job.Cmd] = true
+
+	return nil
+}
+
+// reopen closes the store and opens it again, as a restart would.
+func (h *histCountsHistory) reopen() error {
+	if err := h.s.close(h.ctx); err != nil {
+		return err
+	}
+
+	s, err := openLogStore(h.ctx, h.s.dir)
+	if err != nil {
+		return err
+	}
+
+	h.s = s
+
+	return nil
+}
+
+func TestHistoryCountsAgreeWithWalk(t *testing.T) {
+	if runnermode || servermode {
+		return
+	}
+
+	ctx := context.Background()
+
+	for seed := range uint64(histCountsSeeds) {
+		Convey(fmt.Sprintf("Given generated history %d of adds, re-adds, archives, deletes, modifies, folds, "+
+			"seals and reopens", seed), t, func() {
+			h := newHistCountsHistory(ctx, t, seed)
+
+			Convey("every rep group's limited queries and status count agree with the per-key walk after "+
+				"every step, and in a crash copy of the store every 20 steps", func() {
+				var diffs []string
+
+				for i := range histCountsSteps {
+					So(h.step(), ShouldBeNil)
+
+					diffs = append(diffs, histCountsDisagree(h.s, fmt.Sprintf("step %d", i))...)
+
+					if i%20 == 19 {
+						diffs = append(diffs, histCountsCrashCopyDisagree(ctx, t, h.s, i)...)
+					}
+				}
+
+				So(diffs, ShouldBeEmpty)
+			})
+		})
+	}
+}
+
+// histCountsDisagree returns how s's limited queries and status count of each
+// rep group differ from those the per-key walk answers (see
+// store_history_walk_test.go), as lines naming at, empty if none does.
+func histCountsDisagree(s *logStore, at string) []string {
+	var diffs []string
+
+	for _, rg := range histCountsRepGroups {
+		for qi, query := range histCountsQueries() {
+			got, err := s.retrieveOldestCompleteJobsByRepGroup(rg, query)
+			want, errw := walkRetrieveOldest(s, rg, query)
+
+			if err != nil || errw != nil {
+				return append(diffs, fmt.Sprintf("%s %s query %d: errors %v, %v", at, rg, qi, err, errw))
+			}
+
+			gotKeys, wantKeys := jobKeys(got.jobs), jobKeys(want.jobs)
+			slices.Sort(gotKeys)
+			slices.Sort(wantKeys)
+
+			if fmt.Sprint(got.counted, got.fetched, gotKeys) != fmt.Sprint(want.counted, want.fetched, wantKeys) {
+				diffs = append(diffs, fmt.Sprintf("%s %s query %d: got %v %v %v, the walk %v %v %v", at, rg, qi,
+					got.counted, got.fetched, gotKeys, want.counted, want.fetched, wantKeys))
+			}
+		}
+
+		status, err := s.retrieveCompleteJobStatusByRepGroup(rg, false)
+		want, errw := walkCompleteCount(s, rg)
+
+		if err != nil || errw != nil || status.Counts[JobStateComplete] != want {
+			diffs = append(diffs, fmt.Sprintf("%s %s status: got %d (%v), the walk %d (%v)", at, rg,
+				status.Counts[JobStateComplete], err, want, errw))
+		}
+	}
+
+	return diffs
+}
+
+// histCountsQueries are the limited queries the count tests ask of each rep
+// group: grouped by class, by fail reason alone, and keeping only those
+// without one, at limits of 0 to 3.
+func histCountsQueries() []completeJobsQuery {
+	byClass := func(f *archivedJobFacets) (string, bool) {
+		return fmt.Sprintf("%s.%d.%s.%v", f.State, f.Exitcode, f.FailReason, f.Lost), true
+	}
+	byFail := func(f *archivedJobFacets) (string, bool) { return f.FailReason, true }
+	clean := func(f *archivedJobFacets) (string, bool) { return "", f.FailReason == "" }
+
+	groups := []func(*archivedJobFacets) (string, bool){byClass, byFail, clean}
+	limits := []int{0, 1, 3}
+	queries := make([]completeJobsQuery, 0, len(groups)*len(limits))
+
+	for _, group := range groups {
+		for _, limit := range limits {
+			queries = append(queries, completeJobsQuery{group: group, limit: func(string) int { return limit }})
+		}
+	}
+
+	return queries
+}
+
+// histCountsCrashCopyDisagree returns how the queries of a copy of s's
+// directory, taken while s is open, as a crash leaves it, differ from the
+// per-key walk's of the copy once it is opened and recovered.
+func histCountsCrashCopyDisagree(ctx context.Context, t *testing.T, s *logStore, step int) []string {
+	t.Helper()
+
+	dir := t.TempDir()
+	if err := copyCrashStore(s.dir, dir); err != nil {
+		return []string{fmt.Sprintf("step %d: crash copy: %v", step, err)}
+	}
+
+	c, err := openLogStore(ctx, dir)
+	if err != nil {
+		return []string{fmt.Sprintf("step %d: opening crash copy: %v", step, err)}
+	}
+
+	diffs := histCountsDisagree(c, fmt.Sprintf("crash copy at step %d", step))
+
+	if err = c.close(ctx); err != nil {
+		diffs = append(diffs, fmt.Sprintf("step %d: closing crash copy: %v", step, err))
+	}
+
+	return diffs
+}
+
+func TestHistoryCountsSurviveCrashes(t *testing.T) {
+	if runnermode || servermode {
+		return
+	}
+
+	ctx := context.Background()
+	points := histCountsCrashPoints()
+
+	for _, point := range slices.Sorted(maps.Keys(points)) {
+		for seed := range uint64(histCountsCrashSeeds) {
+			Convey(fmt.Sprintf("Given generated history %d, then adds and archives history has yet to fold, and a "+
+				"copy of the store taken as a crash leaves it once %s", seed, point), t, func() {
+				pauseLogFolder()
+
+				h := newHistCountsHistory(ctx, t, seed)
+
+				for range histCountsSteps / 2 {
+					So(h.step(), ShouldBeNil)
+				}
+
+				for range histCountsCrashTail {
+					So(h.add(), ShouldBeNil)
+					So(h.archive(), ShouldBeNil)
+				}
+
+				dir := t.TempDir()
+
+				var (
+					once    sync.Once
+					taken   bool
+					copyErr error
+				)
+
+				uninstall := points[point](func() {
+					once.Do(func() { taken, copyErr = true, copyCrashStore(h.s.dir, dir) })
+				})
+
+				So(h.s.foldNow(), ShouldBeNil)
+				So(h.s.sealNow(), ShouldBeNil)
+				uninstall()
+				So(taken, ShouldBeTrue)
+				So(copyErr, ShouldBeNil)
+
+				Convey("the copy, recovered, answers every rep group's queries as the per-key walk does, and its "+
+					"status counts are the store's", func() {
+					c, err := openLogStore(ctx, dir)
+					So(err, ShouldBeNil)
+
+					Reset(func() { So(c.close(ctx), ShouldBeNil) })
+
+					So(histCountsDisagree(c, "recovered copy"), ShouldBeEmpty)
+
+					for _, rg := range histCountsRepGroups {
+						got, errc := c.retrieveCompleteJobStatusByRepGroup(rg, false)
+						So(errc, ShouldBeNil)
+
+						want, errs := h.s.retrieveCompleteJobStatusByRepGroup(rg, false)
+						So(errs, ShouldBeNil)
+						So(got.Counts, ShouldResemble, want.Counts)
+					}
+				})
+			})
+		}
+	}
+}
+
+// histCountsCrashPoints installs, for each point a crash can come at in a fold
+// or seal, a hook calling take there, returning what uninstalls it.
+func histCountsCrashPoints() map[string]func(take func()) func() {
+	return map[string]func(take func()) func(){
+		"a fold has written its records, before it commits them": func(take func()) func() {
+			hook := func() error { //nolint:unparam // logFoldWrittenHook's type, whose error fails the fold
+				take()
+
+				return nil
+			}
+			logFoldWrittenHook.Store(&hook)
+
+			return func() { logFoldWrittenHook.Store(nil) }
+		},
+		"a fold has committed, before it drops what it folded from memory": func(take func()) func() {
+			logFoldBatchHook.Store(&take)
+
+			return func() { logFoldBatchHook.Store(nil) }
+		},
+		"a seal's segment is durable, before it is published": func(take func()) func() {
+			logSealedHook.Store(&take)
+
+			return func() { logSealedHook.Store(nil) }
+		},
+	}
+}

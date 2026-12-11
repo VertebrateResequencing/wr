@@ -491,6 +491,10 @@ type historyRead struct {
 	openCommits uint64
 	lastSealed  uint32
 
+	// liveHist is a copy of the store's live keys with a history entry (see
+	// logState.liveHist), which classCounts corrects its counts for.
+	liveHist map[logKey]struct{}
+
 	// records holds the records of overlay entries the read has read, by Ref,
 	// and unread the index of each of the others by its frame's Ref (see
 	// overlayRecord).
@@ -618,30 +622,6 @@ func (r *historyRead) archivedJob(k logKey) (*Job, error) {
 	return r.segJob(ref)
 }
 
-// selectOldest offers each archived job of r's rep group that is not live to
-// query's selectors, counting them in counted, and returns the oldest-started
-// each can use, oldest-started first. It reads the facets of those in r's
-// segments from their segments' facets, not their records (see
-// store_facets.go), so it reads no record of them.
-func (r *historyRead) selectOldest(query completeJobsQuery, counted map[string]int) ([]archivedJobCandidate, error) {
-	scan := &archivedScan{
-		query:     query,
-		counted:   counted,
-		selectors: make(map[string]*oldestArchivedJobs),
-	}
-
-	facets := newHistFacetReader(r.segs)
-
-	err := r.eachRepGroupKey(func(k logKey) error {
-		return r.offerArchived(scan, k, facets)
-	})
-	if err != nil {
-		return nil, err
-	}
-
-	return mergeOldestArchivedJobs(scan.selectors), nil
-}
-
 // decodeSelected decodes the selected candidates into page.jobs, counting how
 // many fell in each group, checking each entry it decodes as the selection
 // did (see archivedJob), so leaving out one r skips by now, and taking that
@@ -674,46 +654,6 @@ func (r *historyRead) decodeSelected(selected []archivedJobCandidate, page *comp
 		page.jobs = append(page.jobs, job)
 		page.fetched[selected[i].group]++
 	}
-
-	return nil
-}
-
-// offerArchived offers k's history entry to scan, unless r skips k or it has
-// no entry, reading the facets of an entry in r's segments with facets.
-func (r *historyRead) offerArchived(scan *archivedScan, k logKey, facets *histFacetReader) error {
-	if ref, ok := r.segRef(k); ok {
-		if r.segSkips(k, ref) {
-			return nil
-		}
-
-		return offerSegmentEntry(scan, k, ref, facets)
-	}
-
-	if h, ok := r.overlay[k]; !ok || r.overlaySkips(k, h) {
-		return nil
-	}
-
-	job, err := r.job(k)
-	if err != nil {
-		return err
-	}
-
-	scan.facets = facetsOf(job)
-	scan.offer(k)
-
-	return nil
-}
-
-// offerSegmentEntry offers scan the history entry ref names, of key, reading
-// its facets with facets.
-func offerSegmentEntry(scan *archivedScan, key logKey, ref histRef, facets *histFacetReader) error {
-	f, err := facets.facets(ref)
-	if err != nil {
-		return err
-	}
-
-	scan.facets = f
-	scan.offer(key)
 
 	return nil
 }
@@ -943,9 +883,17 @@ func (r *historyRead) completedUnder(k logKey, repGroup string) (bool, error) {
 }
 
 // addRepGroupStatus adds to summary each archived job of r's rep group that is
-// not live (see addStatus), in key order, the usage of those in r's segments
-// read from their facets if includeDetails (see segUsages).
+// not live (see addStatus): without includeDetails, their count alone (see
+// classCounts), else each one, in key order, the usage of those in r's
+// segments read from their facets (see segUsages).
 func (r *historyRead) addRepGroupStatus(summary *RepGroupStatus, includeDetails bool) error {
+	if !includeDetails {
+		counts, _, err := r.stableCounts(newHistFacetReader(r.segs), false)
+		summary.AddState(JobStateComplete, int(counts[histClass{}]))
+
+		return err
+	}
+
 	keys, err := r.repGroupKeys()
 	if err != nil {
 		return err
@@ -1104,8 +1052,10 @@ func (s *logStore) retrieveCompleteJobsByRepGroup(repgroup string) (_ []*Job, re
 
 // retrieveOldestCompleteJobsByRepGroup is retrieveCompleteJobsByRepGroup with
 // query's limits pushed down, as the bbolt store's was: it counts every
-// archived job query keeps and decodes only the oldest-started it can use.
-// Folded records are counted by their facets alone (see store_facets.go).
+// archived job query keeps and decodes only the oldest-started it can use. It
+// counts folded records from history's count deltas, and finds the
+// oldest-started from its attributions (see store_history_select.go), so its
+// cost does not grow with the rep group's history.
 func (s *logStore) retrieveOldestCompleteJobsByRepGroup(repgroup string,
 	query completeJobsQuery,
 ) (_ *completeJobsPage, retErr error) {
@@ -1126,8 +1076,9 @@ func (s *logStore) retrieveOldestCompleteJobsByRepGroup(repgroup string,
 }
 
 // retrieveCompleteJobStatusByRepGroup returns a status summary of the archived
-// jobs of repgroup that are not live: their count, or, with includeDetails,
-// their usage too, read from folded records' usage fields alone.
+// jobs of repgroup that are not live: their count, from history's count
+// deltas (see classCounts), or, with includeDetails, their usage too, read
+// from folded records' usage fields alone, visiting each.
 func (s *logStore) retrieveCompleteJobStatusByRepGroup(repgroup string,
 	includeDetails bool,
 ) (_ *RepGroupStatus, retErr error) {
@@ -1188,6 +1139,7 @@ func (s *logStore) viewHistory(repGroup string, fn func(r *historyRead) error) e
 
 	r.lookups = maps.Clone(s.state.repGroupKeys[repGroup])
 	r.unlooked = maps.Clone(s.state.unlooked)
+	r.liveHist = maps.Clone(s.state.liveHist)
 	gen := s.holdRefs()
 	s.mu.RUnlock()
 

@@ -845,7 +845,7 @@ func TestRetrieveCompleteJobsByKeysBlockReads(t *testing.T) {
 		"the open segment, and %d not yet folded", 3*byKeysSealedJobs, byKeysFewJobs, byKeysFewJobs), t, func() {
 		pauseLogFolder()
 
-		s := histGrowStore(ctx, t, byKeysSealedJobs, true)
+		s := histGrowStore(ctx, t, byKeysSealedJobs, 1)
 		openKeys := byKeysArchive(ctx, s, "bykeys-open", byKeysFewJobs)
 
 		So(s.foldNow(), ShouldBeNil)

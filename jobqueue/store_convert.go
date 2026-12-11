@@ -1065,6 +1065,7 @@ func (b *storeBuild) segment() (*histSegmentWriter, error) {
 		return nil, err
 	}
 
+	w.prior = b.prior
 	b.seg = w
 	b.segN++
 
@@ -1100,7 +1101,16 @@ func (b *storeBuild) sealSegment() error {
 		return err
 	}
 
-	b.seg, b.uncommitted = nil, 0
+	if b.prior == nil {
+		b.prior = newHistIndex(b.dir)
+	}
+
+	prior, _, err := b.prior.withSegment(b.seg.n)
+	if err != nil {
+		return err
+	}
+
+	b.prior, b.seg, b.uncommitted = prior, nil, 0
 
 	return nil
 }
@@ -1718,6 +1728,11 @@ type storeBuild struct {
 	seg         *histSegmentWriter
 	segN        uint32
 	uncommitted int
+
+	// prior is the index of the segments sealed so far, nil before the
+	// first, against which each segment's commits derive their count deltas
+	// and attributions (see histFoldDelta.derive).
+	prior *histIndex
 
 	// looked holds the key of each rglookup converted, whose completed job,
 	// if it has one, is converted with its first; lookedGroups their rep

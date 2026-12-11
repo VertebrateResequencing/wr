@@ -51,6 +51,10 @@ const (
 	histGrowOtherRepGroup = "grow-other"
 	histGrowSmall         = 300
 	histGrowFactor        = 10
+
+	// histGrowSegments is how many sealed segments the limit tests also grow
+	// histGrowRepGroup's history over.
+	histGrowSegments = 4
 )
 
 const (
@@ -95,6 +99,22 @@ const (
 // boltHistEqAnswersFile holds histEqAnswers of a bbolt store histEqSeed
 // seeded, recorded when wr still had it.
 const boltHistEqAnswersFile = "testdata/bolt/hist_eq_answers.json"
+
+const (
+	// histSegsPerSegment is how many completions of each of histGrowRepGroup
+	// and histGrowOtherRepGroup each sealed segment of the across-segments
+	// test holds, histSegsSmall how many segments its smaller history has, and
+	// histSegsRepeats how many times it repeats a query to time it warm.
+	histSegsPerSegment = 2000
+	histSegsSmall      = 2
+	histSegsRepeats    = 20
+
+	// histSegsSlower is how many times as long as the smaller history's the
+	// across-segments test lets a warm limit 1 query of 10 times the history
+	// in 10 times the segments take: one that visits every key took 26 to 28
+	// times as long (the 2g.3 gate failure of 2026-12-11).
+	histSegsSlower = 5
+)
 
 func TestHistFacetsFromRecordKeyChecked(t *testing.T) {
 	Convey("Given a sealed segment of 2 completions started in 1600, which have no facets", t, func() {
@@ -347,11 +367,11 @@ func TestHistoryLimitQueryIndependentOfHistory(t *testing.T) {
 
 	ctx := context.Background()
 
-	for _, seal := range []bool{false, true} {
-		Convey(fmt.Sprintf("Given rep group %s with %d completions, then %d times as many (sealed: %v)",
-			histGrowRepGroup, histGrowSmall, histGrowFactor, seal), t, func() {
-			small := histGrowStore(ctx, t, histGrowSmall, seal)
-			big := histGrowStore(ctx, t, histGrowSmall*histGrowFactor, seal)
+	for _, segments := range []int{0, 1, histGrowSegments} {
+		Convey(fmt.Sprintf("Given rep group %s with %d completions, then %d times as many, in %d sealed segments, "+
+			"or the open one for 0", histGrowRepGroup, histGrowSmall, histGrowFactor, segments), t, func() {
+			small := histGrowStore(ctx, t, histGrowSmall, segments)
+			big := histGrowStore(ctx, t, histGrowSmall*histGrowFactor, segments)
 
 			Convey("a limit 1 query, of each of its two groups, reads and decodes only the 2 jobs it returns "+
 				"at both sizes", func() {
@@ -400,11 +420,13 @@ func TestHistoryLimitQueryIndependentOfHistory(t *testing.T) {
 }
 
 // histGrowStore returns a log store holding n completions under
-// histGrowRepGroup and 2n under histGrowOtherRepGroup, archived interleaved,
-// folded, and sealed if seal. Job i of histGrowRepGroup started n-i seconds
-// after start, so the oldest is its last; every 7th failed to exit 0 cleanly
-// in the past, as its FailReason says.
-func histGrowStore(ctx context.Context, t *testing.T, n int, seal bool) *logStore {
+// histGrowRepGroup and 2n under histGrowOtherRepGroup, added at once, then
+// archived interleaved, folded, and, unless segments is 0, archived and sealed
+// a part at a time into that many segments, so that each later segment's
+// completions are of jobs the first looked up. Job i of histGrowRepGroup
+// started n-i seconds after start, so the oldest is its last; every 7th failed
+// to exit 0 cleanly in the past, as its FailReason says.
+func histGrowStore(ctx context.Context, t *testing.T, n, segments int) *logStore {
 	t.Helper()
 
 	s := openLogStoreIn(ctx, t.TempDir())
@@ -439,11 +461,16 @@ func histGrowStore(ctx context.Context, t *testing.T, n int, seal bool) *logStor
 		job.EndTime = job.StartTime.Add(time.Minute)
 	}
 
-	So(archiveJobsInStore(s, jobs), ShouldBeNil)
-	So(s.foldNow(), ShouldBeNil)
+	parts := max(segments, 1)
+	per := (len(jobs) + parts - 1) / parts
 
-	if seal {
-		So(s.sealNow(), ShouldBeNil)
+	for part := range parts {
+		So(archiveJobsInStore(s, jobs[min(part*per, len(jobs)):min((part+1)*per, len(jobs))]), ShouldBeNil)
+		So(s.foldNow(), ShouldBeNil)
+
+		if segments > 0 {
+			So(s.sealNow(), ShouldBeNil)
+		}
 	}
 
 	return s
@@ -540,6 +567,129 @@ func histLimitQueryBytes(s *logStore) uint64 {
 	return bytesAllocatedBy(func() { histLimitQuery(s, 1, false) })
 }
 
+// histSegsCost is what limit 1 queries of histGrowRepGroup cost on one store:
+// the first's answer, record blocks and footer sections read and decodes,
+// and the fastest of histSegsRepeats more.
+type histSegsCost struct {
+	first    histLimitCost
+	sections int64
+	warm     time.Duration
+}
+
+// histSegsMeasure returns what limit 1 queries of histGrowRepGroup cost on s.
+func histSegsMeasure(s *logStore) histSegsCost {
+	sections := s.segs().footers.reads.Load()
+	cost := histSegsCost{first: histLimitQuery(s, 1, false)}
+
+	cost.sections = s.segs().footers.reads.Load() - sections
+
+	for range histSegsRepeats {
+		began := time.Now()
+
+		histLimitQuery(s, 1, false)
+
+		if d := time.Since(began); cost.warm == 0 || d < cost.warm {
+			cost.warm = d
+		}
+	}
+
+	return cost
+}
+
+func TestHistoryLimitQueryAcrossSegments(t *testing.T) {
+	if runnermode || servermode {
+		return
+	}
+
+	ctx := context.Background()
+	big := histSegsSmall * histGrowFactor
+
+	Convey(fmt.Sprintf("Given rep group %s with %d completions in %d sealed segments, then %d in %d, each "+
+		"store reopened", histGrowRepGroup, histSegsSmall*histSegsPerSegment, histSegsSmall,
+		big*histSegsPerSegment, big), t, func() {
+		small := histSegsMeasure(histSegsStore(ctx, t, histSegsSmall, histSegsPerSegment))
+		large := histSegsMeasure(histSegsStore(ctx, t, big, histSegsPerSegment))
+
+		for _, c := range []struct {
+			name string
+			cost histSegsCost
+		}{{"small", small}, {"10x history, 10x segments", large}} {
+			t.Logf("%-26s counted=%d decodes=%d blocks=%d coldSections=%d warm=%v", c.name,
+				c.cost.first.counted[""], c.cost.first.decodes, c.cost.first.blocks, c.cost.sections,
+				c.cost.warm)
+		}
+
+		Convey("a limit 1 query counts every completion and returns the oldest-started at both sizes", func() {
+			So(small.first.counted, ShouldResemble, map[string]int{"": histSegsSmall * histSegsPerSegment})
+			So(large.first.counted, ShouldResemble, map[string]int{"": big * histSegsPerSegment})
+			So(small.first.keys, ShouldResemble, []string{testDBJob("echo segs 0 0", histGrowRepGroup).Key()})
+			So(large.first.keys, ShouldResemble, small.first.keys)
+		})
+
+		Convey("a cold limit 1 query reads no more record blocks, decodes and footer sections at 10x the "+
+			"history in 10x the segments", func() {
+			So(small.first.decodes, ShouldEqual, 1)
+			So(large.first.decodes, ShouldEqual, 1)
+			So(large.first.blocks, ShouldBeLessThanOrEqualTo, small.first.blocks)
+			So(large.sections, ShouldBeLessThanOrEqualTo, small.sections)
+		})
+
+		Convey(fmt.Sprintf("a warm limit 1 query takes under %d times as long at 10x the history in 10x the "+
+			"segments", histSegsSlower), func() {
+			So(large.warm, ShouldBeLessThan, histSegsSlower*small.warm)
+		})
+	})
+}
+
+// histSegsStore returns a reopened log store, so with its footer cache cold,
+// as a restarted manager's is, whose sealed segments each hold perSeg
+// completions of histGrowRepGroup and perSeg of histGrowOtherRepGroup.
+func histSegsStore(ctx context.Context, t *testing.T, segments, perSeg int) *logStore {
+	t.Helper()
+
+	dir := t.TempDir()
+	s := openLogStoreIn(ctx, dir)
+	start := time.Date(2026, 12, 11, 0, 0, 0, 0, time.UTC)
+
+	for n := range segments {
+		jobs := make([]*Job, 0, 2*perSeg)
+
+		for i := range perSeg {
+			at := start.Add(time.Duration(n*perSeg+i) * time.Second)
+
+			job := testDBJob(fmt.Sprintf("echo segs %d %d", n, i), histGrowRepGroup)
+			job.StartTime = at
+
+			other := testDBJob(fmt.Sprintf("echo segs other %d %d", n, i), histGrowOtherRepGroup)
+			other.StartTime = at
+
+			jobs = append(jobs, job, other)
+		}
+
+		_, err := s.storeNewJobsGuarded(ctx, jobs, false, nil)
+		So(err, ShouldBeNil)
+
+		for _, job := range jobs {
+			job.State, job.Exited = JobStateComplete, true
+			job.EndTime = job.StartTime.Add(time.Minute)
+		}
+
+		So(archiveJobsInStore(s, jobs), ShouldBeNil)
+		So(s.foldNow(), ShouldBeNil)
+		So(s.sealNow(), ShouldBeNil)
+	}
+
+	So(s.close(ctx), ShouldBeNil)
+
+	s = openLogStoreIn(ctx, dir)
+
+	Reset(func() { So(s.close(ctx), ShouldBeNil) })
+
+	So(len(s.segs().segs), ShouldEqual, segments)
+
+	return s
+}
+
 func TestHistoryLimitQueryAllocationIndependentOfHistory(t *testing.T) {
 	if runnermode || servermode {
 		return
@@ -549,8 +699,8 @@ func TestHistoryLimitQueryAllocationIndependentOfHistory(t *testing.T) {
 
 	Convey(fmt.Sprintf("Given sealed rep group %s with %d completions, then %d times as many",
 		histGrowRepGroup, histAllocSmall, histGrowFactor), t, func() {
-		small := histGrowStore(ctx, t, histAllocSmall, true)
-		big := histGrowStore(ctx, t, histAllocSmall*histGrowFactor, true)
+		small := histGrowStore(ctx, t, histAllocSmall, 1)
+		big := histGrowStore(ctx, t, histAllocSmall*histGrowFactor, 1)
 
 		Convey("a limit 1 query allocates less than twice as much at the bigger size", func() {
 			So(histLimitQueryBytes(big), ShouldBeLessThan, 2*histLimitQueryBytes(small))

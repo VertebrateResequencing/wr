@@ -120,8 +120,9 @@ func historyOpenFile(dir string, seg *histSegment) (*os.File, error) {
 
 // histFoldDelta is what one commit of the open segment adds to its footer, in
 // the order it applies them: rglookup and modify records in log order, the
-// completed-job records, removed deps postings and learned-requirement
-// samples. Its strings may alias the records they came from (see
+// completed-job records, removed deps postings, learned-requirement samples,
+// and the count deltas and attributions the commit derives from them (see
+// derive). Its strings may alias the records they came from (see
 // newHistFoldJob and parseHistFoldFrame) until the builder it is applied to
 // clones those it keeps (see applyTo). A fold frame holds it, with the folded
 // position, the time the segment's first record was added and the
@@ -133,6 +134,8 @@ type histFoldDelta struct {
 	complete []histFoldJob
 	removed  []historyRemovedDeps
 	samples  []histSample
+	counts   []histCountDelta
+	attrs    []histRGAttr
 }
 
 // empty reports whether d adds nothing.
@@ -164,6 +167,8 @@ func (d *histFoldDelta) applyTo(b *histFooterBuilder) {
 			b.samples[s] = struct{}{}
 		}
 	}
+
+	d.applyCountsTo(b)
 }
 
 // encode returns d's fold frame record, of a commit covering the log as far
@@ -176,7 +181,7 @@ func (d *histFoldDelta) encode(folded historyPos, started time.Time, raw int64) 
 	dst = binary.AppendVarint(dst, started.UnixNano())
 	dst = binary.AppendUvarint(dst, uint64(raw)) //nolint:gosec // not negative
 
-	return d.appendRemovedAndSamples(d.appendLookupsAndJobs(dst))
+	return d.appendCountsAndAttrs(d.appendRemovedAndSamples(d.appendLookupsAndJobs(dst)))
 }
 
 // appendLookupsAndJobs appends d's rglookup and modify, and completed-job,
@@ -240,6 +245,7 @@ func (d *histFoldDelta) parse(r *flatReader) {
 	}
 
 	d.samples = parseHistSamples(r)
+	d.parseCountsAndAttrs(r)
 }
 
 // parseHistFoldJob reads a fold frame's completed-job entry.
@@ -885,6 +891,7 @@ func (s *logStore) openSegmentFor() (*histSegmentWriter, error) {
 		return nil, s.underName(err)
 	}
 
+	w.prior = s.segs()
 	s.open = w
 	s.publishOpen(w.open)
 

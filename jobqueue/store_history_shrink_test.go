@@ -50,7 +50,7 @@ func TestHistoryQueryAllocationAfterFoldShrinks(t *testing.T) {
 
 	Convey("A history query allocates less than twice what it does after a restart", t, func() {
 		Convey("once the overlay has grown and folded empty", func() {
-			s := histGrowStore(ctx, t, histShrinkJobs, true)
+			s := histGrowStore(ctx, t, histShrinkJobs, 1)
 
 			grown := histLimitQueryBytes(s)
 

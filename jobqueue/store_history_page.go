@@ -29,9 +29,6 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
-	"math"
-	"slices"
-	"sort"
 	"strings"
 	"time"
 )
@@ -92,12 +89,15 @@ func facetsOf(job *Job) archivedJobFacets {
 type completeJobsQuery struct {
 	// group returns the key of the group the caller will put an archived job with
 	// these facets in, and false if the caller's filters discard it outright.
-	// It is called once an archived job, in the key order jobs are selected in.
+	// It must depend on the facets' State, Exitcode, FailReason and Lost
+	// alone, a job's class: it is called once for each class the RepGroup's
+	// archived jobs have, with facets holding no times (see
+	// historyRead.selectOldest), as history counts jobs by class.
 	group func(*archivedJobFacets) (string, bool)
 
 	// limit returns how many more jobs of the given group the caller can still
-	// use. Any beyond that are only counted. It is called once a group, on
-	// the group's first kept job in key order.
+	// use. Any beyond that are only counted. It is called once for each group
+	// holding a kept job.
 	limit func(string) int
 }
 
@@ -123,80 +123,6 @@ type archivedJobCandidate struct {
 	end   time.Time
 }
 
-// oldestArchivedJobs keeps the limit oldest-started of the archived jobs offered
-// to it, without holding on to the rest.
-//
-// It sorts and truncates only once it has twice as many candidates as it needs,
-// so offering the whole of a RepGroup's history costs O(history log limit) time
-// but only O(limit) memory - which is the entire point, since it is the memory
-// that took production's manager to a 12.1GB heap. The sort is stable, so jobs
-// with identical times stay in the order the cursor produced them.
-type oldestArchivedJobs struct {
-	limit      int
-	pruneAt    int
-	candidates []archivedJobCandidate
-}
-
-// newOldestArchivedJobs returns a selector that keeps the limit oldest-started of
-// the jobs offered to it, pruning once it holds twice that many - or never, if
-// twice that many would overflow, which can only mean the limit already exceeds
-// any history it could be asked about.
-func newOldestArchivedJobs(limit int) *oldestArchivedJobs {
-	limit = max(limit, 0)
-
-	pruneAt := limit + limit
-	if pruneAt < limit {
-		pruneAt = math.MaxInt
-	}
-
-	return &oldestArchivedJobs{limit: limit, pruneAt: pruneAt}
-}
-
-// offer gives the selector another of the group's archived jobs to consider.
-func (o *oldestArchivedJobs) offer(key logKey, group string, facets *archivedJobFacets) {
-	// NOTE: this early-out is a memory optimisation, NOT a protected guarantee: with
-	// limit 0 pruneAt is 0 too, so without it every offer would append and then
-	// immediately have oldest() truncate back to nothing, returning the same (empty)
-	// selection. It matters because a group whose budget is already spent is offered
-	// every remaining record of the history, and that is exactly the append this fix
-	// exists to avoid.
-	if o.limit == 0 {
-		return
-	}
-
-	o.candidates = append(o.candidates, archivedJobCandidate{
-		key:   key,
-		group: group,
-		start: facets.StartTime,
-		end:   facets.EndTime,
-	})
-
-	if len(o.candidates) >= o.pruneAt {
-		o.oldest()
-	}
-}
-
-// oldest sorts the candidates offered so far oldest-started first, drops any
-// beyond the limit, and returns what is left.
-func (o *oldestArchivedJobs) oldest() []archivedJobCandidate {
-	slices.SortStableFunc(o.candidates, func(a, b archivedJobCandidate) int {
-		switch {
-		case startedBefore(a.start, a.end, b.start, b.end):
-			return -1
-		case startedBefore(b.start, b.end, a.start, a.end):
-			return 1
-		default:
-			return 0
-		}
-	})
-
-	if len(o.candidates) > o.limit {
-		o.candidates = o.candidates[:o.limit]
-	}
-
-	return o.candidates
-}
-
 // startedBefore orders archived jobs by start time, then end time. Both the
 // unbounded fetch and the bounded one must order by it, or a limited request
 // would return different jobs from the ones the same request without a limit puts
@@ -207,44 +133,6 @@ func startedBefore(aStart, aEnd, bStart, bEnd time.Time) bool {
 	}
 
 	return aStart.Before(bStart)
-}
-
-// offer counts the archived job of key, whose facets are a.facets, and offers
-// it to its group's selector, if the query keeps it.
-func (a *archivedScan) offer(key logKey) {
-	if group, keep := a.query.group(&a.facets); keep {
-		a.offerIn(key, group)
-	}
-}
-
-// offerIn counts the archived job of key, of a.facets, in group and offers it
-// to group's selector.
-func (a *archivedScan) offerIn(key logKey, group string) {
-	a.counted[group]++
-	a.selector(group).offer(key, group, &a.facets)
-}
-
-// archivedScan is the state historyRead.selectOldest carries across the keys it
-// offers: the caller's query, the per-group counts and selections being built,
-// and a facets buffer reused for every key so that offering a whole history
-// allocates nothing per key.
-type archivedScan struct {
-	query     completeJobsQuery
-	counted   map[string]int
-	selectors map[string]*oldestArchivedJobs
-	facets    archivedJobFacets
-}
-
-// selector returns the selector keeping group's oldest jobs, creating it with the
-// group's limit if this is the first job seen in it.
-func (a *archivedScan) selector(group string) *oldestArchivedJobs {
-	selector, exists := a.selectors[group]
-	if !exists {
-		selector = newOldestArchivedJobs(a.query.limit(group))
-		a.selectors[group] = selector
-	}
-
-	return selector
 }
 
 // spendLen charges n bytes, a record's length, to the budget and counts one more
@@ -299,30 +187,6 @@ func endTimeIndexKey(endNanos, jobKey []byte) []byte {
 	key = append(key, dbDelimiter...)
 
 	return append(key, jobKey...)
-}
-
-// mergeOldestArchivedJobs flattens the per-group selections into the single
-// oldest-started-first order retrieveCompleteJobsByRepGroup's caller sorts a
-// RepGroup's whole history into.
-func mergeOldestArchivedJobs(selectors map[string]*oldestArchivedJobs) []archivedJobCandidate {
-	var merged []archivedJobCandidate
-
-	for _, selector := range selectors {
-		merged = append(merged, selector.oldest()...)
-	}
-
-	// NOTE: this cross-group sort is presentation only, and is NOT a protected
-	// guarantee: each selector's output is already oldest-first, and limitJobs
-	// re-groups the page by the same key the selectors are keyed on, so removing
-	// the sort changes no answer. It is here so that a page reads like the
-	// unbounded fetch it stands in for (which sorts the same way), and so that a
-	// future caller of this that does not re-group is not silently handed a
-	// map-ordered list.
-	sort.SliceStable(merged, func(i, j int) bool {
-		return startedBefore(merged[i].start, merged[i].end, merged[j].start, merged[j].end)
-	})
-
-	return merged
 }
 
 // completedElsewhere describes the archived record of a job that last completed

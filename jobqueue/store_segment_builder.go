@@ -91,11 +91,14 @@ func compareBuiltEntryKey(e histBuiltEntry, k logKey) int {
 	return compareLogKeys(e.key, k)
 }
 
-// histFrozen is a builder's key index and rglookups as frozen slices.
+// histFrozen is a builder's key index and rglookups as frozen slices, and its
+// rglookups by key, naming their rep groups by their index in invNames.
 type histFrozen struct {
-	jobs    []histBuiltEntry
-	lookups map[string][]logKey
-	count   int
+	jobs     []histBuiltEntry
+	lookups  map[string][]logKey
+	count    int
+	inv      []histLookupKey
+	invNames []string
 }
 
 // histFooterBuilder gathers a segment's footer as its records are added. Its
@@ -143,6 +146,22 @@ type histFooterBuilder struct {
 	// recentLookups and frozenLookupCount count the keys of lookups and
 	// frozenLookups.
 	recentLookups, frozenLookupCount int
+
+	// frozenInv is frozenLookups by key, each naming its rep group by its
+	// index in frozenInvNames, so that a commit's derivation finds a key's rep
+	// groups (see lookupRGs).
+	frozenInv      []histLookupKey
+	frozenInvNames []string
+
+	// rgCounts are the segment's count deltas, by rep group and the index of
+	// their class in classes, and attrs its attributions, by rep group (see
+	// store_history_counts.go).
+	rgCounts map[string]map[uint32]int64
+	attrs    map[string]*[]histBuiltAttr
+
+	// mergedFrom is, of a merge's builder, the number of the first segment it
+	// merges (see histFooter).
+	mergedFrom uint32
 }
 
 func newHistFooterBuilder() histFooterBuilder {
@@ -156,6 +175,8 @@ func newHistFooterBuilder() histFooterBuilder {
 		samples:       make(map[histSample]struct{}),
 		groupEnds:     make(map[string]int64),
 		classIdx:      make(map[histClass]uint32),
+		rgCounts:      make(map[string]map[uint32]int64),
+		attrs:         make(map[string]*[]histBuiltAttr),
 	}
 }
 
@@ -277,6 +298,8 @@ func (b *histFooterBuilder) frozen() histFrozen {
 		f.count += len(keys)
 	}
 
+	f.inv, f.invNames = histLookupKeysOf(f.lookups)
+
 	return f
 }
 
@@ -335,6 +358,7 @@ func mergeSortedBy[T any](old, recent []T, key func(T) logKey) []T {
 // maps of keys and rglookups.
 func (b *histFooterBuilder) install(f histFrozen) {
 	b.frozenJobs, b.frozenLookups, b.frozenLookupCount = f.jobs, f.lookups, f.count
+	b.frozenInv, b.frozenInvNames = f.inv, f.invNames
 	b.jobs, b.lookups, b.recentLookups = make(map[logKey]histBuiltJob), make(map[string]map[logKey]struct{}), 0
 	b.frozenDropped = make(map[logKey]struct{})
 }
@@ -495,9 +519,13 @@ func (b *histFooterBuilder) footer(blocks []uint64, folded historyPos) *histFoot
 		samples: slices.SortedFunc(maps.Keys(b.samples), compareHistSamples),
 		drops:   slices.SortedFunc(maps.Keys(b.drops), compareLogKeys)}
 
-	for _, name := range slices.Sorted(maps.Keys(frozen.lookups)) {
+	for _, name := range frozen.invNames {
 		f.repGroups = append(f.repGroups, histPosting{name: name, keys: frozen.lookups[name]})
 	}
+
+	f.lookupKeys = sortedLookupKeys(frozen.inv)
+	f.counts, f.attrLists, f.attrDir = b.countSections()
+	f.mergedFrom = b.mergedFrom
 
 	f.repGroupEnds = b.repGroupEnds()
 

@@ -776,9 +776,10 @@ func (s *logStore) addRGLookupRecord(f *logFrames, repGroup string, k logKey) {
 	f.add(appendRGLookupRecord(f.rec, seq, repGroup, k), logOp{typ: logRecRGLookup, seq: seq, name: repGroup, key: k})
 }
 
-// addSpecLocked adds job's spec record, as k's, to f. The caller holds job's
-// read lock, or job is not shared.
-func (s *logStore) addSpecLocked(f *logFrames, job *Job, k logKey) error {
+// addSpecLocked adds job's spec record, as k's, to f, noting what the caller
+// knows of whether k has a history entry (see logHistKnown). The caller holds
+// job's read lock, or job is not shared.
+func (s *logStore) addSpecLocked(f *logFrames, job *Job, k logKey, hist logHistKnown) error {
 	spec, err := appendFlatSpec(nil, job, s.ch)
 	if err != nil {
 		return err
@@ -786,7 +787,7 @@ func (s *logStore) addSpecLocked(f *logFrames, job *Job, k logKey) error {
 
 	seq := s.nextSeq()
 	f.add(appendKeyedRecord(f.rec, logRecSpec, seq, k, spec),
-		logOp{typ: logRecSpec, seq: seq, key: k, index: newLogSpecIndex(job)})
+		logOp{typ: logRecSpec, seq: seq, key: k, index: newLogSpecIndex(job), hist: hist})
 
 	return nil
 }
@@ -812,7 +813,7 @@ func (s *logStore) decideArchive(a *logArchive, k logKey, job *Job) (logFrames, 
 	a.outcome, keepLive = job.archiveOutcomeLocked(s.archiveTxs, s.addStored, &s.rerunGuards)
 
 	if !s.liveKey(k) {
-		if err := s.addSpecLocked(&f, job, k); err != nil {
+		if err := s.addSpecLocked(&f, job, k, logHistUnknown); err != nil {
 			return f, err
 		}
 	}
@@ -1106,7 +1107,7 @@ func (s *logStore) addModifiedJob(f *logFrames, job *Job, k logKey, depGroups ma
 		}
 	}
 
-	return job.RepGroup, s.addSpecAndStateLocked(f, job, k, newLogRunState(job))
+	return job.RepGroup, s.addSpecAndStateLocked(f, job, k, newLogRunState(job), logHistUnknown)
 }
 
 // storeLiveForRerun puts each of jobs live, whether or not it is live now, as
@@ -1173,7 +1174,7 @@ func (s *logStore) addRerunLive(f *logFrames, job *Job, k logKey) error {
 	rs.RerunAfterRun = false
 	rs.ReservedBy = uuid.UUID{}
 
-	return s.addSpecAndStateLocked(f, job, k, rs)
+	return s.addSpecAndStateLocked(f, job, k, rs, logHistHas)
 }
 
 // storeRunningRerunMarks records, as a state record, the mark of each of jobs
@@ -2206,13 +2207,16 @@ func (s *logStore) addSpecAndState(f *logFrames, job *Job, k logKey) error {
 	job.RLock()
 	defer job.RUnlock()
 
-	return s.addSpecAndStateLocked(f, job, k, newLogRunState(job))
+	return s.addSpecAndStateLocked(f, job, k, newLogRunState(job), logHistUnknown)
 }
 
-// addSpecAndStateLocked adds job's spec record and rs as its state record to
-// f. The caller holds job's read lock, or job is not shared.
-func (s *logStore) addSpecAndStateLocked(f *logFrames, job *Job, k logKey, rs logRunState) error {
-	if err := s.addSpecLocked(f, job, k); err != nil {
+// addSpecAndStateLocked adds job's spec record, with what the caller knows of
+// whether k has a history entry, and rs as its state record to f. The caller
+// holds job's read lock, or job is not shared.
+func (s *logStore) addSpecAndStateLocked(f *logFrames, job *Job, k logKey, rs logRunState,
+	hist logHistKnown,
+) error {
+	if err := s.addSpecLocked(f, job, k, hist); err != nil {
 		return err
 	}
 
@@ -2642,11 +2646,18 @@ func (s *logStore) planAddJob(add *logAdd, job *Job, key string, mayBeComplete b
 		return nil
 	}
 
+	// an add that may re-add a complete job knows whether it is complete; one
+	// that may not has left out every job with a history entry (see
+	// completeUnderRepGroups).
+	hist := logHistNone
+
 	if !live && complete {
 		add.claim.noteReaddingLocked(k)
+
+		hist = logHistHas
 	}
 
-	return s.addSpecAndStateLocked(&add.frames, job, k, newLogRunState(job))
+	return s.addSpecAndStateLocked(&add.frames, job, k, newLogRunState(job), hist)
 }
 
 // planDependents adds to add a depgroup record for each of its dep groups not
@@ -2760,7 +2771,7 @@ func (s *logStore) putBack(f *logFrames, job *Job, k logKey, claim *logClaim) (b
 
 	f.group()
 
-	if err := s.addSpecAndStateLocked(f, job, k, newLogRunState(job)); err != nil {
+	if err := s.addSpecAndStateLocked(f, job, k, newLogRunState(job), logHistHas); err != nil {
 		return false, nil, err
 	}
 

@@ -76,7 +76,7 @@ const (
 
 	// histFooterVersion is the first byte of every footer this wr writes; a
 	// reader refuses a higher one.
-	histFooterVersion byte = 4
+	histFooterVersion byte = 5
 
 	// histRecJob and histRecLookup are the first byte of a segment's
 	// completed-job and rglookup records, and histRecFold of a fold frame's
@@ -154,6 +154,11 @@ type histFoldJob struct {
 	exact              bool
 	startZone, endZone int16
 	usage              histUsage
+
+	// startT and endT are its job's exact start and end times, which a
+	// commit's derivation reads (see histFoldDelta.derive); no fold frame
+	// holds them, as recovery derives nothing.
+	startT, endT histTime
 }
 
 // newHistFoldJob returns c's histFoldJob, at index idx of the block numbered
@@ -165,7 +170,8 @@ func newHistFoldJob(c *historyFolded, block, idx uint32) histFoldJob {
 
 	return histFoldJob{key: c.key, seq: c.seq, block: block, idx: idx, repGroup: c.job.RepGroup,
 		endSec: c.job.EndTime.Unix(), endNano: end, deps: c.job.Dependencies.DepGroups(), startNano: start,
-		class: histClassOf(c.job), exact: exact, startZone: startZone, endZone: endZone, usage: histUsageOf(c.job)}
+		class: histClassOf(c.job), exact: exact, startZone: startZone, endZone: endZone, usage: histUsageOf(c.job),
+		startT: histTimeOf(c.job.StartTime), endT: histTimeOf(c.job.EndTime)}
 }
 
 // parseHistPostingDir reads the rep group postings offsets section: each rep
@@ -214,11 +220,16 @@ func (w *histSegmentWriter) addRemovedDeps(k logKey, seq uint64, depDeps []strin
 }
 
 // commit makes what was added since the last commit durable, as covering the
-// log up to to: it ends the block being built, writes a fold frame of the
-// footer changes they make, syncs the file, and only then applies them to
+// log up to to: it derives the count deltas and attributions they make (see
+// histFoldDelta.derive), ends the block being built, writes a fold frame of
+// the footer changes they make, syncs the file, and only then applies them to
 // w.open. On error w.open is unchanged, and reset must be called before
 // anything more is added.
 func (w *histSegmentWriter) commit(to historyPos) error {
+	if err := w.pend.derive(w.prior.withOpen(w.dir, w.open)); err != nil {
+		return err
+	}
+
 	if err := w.cw.flush(); err != nil {
 		return err
 	}
@@ -293,6 +304,10 @@ func (w *histSegmentWriter) writeSections(footer *histFooter) error {
 		}
 	}
 
+	if err := w.writeAttrs(footer); err != nil {
+		return err
+	}
+
 	footer.facetOffs = make([]uint64, len(footer.facets))
 
 	for i := range footer.facets {
@@ -303,6 +318,21 @@ func (w *histSegmentWriter) writeSections(footer *histFooter) error {
 		footer.facetOffs[i] = w.cw.off
 
 		if err := w.cw.frame(footer.facets[i].encode()); err != nil {
+			return err
+		}
+	}
+
+	return nil
+}
+
+// writeAttrs writes a frame of each of footer's attribution lists, noting its
+// offset in footer's attributions directory, which has an entry of each, in
+// the same order.
+func (w *histSegmentWriter) writeAttrs(footer *histFooter) error {
+	for i := range footer.attrLists {
+		footer.attrDir[i].off = w.cw.off
+
+		if err := w.cw.frame(encodeHistAttrs(footer.attrLists[i].attrs)); err != nil {
 			return err
 		}
 	}
@@ -561,6 +591,19 @@ type histFooter struct {
 	drops        []logKey // keys a modify dropped the rglookups and reverse dep group postings of
 	facets       []histFacetCluster
 	facetOffs    []uint64
+
+	// lookupKeys are the rglookups of repGroups by key, counts the segment's
+	// count deltas and attrDir the directory of its attributions frames, one
+	// a rep group, which a footer a builder made holds in attrLists until
+	// they are written (see store_history_counts.go). A cached attributions
+	// frame is a footer holding only its attrLists. mergedFrom is, of a
+	// segment a merge wrote, the number of the first segment it merged, 0
+	// for one a merge did not.
+	lookupKeys []histLookupKey
+	counts     []histCountDelta
+	attrDir    []histAttrDir
+	attrLists  []histAttrList
+	mergedFrom uint32
 }
 
 // parseHistFooter returns the footer b encodes, its strings aliasing b. It
@@ -589,6 +632,7 @@ func parseHistFooter(b []byte) (*histFooter, error) {
 	f.samples = parseHistSamples(&r)
 	f.drops = parseHistKeyList(&r)
 	f.facetOffs = parseHistOffsets(&r)
+	f.parseCountSections(&r)
 
 	if r.end() != nil || !f.wellFormed() {
 		return nil, errHistFooterMalformed
@@ -706,7 +750,11 @@ func (f *histFooter) appendGroups(dst []byte) []byte {
 		dst = binary.AppendVarint(dst, int64(s.value))
 	}
 
-	return appendHistOffsets(appendHistKeyList(dst, f.drops), f.facetOffs)
+	dst = appendHistOffsets(appendHistKeyList(dst, f.drops), f.facetOffs)
+
+	dst = appendHistAttrDir(appendHistCountDeltas(appendHistLookupKeys(dst, f.lookupKeys), f.counts), f.attrDir)
+
+	return binary.AppendUvarint(dst, uint64(f.mergedFrom))
 }
 
 // appendHistPostings appends postings to dst: their count, then each one's
@@ -736,7 +784,7 @@ func appendHistKeyList(dst []byte, keys []logKey) []byte {
 // key twice, and every Ref names one of its blocks: lookups binary search
 // them, and read the block a Ref names.
 func (f *histFooter) wellFormed() bool {
-	return f.refsInBlocks() && f.sorted()
+	return f.refsInBlocks() && f.sorted() && f.countsWellFormed()
 }
 
 // refsInBlocks reports whether every Ref of f names one of its blocks.
@@ -804,6 +852,8 @@ func (f *histFooter) memSize(raw int) int64 {
 		size += int(unsafe.Sizeof(histFacetCluster{})) + f.facets[i].memSize()
 	}
 
+	size += f.countsMemSize()
+
 	return int64(size)
 }
 
@@ -826,6 +876,11 @@ type histSegmentWriter struct {
 	pend histFoldDelta
 	rec  []byte
 	spec []byte
+
+	// prior is the index of the sealed segments before this one, nil for
+	// none, against which each commit derives what it changes of each rep
+	// group's counts (see histFoldDelta.derive).
+	prior *histIndex
 
 	// raw is the uncompressed bytes of the records added, which the folder
 	// seals the segment at (see histSegmentBytes), and started when it was
@@ -1030,12 +1085,15 @@ func histSegmentNumber(name string) (uint32, bool) {
 
 // histFooterVersionOf reads a footer's version, returning errStoreVersionTooNew
 // for a newer wr's and errHistFooterMalformed for any other but
-// histFooterVersion (4), whose facets hold each record's usage and the zones
-// of its times, and which has no dep group postings or dep groups seen.
-// Versions 1-3 were of no released wr: 1 held each rep group's postings in the
-// footer and no facets, 2 facets without usage or zones, so a detailed status
-// summary would read their records, and 3 those dep group sections, which no
-// query read.
+// histFooterVersion (5), whose facets hold each record's usage and the zones
+// of its times, which has no dep group postings or dep groups seen, and which
+// holds its rglookups by key, count deltas and attributions (see
+// store_history_counts.go). Versions 1-4 were of no released wr: 1 held each
+// rep group's postings in the footer and no facets, 2 facets without usage or
+// zones, so a detailed status summary would read their records, 3 those dep
+// group sections, which no query read, and 4 no rglookups by key, count
+// deltas or attributions, so a limited status query visited every key of its
+// rep group.
 func histFooterVersionOf(r *flatReader) error {
 	v, err := r.version(histFooterVersion)
 	if errors.Is(err, errStoreVersionTooNew) {

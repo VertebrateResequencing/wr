@@ -423,14 +423,33 @@ func historyJobSummaries(jobs []*Job) []string {
 	return summaries
 }
 
-// repGroupAnswers adds to a the answers of the history queries of rg.
-func (h historyScenario) repGroupAnswers(st historyTestStore, rg string, a *historyAnswers) {
-	byRG, err := st.retrieveCompleteJobsByRepGroup(rg)
+// oldestAgreeingWithWalk returns the page the per-key walk (see
+// store_history_walk_test.go) gives of rg, a log store st's, grouping each
+// completion by its class and times, which shows which completion of a key
+// it counted, as the bbolt store answered it, asserting that st's own
+// limited query answers as the walk does when grouping by class alone, as a
+// query's group must.
+func oldestAgreeingWithWalk(st historyTestStore, rg string) *completeJobsPage {
+	s, ok := st.(*logStore)
+	So(ok, ShouldBeTrue)
+
+	byClass := completeJobsQuery{
+		group: func(f *archivedJobFacets) (string, bool) {
+			return fmt.Sprint(f.State, f.Exitcode, f.Lost, f.FailReason), true
+		},
+		limit: func(string) int { return 2 },
+	}
+
+	got, err := s.retrieveOldestCompleteJobsByRepGroup(rg, byClass)
 	So(err, ShouldBeNil)
 
-	a.ByRG[rg] = historyJobSummaries(byRG)
+	want, err := walkRetrieveOldest(s, rg, byClass)
+	So(err, ShouldBeNil)
+	So(got.counted, ShouldResemble, want.counted)
+	So(got.fetched, ShouldResemble, want.fetched)
+	So(historyJobSummaries(got.jobs), ShouldResemble, historyJobSummaries(want.jobs))
 
-	page, err := st.retrieveOldestCompleteJobsByRepGroup(rg, completeJobsQuery{
+	page, err := walkRetrieveOldest(s, rg, completeJobsQuery{
 		group: func(f *archivedJobFacets) (string, bool) {
 			return fmt.Sprint(f.State, f.Exitcode, f.Lost, f.FailReason, f.StartTime.Unix(), f.EndTime.Unix()), true
 		},
@@ -438,6 +457,17 @@ func (h historyScenario) repGroupAnswers(st historyTestStore, rg string, a *hist
 	})
 	So(err, ShouldBeNil)
 
+	return page
+}
+
+// repGroupAnswers adds to a the answers of the history queries of rg.
+func (h historyScenario) repGroupAnswers(st historyTestStore, rg string, a *historyAnswers) {
+	byRG, err := st.retrieveCompleteJobsByRepGroup(rg)
+	So(err, ShouldBeNil)
+
+	a.ByRG[rg] = historyJobSummaries(byRG)
+
+	page := oldestAgreeingWithWalk(st, rg)
 	a.Oldest[rg], a.Counted[rg], a.Fetched[rg] = historyJobSummaries(page.jobs), page.counted, page.fetched
 
 	for details, into := range map[bool]map[string]string{false: a.Status, true: a.Details} {

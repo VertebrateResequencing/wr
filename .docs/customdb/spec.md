@@ -2955,7 +2955,9 @@ history buckets for the jobs in it: key to Ref, rep group to the offset of
 its rglookups frame, reverse dep group to keys, end time to Ref, rep group
 end time, new learned-requirement samples,
 the keys whose rglookups and reverse dep group postings a modify dropped,
-and the offset of each facets frame; then a trailer (footer offset, CRC,
+and the offset of each facets frame, and, amended 2026-12-11 (D3), its
+rglookups by key, its count deltas and the offset and per-class bounds of
+each rep group's attributions frame; then a trailer (footer offset, CRC,
 magic `WRHIST01`). In memory: the key index (key to Ref, about 50-100MB at
 2.15M jobs), rep group to segment numbers,
 reverse dep group to segment numbers, each segment's end-time range, each rep
@@ -3114,6 +3116,33 @@ held as `math.MinInt64`, which no other StartTime is. Added 2026-11-28
 (item 2b.3): until then the query read every record of the rep group for its
 facets, which took 72s to over 120s on the 1g.3 soak's 11GB history. A zero
 StartTime had no facets until 2026-11-30.
+
+Amended 2026-12-11 (the 2g.3 gate failure,
+`.docs/bugfixes/261203-customdb-pr-review-16aa1ad7.md`): the query no longer
+visits each entry of its rep group, which, with each key's newest entry
+found by searching every segment newer than its own, grew with the rep
+group's history times its segments (22.7s for 1.45M completions in 58
+segments). Each commit to a segment derives, from the rglookups, modifies and
+completions it adds and the history before them, how many more or fewer of
+each rep group's keys there are of each class (count deltas), and attributes
+each key's newest completion to each rep group it newly counts in, with that
+completion's seq, times and class. The fold frame holds both, and a sealed
+segment's footer their sum and its attributions, a frame for each rep group
+sorted oldest-started first, with each class's earliest bound in the footer.
+The store sums every sealed segment's count deltas in memory. The query
+counts each class from those sums, correcting them only for the keys whose
+answer differs from history's folded one (those in the overlay, those looked
+up or dropped by a modify that history has yet to fold, and those live with
+a history entry, which the store keeps a set of), and finds the
+oldest-started of each group it must return by merging the attributions of
+the segments whose earliest bound could come first, checking each against
+its key's newest completion. A query's group must therefore depend on a
+job's class alone. To know a key's rep groups when a commit derives, each
+sealed segment's footer also holds its rglookups by key, which memory holds
+as it does the key index (about 20 bytes an rglookup). A limit 1 query of
+1.5M completions in 60 sealed segments took 7ms cold and 0.2ms warm, against
+9.8s, and `retrieveCompleteJobStatusByRepGroup` without details, which
+counts the same way, 20-30µs against 7.5s.
 
 `retrieveCompleteJobStatusByRepGroup` with details (`wr status` details and
 the status web page) reads each segment entry's usage from the same facets,

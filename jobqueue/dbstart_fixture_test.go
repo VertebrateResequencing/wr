@@ -41,7 +41,7 @@ package jobqueue
 // history.bolt, which this wr refuses to open). store.tar.gz is that store's
 // VERSION, IDENTITY, 00000001.wal and 00000001.hist, in that order, owned by
 // 0/0 and dated 2026-11-29 00:00. It was remade 2026-11-30 for footer
-// versions 3 and 4.
+// versions 3 and 4, and 2026-12-11 for version 5.
 
 import (
 	"context"

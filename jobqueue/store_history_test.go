@@ -715,15 +715,16 @@ func TestHistoryQueriesFromSegments(t *testing.T) {
 
 		s = result.s
 
-		Convey("retrieveCompleteJobStatusByRepGroup counts 50,000 complete from footers, and summarises them "+
-			"from facets, reading no record block", func() {
-			blocks := s.segs().blockReads.Load()
+		Convey("retrieveCompleteJobStatusByRepGroup counts 50,000 complete from the segments' count deltas, "+
+			"reading no record block or footer section, and summarises them from facets, reading no record "+
+			"block", func() {
+			blocks, sections := s.segs().blockReads.Load(), s.segs().footers.reads.Load()
 
 			status, errs := s.retrieveCompleteJobStatusByRepGroup(histBigRepGroup, false)
 			So(errs, ShouldBeNil)
 			So(status.Counts[JobStateComplete], ShouldEqual, histBigJobs)
 			So(s.segs().blockReads.Load()-blocks, ShouldEqual, 0)
-			So(s.segs().footers.reads.Load(), ShouldBeGreaterThan, 0)
+			So(s.segs().footers.reads.Load()-sections, ShouldEqual, 0)
 
 			details, errd := s.retrieveCompleteJobStatusByRepGroup(histBigRepGroup, true)
 			So(errd, ShouldBeNil)

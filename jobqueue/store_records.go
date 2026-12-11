@@ -124,6 +124,23 @@ var logRecordParsers = [...]func(r *logRecord, body []byte) error{
 	logRecRemovedDeps: (*logRecord).parseRemovedDeps,
 }
 
+// logHistKnown is what a spec record's writer knows of whether its key has a
+// history entry, which spares the reducer looking it up in the segments when
+// the spec makes its key live (see noteLive).
+type logHistKnown uint8
+
+const (
+	// logHistUnknown is a writer's that does not know, so that the reducer
+	// looks.
+	logHistUnknown logHistKnown = iota
+
+	// logHistNone is a writer's that knows the key has none.
+	logHistNone
+
+	// logHistHas is a writer's that knows the key has one.
+	logHistHas
+)
+
 // logOp is one record as the reducer applies it: its type, seq and Ref, and
 // what of its body the in-memory state keeps.
 type logOp struct {
@@ -136,6 +153,7 @@ type logOp struct {
 
 	newKey    logKey       // modify: the new key it moves key, the old key, to
 	index     logSpecIndex // spec
+	hist      logHistKnown // spec: whether its key has a history entry, if its writer knows
 	handedOut bool         // state: liveRecordHandedOut of it
 	stream    uint8        // std
 	hasStd    bool         // std: not empty
@@ -226,6 +244,14 @@ type logState struct {
 	// a complete record before it, so a checkpoint's backlog from it holds
 	// every entry's records (see logStore.cut).
 	dropped historyPos
+
+	// liveHist is the live keys with a history entry, whose entries history
+	// queries skip (see historyRead.skips), so that a count of a rep group's
+	// archived jobs takes them out (see historyRead.classCounts). The
+	// reducer keeps it once liveHistReady, which recovery sets once it has
+	// found them (see findLiveHist).
+	liveHist      map[logKey]struct{}
+	liveHistReady bool
 }
 
 // logReducers apply each type of record that changes the in-memory state; an
@@ -595,6 +621,44 @@ func (st *logState) index(key logKey, index logSpecIndex) {
 	}
 }
 
+// findLiveHist sets liveHist to the live keys with a history entry, in the
+// overlay or the segments, searching each segment's key index once for all of
+// them (see histIndex.newestRefs), and sets liveHistReady, so that the reducer
+// keeps it from here on. Recovery calls it once it has applied the log.
+func (st *logState) findLiveHist() {
+	st.liveHist = make(map[logKey]struct{})
+
+	var keys []logKey
+
+	for k := range st.live {
+		if _, ok := st.history[k]; ok {
+			st.liveHist[k] = struct{}{}
+		} else {
+			keys = append(keys, k)
+		}
+	}
+
+	st.findSegmentsHist(keys)
+	st.liveHistReady = true
+}
+
+// findSegmentsHist adds to liveHist each of keys the segments hold an entry
+// of, sorting keys.
+func (st *logState) findSegmentsHist(keys []logKey) {
+	if st.segments == nil || len(keys) == 0 {
+		return
+	}
+
+	sortByLogKey(keys, func(k logKey) logKey { return k })
+
+	_, found := st.segments.Load().newestRefs(keys)
+	for i, ok := range found {
+		if ok {
+			st.liveHist[keys[i]] = struct{}{}
+		}
+	}
+}
+
 // historyOutranks reports whether k's last applied complete record is of seq
 // or higher: by the history key index, or the seq of the record the
 // segments' key index maps k to (spec "In-memory state of logStore").
@@ -779,6 +843,7 @@ func (st *logState) applySpec(op *logOp) {
 	case e == nil:
 		e = &logLive{}
 		st.live[op.key] = e
+		st.noteLive(op)
 	case op.seq <= e.specSeq:
 		return
 	default:
@@ -788,6 +853,19 @@ func (st *logState) applySpec(op *logOp) {
 	e.specSeq, e.spec, e.index = op.seq, op.ref, op.index
 	e.dropBefore(op.seq)
 	st.index(op.key, op.index)
+}
+
+// noteLive notes op's key, which op's spec has just made live, in liveHist if
+// it has a history entry, once liveHistReady, looking the key up only if op's
+// writer did not know (see logHistKnown).
+func (st *logState) noteLive(op *logOp) {
+	if !st.liveHistReady || op.hist == logHistNone {
+		return
+	}
+
+	if op.hist == logHistHas || st.hasHistoryEntry(op.key) {
+		st.liveHist[op.key] = struct{}{}
+	}
 }
 
 // applyState sets a live key's state, if op is later than its spec and state.
@@ -809,6 +887,7 @@ func (st *logState) applyDelete(op *logOp) {
 	}
 
 	delete(st.live, op.key)
+	delete(st.liveHist, op.key)
 
 	if !st.hasHistoryEntry(op.key) {
 		st.unindex(op.key, e.index)
@@ -840,6 +919,7 @@ func (st *logState) applyModify(op *logOp) {
 
 	if op.newKey != op.key {
 		delete(st.live, op.key)
+		delete(st.liveHist, op.key)
 	}
 }
 
@@ -893,6 +973,10 @@ func (st *logState) applyComplete(op *logOp) {
 		st.putOverlay(op.key, &logHistory{seq: op.seq, complete: op.ref, spec: e.spec,
 			repGroup: e.index.repGroup, endTime: op.endTime})
 		e.clearStd(op.seq)
+
+		if st.liveHistReady {
+			st.liveHist[op.key] = struct{}{}
+		}
 	case h != nil:
 		st.putOverlay(op.key, &logHistory{seq: op.seq, complete: op.ref, spec: h.spec,
 			repGroup: h.repGroup, endTime: op.endTime})
@@ -1009,6 +1093,7 @@ func newLogState() logState {
 		keyRepGroups:  make(map[logKey][]string),
 		reverseDeps:   make(map[string]map[logKey]struct{}),
 		keyDeps:       make(map[logKey][]string),
+		liveHist:      make(map[logKey]struct{}),
 	}
 }
 
