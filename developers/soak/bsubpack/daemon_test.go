@@ -31,6 +31,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -43,17 +44,25 @@ import (
 	. "github.com/smartystreets/goconvey/convey"
 )
 
-var errTestRefused = errors.New("test LSF refuses jobs")
+var (
+	errTestRefused    = errors.New("test LSF refuses jobs")
+	errTestClientGone = errors.New("test client has gone")
+)
 
 const (
-	testSlots     = 2
-	testWait      = 30 * time.Second
-	testPoll      = 50 * time.Millisecond
-	testHost      = "testhost"
-	stateWait     = 2*syncWait + minSyncGap // an agent's sync and the next
-	firstID       = "900000001"
-	submittedHome = "/submitted/home"
-	sleepingCmd   = "echo $LSB_JOBID $LSB_JOBINDEX $LSB_JOBNAME > %[1]s/$LSB_JOBID.$LSB_JOBINDEX.env; " +
+	testSlots = 2
+	testWait  = 30 * time.Second
+	testPoll  = 50 * time.Millisecond
+	testHost  = "testhost"
+	stateWait = 2*syncWait + minSyncGap // an agent's sync and the next
+	firstID   = "900000001"
+	secondID  = "900000002"
+
+	// savingSlowElements finished elements make a save take long enough to
+	// race an agent's sync.
+	savingSlowElements = 400000
+	submittedHome      = "/submitted/home"
+	sleepingCmd        = "echo $LSB_JOBID $LSB_JOBINDEX $LSB_JOBNAME > %[1]s/$LSB_JOBID.$LSB_JOBINDEX.env; " +
 		"echo $BSUBPACK_PACK > %[1]s/$LSB_JOBID.$LSB_JOBINDEX.pack; echo $$ > %[1]s/$LSB_JOBID.$LSB_JOBINDEX.pid; " +
 		"exec sleep 60"
 )
@@ -241,6 +250,36 @@ func TestDaemonCrash(t *testing.T) {
 			time.Sleep(stateWait)
 			So(r.envOf(firstID, 1), ShouldBeEmpty)
 		})
+
+		Convey("a bsub whose save fails while a pack is up and idle, its agent waiting for news, fails, and "+
+			"its job never runs", func() {
+			So(r.bsubSleepers("wrp_a[1]").Exit, ShouldEqual, 0)
+			So(waitFor(func() bool { return r.stateOf(firstID+"[1]") == stateRun }), ShouldBeTrue)
+			time.Sleep(stateWait) // the agent's syncs settle into waiting for news
+
+			// finished elements make the save's write take long enough for the
+			// agent to be handed the new job, were it queued before the save
+			r.d.mu.Lock()
+			now := time.Now()
+
+			for i := range int64(savingSlowElements) {
+				e := &element{ID: 1 + i, State: stateDone, End: now, Order: uint64(i)}
+				r.d.st.Elements[e.key()] = e
+			}
+			r.d.mu.Unlock()
+
+			// the save's write succeeds but its rename fails
+			So(os.Remove(statePath), ShouldBeNil)
+			So(os.MkdirAll(filepath.Join(statePath, "x"), 0o700), ShouldBeNil)
+
+			resp := r.bsubSleepers("wrp_b[1]")
+			So(resp.Exit, ShouldEqual, exitLSF)
+			So(resp.Stderr, ShouldContainSubstring, "saving")
+			So(r.stateOf(secondID+"[1]"), ShouldEqual, stateExit)
+
+			time.Sleep(stateWait)
+			So(r.envOf(secondID, 1), ShouldBeEmpty)
+		})
 	})
 }
 
@@ -263,10 +302,43 @@ func newTestRigSaving(t *testing.T, dir string, maxPacks int, saveEvery time.Dur
 	return r
 }
 
+// failingWriter is an http.ResponseWriter whose client has gone: every write
+// fails. It counts the status codes set after the first write.
+type failingWriter struct {
+	header           http.Header
+	wrote            bool
+	headersAfterBody int
+}
+
+func (w *failingWriter) Header() http.Header { return w.header }
+
+func (w *failingWriter) Write([]byte) (int, error) {
+	w.wrote = true
+
+	return 0, errTestClientGone
+}
+
+func (w *failingWriter) WriteHeader(int) {
+	if w.wrote {
+		w.headersAfterBody++
+	}
+}
+
+func TestEncodeJSON(t *testing.T) {
+	Convey("A reply to a client that has gone sets no status after writing its body", t, func() {
+		w := &failingWriter{header: http.Header{}}
+
+		encodeJSON(w, cmdResp{Stdout: "Job <1> is submitted to queue <normal>.\n"})
+		So(w.wrote, ShouldBeTrue)
+		So(w.headersAfterBody, ShouldEqual, 0)
+	})
+}
+
 // testRig is a daemon serving a temp work dir, with its launcher.
 type testRig struct {
 	set       *settings
 	launcher  *testLauncher
+	d         *daemon
 	cancel    context.CancelFunc
 	served    chan error
 	outDir    string
@@ -283,6 +355,7 @@ func (r *testRig) start(t *testing.T) {
 	t.Helper()
 
 	d := newDaemon(r.set, r.launcher, slog.New(slog.DiscardHandler))
+	r.d = d
 	d.every = loopIntervals{save: r.saveEvery, provision: 100 * time.Millisecond,
 		poll: 200 * time.Millisecond, prune: time.Hour}
 
@@ -414,7 +487,11 @@ func TestDaemon(t *testing.T) {
 			So(resp.Exit, ShouldEqual, 0)
 			So(resp.Stdout, ShouldEqual, "Job <"+firstID+"> is submitted to queue <normal>.\n")
 
-			So(waitFor(func() bool { return r.pidOf(3) > 0 && r.stateOf(firstID+"[3]") == stateRun }), ShouldBeTrue)
+			// each element writes its pid file after its env file, and the
+			// elements run on 2 packs that may start in either order
+			So(waitFor(func() bool {
+				return r.pidOf(1) > 0 && r.pidOf(2) > 0 && r.pidOf(3) > 0 && r.stateOf(firstID+"[3]") == stateRun
+			}), ShouldBeTrue)
 			So(r.envOf(firstID, 2), ShouldEqual, firstID+" 2 wrp_x[1-3]")
 			So(r.launcher.ids(), ShouldHaveLength, 2)
 

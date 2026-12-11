@@ -13199,7 +13199,7 @@ startBlock without the one-block step back and backlogRecord without
 `frame != r.lastFrame`, were run on farm22-hgi01: the first fails
 TestLogStoreCheckpointBacklogFramesSpanBlocks, the second hangs it).
 
-- [ ] boltConversion.resumable's errConvertSourceRead case
+- [x] boltConversion.resumable's errConvertSourceRead case
   (store_convert.go:613-622) is all that keeps failedLeft from telling a
   user whose bbolt file is corrupt (no backup) that it "is kept at
   <db>.bolt-pre-<v> and the conversion in <db>.converting, which resumes
@@ -13213,12 +13213,19 @@ TestLogStoreCheckpointBacklogFramesSpanBlocks, the second hangs it).
   - Red: mutant `return true`; scratch TestS6A7CorruptNoResumeAdvice
     fails with "...which resumes when the database is next opened, or
     rename .../queue.db.bolt-pre-dev back to .../queue.db ...".
+  - Fixed (test only): jobqueue/store_convert_test.go, TestStoreConvert's
+    step-4 stdout-bucket corrupt-source case now also asserts
+    `isConvertLeft(err)` is false and the error has no "resumes when the
+    database is next opened". Red: in a `git archive HEAD` copy on
+    farm22-hgi01 with resumable's errConvertSourceRead case mutated to
+    `return true`, TestStoreConvert fails at store_convert_test.go:1427
+    (Expected false, Actual true); unmutated it passes.
 
 Batched with later findings of this pass.
 
 ## Soak tooling, from 1g.3 run 3 (ec2c5ac3), 2026-12-11
 
-- [ ] soakgate.py's KILLED matcher (developers/soak/soakgate.py ~115)
+- [x] soakgate.py's KILLED matcher (developers/soak/soakgate.py ~115)
   matches only `killed by user request"`, but jobqueue/client.go's
   execProblems.resultErr appends recorded problems to a killed job's
   reason (`; killing the cmd also failed: os: process already
@@ -13230,19 +13237,60 @@ Batched with later findings of this pass.
     finished` plus its doubles.tsv row: counts outside=1, should print
     `killed`. Run 3 evidence: phase1-gate-1g3/run3-soakgate.txt vs
     run3-soakgate-suffix.txt.
-- [ ] bsubpack: the daemon logged `pack gone` for 1 of the 7 packs LSF
+  - Fixed: developers/soak/soakgate.py's KILLED accepts the kill reason
+    followed by one problem from execProblems' phrases (PROBLEMS: killing,
+    closing output, behaviours, deleting the mount cache, unmounting) and
+    any later text, unless it holds STOP_RESERVING (a bury that needed
+    retries); the docstring, README row and testdata/soakgate/run.sh's
+    mutant notes say so. New case 39-killed-with-problems: P.1 (`; killing
+    the cmd also failed: os: process already finished`), Q.1 (two
+    problems), S.1-V.1 (each other phrase first; U.1 with escaped quotes)
+    print `killed`; R.1 and W.1 (a problem then the stop-reserving text)
+    stay doubles. Red: at HEAD case 39 prints `doubles ... outside=3` with
+    P.1 and Q.1 as doubles. Mutants (dropping the STOP_RESERVING guard,
+    each phrase, the escape alternative, the suffix's `?`, the closing
+    quote) each fail a case; KILLED taking any `; <text>: ` is equivalent
+    on real output and listed in run.sh. 39 of 39 cases pass.
+- [x] bsubpack: the daemon logged `pack gone` for 1 of the 7 packs LSF
   killed with TERM_MEMLIMIT in run 3; log every pack end it sees,
   whichever path (agent report or bjobs) notices it. Also daemon.go:339
   encodeJSON triggers "http: superfluous response.WriteHeader call"
   (seen in the 2g.3 soak's daemon.log): fix the double WriteHeader.
-- [ ] README "Packing runners into fewer LSF jobs": BSUBPACK_SLOT_MEM
+  - Fixed: developers/soak/bsubpack: every pack end goes through
+    packs.go's new endPack, which logs `pack ended` with id, how and host:
+    an agent's report closing it in sync.go's reply (`agent exiting`, as
+    on LSF's kill signal, which is how 6 of run 3's 7 TERM_MEMLIMIT packs
+    ended unlogged; `agent idle`; `stopping`; `too old`, from exitReason,
+    which replaces mayExit), bjobs (`lsf <state>`), surplus bkills and
+    stop. daemon.go's encodeJSON marshals before writing, so a failed
+    write (client gone) no longer triggers http.Error's second
+    WriteHeader. README notes the log. Tests: packs_test.go
+    TestPackEndsLogged (recording slog handler), daemon_test.go
+    TestEncodeJSON (a ResponseWriter whose writes fail). Red at HEAD: no
+    `pack ended` records (nil for all four cases); TestEncodeJSON
+    headersAfterBody Expected 0, Actual 1.
+    Incidental, found by the gate: TestDaemon's 3-element case waited for
+    element 3's pid file, then read element 2's env file, which its pack
+    (started in either order) may not have written yet. Load-matched A/B
+    on farm22-hgi01, TestDaemon -count 30 at GOMAXPROCS=2: HEAD 15 of 30
+    failed at that read (its line 418), this tree 12 of 30 (line 491), so
+    the flake predates these changes. It now waits for all 3 pid files
+    (each written after its env file): 0 of 30.
+- [x] README "Packing runners into fewer LSF jobs": BSUBPACK_SLOT_MEM
   must cover the runners' own scheduler memory (results_portal runners
   are 1024MB); 512 caused 7 TERM_MEMLIMIT pack kills in run 3. Say so
   in the sizing advice.
+  - Fixed: developers/soak/README.md's sizing advice says
+    BSUBPACK_SLOT_MEM must cover the memory wr's scheduler asks per runner
+    (the largest scheduler group's first field, 1024 for results_portal),
+    as LSF kills a whole pack over its reservation, cites run 3's 7
+    TERM_MEMLIMIT kills at 512, and the example conf and 6,000-runner
+    sizing now use 1024 (40GB per pack). The code default stays 512. Docs
+    only, no test.
 
 ## Spec-free pass 6, area A8 (server+client), 2026-12-11
 
-- [ ] restoreRunDetailsLocked's `j.ReservedBy = d.reservedBy`
+- [x] restoreRunDetailsLocked's `j.ReservedBy = d.reservedBy`
   (job.go:524), reached on reservation abandon via unreserveChange,
   keeps the promise in runDetails' doc (job.go:161-166) that a run
   released as lost can still be reported by its owner after another
@@ -13257,6 +13305,14 @@ Batched with later findings of this pass.
     newReleaseResendFixture with releasedByManager plus
     reserveTestSyncs) fails with "jobqueue jrelease(...): you must
     Reserve() a Job before passing it to other methods".
+  - Fixed (test only): jobqueue/release_resend_applied_test.go
+    TestReleaseResendAppliedAfterAbandon (from the scratch test): manager
+    releases A's run as lost, B's reservation is abandoned with every sync
+    failing, A's re-sent release is acknowledged. Red: with job.go's
+    restore mutated to `j.ReservedBy = uuid.UUID{}` in a `git archive
+    HEAD` copy on farm22-hgi01 it fails at line 518 with "jobqueue
+    jrelease(...): you must Reserve() a Job before passing it to other
+    methods"; unmutated it passes 10 of 10, and 3 of 3 under -race.
 
 Batched with later findings of this pass.
 
@@ -13266,7 +13322,7 @@ Both findings are in aec3357f's bsubpack changes; red tests are kept in
 <scratchpad>/s6-a9/ (s6a9_surplus_test.go; s6a9_savefail_test.go with
 daemon_test-rig.patch).
 
-- [ ] bsubpack bsub.go: `record` calls notify() and kickProvision()
+- [x] bsubpack bsub.go: `record` calls notify() and kickProvision()
   before `bsub` saves state, so an idle pack's agent can start a new
   element while the save is in progress; when the save fails,
   killKeys kills an already-running runner under a fake id wr was told
@@ -13280,7 +13336,18 @@ daemon_test-rig.patch).
     400k finished elements to slow the write, state.json replaced by a
     non-empty directory): "Expected 900000002 1 wrp_b[1] to be empty",
     3 of 3 runs.
-- [ ] bsubpack packs.go trimQueued keeps one surplusSince timer for
+  - Fixed: developers/soak/bsubpack/bsub.go: record adds the elements
+    and marks the state dirty without queueing, notifying or kicking
+    provision; bsub calls the new queue (pendQ for those still pending,
+    notify, kickProvision) only after a successful save, and on failure
+    killKeys marks the never-queued elements EXIT. Test: TestDaemonCrash
+    "a bsub whose save fails while a pack is up and idle ..." (from the
+    scratch test; the rig keeps its daemon as r.d). Red at HEAD:
+    "Expected 900000002 1 wrp_b[1] to be empty" 3 of 3 runs alone on
+    farm22-hgi01 (it passed once when run with the package's other new
+    tests, so the race is not certain at HEAD). Fixed: the package passes
+    3 of 3 and under -race.
+- [x] bsubpack packs.go trimQueued keeps one surplusSince timer for
   "some pack is surplus", so once any pack has been surplus for
   surplusAge, every currently surplus pack is bkilled, including older
   ones needed until seconds before, contradicting its doc and README.
@@ -13288,3 +13355,13 @@ daemon_test-rig.patch).
   bkill only packs surplus for longer than surplusAge.
   - Red: scratch TestS6A9SurplusOnlyThoseLongSurplus: Expected
     ["300[1]"], Actual ["300[1]", "200[1]", "100[1]"].
+  - Fixed: developers/soak/bsubpack/packs.go: daemon.surplusSince is now
+    a map of pack id to when that queued pack became surplus, rebuilt on
+    each trimQueued from the current surplus packs (so a pack that stops
+    being surplus starts its wait again), and only packs surplus for
+    longer than surplusAge are bkilled. Docs (provision, trimQueued,
+    surplusAge, README) say each pack's wait is its own. Test:
+    TestProvision "packs that became surplus seconds before ..." (from the
+    scratch test, plus a nested case that the older two are bkilled,
+    newest first, once they have been surplus for surplusAge). Red at
+    HEAD: Expected ["300[1]"], Actual ["300[1]", "200[1]", "100[1]"].

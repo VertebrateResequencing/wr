@@ -95,7 +95,8 @@ func (d *daemon) handleCmd(w http.ResponseWriter, r *http.Request) {
 }
 
 // record adds the bsub's array and pending elements, returning their keys and
-// the reply, or nil keys and an error reply.
+// the reply, or nil keys and an error reply. It does not queue the elements
+// (see queue), so no pack is handed one before the state is saved.
 func (d *daemon) record(b *bsubArgs, req *cmdReq) ([]string, cmdResp) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -111,12 +112,10 @@ func (d *daemon) record(b *bsubArgs, req *cmdReq) ([]string, cmdResp) {
 		e := &element{ID: a.ID, Index: idx, Array: b.isArray, State: statePend, Order: d.st.NextOrder}
 		d.st.NextOrder++
 		d.st.Elements[e.key()] = e
-		d.pendQ = append(d.pendQ, e.key())
 		keys = append(keys, e.key())
 	}
 
-	d.notify()
-	d.kickProvision()
+	d.dirty = true
 
 	return keys, cmdResp{Stdout: fmt.Sprintf("Job <%d> is submitted to queue <%s>.\n", a.ID, b.queue)}
 }
@@ -227,7 +226,8 @@ func (b *bsubArgs) jobName(val string) error {
 
 // bsub records a new fake array (or job) and its pending elements, and saves
 // the state before replying, so a restarted daemon knows every job it handed
-// out. If that save fails, the bsub fails and its elements are killed.
+// out. Only then are the elements queued for packs to take: if that save
+// fails, the bsub fails and its elements, never handed out, are killed.
 func (d *daemon) bsub(req *cmdReq) cmdResp {
 	b, err := parseBsub(req.Args)
 	if err != nil {
@@ -245,6 +245,8 @@ func (d *daemon) bsub(req *cmdReq) cmdResp {
 		return lsfError(fmt.Errorf("bsubpack bsub: saving state: %w", err))
 	}
 
+	d.queue(keys)
+
 	return resp
 }
 
@@ -258,6 +260,22 @@ func (d *daemon) newArray(b *bsubArgs, req *cmdReq) *array {
 	d.st.Arrays[a.ID] = a
 
 	return a
+}
+
+// queue puts the given elements, if still pending, on the pending queue, and
+// tells the agents and the provisioning loop.
+func (d *daemon) queue(keys []string) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+
+	for _, k := range keys {
+		if e := d.st.Elements[k]; e != nil && e.State == statePend {
+			d.pendQ = append(d.pendQ, k)
+		}
+	}
+
+	d.notify()
+	d.kickProvision()
 }
 
 // killKeys kills the given live elements, as bkill -r would.

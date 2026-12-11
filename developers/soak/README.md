@@ -75,7 +75,7 @@ record the final stop that `wrdev.sh prodsim` makes as it ends.
 | `latency.py <outdir> <runnerlogdir>` | End-to-acknowledgement latency per outcome and per 10 minutes, and ends per minute. |
 | `rundepcheck.py <outdir>` | A verdict per `rundep.sh` instance. |
 | `relburycheck.py <outdir> <runnerlogdir> [dbstart.tsv]` | A verdict per `relbury.sh` batch: acknowledged-then-lost, stuck and extra runs. |
-| `soakgate.py --source wait\|d1\|warning <outdir> <runnerlogdir> <doubles.tsv> <dbstart.tsv>` | A crash soak's gate counts: non-durable hand-outs inside and outside injected commit stalls (from the periodic `"reservation wait"` lines' `notDurable=` with `wait`; for trees from wr before durable reservations, the per-reservation D1 lines with `d1`, or the rate-limited warning with `warning` for a tree without them) and whether each manager process's D1 totals are complete, with `wait` the abandoned reservations' total and `NONE` if a soak with stalls abandoned none, double runs inside and outside those stalls and which were acknowledged (a first run is printed `killed` and not counted if its runner logged the exact line `msg="jobqueue Execute(<key>): killed by user request"` for that run's own reservation by the time the rerun began, since `psimjob.sh` writes its exit-0 marker just before exiting and a stop's kill can land between; a kill of another reservation by the same runner does not count), jobs that ran but are missing from the DB, and peak LSF RUN. Prints `outsidePct=nan`, which fails any bound, when the soak recorded no runs. With `wait`, when the soak recorded runs but no manager segment has a `"reservation wait"` line, the hand-outs were not measured: it prints `inside=nan outside=nan` and `outsidePct=nan`, ends the abandoned line `NOWAIT`, and exits 1. Refuses (`ROTATED`, exit 1) if the manager's log rotated. Its fixtures are in `testdata/soakgate/`; `testdata/soakgate/run.sh` checks it. |
+| `soakgate.py --source wait\|d1\|warning <outdir> <runnerlogdir> <doubles.tsv> <dbstart.tsv>` | A crash soak's gate counts: non-durable hand-outs inside and outside injected commit stalls (from the periodic `"reservation wait"` lines' `notDurable=` with `wait`; for trees from wr before durable reservations, the per-reservation D1 lines with `d1`, or the rate-limited warning with `warning` for a tree without them) and whether each manager process's D1 totals are complete, with `wait` the abandoned reservations' total and `NONE` if a soak with stalls abandoned none, double runs inside and outside those stalls and which were acknowledged (a first run is printed `killed` and not counted if its runner logged the line `msg="jobqueue Execute(<key>): killed by user request"`, alone or followed by the problems Execute met besides the kill (such as `; killing the cmd also failed: os: process already finished`), for that run's own reservation by the time the rerun began, since `psimjob.sh` writes its exit-0 marker just before exiting and a stop's kill can land between; a kill of another reservation by the same runner does not count), jobs that ran but are missing from the DB, and peak LSF RUN. Prints `outsidePct=nan`, which fails any bound, when the soak recorded no runs. With `wait`, when the soak recorded runs but no manager segment has a `"reservation wait"` line, the hand-outs were not measured: it prints `inside=nan outside=nan` and `outsidePct=nan`, ends the abandoned line `NOWAIT`, and exits 1. Refuses (`ROTATED`, exit 1) if the manager's log rotated. Its fixtures are in `testdata/soakgate/`; `testdata/soakgate/run.sh` checks it. |
 | `stopcheck.sh <outdir> <stopBegin> <stopEnd> [<prevStart>]` | Joins the portal runs in flight at a clean stop to the manager's state for them: an exit 0 must be complete, a killed run buried. Needs the manager up. |
 
 ### DB helpers
@@ -273,9 +273,11 @@ check that a lost job is dead works unchanged. A pack exits after
 `BSUBPACK_AGENT_IDLE` with nothing to run. The daemon asks the real `bjobs`
 about its packs every 30s, and a pack LSF says has ended, or is not found,
 takes its running elements with it (`EXIT`). A `bjobs` that fails or times
-out, as when LSF is down, changes nothing. Once queued packs have been surplus
-to the pending elements for 5 minutes, the daemon bkills the newest of them,
-last in LSF's queue, so the rest keep their places.
+out, as when LSF is down, changes nothing. The daemon logs every pack end it
+sees in `daemon.log` (`pack ended`, with how: an agent exiting, as on LSF's
+kill signal, or idle, `bjobs`, or its own bkills). Surplus packs are the newest
+queued, last in LSF's queue; once one has been surplus to the pending elements
+for 5 minutes, the daemon bkills it, so the rest keep their places.
 
 Build it into its own work dir on NFS, visible from every exec node, never
 into a dir a running soak uses:
@@ -286,7 +288,7 @@ go build -o /tmp/bsubpack ./developers/soak/bsubpack
 /tmp/bsubpack install "$W"   # copies itself to $W/bin, hard links bsub, bjobs, bkill
 cat > "$W/bsubpack.conf" <<'CONF'
 BSUBPACK_SLOTS=40
-BSUBPACK_SLOT_MEM=512
+BSUBPACK_SLOT_MEM=1024
 CONF
 ```
 
@@ -351,13 +353,18 @@ Fidelity limits:
   is reused.
 
 Sizing for about 6,000 runners: 150 packs of 40, so with
-`BSUBPACK_SLOT_MEM=512` each pack asks for 20GB and 2 cores (about 3TB of
+`BSUBPACK_SLOT_MEM=1024` each pack asks for 40GB and 2 cores (about 6TB of
 reserved memory in all). LSF may put several packs on one host, so a host can
 run a few hundred runners plus their jobs; farm22 nodes allow 131,072 open
-files and practically unlimited processes per user. At the validation's
-`sleep` jobs a pack of 40 used about 360MB, but prodsim's portal jobs hold
-100MB to 341MB each, so 40 of them can use up to about 14GB: keep
-`BSUBPACK_SLOT_MEM` at 512 or more for prodsim. The daemon serves the manager's
+files and practically unlimited processes per user. `BSUBPACK_SLOT_MEM` must
+cover the memory wr's scheduler asks LSF for per runner, the largest of the
+runners' scheduler groups (the first field of `1024:30:...`), not just what
+their jobs are expected to use: a runner one per LSF job may use that much,
+and LSF kills a pack, with all of its runners, when their total exceeds its
+reservation. prodsim's `results_portal` runners ask for 1024MB, so set
+`BSUBPACK_SLOT_MEM=1024` or more for prodsim; at 512, 1g.3's run 3 had 7 packs
+killed for TERM_MEMLIMIT at peaks of 20.6GB to 25.7GB. At the validation's
+`sleep` jobs a pack of 40 used about 360MB. The daemon serves the manager's
 `bjobs` (a few hundred KB at 6,000 elements) and about one sync a second from
 each agent, from one process on the manager's host.
 

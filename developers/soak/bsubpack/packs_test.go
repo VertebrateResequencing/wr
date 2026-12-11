@@ -29,10 +29,20 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"sync"
 	"testing"
 	"time"
 
 	. "github.com/smartystreets/goconvey/convey"
+)
+
+// The ids of the packs these tests add.
+const (
+	oldestPack = "100[1]"
+	olderPack  = "200[1]"
+	newestPack = "300[1]"
+	upPack     = "500[1]"
+	queuedPack = "600[1]"
 )
 
 // recLauncher records the packs a daemon submits and kills, without running
@@ -119,9 +129,9 @@ func TestProvision(t *testing.T) {
 		"of them", t, func() {
 		d, l := newProvisionDaemon(t)
 
-		addQueued(d, "100[1]", t0.Add(-10*time.Minute))
-		addQueued(d, "200[1]", t0.Add(-6*time.Minute))
-		addQueued(d, "300[1]", t0.Add(-time.Minute))
+		addQueued(d, oldestPack, t0.Add(-10*time.Minute))
+		addQueued(d, olderPack, t0.Add(-6*time.Minute))
+		addQueued(d, newestPack, t0.Add(-time.Minute))
 		addPending(d, firstFakeID, 3)
 
 		Convey("the newest is bkilled once the surplus has lasted surplusAge, and the older keep their queue "+
@@ -133,10 +143,10 @@ func TestProvision(t *testing.T) {
 			So(l.killed, ShouldBeEmpty)
 
 			d.provisionAt(ctx, t0.Add(surplusAge+time.Second))
-			So(l.killed, ShouldResemble, []string{"300[1]"})
-			So(d.st.Packs["300[1]"].State, ShouldEqual, packDead)
-			So(d.st.Packs["200[1]"].State, ShouldEqual, packQueued)
-			So(d.st.Packs["100[1]"].State, ShouldEqual, packQueued)
+			So(l.killed, ShouldResemble, []string{newestPack})
+			So(d.st.Packs[newestPack].State, ShouldEqual, packDead)
+			So(d.st.Packs[olderPack].State, ShouldEqual, packQueued)
+			So(d.st.Packs[oldestPack].State, ShouldEqual, packQueued)
 			So(l.submits, ShouldBeEmpty)
 		})
 
@@ -152,7 +162,35 @@ func TestProvision(t *testing.T) {
 			So(l.killed, ShouldBeEmpty)
 
 			d.provisionAt(ctx, resumed.Add(surplusAge+time.Second))
-			So(l.killed, ShouldResemble, []string{"300[1]"})
+			So(l.killed, ShouldResemble, []string{newestPack})
+		})
+	})
+
+	Convey("Given packs of 2 runners queued 10, 6 and 1 minutes ago, and 4 pending elements needing the older "+
+		"2", t, func() {
+		d, l := newProvisionDaemon(t)
+
+		addQueued(d, oldestPack, t0.Add(-10*time.Minute))
+		addQueued(d, olderPack, t0.Add(-6*time.Minute))
+		addQueued(d, newestPack, t0.Add(-time.Minute))
+		els := addPending(d, firstFakeID, 4)
+
+		Convey("packs that became surplus seconds before the newest had been for surplusAge keep their queue "+
+			"places", func() {
+			d.provisionAt(ctx, t0)
+
+			finishAll(els, t0.Add(surplusAge-2*time.Second))
+			d.provisionAt(ctx, t0.Add(surplusAge-time.Second))
+
+			d.provisionAt(ctx, t0.Add(surplusAge+time.Second))
+			So(l.killed, ShouldResemble, []string{newestPack})
+			So(d.st.Packs[olderPack].State, ShouldEqual, packQueued)
+			So(d.st.Packs[oldestPack].State, ShouldEqual, packQueued)
+
+			Convey("and are bkilled, newest first, once they have been surplus for surplusAge", func() {
+				d.provisionAt(ctx, t0.Add(2*surplusAge))
+				So(l.killed, ShouldResemble, []string{newestPack, olderPack, oldestPack})
+			})
 		})
 	})
 
@@ -196,4 +234,95 @@ func finishAll(els []*element, now time.Time) {
 
 func addQueued(d *daemon, id string, submitted time.Time) {
 	d.st.Packs[id] = &pack{ID: id, State: packQueued, Slots: testSlots, Submitted: submitted}
+}
+
+func TestPackEndsLogged(t *testing.T) {
+	ctx := context.Background()
+	t0 := time.Now()
+
+	Convey("Given a daemon with a pack up and one queued, logging to a recorder", t, func() {
+		set := &settings{dir: t.TempDir(), slots: testSlots, maxPacks: 10, queue: defaultQueue, packMaxAge: time.Hour}
+		h := &recHandler{}
+		d := newDaemon(set, &recLauncher{}, slog.New(h))
+
+		d.st.Packs[upPack] = &pack{ID: upPack, State: packUp, Slots: testSlots, Started: t0}
+		addQueued(d, queuedPack, t0)
+
+		Convey("the up pack is logged as ended when its agent reports it is exiting, as on LSF's kill signal",
+			func() {
+				resp := d.sync(ctx, &syncReq{Pack: upPack, Host: testHost, Slots: testSlots, Exiting: true})
+				So(resp.Exit, ShouldBeTrue)
+				So(h.ended(), ShouldResemble, []string{"500[1] agent exiting"})
+			})
+
+		Convey("the up pack is logged as ended when its idle agent wants to exit", func() {
+			resp := d.sync(ctx, &syncReq{Pack: upPack, Host: testHost, Slots: testSlots, WantExit: true})
+			So(resp.Exit, ShouldBeTrue)
+			So(h.ended(), ShouldResemble, []string{"500[1] agent idle"})
+		})
+
+		Convey("each pack bjobs says has ended is logged as ended", func() {
+			d.applyPackStates([]string{upPack, queuedPack},
+				map[string]string{upPack: stateExit, queuedPack: stateDone}, t0.Add(time.Second))
+			So(h.ended(), ShouldResemble, []string{"500[1] lsf EXIT", "600[1] lsf DONE"})
+		})
+
+		Convey("a surplus queued pack bkilled is logged as ended", func() {
+			d.provisionAt(ctx, t0)
+			d.provisionAt(ctx, t0.Add(surplusAge+time.Second))
+			So(h.ended(), ShouldResemble, []string{"600[1] surplus"})
+		})
+	})
+}
+
+// recHandler is a slog.Handler that keeps every record.
+type recHandler struct {
+	mu      sync.Mutex
+	records []slog.Record
+}
+
+func (h *recHandler) Enabled(context.Context, slog.Level) bool { return true }
+
+func (h *recHandler) Handle(_ context.Context, r slog.Record) error {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+
+	h.records = append(h.records, r.Clone())
+
+	return nil
+}
+
+func (h *recHandler) WithAttrs([]slog.Attr) slog.Handler { return h }
+
+func (h *recHandler) WithGroup(string) slog.Handler { return h }
+
+// ended returns the "<id> <how>" of each "pack ended" record, in order.
+func (h *recHandler) ended() []string {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+
+	var ended []string
+
+	for _, r := range h.records {
+		if r.Message != "pack ended" {
+			continue
+		}
+
+		var id, how string
+
+		r.Attrs(func(a slog.Attr) bool {
+			switch a.Key {
+			case "id":
+				id = a.Value.String()
+			case "how":
+				how = a.Value.String()
+			}
+
+			return true
+		})
+
+		ended = append(ended, id+" "+how)
+	}
+
+	return ended
 }

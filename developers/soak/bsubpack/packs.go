@@ -39,8 +39,8 @@ const (
 	// not found before it is taken as gone (bjobs can lag a submission).
 	missingGrace = 2 * time.Minute
 
-	// surplusAge is how long queued packs must have been surplus to the
-	// pending elements before the daemon bkills them.
+	// surplusAge is how long a queued pack must have been surplus to the
+	// pending elements before the daemon bkills it.
 	surplusAge = 5 * time.Minute
 )
 
@@ -94,8 +94,8 @@ func lasted(since *time.Time, holds bool, now time.Time, wait time.Duration) boo
 }
 
 // provision submits enough packs for the pending elements once they have been
-// short of slots for one provisioning interval, or bkills the newest packs
-// still queued once those have been surplus to them for surplusAge. Both waits
+// short of slots for one provisioning interval, or bkills each of the newest
+// packs still queued once it has been surplus to them for surplusAge. Both waits
 // stop wr's bsub and bkill churn from swapping queued packs, which keep their
 // places in LSF's queue, for new ones at the back of it.
 func (d *daemon) provision(ctx context.Context) {
@@ -205,27 +205,35 @@ func (d *daemon) packsNeeded(now time.Time) (int, string) {
 	return min(n, max(d.set.maxPacks-c.live, 0)), c.queue
 }
 
-// trimQueued bkills the newest packs queued in LSF that the pending elements
-// have not needed for surplusAge, so the older keep their queue places.
+// trimQueued bkills each of the newest packs queued in LSF that the pending
+// elements have not needed for surplusAge, so the older keep their queue
+// places. Each pack's wait is its own, and starts again whenever the pending
+// elements need it.
 func (d *daemon) trimQueued(ctx context.Context, now time.Time) {
 	d.mu.Lock()
 
 	surplus := d.measure(now).surplus()
+	since := make(map[string]time.Time, len(surplus))
 
-	if !lasted(&d.surplusSince, len(surplus) > 0, now, surplusAge) {
-		d.mu.Unlock()
-
-		return
-	}
-
-	d.surplusSince = time.Time{}
-	ids := make([]string, 0, len(surplus))
+	var ids []string
 
 	for _, p := range surplus {
+		began, ok := d.surplusSince[p.ID]
+		if !ok {
+			began = now
+		}
+
+		if now.Sub(began) <= surplusAge {
+			since[p.ID] = began
+
+			continue
+		}
+
 		ids = append(ids, p.ID)
-		d.markDead(p, now)
+		d.markDead(p, now, "surplus")
 	}
 
+	d.surplusSince = since
 	d.mu.Unlock()
 
 	if len(ids) > 0 {
@@ -276,8 +284,7 @@ func (d *daemon) applyPackStates(ids []string, states map[string]string, now tim
 
 		stat := states[id]
 		if (stat == packNotFound && now.Sub(p.Submitted) > missingGrace) || packEnded(stat) {
-			d.log.Info("pack gone", "id", id, "lsfState", stat)
-			d.markDead(p, now)
+			d.markDead(p, now, "lsf "+stat)
 		}
 	}
 }
@@ -286,10 +293,10 @@ func packEnded(stat string) bool {
 	return stat == stateDone || stat == stateExit || stat == "ZOMBI"
 }
 
-// markDead records that the pack's job ended, and so did every element on it.
-// Callers hold mu.
-func (d *daemon) markDead(p *pack, now time.Time) {
-	p.State, p.Ended = packDead, now
+// markDead records that the pack's job ended, as how says, and so did every
+// element on it. Callers hold mu.
+func (d *daemon) markDead(p *pack, now time.Time, how string) {
+	d.endPack(p, packDead, now, how)
 
 	for _, e := range d.st.Elements {
 		if e.Pack == p.ID && e.onPack() {
@@ -298,6 +305,15 @@ func (d *daemon) markDead(p *pack, now time.Time) {
 	}
 
 	d.notify()
+}
+
+// endPack records that the pack ended in state at now, and logs how: every
+// pack end the daemon sees, whether an agent's report, bjobs or the daemon
+// itself noticed it, is logged here. Callers hold mu.
+func (d *daemon) endPack(p *pack, state string, now time.Time, how string) {
+	p.State, p.Ended = state, now
+	d.dirty = true
+	d.log.Info("pack ended", "id", p.ID, "how", how, "host", p.Host)
 }
 
 // killLivePacks bkills every pack still queued or up, returning how many.
@@ -309,7 +325,7 @@ func (d *daemon) killLivePacks(ctx context.Context) int {
 	for _, p := range d.st.Packs {
 		if p.live() {
 			ids = append(ids, p.ID)
-			d.markDead(p, time.Now())
+			d.markDead(p, time.Now(), "stopping")
 		}
 	}
 

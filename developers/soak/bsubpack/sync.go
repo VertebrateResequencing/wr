@@ -59,6 +59,28 @@ type syncReq struct {
 	Exiting  bool // the agent is exiting regardless
 }
 
+// exitReason says why the pack may exit, when it has nothing on it and its
+// agent is exiting or wants to exit with no work waiting, or the pack can take
+// no more work; otherwise it returns "". Callers hold mu.
+func (d *daemon) exitReason(p *pack, req *syncReq, now time.Time) string {
+	if len(req.Running) > 0 || d.st.packLoad(p.ID) > 0 {
+		return ""
+	}
+
+	switch {
+	case req.Exiting:
+		return "agent exiting"
+	case req.WantExit:
+		return "agent idle"
+	case d.stopping:
+		return "stopping"
+	case !p.taking(now, d.set.packMaxAge):
+		return "too old"
+	}
+
+	return ""
+}
+
 // startOrder is an element a pack's agent must start.
 type startOrder struct {
 	Key   string
@@ -220,9 +242,10 @@ func (d *daemon) reply(p *pack, req *syncReq, now time.Time) (*syncResp, bool) {
 		resp.Start = d.assign(p)
 	}
 
-	if len(resp.Start) == 0 && d.mayExit(p, req, now) {
-		p.State, p.Ended, resp.Exit = packClosed, now, true
-		d.dirty = true
+	if how := d.exitReason(p, req, now); len(resp.Start) == 0 && how != "" {
+		d.endPack(p, packClosed, now, how)
+
+		resp.Exit = true
 	}
 
 	resp.Seq = p.Seq
@@ -255,16 +278,6 @@ func (d *daemon) addKills(p *pack, req *syncReq, resp *syncResp) bool {
 	}
 
 	return news
-}
-
-// mayExit is true when the pack has nothing on it and its agent wants to exit
-// with no work waiting, or the pack can take no more work. Callers hold mu.
-func (d *daemon) mayExit(p *pack, req *syncReq, now time.Time) bool {
-	if len(req.Running) > 0 || d.st.packLoad(p.ID) > 0 {
-		return false
-	}
-
-	return req.WantExit || req.Exiting || d.stopping || !p.taking(now, d.set.packMaxAge)
 }
 
 // assign hands the pack pending elements, oldest first, up to its free slots.

@@ -90,8 +90,8 @@ type daemon struct {
 	idleSince time.Time
 	backoff   time.Time // no pack submission before this
 
-	shortfallSince time.Time // when pending elements began to lack slots
-	surplusSince   time.Time // when queued packs began to be surplus
+	shortfallSince time.Time            // when pending elements began to lack slots
+	surplusSince   map[string]time.Time // when each queued pack began to be surplus
 
 	kick     chan struct{}
 	shutdown context.CancelFunc
@@ -105,15 +105,16 @@ type loopIntervals struct {
 
 func newDaemon(set *settings, launcher packLauncher, logger *slog.Logger) *daemon {
 	return &daemon{
-		set:       set,
-		launcher:  launcher,
-		log:       logger,
-		st:        newState(),
-		killSent:  map[string]bool{},
-		wake:      make(chan struct{}),
-		kick:      make(chan struct{}, 1),
-		idleSince: time.Now(),
-		every:     loopIntervals{saveEvery, provisionEvery, pollEvery, pruneEvery},
+		set:          set,
+		launcher:     launcher,
+		log:          logger,
+		st:           newState(),
+		killSent:     map[string]bool{},
+		wake:         make(chan struct{}),
+		kick:         make(chan struct{}, 1),
+		idleSince:    time.Now(),
+		surplusSince: map[string]time.Time{},
+		every:        loopIntervals{saveEvery, provisionEvery, pollEvery, pruneEvery},
 	}
 }
 
@@ -332,12 +333,19 @@ func decodeJSON(w http.ResponseWriter, r *http.Request, v any) bool {
 	return true
 }
 
+// encodeJSON replies with v as JSON. Only a v that cannot be encoded gets an
+// error reply: a failed write means the client has gone, and its status was
+// already sent.
 func encodeJSON(w http.ResponseWriter, v any) {
-	w.Header().Set("Content-Type", "application/json")
-
-	if err := json.NewEncoder(w).Encode(v); err != nil {
+	data, err := json.Marshal(v)
+	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
+
+		return
 	}
+
+	w.Header().Set("Content-Type", "application/json")
+	w.Write(append(data, '\n')) //nolint:errcheck // a client that has gone needs no reply
 }
 
 // handleStop kills every live element and pack, then shuts the daemon down.
