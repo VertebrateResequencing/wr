@@ -194,6 +194,53 @@ func TestLogStoreRerunGuardHeldBatches(t *testing.T) {
 			})
 		})
 	})
+
+	Convey("Given running job d depending on dep group g, whose archive is held before its commit, then "+
+		"running job x's archive, appended behind it, the last archive decided", t, func() {
+		hold := newLogSyncFailHold()
+		s, _ := openTestLogStore(t, ctx)
+		d, m := guardTestJobs(ctx, s)
+		x := runningTestJob(ctx, s, testDBJob("echo c4 guard other", "c4guard"))
+
+		hold.arm()
+
+		archivedD := archiveAsync(s, d)
+
+		hold.awaitEntered()
+
+		archivedX := archiveAsync(s, x)
+		So(awaitInFlight(s, x.Key(), logSyncHoldWait), ShouldBeTrue)
+
+		Convey("a guarded add of m registered then still sees d's archive, which the guard notes as in flight "+
+			"though it is not the last decided, so the add waits for it and puts d back, also after reopen", func() {
+			guard := s.registerRerunGuard()
+
+			Reset(func() { s.releaseRerunGuard(guard) })
+
+			added := make(chan storedResult, 1)
+
+			go func() {
+				stored, err := s.storeNewJobsGuarded(ctx, []*Job{m}, false, guard)
+				added <- storedResult{stored, err}
+			}()
+
+			hold.Release(nil)
+
+			So(receiveArchived(archivedD, logSyncHoldWait).err, ShouldBeNil)
+			So(receiveArchived(archivedX, logSyncHoldWait).err, ShouldBeNil)
+
+			stored := receiveStored(added)
+			So(stored.err, ShouldBeNil)
+			So(stored.stored.dependents.wasPutBack(d.Key()), ShouldBeTrue)
+
+			eachReopen(ctx, &s, func(st *logStore) {
+				soLive(st, d.Key(), true)
+				soComplete(st, d.Key())
+				soLive(st, x.Key(), false)
+				soLive(st, m.Key(), true)
+			})
+		})
+	})
 }
 
 // newLogSyncFailHold installs a logSyncFailHold, released and uninstalled when
@@ -228,6 +275,47 @@ func guardTestJobs(ctx context.Context, s *logStore, suffix ...string) (*Job, *J
 	m.DepGroups = []string{"g"}
 
 	return d, m
+}
+
+// runningTestJob adds job to s and makes it running, returning it completed
+// and ready to archive.
+func runningTestJob(ctx context.Context, s *logStore, job *Job) *Job {
+	_, err := s.storeNewJobsGuarded(ctx, []*Job{job}, false, nil)
+	So(err, ShouldBeNil)
+
+	job.State = JobStateRunning
+	job.StartTime = time.Now()
+	So(s.updateJobRunStateDurable(job), ShouldBeNil)
+
+	job.State = JobStateComplete
+	job.EndTime = time.Now()
+
+	return job
+}
+
+// awaitInFlight reports whether the keyed job's archive is in flight in s,
+// appended but not settled, before wait passes.
+func awaitInFlight(s *logStore, key string, wait time.Duration) bool {
+	k, err := parseLogKey(key)
+	if err != nil {
+		return false
+	}
+
+	deadline := time.Now().Add(wait)
+
+	for time.Now().Before(deadline) {
+		s.guardMu.Lock()
+		_, ok := s.inFlight[k]
+		s.guardMu.Unlock()
+
+		if ok {
+			return true
+		}
+
+		<-time.After(time.Millisecond)
+	}
+
+	return false
 }
 
 // TestLogStoreRerunGuardServer covers the clauses of spec C4 tests 9 to 11 that
