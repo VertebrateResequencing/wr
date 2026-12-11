@@ -12322,3 +12322,7 @@ added to the settled list).
     `jobqueue/running_dependent.go` now says what scanKeys add, in place
     of "add nothing to that".
   - Tests: none (comment only).
+
+  Both handled in 6f1cbd84 (CHANGELOG bullet extended; scanKeys kept for
+  develop parity, its doc comment corrected). Farmgate runs/s1a8fix test
+  and race PASS. Accepted on the orchestrator's check.
