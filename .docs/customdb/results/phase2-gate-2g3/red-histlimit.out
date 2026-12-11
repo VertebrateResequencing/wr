@@ -1,0 +1,29 @@
+=== RUN   TestRed2g3HistoryLimitQueryAcrossSegments
+  Given rep group grow with 4000 completions in 2 sealed segments, then 40000 in 20 
+    red_2g3_histlimit_segments_test.go:137: small                returned=1 counted=4000 decodes=1 blocks=1 coldFacetFrameReads=4 cold=4.464308ms warm=2.985751ms
+    red_2g3_histlimit_segments_test.go:137: 10x, 10x segments    returned=1 counted=40000 decodes=1 blocks=1 coldFacetFrameReads=40 cold=96.684523ms warm=81.425563ms
+    red_2g3_histlimit_segments_test.go:137: 10x, same segments   returned=1 counted=40000 decodes=1 blocks=1 coldFacetFrameReads=24 cold=51.458554ms warm=35.520326ms
+    red_2g3_histlimit_segments_test.go:142: warm time ratio: 10x history in 10x segments 27.3x, in the same segments 11.9x
+    a limit 1 query decodes only what it returns at both sizes (what 2b.3 bounded) 
+    red_2g3_histlimit_segments_test.go:137: small                returned=1 counted=4000 decodes=1 blocks=1 coldFacetFrameReads=4 cold=4.431638ms warm=3.03381ms
+    red_2g3_histlimit_segments_test.go:137: 10x, 10x segments    returned=1 counted=40000 decodes=1 blocks=1 coldFacetFrameReads=40 cold=97.552239ms warm=81.687431ms
+    red_2g3_histlimit_segments_test.go:137: 10x, same segments   returned=1 counted=40000 decodes=1 blocks=1 coldFacetFrameReads=24 cold=46.051783ms warm=32.870145ms
+    red_2g3_histlimit_segments_test.go:142: warm time ratio: 10x history in 10x segments 26.9x, in the same segments 10.8x
+    a cold limit 1 query reads under twice the facets frames at 10x the history  FAIL
+    red_2g3_histlimit_segments_test.go:137: small                returned=1 counted=4000 decodes=1 blocks=1 coldFacetFrameReads=4 cold=5.23639ms warm=3.026143ms
+    red_2g3_histlimit_segments_test.go:137: 10x, 10x segments    returned=1 counted=40000 decodes=1 blocks=1 coldFacetFrameReads=41 cold=95.344291ms warm=81.247742ms
+    red_2g3_histlimit_segments_test.go:137: 10x, same segments   returned=1 counted=40000 decodes=1 blocks=1 coldFacetFrameReads=24 cold=55.537596ms warm=38.436812ms
+    red_2g3_histlimit_segments_test.go:142: warm time ratio: 10x history in 10x segments 26.8x, in the same segments 12.7x
+    a warm limit 1 query takes under twice as long at 10x the history  FAIL
+Failures:
+  * /nfs/hgi/wr/sb10-bigdb/customdb/2g3-analysis/src-915c9f93/jobqueue/red_2g3_histlimit_segments_test.go 
+  Line 151:
+  Expected '40' to be less than '8' (but it wasn't)!
+  * /nfs/hgi/wr/sb10-bigdb/customdb/2g3-analysis/src-915c9f93/jobqueue/red_2g3_histlimit_segments_test.go 
+  Line 155:
+  Expected '81.247742ms' to be less than '6.052286ms' (but it wasn't)!
+391 total assertions
+--- FAIL: TestRed2g3HistoryLimitQueryAcrossSegments (26.78s)
+FAIL
+FAIL	github.com/VertebrateResequencing/wr/jobqueue	26.806s
+FAIL

@@ -1,0 +1,7 @@
+complete psimjob jobs with StartTime=0: 0; without a matching marker: 0
+markerS - DB StartTime (s), all complete jobs:       n=1543954 min=-0.259 p1=0.012 p50=0.029 p99=0.351 max=25.679
+  runs started <=10s before a crash:                 n=22526 min=-0.003 p1=0.012 p50=0.031 p99=0.490 max=1.830
+  runs whose start report was unacked (retried):     n=2 min=0.029 p1=0.029 p50=0.033 p99=0.033 max=0.033
+  |diff| > 2s: all=398 unacked=0
+    47ee62cd268346d51b107b4b3c2efc5e portal_compress 20261211T155706.5205 node-14-12 569295 1797007624080 1797007624109 0.029 ['2026-12-11T16:47:04+0000', '2026-12-11T16:48:04+0000', '2026-12-11T16:51:01+0000', 'accepted', '2026-12-11T16:51:01+0000', 'ok']
+    8fd92fc17e6f7fc49b4f3f96ae979a81 portal_dedupe 20261211T160206.7160 node-13-08 2515796 1797007624083 1797007624116 0.033 ['2026-12-11T16:47:04+0000', '2026-12-11T16:48:04+0000', '2026-12-11T16:51:02+0000', 'accepted', '2026-12-11T16:51:02+0000', 'ok-newserver']

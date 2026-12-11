@@ -1,0 +1,29 @@
+== batch r1: D=1797005644000 kill=1797005644612 (D+612ms) jobs with marks=400
+   snapshot +1500: buried=400
+   snapshot +180: buried=400
+   snapshot +600: buried=400
+   snapshot up: buried=325 reserved=68 running=7
+   bur ack<1s: 182
+   bur ack>=5s: 18
+   bur final=buried: 200
+   bur not-acked-before-kill: 200
+   bur runs=1: 200
+   rel ack<1s: 287
+   rel ack>=5s: 113
+   rel final=buried: 200
+   rel not-acked-before-kill: 200
+   rel runs=2: 200
+== batch r2: D=1797008282000 kill=1797008284124 (D+2124ms) jobs with marks=400
+   snapshot +1500: buried=400
+   snapshot +180: buried=400
+   snapshot +600: buried=400
+   snapshot up: buried=400
+   bur ack<1s: 182
+   bur acked-before-kill: 182
+   bur final=buried: 200
+   bur not-acked-before-kill: 18
+   bur runs=1: 200
+   rel final=buried: 200
+   rel not-acked-before-kill: 200
+   rel runs=1: 200
+problems: 0

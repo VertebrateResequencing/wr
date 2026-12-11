@@ -1,0 +1,30 @@
+instance 14: CHECK D runs=2 ok=1 B runs=1 A runs=1 D-noend-then-stop-clean
+   A s=1797007475732 e=1797007480736 rc=0 node-11-1-1/2517215
+   D s=1797007564936 e=1797007654982 rc=0 node-14-22/1548460
+   D s=1797008040825 e=None rc=None node-11-2-2/3746709
+   B s=1797007890761 e=1797008040771 rc=0 node-11-2-2/3710507
+   B added at 1797007582888; events ['stop-crash@+156s', 'start@+296s', 'stop-crash@+303s', 'start@+325s']; status Id: rundep.D.14 (c7fd45c3d595c569442b783f942d6883); Requirements group: h=$(hostname; Dependencies: rdg.14; Priority: 0; Attempts: 2 Status: buried - you need to fix the problem and then `wr retry` (attempted at 26/12/11-16:54:00)
+instance 15: CHECK D runs=1 ok=0 B runs=1 A runs=1 D-noend-then-stop-clean
+   A s=1797007890762 e=1797007895771 rc=0 node-11-2-2/3710508
+   D s=1797008079059 e=None rc=None node-12-2-3/3767234
+   B s=1797008257017 e=1797008287028 rc=0 node-12-4-2/2474938
+   B added at 1797008095255; events ['stop-clean@+97s', 'start@+116s', 'stop-crash@+205s']; status Id: rundep.D.15 (3cf20b832f9f2c868130332c4016d3de); Requirements group: h=$(hostname; Dependencies: rdg.15; Priority: 0; Attempts: 1 Status: buried - you need to fix the problem and then `wr retry` (attempted at 26/12/11-16:54:39)
+instance 16: OK
+   A s=1797008084725 e=1797008089779 rc=0 node-14-20/2050769
+--
+instance 28: CHECK D runs=1 ok=1 B runs=1 A runs=1 B-noend-then-stop-clean
+   A s=1797010849564 e=1797010854573 rc=0 node-11-5-2/1237351
+   D s=1797010854700 e=1797010944710 rc=0 node-11-5-2/1238227
+   B s=1797010873603 e=None rc=None node-14-19/2852911
+   B added at 1797010872807; events []; status Id: rundep.D.28 (a96da1e0adf1ceb7d8d99171e24458cc); Requirements group: h=$(hostname; Dependencies: rdg.28; Priority: 0; Attempts: 1 Status: dependent on other jobs
+instance 29: OK
+   A s=1797011186619 e=1797011191711 rc=0 node-14-17/1023753
+--
+instance 36: CHECK D runs=1 ok=0 B runs=1 A runs=1 D-noend-then-stop-clean B-noend-then-stop-clean
+   A s=1797012783290 e=1797012788297 rc=0 node-11-4-3/3499824
+   D s=1797012791522 e=None rc=None node-14-08/3364200
+   B s=1797012809165 e=None rc=None node-11-2-4/1557133
+   B added at 1797012808531; events []; status Id: rundep.D.36 (47761ad220aa36f4afa96a6e6f835e6f); Requirements group: h=$(hostname; Dependencies: rdg.36; Priority: 0; Attempts: 1 Status: buried - you need to fix the problem and then `wr retry` (attempted at 26/12/11-18:13:11)
+instance 37: OK
+   A s=1797013026161 e=1797013031200 rc=0 node-10-8-4/3612934
+summary: {'OK': 36, 'CHECK': 4}

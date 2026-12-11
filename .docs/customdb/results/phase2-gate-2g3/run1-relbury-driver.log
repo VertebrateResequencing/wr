@@ -1,0 +1,76 @@
+1797005344281 r1 add rel (-r 1): Added 200 new commands (0 were duplicates) to the queue using default identifier 'relb.r1.rel'
+1797005344376 r1 add bur (-r 0): Added 200 new commands (0 were duplicates) to the queue using default identifier 'relb.r1.bur'
+1797005344380 r1 deadline D=1797005644000; kill at D+500ms
+1797005344734 r1 add rel (-r 1):   200 already in the queue) to the queue using default identifier 'relb.r1.rel'
+1797005354865 r1 add rel (-r 1):   200 already in the queue) to the queue using default identifier 'relb.r1.rel'
+1797005364996 r1 add rel (-r 1):   200 already in the queue) to the queue using default identifier 'relb.r1.rel'
+1797005375142 r1 add rel (-r 1):   200 already in the queue) to the queue using default identifier 'relb.r1.rel'
+1797005385266 r1 add rel (-r 1):   200 already in the queue) to the queue using default identifier 'relb.r1.rel'
+1797005395441 r1 add rel (-r 1):   200 already in the queue) to the queue using default identifier 'relb.r1.rel'
+1797005405556 r1 add rel (-r 1):   200 already in the queue) to the queue using default identifier 'relb.r1.rel'
+1797005415674 r1 add rel (-r 1):   200 already in the queue) to the queue using default identifier 'relb.r1.rel'
+1797005425807 r1 add rel (-r 1):   200 already in the queue) to the queue using default identifier 'relb.r1.rel'
+1797005435943 r1 add rel (-r 1):   200 already in the queue) to the queue using default identifier 'relb.r1.rel'
+1797005446069 r1 add rel (-r 1):   200 already in the queue) to the queue using default identifier 'relb.r1.rel'
+1797005456214 r1 add rel (-r 1):   200 already in the queue) to the queue using default identifier 'relb.r1.rel'
+1797005466349 r1 add bur (-r 0):   200 already in the queue) to the queue using default identifier 'relb.r1.bur'
+1797005476480 r1 add bur (-r 0):   200 already in the queue) to the queue using default identifier 'relb.r1.bur'
+1797005486591 r1 add bur (-r 0):   200 already in the queue) to the queue using default identifier 'relb.r1.bur'
+1797005496719 r1 add bur (-r 0):   200 already in the queue) to the queue using default identifier 'relb.r1.bur'
+1797005506845 r1 add bur (-r 0):   200 already in the queue) to the queue using default identifier 'relb.r1.bur'
+1797005516981 r1 add bur (-r 0):   200 already in the queue) to the queue using default identifier 'relb.r1.bur'
+1797005527096 r1 add bur (-r 0):   200 already in the queue) to the queue using default identifier 'relb.r1.bur'
+1797005537235 r1 add bur (-r 0):   200 already in the queue) to the queue using default identifier 'relb.r1.bur'
+1797005547393 r1 add bur (-r 0):   200 already in the queue) to the queue using default identifier 'relb.r1.bur'
+1797005557513 r1 add bur (-r 0):   200 already in the queue) to the queue using default identifier 'relb.r1.bur'
+1797005567624 r1 add bur (-r 0):   200 already in the queue) to the queue using default identifier 'relb.r1.bur'
+1797005577755 r1 add bur (-r 0):   200 already in the queue) to the queue using default identifier 'relb.r1.bur'
+1797005587792 r1 deadline D=1797005644000; kill at D+500ms
+1797005644544 r1 another restart holds the restart lock at D+500ms; no relbury crash
+1797005644702 r1 killed pid 1018650 at 1797005644612 (D+612ms); marks so far S=400 E=400
+1797005670773 r1 snapshot up rel rc=0 at 1797005670747:     125 "State":"buried"      68 "State":"reserved"       7 "State":"running" 
+1797005670910 r1 snapshot up bur rc=0 at 1797005670892:     200 "State":"buried" 
+1797005852215 r1 snapshot +180 rel rc=0 at 1797005852190:     200 "State":"buried" 
+1797005852307 r1 snapshot +180 bur rc=0 at 1797005852289:     200 "State":"buried" 
+1797006300266 r1 snapshot +600 rel rc=0 at 1797006300249:     200 "State":"buried" 
+1797006300340 r1 snapshot +600 bur rc=0 at 1797006300321:     200 "State":"buried" 
+1797007170984 r1 snapshot +1500 rel rc=0 at 1797007170964:     200 "State":"buried" 
+1797007171063 r1 snapshot +1500 bur rc=0 at 1797007171042:     200 "State":"buried" 
+1797007982149 r2 add rel (-r 1): Added 200 new commands (0 were duplicates) to the queue using default identifier 'relb.r2.rel'
+1797007982261 r2 add bur (-r 0): Added 200 new commands (0 were duplicates) to the queue using default identifier 'relb.r2.bur'
+1797007982263 r2 deadline D=1797008282000; kill at D+2000ms
+1797007982668 r2 add rel (-r 1):   200 already in the queue) to the queue using default identifier 'relb.r2.rel'
+1797007992789 r2 add rel (-r 1):   200 already in the queue) to the queue using default identifier 'relb.r2.rel'
+1797008002915 r2 add rel (-r 1):   200 already in the queue) to the queue using default identifier 'relb.r2.rel'
+1797008013050 r2 add rel (-r 1):   200 already in the queue) to the queue using default identifier 'relb.r2.rel'
+1797008023168 r2 add rel (-r 1):   200 already in the queue) to the queue using default identifier 'relb.r2.rel'
+1797008033291 r2 add rel (-r 1):   200 already in the queue) to the queue using default identifier 'relb.r2.rel'
+1797008043402 r2 add rel (-r 1):   200 already in the queue) to the queue using default identifier 'relb.r2.rel'
+1797008053512 r2 add rel (-r 1):   200 already in the queue) to the queue using default identifier 'relb.r2.rel'
+1797008063625 r2 add rel (-r 1):   200 already in the queue) to the queue using default identifier 'relb.r2.rel'
+1797008073752 r2 add rel (-r 1):   200 already in the queue) to the queue using default identifier 'relb.r2.rel'
+1797008083862 r2 add rel (-r 1):   200 already in the queue) to the queue using default identifier 'relb.r2.rel'
+1797008093972 r2 add rel (-r 1):   200 already in the queue) to the queue using default identifier 'relb.r2.rel'
+1797008104091 r2 add bur (-r 0):   200 already in the queue) to the queue using default identifier 'relb.r2.bur'
+1797008114347 r2 add bur (-r 0):   200 already in the queue) to the queue using default identifier 'relb.r2.bur'
+1797008124461 r2 add bur (-r 0):   200 already in the queue) to the queue using default identifier 'relb.r2.bur'
+1797008134582 r2 add bur (-r 0):   200 already in the queue) to the queue using default identifier 'relb.r2.bur'
+1797008144720 r2 add bur (-r 0):   200 already in the queue) to the queue using default identifier 'relb.r2.bur'
+1797008154847 r2 add bur (-r 0):   200 already in the queue) to the queue using default identifier 'relb.r2.bur'
+1797008164991 r2 add bur (-r 0):   200 already in the queue) to the queue using default identifier 'relb.r2.bur'
+1797008175114 r2 add bur (-r 0):   200 already in the queue) to the queue using default identifier 'relb.r2.bur'
+1797008185191 r2 add bur (-r 0): [31mEROR[0m[12-11|16:56:25] could not read token file; has the manager been started? [open /nfs/hgi/wr/sb10-bigdb/customdb/2g3/soak/run3/.wr-prod_production/client.token: no such file or directory] 
+1797008195257 r2 add bur (-r 0): [31mEROR[0m[12-11|16:56:35] could not read token file; has the manager been started? [open /nfs/hgi/wr/sb10-bigdb/customdb/2g3/soak/run3/.wr-prod_production/client.token: no such file or directory] 
+1797008205392 r2 add bur (-r 0):   200 already in the queue) to the queue using default identifier 'relb.r2.bur'
+1797008215498 r2 add bur (-r 0):   200 already in the queue) to the queue using default identifier 'relb.r2.bur'
+1797008225530 r2 deadline D=1797008282000; kill at D+2000ms
+1797008284045 r2 another restart holds the restart lock at D+2000ms; no relbury crash
+1797008284205 r2 killed pid 1579549 at 1797008284124 (D+2124ms); marks so far S=400 E=182
+1797008308258 r2 snapshot up rel rc=0 at 1797008308237:     200 "State":"buried" 
+1797008308353 r2 snapshot up bur rc=0 at 1797008308331:     200 "State":"buried" 
+1797008489591 r2 snapshot +180 rel rc=0 at 1797008489572:     200 "State":"buried" 
+1797008489667 r2 snapshot +180 bur rc=0 at 1797008489648:     200 "State":"buried" 
+1797008913036 r2 snapshot +600 rel rc=0 at 1797008913017:     200 "State":"buried" 
+1797008913124 r2 snapshot +600 bur rc=0 at 1797008913102:     200 "State":"buried" 
+1797009809350 r2 snapshot +1500 rel rc=0 at 1797009809332:     200 "State":"buried" 
+1797009809450 r2 snapshot +1500 bur rc=0 at 1797009809431:     200 "State":"buried" 

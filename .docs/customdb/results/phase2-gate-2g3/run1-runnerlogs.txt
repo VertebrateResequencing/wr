@@ -1,0 +1,28 @@
+runner logs: 73661
+  final_fail_before_settle: 1
+  final_state_fail: 3869
+  kill_requested: 20833
+  killed_child: 20818
+  outcome_ok: 1541546
+  outcome_ok-newserver: 2656
+  outcome_rerun: 2
+  start_retry_failed_attempt: 3
+  start_settled_ok: 2
+  unacked_start: 2
+error texts:
+    3024 final: receive time out
+     843 final: send time out
+       2 start-warn: receive time out
+       2 final: jobqueue jrelease(K): bad job (not in queue or correct sub-queue)
+logs whose last line is "kill requested externally": 0
+kill requested with no kill line before the job ended or the log ended (incl. above): 7
+    2026-12-11T18:14:06+0000 /nfs/hgi/wr/sb10-bigdb/customdb/2g3/soak/run3/runnerlogs/26.12.11/17-57-42.node-11-3-3.775326
+    2026-12-11T16:22:42+0000 /nfs/hgi/wr/sb10-bigdb/customdb/2g3/soak/run3/runnerlogs/26.12.11/16-21-38.node-13-11.2951090
+    2026-12-11T17:42:48+0000 /nfs/hgi/wr/sb10-bigdb/customdb/2g3/soak/run3/runnerlogs/26.12.11/16-56-37.node-14-23.2451528
+    2026-12-11T17:42:47+0000 /nfs/hgi/wr/sb10-bigdb/customdb/2g3/soak/run3/runnerlogs/26.12.11/16-59-43.node-14-11.1173832
+    2026-12-11T17:42:49+0000 /nfs/hgi/wr/sb10-bigdb/customdb/2g3/soak/run3/runnerlogs/26.12.11/17-14-59.node-14-23.2653102
+    2026-12-11T17:42:50+0000 /nfs/hgi/wr/sb10-bigdb/customdb/2g3/soak/run3/runnerlogs/26.12.11/16-56-37.node-14-23.2451296
+    2026-12-11T18:13:57+0000 /nfs/hgi/wr/sb10-bigdb/customdb/2g3/soak/run3/runnerlogs/26.12.11/17-44-41.node-13-13.2535268
+problems: 2
+    /nfs/hgi/wr/sb10-bigdb/customdb/2g3/soak/run3/runnerlogs/26.12.11/16-24-56.node-10-8-4.3347107 rerun: t=2026-12-11T16:48:25+0000 lvl=warn msg="command [/nfs/hgi/wr/sb10-bigdb/customdb/2g3/soak/run3/prodsim-1797004319/psimjob.sh fofnput ibackup_fofn_dir017_1797006901.23 42.4 506 2 -f /lustre/scratch/ibackup/ibackup_fofn_dir017_1797006901/chunk.000023] finished running, but will need to be rerun due to a jobqueue server error: jobqueue jrelease(3ce7626e4b736350bfd35883bc2016dd): bad job (not in queu
+    /nfs/hgi/wr/sb10-bigdb/customdb/2g3/soak/run3/runnerlogs/26.12.11/16-24-57.node-10-8-4.3347238 rerun: t=2026-12-11T16:48:20+0000 lvl=warn msg="command [/nfs/hgi/wr/sb10-bigdb/customdb/2g3/soak/run3/prodsim-1797004319/psimjob.sh fofnput ibackup_fofn_dir019_1797007083.70 30.7 757 2 -f /lustre/scratch/ibackup/ibackup_fofn_dir019_1797007083/chunk.000070] finished running, but will need to be rerun due to a jobqueue server error: jobqueue jrelease(38de1ce57c62fbdf9be486c47127812e): bad job (not in queu

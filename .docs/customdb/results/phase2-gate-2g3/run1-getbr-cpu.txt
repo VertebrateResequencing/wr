@@ -1,0 +1,84 @@
+### spike.010414.cpu.pprof, -focus=handleGetByRepGroup -top -cum
+File: wr.real
+Build ID: 930de249a9b2dfcd9d60a86f1e193b6b276fb0d8
+Type: cpu
+Time: 2026-12-11 18:45:40 GMT
+Duration: 30s, Total samples = 85.91s (286.35%)
+Active filters:
+   focus=handleGetByRepGroup
+Showing nodes accounting for 23.12s, 26.91% of 85.91s total
+Dropped 238 nodes (cum <= 0.43s)
+Showing top 30 nodes out of 97
+      flat  flat%   sum%        cum   cum%
+         0     0%     0%     32.82s 38.20%  github.com/VertebrateResequencing/wr/jobqueue.(*Server).dispatchClientRequest
+         0     0%     0%     32.82s 38.20%  github.com/VertebrateResequencing/wr/jobqueue.(*Server).dispatchMethod
+         0     0%     0%     32.82s 38.20%  github.com/VertebrateResequencing/wr/jobqueue.(*Server).getJobsByRepGroup
+         0     0%     0%     32.82s 38.20%  github.com/VertebrateResequencing/wr/jobqueue.(*Server).handleGetByRepGroup
+         0     0%     0%     32.82s 38.20%  github.com/VertebrateResequencing/wr/jobqueue.(*Server).handleRequest
+         0     0%     0%     31.90s 37.13%  github.com/VertebrateResequencing/wr/jobqueue.(*Server).getDBJobsByRepGroup
+         0     0%     0%     31.90s 37.13%  github.com/VertebrateResequencing/wr/jobqueue.(*Server).oldestCompleteJobsByRepGroup
+     0.01s 0.012% 0.012%     31.90s 37.13%  github.com/VertebrateResequencing/wr/jobqueue.(*historyRead).eachRepGroupKey
+         0     0% 0.012%     31.90s 37.13%  github.com/VertebrateResequencing/wr/jobqueue.(*historyRead).selectOldest
+         0     0% 0.012%     31.90s 37.13%  github.com/VertebrateResequencing/wr/jobqueue.(*logStore).retrieveOldestCompleteJobsByRepGroup
+         0     0% 0.012%     31.90s 37.13%  github.com/VertebrateResequencing/wr/jobqueue.(*logStore).retrieveOldestCompleteJobsByRepGroup.func1
+         0     0% 0.012%     31.90s 37.13%  github.com/VertebrateResequencing/wr/jobqueue.(*logStore).viewHistory
+     0.08s 0.093%   0.1%     31.44s 36.60%  github.com/VertebrateResequencing/wr/jobqueue.(*historyRead).offerArchived
+         0     0%   0.1%     31.44s 36.60%  github.com/VertebrateResequencing/wr/jobqueue.(*historyRead).selectOldest.func1
+     0.05s 0.058%  0.16%     24.97s 29.07%  github.com/VertebrateResequencing/wr/jobqueue.(*historyRead).segRef
+     0.03s 0.035%   0.2%     24.82s 28.89%  github.com/VertebrateResequencing/wr/jobqueue.(*histIndex).lookup
+     0.21s  0.24%  0.44%     23.54s 27.40%  slices.Backward[[...].func1 (inline)
+     0.32s  0.37%  0.81%     23.33s 27.16%  github.com/VertebrateResequencing/wr/jobqueue.(*histIndex).lookup-range1 (inline)
+     0.35s  0.41%  1.22%        23s 26.77%  github.com/VertebrateResequencing/wr/jobqueue.(*histSegment).entry
+    14.93s 17.38% 18.60%     22.65s 26.36%  slices.BinarySearchFunc[[...]
+     1.85s  2.15% 20.75%      7.56s  8.80%  github.com/VertebrateResequencing/wr/jobqueue.(*histSegment).entry.func1
+     1.16s  1.35% 22.10%      5.67s  6.60%  bytes.Compare (inline)
+     0.07s 0.081% 22.19%      4.96s  5.77%  github.com/VertebrateResequencing/wr/jobqueue.offerSegmentEntry
+     3.81s  4.43% 26.62%      3.81s  4.43%  cmpbody
+     0.13s  0.15% 26.77%      3.76s  4.38%  github.com/VertebrateResequencing/wr/jobqueue.(*histFacetReader).facets
+     0.12s  0.14% 26.91%      3.58s  4.17%  github.com/VertebrateResequencing/wr/jobqueue.(*histFacetReader).indexed
+         0     0% 26.91%      2.20s  2.56%  github.com/VertebrateResequencing/wr/jobqueue.(*histLRU[[...]).get
+         0     0% 26.91%      2.08s  2.42%  github.com/VertebrateResequencing/wr/jobqueue.(*histFacetReader).indexed.func1
+         0     0% 26.91%      2.08s  2.42%  github.com/VertebrateResequencing/wr/jobqueue.(*histIndex).readFacetCluster
+         0     0% 26.91%      2.08s  2.42%  github.com/VertebrateResequencing/wr/jobqueue.readHistFacetCluster
+### poststart.1797011000.cpu.pprof, -focus=handleGetByRepGroup -top -cum
+File: wr.real
+Build ID: 930de249a9b2dfcd9d60a86f1e193b6b276fb0d8
+Type: cpu
+Time: 2026-12-11 17:43:20 GMT
+Duration: 30s, Total samples = 54.11s (180.36%)
+Active filters:
+   focus=handleGetByRepGroup
+Showing nodes accounting for 16.19s, 29.92% of 54.11s total
+Dropped 223 nodes (cum <= 0.27s)
+Showing top 30 nodes out of 88
+      flat  flat%   sum%        cum   cum%
+         0     0%     0%     22.34s 41.29%  github.com/VertebrateResequencing/wr/jobqueue.(*Server).dispatchClientRequest
+         0     0%     0%     22.34s 41.29%  github.com/VertebrateResequencing/wr/jobqueue.(*Server).dispatchMethod
+         0     0%     0%     22.34s 41.29%  github.com/VertebrateResequencing/wr/jobqueue.(*Server).getJobsByRepGroup
+         0     0%     0%     22.34s 41.29%  github.com/VertebrateResequencing/wr/jobqueue.(*Server).handleGetByRepGroup
+         0     0%     0%     22.34s 41.29%  github.com/VertebrateResequencing/wr/jobqueue.(*Server).handleRequest
+         0     0%     0%        21s 38.81%  github.com/VertebrateResequencing/wr/jobqueue.(*Server).getDBJobsByRepGroup
+         0     0%     0%        21s 38.81%  github.com/VertebrateResequencing/wr/jobqueue.(*Server).oldestCompleteJobsByRepGroup
+     0.02s 0.037% 0.037%        21s 38.81%  github.com/VertebrateResequencing/wr/jobqueue.(*historyRead).eachRepGroupKey
+         0     0% 0.037%        21s 38.81%  github.com/VertebrateResequencing/wr/jobqueue.(*historyRead).selectOldest
+         0     0% 0.037%        21s 38.81%  github.com/VertebrateResequencing/wr/jobqueue.(*logStore).retrieveOldestCompleteJobsByRepGroup
+         0     0% 0.037%        21s 38.81%  github.com/VertebrateResequencing/wr/jobqueue.(*logStore).retrieveOldestCompleteJobsByRepGroup.func1
+         0     0% 0.037%        21s 38.81%  github.com/VertebrateResequencing/wr/jobqueue.(*logStore).viewHistory
+     0.01s 0.018% 0.055%     20.40s 37.70%  github.com/VertebrateResequencing/wr/jobqueue.(*historyRead).selectOldest.func1
+     0.06s  0.11%  0.17%     20.39s 37.68%  github.com/VertebrateResequencing/wr/jobqueue.(*historyRead).offerArchived
+     0.05s 0.092%  0.26%     15.50s 28.65%  github.com/VertebrateResequencing/wr/jobqueue.(*historyRead).segRef
+     0.02s 0.037%   0.3%     15.40s 28.46%  github.com/VertebrateResequencing/wr/jobqueue.(*histIndex).lookup
+     0.18s  0.33%  0.63%     14.83s 27.41%  slices.Backward[[...].func1 (inline)
+     0.24s  0.44%  1.07%     14.65s 27.07%  github.com/VertebrateResequencing/wr/jobqueue.(*histIndex).lookup-range1 (inline)
+     0.23s  0.43%  1.50%     14.41s 26.63%  github.com/VertebrateResequencing/wr/jobqueue.(*histSegment).entry
+     8.96s 16.56% 18.06%     14.16s 26.17%  slices.BinarySearchFunc[[...]
+     1.26s  2.33% 20.38%      5.17s  9.55%  github.com/VertebrateResequencing/wr/jobqueue.(*histSegment).entry.func1
+     0.83s  1.53% 21.92%      3.91s  7.23%  bytes.Compare (inline)
+     0.06s  0.11% 22.03%      3.85s  7.12%  github.com/VertebrateResequencing/wr/jobqueue.offerSegmentEntry
+     2.70s  4.99% 27.02%      2.70s  4.99%  cmpbody
+     0.08s  0.15% 27.17%      2.51s  4.64%  github.com/VertebrateResequencing/wr/jobqueue.(*histFacetReader).facets
+     0.10s  0.18% 27.35%      2.38s  4.40%  github.com/VertebrateResequencing/wr/jobqueue.(*histFacetReader).indexed
+     0.21s  0.39% 27.74%      1.37s  2.53%  runtime.mapaccess2
+     0.03s 0.055% 27.80%      1.33s  2.46%  github.com/VertebrateResequencing/wr/jobqueue.(*Server).getQueueJobsByRepGroup
+         0     0% 27.80%      1.25s  2.31%  github.com/VertebrateResequencing/wr/jobqueue.(*archivedScan).offer
+     1.15s  2.13% 29.92%      1.17s  2.16%  sync/atomic.(*Int32).Add (inline)

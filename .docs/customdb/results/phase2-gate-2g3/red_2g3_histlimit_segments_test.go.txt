@@ -1,0 +1,158 @@
+package jobqueue
+
+// Red test for the 2g.3 gate failure (2026-12-11): `wr status -i portal -z
+// --limit 1` grew from 59ms to 22.7s over the crash soak. Item 2b.3 bounded
+// the records a limit 1 history query decodes, but retrieveOldestCompleteJobs
+// ByRepGroup still visits every key of the rep group to count it, reading the
+// facets frame of every 16 blocks, and segRef finds each key by binary
+// searching every sealed segment newer than its own (histIndex.lookup), so
+// the work grows with the history's keys times its segments.
+//
+// It grows one rep group's history 10x the way the soak did: sealed segments
+// of a fixed size, so 10x the segments too. Each store is reopened before it
+// is queried, so its footer cache is cold, as a restarted manager's is.
+
+import (
+	"context"
+	"fmt"
+	"testing"
+	"time"
+
+	. "github.com/smartystreets/goconvey/convey"
+)
+
+const (
+	red2g3PerSegment = 2000
+	red2g3SmallSegs  = 2
+	red2g3Factor     = 10
+	red2g3Repeats    = 5
+)
+
+// red2g3Store returns a reopened log store whose sealed segments each hold
+// perSeg completions of histGrowRepGroup and perSeg of histGrowOtherRepGroup.
+func red2g3Store(ctx context.Context, t *testing.T, segments, perSeg int) *logStore {
+	t.Helper()
+
+	dir := t.TempDir()
+	s := openLogStoreIn(ctx, dir)
+	start := time.Date(2026, 12, 11, 0, 0, 0, 0, time.UTC)
+
+	for n := range segments {
+		jobs := make([]*Job, 0, 2*perSeg)
+
+		for i := range perSeg {
+			at := start.Add(time.Duration(n*perSeg+i) * time.Second)
+
+			job := testDBJob(fmt.Sprintf("echo red2g3 %d %d", n, i), histGrowRepGroup)
+			job.StartTime = at
+
+			other := testDBJob(fmt.Sprintf("echo red2g3 other %d %d", n, i), histGrowOtherRepGroup)
+			other.StartTime = at
+
+			jobs = append(jobs, job, other)
+		}
+
+		_, err := s.storeNewJobsGuarded(ctx, jobs, false, nil)
+		So(err, ShouldBeNil)
+
+		for _, job := range jobs {
+			job.State, job.Exited = JobStateComplete, true
+			job.EndTime = job.StartTime.Add(time.Minute)
+		}
+
+		So(archiveJobsInStore(s, jobs), ShouldBeNil)
+		So(s.foldNow(), ShouldBeNil)
+		So(s.sealNow(), ShouldBeNil)
+	}
+
+	So(s.close(ctx), ShouldBeNil)
+
+	s = openLogStoreIn(ctx, dir)
+
+	Reset(func() { So(s.close(ctx), ShouldBeNil) })
+
+	So(len(s.segs().segs), ShouldEqual, segments)
+
+	return s
+}
+
+// red2g3Cost is what limit 1 queries of histGrowRepGroup cost on one store.
+type red2g3Cost struct {
+	keys          int
+	counted       int
+	decodes       int64
+	blocks        int64
+	coldFooterRds int64
+	coldTime      time.Duration
+	warmTime      time.Duration
+}
+
+func red2g3Measure(s *logStore) red2g3Cost {
+	reads := s.segs().footers.reads.Load()
+	t0 := time.Now()
+	first := histLimitQuery(s, 1, false)
+	cost := red2g3Cost{
+		keys:          len(first.keys),
+		counted:       first.counted[""] + first.counted[FailReasonRAM],
+		decodes:       first.decodes,
+		blocks:        first.blocks,
+		coldTime:      time.Since(t0),
+		coldFooterRds: s.segs().footers.reads.Load() - reads,
+	}
+
+	for range red2g3Repeats {
+		t1 := time.Now()
+		histLimitQuery(s, 1, false)
+
+		if d := time.Since(t1); cost.warmTime == 0 || d < cost.warmTime {
+			cost.warmTime = d
+		}
+	}
+
+	return cost
+}
+
+func TestRed2g3HistoryLimitQueryAcrossSegments(t *testing.T) {
+	if runnermode || servermode {
+		return
+	}
+
+	ctx := context.Background()
+	big := red2g3SmallSegs * red2g3Factor
+
+	Convey(fmt.Sprintf("Given rep group %s with %d completions in %d sealed segments, then %d in %d",
+		histGrowRepGroup, red2g3SmallSegs*red2g3PerSegment, red2g3SmallSegs,
+		big*red2g3PerSegment, big), t, func() {
+		small := red2g3Measure(red2g3Store(ctx, t, red2g3SmallSegs, red2g3PerSegment))
+		large := red2g3Measure(red2g3Store(ctx, t, big, red2g3PerSegment))
+
+		// the same history in as few segments as the small store, to
+		// separate the per-key scan from the per-key segment walk.
+		flat := red2g3Measure(red2g3Store(ctx, t, red2g3SmallSegs, red2g3PerSegment*red2g3Factor))
+
+		for _, c := range []struct {
+			name string
+			cost red2g3Cost
+		}{{"small", small}, {"10x, 10x segments", large}, {"10x, same segments", flat}} {
+			t.Logf("%-20s returned=%d counted=%d decodes=%d blocks=%d coldFacetFrameReads=%d cold=%v warm=%v",
+				c.name, c.cost.keys, c.cost.counted, c.cost.decodes, c.cost.blocks, c.cost.coldFooterRds,
+				c.cost.coldTime, c.cost.warmTime)
+		}
+
+		t.Logf("warm time ratio: 10x history in 10x segments %.1fx, in the same segments %.1fx",
+			float64(large.warmTime)/float64(small.warmTime), float64(flat.warmTime)/float64(small.warmTime))
+
+		Convey("a limit 1 query decodes only what it returns at both sizes (what 2b.3 bounded)", func() {
+			So(small.decodes, ShouldEqual, 1)
+			So(large.decodes, ShouldEqual, 1)
+		})
+
+		Convey("a cold limit 1 query reads under twice the facets frames at 10x the history", func() {
+			So(large.coldFooterRds, ShouldBeLessThan, 2*small.coldFooterRds)
+		})
+
+		Convey("a warm limit 1 query takes under twice as long at 10x the history", func() {
+			So(large.warmTime, ShouldBeLessThan, 2*small.warmTime)
+		})
+	})
+}

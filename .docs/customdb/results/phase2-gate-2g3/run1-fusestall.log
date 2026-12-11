@@ -1,0 +1,6 @@
+2026-12-11T15:52:07Z mounted /nfs/hgi/wr/sb10-bigdb/customdb/2g3/soak/run3/dbdir at /tmp/wr-soak-fuse-sb10-53332; fsyncs block while /nfs/hgi/wr/sb10-bigdb/customdb/2g3/soak/run3/stall.on exists
+2026-12-11T16:47:04Z holding fsync #1 of /nfs/hgi/wr/sb10-bigdb/customdb/2g3/soak/run3/dbdir/db/0000000f.wal
+2026-12-11T16:47:04Z holding fsync #2 of /nfs/hgi/wr/sb10-bigdb/customdb/2g3/soak/run3/dbdir/db/00000007.hist.tmp
+2026-12-11T16:50:37Z released fsync of /nfs/hgi/wr/sb10-bigdb/customdb/2g3/soak/run3/dbdir/db/0000000f.wal after 3m32.995s
+2026-12-11T16:50:37Z released fsync of /nfs/hgi/wr/sb10-bigdb/customdb/2g3/soak/run3/dbdir/db/00000007.hist.tmp after 3m32.248s
+fusestall: unmounting

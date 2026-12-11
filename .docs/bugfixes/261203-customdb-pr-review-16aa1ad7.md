@@ -13395,3 +13395,45 @@ killed; the survivors are equivalent).
     (s7a1/out/summary, M27 rc=0 secs=1158).
 
 Batched with the 2g.3 gate failure fix.
+
+## 2g.3 gate failure, 2026-12-11
+
+Evidence: .docs/customdb/results/phase2-gate-2g3.md, Run 1 (soak of
+5beb5f91), "Why `wr status -i portal -z --limit 1` grew".
+
+- [ ] `wr status -i <rep group> -z --limit 1` grows with the history, so
+  item 2b.3's "independent of history size" does not hold and gate 2g.3
+  fails: on the soak it took 59ms at the first start and 7.2s to 22.7s at
+  the six starts from 17:27 (B2, the warm repeat, up to 25.1s), against the
+  gate's 5s, with 1.45M completed `portal_*` jobs in 58 sealed segments.
+  Root cause (jobqueue, unchanged at HEAD):
+  `logStore.retrieveOldestCompleteJobsByRepGroup` ->
+  `historyRead.selectOldest` walks every key of the rep group
+  (`eachRepGroupKey`) and calls `offerArchived` on each, to fill
+  `completeJobsPage.counted` for the "+ N other commands" counts; 2b.3 only
+  bounded the decodes. For each key, `segRef` -> `histIndex.lookup`
+  (store_history.go) binary searches the open segment and then every sealed
+  segment newest first until it finds the key, though the postings cursor
+  that produced the key names its segment, and `histFacetReader.facets`
+  reads a facets frame per 16 blocks. Segments seal at a fixed size, so the
+  work is about keys x newer segments: quadratic in a steadily growing
+  history. Soak CPU profile: 76% of `handleGetByRepGroup` CPU in `segRef`'s
+  binary searches, 15% in facets reads. `getrs` (`addRepGroupStatus` ->
+  `segRef`) has the same shape (logged slow 25 times, up to 22.9s).
+  2b.3's TestHistoryLimitQueryIndependentOfHistory missed it: one segment,
+  and it asserts only decodes and record-block reads (and that `counted`
+  is the whole history).
+  - Red: TestRed2g3HistoryLimitQueryAcrossSegments
+    (.docs/customdb/results/phase2-gate-2g3/red_2g3_histlimit_segments_test.go.txt,
+    copied into a `git archive HEAD` tree as
+    jobqueue/red_2g3_histlimit_segments_test.go; run with
+    .docs/customdb/results/phase2-gate-2g3/red-histlimit.sh <tree>, i.e.
+    `go test -count=1 -timeout 8m -run
+    TestRed2g3HistoryLimitQueryAcrossSegments -v .` in jobqueue/). Rep
+    group `grow`, 2,000 completions in each of 2 sealed segments, then of
+    20, store reopened (cold footer cache): a limit 1 query at 10x the
+    history must read under twice the facets frames and, warm, take under
+    twice as long. At 915c9f93 on farm22-ibackup01, 3 of 3 runs: "Expected
+    '40' to be less than '8'" and "Expected '81.247742ms' to be less than
+    '6.052286ms'" (warm 26.4x-28.0x slower at 10x history in 10x segments,
+    10.8x-12.7x in the same 2 segments; decodes stay 1).
