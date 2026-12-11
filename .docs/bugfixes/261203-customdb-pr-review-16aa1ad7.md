@@ -12910,7 +12910,7 @@ Spec-free pass 3 is complete with findings; spec-free pass 4 follows.
 A1-A4 of spec-free pass 4 were clean at 4d04362b (minor dead code
 settled).
 
-- [ ] c2a4c5e2's "12-byte ranged reads" are open-ended GETs: muxfys
+- [x] c2a4c5e2's "12-byte ranged reads" are open-ended GETs: muxfys
   OpenFile sends `Range: bytes=off-` (or no Range at offset 0), so each
   failing tick on a non-bbolt, non-tar object at an S3 db_bk makes 16 GETs
   that each stream until the body is closed (1.8-3.8MB per tick over
@@ -12925,3 +12925,29 @@ settled).
   - Red: TestS4A5HeadHasBoltMagicRealClientEgress (scratch; real muxfys
     client against an httptest fake S3): "GETs of the object: 16 ...
     bytes the server sent for one headHasBoltMagic: 1839200".
+  - Approach: s3Target in `jobqueue/store_backup.go` holds a shared
+    *s3Refusal (set by backupTargetAt; the incremental backup's ticks,
+    one at a time under tickMu, are its only users). refuseNotBolt lists
+    the object (objectAttr, replacing objectSize), returns the remembered
+    error while the listing gives the same version (sameObjectVersion:
+    key, size, MTime and MD5), else classifies it and remembers an
+    errNotABackup or errBackupSelfContained refusal; a failure to read it
+    is not remembered, and a bbolt object is moved aside as before.
+    headHasBoltMagic, stageFirstPage, readObjectAt, readStart and
+    readBackupIdentity (`jobqueue/store_backup_tick.go`) now say each read
+    is a GET open-ended from its offset, bounded only by closing the
+    body, and that refusals are remembered per object version.
+  - Tests: TestLogStoreIncrementalBackupOfConverted
+    (`jobqueue/store_backup_tick_test.go`): the 32MiB S3 not-bbolt case
+    runs 3 ticks with the same message, GETs only on the first (red on
+    HEAD: 48 GETs, expected 16), then re-reads it once replaced by
+    another object of its size, once replaced by the same bytes when
+    listings give no MD5, and moves aside a bbolt object put in its place;
+    the S3 self-contained case opens 1 GET over 3 ticks (red on HEAD: 3);
+    a new S3 not-bbolt case shows a failed read is not remembered. The
+    fake (`jobqueue/store_wipe_test.go`) now lists each object's MTime (a
+    write count) and MD5, and can drop the MD5. Real muxfys client
+    against an httptest fake S3 (scratch only), 3 refusals: 48 GETs and
+    6370525 bytes sent before, 16 GETs and 2168703 bytes after. Kills
+    (scratch copy) no memo, a memo ignoring MTime and size, a key-only
+    memo, and remembering any classification error.

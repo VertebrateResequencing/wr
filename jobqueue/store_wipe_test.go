@@ -150,6 +150,28 @@ func plantSocket(_, path string) (func(), string) {
 	return nil, ""
 }
 
+// write stores data as the object at key, a new version of it, noting its
+// MTime and MD5 for listings. f.mu must be held.
+func (f *fakeS3Objects) write(key string, data []byte) {
+	if f.writes == nil {
+		f.writes, f.etags = make(map[string]int), make(map[string]string)
+	}
+
+	sum := md5.Sum(data) //nolint:gosec // S3 etags are md5 sums
+
+	f.objects[key] = data
+	f.writes[key]++
+	f.etags[key] = hex.EncodeToString(sum[:])
+}
+
+// dropETags makes later listings give no MD5, as some S3 stores' do.
+func (f *fakeS3Objects) dropETags() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	f.etagless = true
+}
+
 // wipeForeignContents returns contents of a backup's VERSION or IDENTITY that
 // no store writes, which a development wipe keeps, and how a test describes
 // each: a tick refuses each as another program's (errBackupForeignFile).
@@ -216,6 +238,13 @@ type fakeS3Objects struct {
 	served       map[string]int
 	gets         int
 	closedGets   int
+
+	// writes counts the writes of each key by putData and UploadFile, which
+	// a listing gives as its MTime in seconds, and etags holds the md5 sum
+	// of what each wrote, which a listing gives as its MD5 unless etagless.
+	writes   map[string]int
+	etags    map[string]string
+	etagless bool
 }
 
 // withFakeS3Objects makes newS3Objects return a new fakeS3Objects holding
@@ -487,7 +516,7 @@ func (f *fakeS3Objects) putData(key string, data []byte) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 
-	f.objects[key] = data
+	f.write(key, data)
 }
 
 // UploadFile stores the content of source as the object at dest. It fails as
@@ -505,7 +534,7 @@ func (f *fakeS3Objects) UploadFile(source, dest, _ string) error {
 		return err
 	}
 
-	f.objects[dest] = data
+	f.write(dest, data)
 
 	return nil
 }
@@ -526,7 +555,8 @@ func (f *fakeS3Objects) DeleteFile(path string) error {
 }
 
 // ListEntries lists under prefix dir as S3 does with the "/" delimiter, in
-// key order, as ListObjectsV2 does.
+// key order, as ListObjectsV2 does, giving each object's MTime and MD5 as
+// write noted them.
 func (f *fakeS3Objects) ListEntries(dir string) ([]muxfys.RemoteAttr, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -563,7 +593,12 @@ func (f *fakeS3Objects) ListEntries(dir string) ([]muxfys.RemoteAttr, error) {
 			continue
 		}
 
-		entries = append(entries, muxfys.RemoteAttr{Name: key, Size: int64(len(data))})
+		entry := muxfys.RemoteAttr{Name: key, Size: int64(len(data)), MTime: time.Unix(int64(f.writes[key]), 0)}
+		if !f.etagless {
+			entry.MD5 = f.etags[key]
+		}
+
+		entries = append(entries, entry)
 	}
 
 	return entries, nil

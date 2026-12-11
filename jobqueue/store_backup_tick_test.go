@@ -1734,6 +1734,17 @@ func TestLogStoreIncrementalBackupOfConverted(t *testing.T) {
 				So(fake.keys(), ShouldResemble, []string{storeWipeS3ProdKey})
 				So(fake.downloaded(), ShouldBeEmpty)
 			})
+
+			Convey("a tick that fails to read it fails with that error, and the next, reading it, refuses it",
+				func() {
+					fake.failDownloading(errStoreWipeUnreachable, storeWipeS3ProdKey)
+
+					So(s.backupTick(), ShouldWrap, errStoreWipeUnreachable)
+
+					fake.failDownloading(nil, storeWipeS3ProdKey)
+
+					So(s.backupTick(), ShouldWrap, errNotABackup)
+				})
 		})
 
 	Convey("Given a log store in production deployment and a 32MiB object that is neither bbolt nor a tar "+
@@ -1746,19 +1757,72 @@ func TestLogStoreIncrementalBackupOfConverted(t *testing.T) {
 		cfg.dbBkFile = storeWipeS3Backup
 		s := openIncBackupStore(ctx, cfg)
 
-		fake.putData(storeWipeS3ProdKey, make([]byte, 32<<20))
+		const bigSize = 32 << 20
+
+		fake.putData(storeWipeS3ProdKey, make([]byte, bigSize))
 		addIncTestJobs(ctx, s, "inc s3 big not bolt", 5)
 
-		Convey("each tick fails wrapping errNotABackup, reading a few KiB of it and downloading none of it",
-			func() {
-				for range 3 {
-					So(s.backupTick(), ShouldWrap, errNotABackup)
-				}
+		getsBefore, _ := fake.getsOf()
 
-				So(fake.keys(), ShouldResemble, []string{storeWipeS3ProdKey})
-				So(fake.downloaded(), ShouldBeEmpty)
-				So(fake.servedOf(storeWipeS3ProdKey), ShouldBeLessThanOrEqualTo, 3*2*boltMinPageSize)
+		Convey("each tick fails wrapping errNotABackup with the same message, reading a few KiB of it, "+
+			"downloading none of it, and only the first opens any GET of it", func() {
+			first := s.backupTick()
+			So(first, ShouldWrap, errNotABackup)
+
+			firstGets, _ := fake.getsOf()
+			So(firstGets-getsBefore, ShouldBeGreaterThan, 1)
+
+			for range 2 {
+				err := s.backupTick()
+				So(err, ShouldWrap, errNotABackup)
+				So(err.Error(), ShouldEqual, first.Error())
+			}
+
+			gets, closed := fake.getsOf()
+			So(gets, ShouldEqual, firstGets)
+			So(closed, ShouldEqual, gets)
+			So(fake.keys(), ShouldResemble, []string{storeWipeS3ProdKey})
+			So(fake.downloaded(), ShouldBeEmpty)
+			So(fake.servedOf(storeWipeS3ProdKey), ShouldBeLessThanOrEqualTo, 2*boltMinPageSize)
+
+			Convey("and once the object is replaced by another of its size, the next tick reads it again",
+				func() {
+					fake.putData(storeWipeS3ProdKey, bytes.Repeat([]byte("x"), bigSize))
+
+					So(s.backupTick(), ShouldWrap, errNotABackup)
+
+					again, _ := fake.getsOf()
+					So(again-gets, ShouldEqual, firstGets-getsBefore)
+				})
+
+			Convey("and once it is replaced by another of its size and content, listed without an MD5, the "+
+				"next tick reads it again", func() {
+				fake.dropETags()
+				So(s.backupTick(), ShouldWrap, errNotABackup)
+
+				listed, _ := fake.getsOf()
+				So(listed-gets, ShouldEqual, firstGets-getsBefore)
+
+				fake.putData(storeWipeS3ProdKey, make([]byte, bigSize))
+
+				So(s.backupTick(), ShouldWrap, errNotABackup)
+
+				again, _ := fake.getsOf()
+				So(again-listed, ShouldEqual, firstGets-getsBefore)
 			})
+
+			Convey("and once it is replaced by a bbolt object, the next tick moves that aside and ships the "+
+				"store", func() {
+				boltFile, _ := boltRestoreBackup(t)
+				putFileObject(fake, boltFile, storeWipeS3ProdKey)
+
+				So(s.backupTick(), ShouldBeNil)
+
+				keys := fake.keys()
+				So(keys, ShouldContain, storeWipeS3ProdKey+storeBoltPreInfix+convertVersion())
+				So(keys, ShouldNotContain, storeWipeS3ProdKey)
+			})
+		})
 	})
 
 	Convey("Given a log store in production deployment and its self-contained backup at a local db_bk", t,
@@ -1803,15 +1867,19 @@ func TestLogStoreIncrementalBackupOfConverted(t *testing.T) {
 			fake.putData(storeWipeS3ProdKey, tarball.Bytes())
 
 			Convey("each tick fails naming it a self-contained backup to move aside, leaving it in place, "+
-				"shipping nothing and downloading none of it", func() {
+				"shipping nothing, downloading none of it and reading it on the first tick only", func() {
+				getsBefore, _ := fake.getsOf()
+
 				for range 3 {
 					soSelfContainedRefused(s.backupTick(), "s3 backup file "+storeWipeS3ProdKey)
 				}
 
+				gets, _ := fake.getsOf()
+				So(gets-getsBefore, ShouldEqual, 1)
 				So(fake.keys(), ShouldResemble, []string{storeWipeS3ProdKey})
 				So(fake.downloaded(), ShouldBeEmpty)
 				So(tarball.Len(), ShouldBeGreaterThan, boltMinPageSize)
-				So(fake.servedOf(storeWipeS3ProdKey), ShouldEqual, 3*boltMinPageSize)
+				So(fake.servedOf(storeWipeS3ProdKey), ShouldEqual, boltMinPageSize)
 			})
 		})
 

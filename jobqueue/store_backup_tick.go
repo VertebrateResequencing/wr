@@ -1847,9 +1847,12 @@ func (s *logStore) claimBackup(read backupRead) ([]string, error) {
 }
 
 // readBackupIdentity returns the identity the backup's storeIdentityFile holds,
-// "" if it holds none, read in one small read or GET of at most
-// storeVersionQuoted+1 bytes, so that a file of any size in its place costs a
-// tick no more: one longer than storeVersionQuoted holds no store's identity.
+// "" if it holds none, reading at most storeVersionQuoted+1 bytes of it (see
+// backupTarget.readStart), so that a file of any size in its place costs a
+// tick no more reading: one longer than storeVersionQuoted holds no store's
+// identity. On S3 that is a GET open-ended from the object's start whose body
+// is closed once they are read, which bounds what S3 sends to what is in
+// flight by then, not to those bytes (see s3Target.headHasBoltMagic).
 // A failure to read it is an error, never "", so that it never counts as
 // another store's.
 func (s *logStore) readBackupIdentity() (string, error) {

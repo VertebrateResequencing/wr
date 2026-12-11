@@ -290,7 +290,46 @@ func backupTargetAt(dbBkFile, deployment string) (backupTarget, error) {
 		return nil, err
 	}
 
-	return s3Target{objects: objects, key: key}, nil
+	return s3Target{objects: objects, key: key, refused: &s3Refusal{}}, nil
+}
+
+// s3Refusal is the version of the object at an s3Target's key that moveAside
+// last refused as not bbolt, as its listing gave it, and the error it refused
+// it with. moveAside refuses that version again with the same error without
+// reading it, so that each failing tick costs a listing, not GETs of the
+// object, which the s3Objects interface cannot bound (see headHasBoltMagic):
+// the object is read again only once its listing changes. An incremental
+// backup's ticks, one at a time under its tickMu, are the only users of its
+// target's s3Refusal; another target, as a restore makes, has its own.
+type s3Refusal struct {
+	attr muxfys.RemoteAttr
+	err  error
+}
+
+// of returns the error the version attr of the object was refused with, or nil
+// if the version refused, if any, is another, so that a changed object is
+// judged afresh.
+func (r *s3Refusal) of(attr muxfys.RemoteAttr) error {
+	if r.err != nil && sameObjectVersion(r.attr, attr) {
+		return r.err
+	}
+
+	return nil
+}
+
+// sameObjectVersion reports whether listings a and b give the same version of
+// one object: the same key, size, modification time and MD5 (the ETag).
+func sameObjectVersion(a, b muxfys.RemoteAttr) bool {
+	return a.Name == b.Name && a.Size == b.Size && a.MTime.Equal(b.MTime) && a.MD5 == b.MD5
+}
+
+// note remembers that the version attr of the object was refused with err, if
+// err refuses it as not bbolt (errNotABackup or errBackupSelfContained), so
+// that an object a call failed to read is read again.
+func (r *s3Refusal) note(attr muxfys.RemoteAttr, err error) {
+	if errors.Is(err, errNotABackup) || errors.Is(err, errBackupSelfContained) {
+		*r = s3Refusal{attr: attr, err: err}
+	}
 }
 
 // s3Target is a backupTarget for the backup at key in a bucket.
@@ -301,6 +340,11 @@ type s3Target struct {
 	// stage is the local directory put writes each file to before it uploads
 	// it.
 	stage string
+
+	// refused is what moveAside last refused, shared by the target's copies,
+	// so that a refusal is remembered per version of the object (see
+	// s3Refusal). backupTargetAt sets it.
+	refused *s3Refusal
 }
 
 // form lists t.key: objects under t.key + "/" are a store backup, which wins
@@ -413,7 +457,8 @@ func (t s3Target) sync() error {
 // through a download into dir, then deletes it. If that name is taken by a
 // copy of it, as a crash between the copy and the delete leaves, it finishes
 // the move (see finishMoveAside). An object that is not bbolt is refused from
-// the start of it (see refuseNotBolt), without downloading it.
+// the start of it, or from its listing alone once refused while it has not
+// changed since (see refuseNotBolt), without downloading it.
 func (t s3Target) moveAside(dir string) error {
 	pre := t.key + storeBoltPreInfix + convertVersion()
 
@@ -464,17 +509,30 @@ func uploadBolt(objects s3Objects, path, pre, key string) error {
 // object at t.key is not bbolt, judging it as hasBoltMagic would the whole of
 // it from no more than the bytes it looks at (see headHasBoltMagic), the
 // first page of which it writes to the download's name in dir and then
-// removes. Something other than a regular file at that name is
-// errStoreNameTaken, and is left (see download).
+// removes. It remembers the version of the object its listing gives with
+// that error, and returns the error again without reading the object while
+// the listing gives that version (see s3Refusal). Something other than a
+// regular file at that name is errStoreNameTaken, and is left (see
+// download).
 func (t s3Target) refuseNotBolt(dir string) error {
-	path := filepath.Join(dir, backupDownloadName)
-	if err := refuseNotRegular(path, errStoreNameTaken); err != nil {
+	attr, err := t.objectAttr()
+	if err != nil {
 		return err
 	}
 
-	isBolt, err := t.headHasBoltMagic(path)
+	if err = t.refused.of(attr); err != nil {
+		return err
+	}
+
+	path := filepath.Join(dir, backupDownloadName)
+	if err = refuseNotRegular(path, errStoreNameTaken); err != nil {
+		return err
+	}
+
+	isBolt, err := t.headHasBoltMagic(path, attr.Size)
 	if err == nil && !isBolt {
 		err = notBoltBackupError(path, "s3 backup file "+t.key)
+		t.refused.note(attr, err)
 	}
 
 	if errr := os.Remove(path); !errors.Is(errr, fs.ErrNotExist) {
@@ -485,12 +543,17 @@ func (t s3Target) refuseNotBolt(dir string) error {
 }
 
 // headHasBoltMagic reports whether hasBoltMagic finds bbolt's magic in the
-// object at t.key. It writes its first page at bbolt's smallest page size,
-// which holds a bbolt file's first magic and a tar's, to path through a
-// ranged read and judges that, and only if it holds neither reads, through a
-// ranged read of each, the places secondBoltMetaIn looks in an object of its
-// size.
-func (t s3Target) headHasBoltMagic(path string) (bool, error) {
+// object at t.key, of size bytes. It writes its first page at bbolt's smallest
+// page size, which holds a bbolt file's first magic and a tar's, to path (see
+// stageFirstPage) and judges that, and only if it holds neither reads the
+// places secondBoltMetaIn looks in an object of its size (see readObjectAt).
+//
+// Each of those reads is a GET open-ended from its offset, as s3Objects'
+// OpenFile cannot ask for a range with an end: it reads only the bytes it
+// needs and then closes the body, which bounds what S3 sends to what is in
+// flight by then, not to what is read. refuseNotBolt so reads an object it
+// refuses once per version of it (see s3Refusal), not once per tick.
+func (t s3Target) headHasBoltMagic(path string, size int64) (bool, error) {
 	if err := t.stageFirstPage(path); err != nil {
 		return false, err
 	}
@@ -500,16 +563,12 @@ func (t s3Target) headHasBoltMagic(path string) (bool, error) {
 		return isBolt, err
 	}
 
-	size, err := t.objectSize()
-	if err != nil {
-		return false, err
-	}
-
 	return secondBoltMetaIn(size, t.readObjectAt)
 }
 
 // stageFirstPage writes the first boltMinPageSize bytes of the object at
-// t.key, or all of it if it is shorter, to path, through a ranged read of it.
+// t.key, or all of it if it is shorter, to path, through a GET of the whole
+// object whose body it closes once it has read them (see headHasBoltMagic).
 func (t s3Target) stageFirstPage(path string) error {
 	f, err := openStoreFile(path, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, errStoreNameTaken)
 	if err != nil {
@@ -524,24 +583,26 @@ func (t s3Target) stageFirstPage(path string) error {
 	return errors.Join(copyAtMost(f, rc, boltMinPageSize), rc.Close(), f.Close())
 }
 
-// objectSize returns the size of the object at t.key, as its listing gives it.
-// An object not listed wraps fs.ErrNotExist, naming it.
-func (t s3Target) objectSize() (int64, error) {
+// objectAttr returns the object at t.key as its listing gives it: its size,
+// modification time and MD5. An object not listed wraps fs.ErrNotExist,
+// naming it.
+func (t s3Target) objectAttr() (muxfys.RemoteAttr, error) {
 	entries, err := t.objects.ListEntries(t.key)
 	if err != nil {
-		return 0, err
+		return muxfys.RemoteAttr{}, err
 	}
 
 	i := slices.IndexFunc(entries, func(e muxfys.RemoteAttr) bool { return e.Name == t.key })
 	if i < 0 {
-		return 0, fmt.Errorf("%w: s3 backup file %s", fs.ErrNotExist, t.key)
+		return muxfys.RemoteAttr{}, fmt.Errorf("%w: s3 backup file %s", fs.ErrNotExist, t.key)
 	}
 
-	return entries[i].Size, nil
+	return entries[i], nil
 }
 
-// readObjectAt returns n bytes of the object at t.key from offset off, through
-// a ranged read of it, or nil if it ends before them.
+// readObjectAt returns n bytes of the object at t.key from offset off, or nil
+// if it ends before them, through a GET of the object from off to its end
+// whose body it closes once it has read them (see headHasBoltMagic).
 func (t s3Target) readObjectAt(off int64, n int) ([]byte, error) {
 	rc, err := t.objects.OpenFile(t.key, off)
 	if err != nil {
@@ -655,7 +716,9 @@ func (t s3Target) download(name, local string) error {
 }
 
 // readStart returns at most the first n+1 bytes of the object name under
-// t.key, reading no more of the GET's body than that.
+// t.key, through a GET of the whole object whose body it closes once it has
+// read them, so it reads no more than that, though S3 may send more before
+// the close (see headHasBoltMagic).
 func (t s3Target) readStart(name string, n int64) ([]byte, error) {
 	rc, err := t.objects.OpenFile(t.key+"/"+name, 0)
 	if err != nil {
