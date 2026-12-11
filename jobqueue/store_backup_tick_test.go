@@ -39,6 +39,7 @@ import (
 	"path"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -4741,8 +4742,11 @@ func TestLogStoreIncrementalBackupWarningsNameFiles(t *testing.T) {
 
 		capture := captureLogsAtLevel("warn")
 
-		Convey("its tick warnings name that directory and the files they are about as they are named on disk",
+		Convey("its tick warnings name that directory and the files they are about as they are named on disk, "+
+			"with no shipped folded file while no history segment has been shipped",
 			func() {
+				So(s.inc.shippedFolded(), ShouldResemble, historyPos{})
+
 				s.warnSegmentsKept([]uint32{0x1a})
 				So(s.startBackupAgain(0x1b), ShouldBeNil)
 				s.keepCheckpoint(0x1c, historyPos{file: 0x1d, off: 1})
@@ -4754,7 +4758,27 @@ func TestLogStoreIncrementalBackupWarningsNameFiles(t *testing.T) {
 				So(logged, ShouldContainSubstring, "first_wal_file="+wal.SegmentPath("", 0x1b))
 				So(logged, ShouldContainSubstring, "checkpoint="+filepath.Base(checkpointPath("", 0x1c)))
 				So(logged, ShouldContainSubstring, "hist_from_file="+wal.SegmentPath("", 0x1d))
-				So(logged, ShouldContainSubstring, "folded_file="+wal.SegmentPath("", s.inc.shippedFolded().file))
+
+				kept := logLinesContaining(logged, backupCheckpointKeptLogMsg)
+				So(kept, ShouldHaveLength, 1)
+				So(logLineValue(kept[0], "folded_file"), ShouldEqual, "none")
+				So(logLineValue(kept[0], "folded_offset"), ShouldBeEmpty)
 			})
+
+		Convey("its kept checkpoint warning names the shipped history's folded file and offset once a history "+
+			"segment has been shipped", func() {
+			So(s.flush(), ShouldBeNil)
+			So(s.backupTick(), ShouldBeNil)
+
+			shipped := s.inc.shippedFolded()
+			So(shipped.file, ShouldBeGreaterThan, 0)
+
+			s.keepCheckpoint(0x1c, historyPos{file: 0x1d, off: 1})
+
+			kept := logLinesContaining(capture.String(), backupCheckpointKeptLogMsg)
+			So(kept, ShouldHaveLength, 1)
+			So(logLineValue(kept[0], "folded_file"), ShouldEqual, wal.SegmentPath("", shipped.file))
+			So(logLineValue(kept[0], "folded_offset"), ShouldEqual, strconv.FormatUint(shipped.off, 10))
+		})
 	})
 }

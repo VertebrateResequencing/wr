@@ -12347,7 +12347,7 @@ follows.
 
 A1 was clean at fe9657fc.
 
-- [ ] dd50d5a0's TestLogStoreRecoverWALCutBeforeFolded cannot tell
+- [x] dd50d5a0's TestLogStoreRecoverWALCutBeforeFolded cannot tell
   from_file from to_file (both are the truncated file), so a swap or a
   wrong file in either survives; and the rewound warning logs a bare
   `00000002.wal` where its siblings name the file under dbFile
@@ -12356,7 +12356,24 @@ A1 was clean at fe9657fc.
   00000001.wal) and name both files under dbFile as the siblings do.
   - Red: mutant from_file=logEnd.file passes the existing test
     (TestS2A2RewoundNamesDistinctFiles, scratch, kills it).
-- [ ] keepCheckpoint's warning logs `folded_file` via
+  - Approach: rewindFoldedTo in `jobqueue/store_recover.go` logs
+    from_file and to_file with pathUnder(s.name, ...), as its siblings do.
+  - Tests: TestLogStoreRecoverWALCutBeforeFolded in
+    `jobqueue/store_recover_test.go` gains a case that deletes every wal file
+    from the folded position's (file 2) on and reopens under a configured
+    name that differs from the store's directory; it asserts from_file names
+    00000002.wal and to_file 00000001.wal under that name. The existing
+    assertions now compare whole paths. Red on HEAD; kills the mutants
+    from_file=logEnd.file and to_file=folded.file (scratch copy).
+- [x] keepCheckpoint's warning logs `folded_file` via
   wal.SegmentPath("", shipped.file) even when nothing has been shipped
   (historyPos{}), giving `00000000.wal`, a name wr never writes.
   Decision: log the file only when something was shipped (else say none).
+  - Approach: keepCheckpoint in `jobqueue/store_backup_tick.go` logs
+    folded_file=none and no folded_offset when shippedFolded() is
+    historyPos{}, else the shipped file and offset as before.
+  - Tests: TestLogStoreIncrementalBackupWarningsNameFiles in
+    `jobqueue/store_backup_tick_test.go` asserts folded_file=none with no
+    folded_offset while nothing is shipped (red on HEAD: 00000000.wal), and
+    a new case asserts the shipped file and offset after a seal is shipped.
+    Both kill the inverted-condition mutant.

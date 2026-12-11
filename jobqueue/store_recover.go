@@ -980,9 +980,9 @@ func (s *logStore) rewindFoldedTo(ctx context.Context, logEnd historyPos, droppe
 		return nil
 	}
 
-	clog.Warn(ctx, walFoldedRewoundLogMsg, "from_file", wal.SegmentPath("", s.state.folded.file),
-		"from_offset", s.state.folded.off, "to_file", wal.SegmentPath("", logEnd.file), "to_offset", logEnd.off,
-		"dropped", dropped)
+	clog.Warn(ctx, walFoldedRewoundLogMsg, "from_file", pathUnder(s.name, wal.SegmentPath("", s.state.folded.file)),
+		"from_offset", s.state.folded.off, "to_file", pathUnder(s.name, wal.SegmentPath("", logEnd.file)),
+		"to_offset", logEnd.off, "dropped", dropped)
 
 	s.state.folded = logEnd
 

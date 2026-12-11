@@ -998,8 +998,8 @@ func TestLogStoreRecoverWALCutBeforeFolded(t *testing.T) {
 
 					lines := logLinesContaining(readLogFile(t, logPath), walFoldedRewoundLogMsg)
 					So(lines, ShouldHaveLength, 1)
-					So(lines[0], ShouldContainSubstring, "from_file="+filepath.Base(path))
-					So(lines[0], ShouldContainSubstring, "to_file="+filepath.Base(path))
+					So(logLineValue(lines[0], "from_file"), ShouldEqual, path)
+					So(logLineValue(lines[0], "to_file"), ShouldEqual, path)
 
 					Convey("and the checkpoints after it no longer hold that job's live entry, which the reopen "+
 						"dropped", func() {
@@ -1040,6 +1040,35 @@ func TestLogStoreRecoverWALCutBeforeFolded(t *testing.T) {
 
 						soFoldedComplete(reopenLogStore(ctx, reopened), again)
 					})
+				})
+
+				Convey("with every wal file from the folded position's file on deleted, it reopens with that job "+
+					"complete, logging the move back from that file to the end of the one before it, both named under "+
+					"the db file as configured", func() {
+					So(folded.file, ShouldEqual, 2)
+
+					files, errf := walFilesFrom(dir, folded.file)
+					So(errf, ShouldBeNil)
+					So(files, ShouldNotBeEmpty)
+
+					for _, n := range files {
+						So(os.Remove(wal.SegmentPath(dir, n)), ShouldBeNil)
+					}
+
+					name := filepath.Join(filepath.Dir(dir), "configured")
+					So(os.Symlink(dir, name), ShouldBeNil)
+
+					reopened, erro := openBackedLogStore(logCtx, dir, name, nil)
+					So(erro, ShouldBeNil)
+
+					Reset(func() { So(reopened.close(ctx), ShouldBeNil) })
+
+					soFoldedComplete(reopened, jobs[which])
+
+					lines := logLinesContaining(readLogFile(t, logPath), walFoldedRewoundLogMsg)
+					So(lines, ShouldHaveLength, 1)
+					So(logLineValue(lines[0], "from_file"), ShouldEqual, wal.SegmentPath(name, 2))
+					So(logLineValue(lines[0], "to_file"), ShouldEqual, wal.SegmentPath(name, 1))
 				})
 
 				Convey("with the folded position's file cut inside its header, so removed as torn, it reopens with that "+

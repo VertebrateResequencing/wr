@@ -2446,7 +2446,8 @@ func (s *logStore) dropOtherCheckpoints() error {
 }
 
 // keepCheckpoint logs at warn that checkpoint ckpt, whose histFrom is past the
-// shipped history's folded position, was not shipped, unless the open history
+// shipped history's folded position, was not shipped, naming that position, or
+// none if no history segment has been shipped, unless the open history
 // segment holds what lies between, which a later seal ships: only a histFrom
 // past the store's folded position, as damage that moved it back leaves, keeps
 // a checkpoint back for good.
@@ -2459,11 +2460,18 @@ func (s *logStore) keepCheckpoint(ckpt uint32, histFrom historyPos) {
 		return
 	}
 
-	shipped := s.inc.shippedFolded()
-
-	clog.Warn(s.ctx, backupCheckpointKeptLogMsg, "checkpoint", filepath.Base(checkpointPath("", ckpt)),
+	attrs := []any{
+		"checkpoint", filepath.Base(checkpointPath("", ckpt)),
 		"hist_from_file", wal.SegmentPath("", histFrom.file), "hist_from_offset", histFrom.off,
-		"folded_file", wal.SegmentPath("", shipped.file), "folded_offset", shipped.off)
+	}
+
+	if shipped := s.inc.shippedFolded(); shipped == (historyPos{}) {
+		attrs = append(attrs, "folded_file", "none")
+	} else {
+		attrs = append(attrs, "folded_file", wal.SegmentPath("", shipped.file), "folded_offset", shipped.off)
+	}
+
+	clog.Warn(s.ctx, backupCheckpointKeptLogMsg, attrs...)
 }
 
 // shipNewCheckpoint ships checkpoint ckpt if its histFrom is at or below the
