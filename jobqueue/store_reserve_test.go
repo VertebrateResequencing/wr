@@ -491,6 +491,17 @@ func TestStoreReserveStalled(t *testing.T) {
 				So(records[release].seq, ShouldBeGreaterThan, records[reserve].seq)
 			})
 
+			Convey("the manager logs that the job's reservation was not recorded and the job is ready "+
+				"again, not that it was buried", func() {
+				stopAfter(released)
+
+				logged := readLogFile(t, logPath)
+				lines := logLinesContaining(logged, reserveAbandonedLogMsg)
+				So(lines, ShouldHaveLength, 1)
+				So(logLineValue(lines[0], "key"), ShouldEqual, key)
+				So(logged, ShouldNotContainSubstring, reserveAbandonedKilledLogMsg)
+			})
+
 			Convey("the next reservation wait line counts it as abandoned, not notDurable", func() {
 				stopAfter(released)
 
@@ -919,7 +930,8 @@ func TestStoreReserveKillDuringAbandon(t *testing.T) {
 		syncs := &reserveTestSyncs{}
 		syncs.install()
 
-		m := startReserveTestManager(t, ctx, nil)
+		logPath, logCtx := managerLogContext(t, ctx)
+		m := startReserveTestManager(t, logCtx, nil)
 		m.server.setRC(serverRC)
 
 		lg := limitGroup + ":" + strconv.Itoa(limit)
@@ -994,6 +1006,10 @@ func TestStoreReserveKillDuringAbandon(t *testing.T) {
 			So(againErr, ShouldBeNil)
 			So(againReported, ShouldBeTrue)
 
+			abandoned := logLinesContaining(readLogFile(t, logPath), reserveAbandonedKilledLogMsg)
+			So(abandoned, ShouldHaveLength, 1)
+			So(logLineValue(abandoned[0], "key"), ShouldEqual, key)
+
 			beforeJobChangeHook = nil
 			abandonDecidedHook = nil
 
@@ -1063,6 +1079,12 @@ func TestStoreReserveKillDuringAbandon(t *testing.T) {
 			So(reserved, ShouldBeNil)
 			So(killErr, ShouldBeNil)
 			So(killReported, ShouldBeFalse)
+
+			logged := readLogFile(t, logPath)
+			abandoned := logLinesContaining(logged, reserveAbandonedLogMsg)
+			So(abandoned, ShouldHaveLength, 1)
+			So(logLineValue(abandoned[0], "key"), ShouldEqual, key)
+			So(logged, ShouldNotContainSubstring, reserveAbandonedKilledLogMsg)
 
 			abandonDecidedHook = nil
 			reservationAbandonedHook = nil

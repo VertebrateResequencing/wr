@@ -606,8 +606,10 @@ there, and start the manager: it rebuilds the directory from the file. An
 older wr, which kept its database in a single BoltDB file, cannot open it.
 
 The backup streams from the manager, which holds its store's checkpoint lock
-while it runs, so concurrent backups run one after another (a second may time
-out if the first takes longer than its request timeout).
+while it runs, so up to 4 concurrent backups run one after another (a later one
+may time out if those before it take longer than its request timeout). While 4
+are running or waiting, another fails with "too many backups are being fetched
+from the manager; try again once one has finished".
 
 (When the manager is stopped, you can backup the database by simply copying its
 directory somewhere.)`,

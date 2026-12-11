@@ -27,23 +27,18 @@ project adheres to [Semantic Versioning](http://semver.org/).
   next run, when those already hold the next run's size.
 
 ### Changed
-- The manager keeps its database in a new format: `managerdbfile` (default
-  `db`) is now a directory, and `managerdbbkfile` (default `db_bk`) a
-  directory or an S3 prefix. The first `wr manager start` (or
-  `wr manager compact`) converts an existing database file, and `wr manager
-  start` and `wr manager status` show the conversion's progress. The
-  conversion is one-way. It needs free disk about the size of the old file,
-  which it keeps as `db.bolt-pre-<version>`, `<version>` being what
-  `wr version` prints. Before the first backup, the manager likewise keeps
-  an old backup file as `db_bk.bolt-pre-<version>` (on S3, it moves the old
-  object to that name). Backups now copy only the files that changed, at
-  most every 30 seconds. Completed commands' output, which wr 0.37.0 to
-  0.37.2 kept in the database, is not converted, so a database from those
-  versions no longer needs `wr manager compact` before the manager starts.
-  `wr cloud deploy` without an S3 backup location now uploads the database
-  directory by first writing it to a temporary file beside it, removed once
-  uploaded, so it needs write access to the directory holding
-  `managerdbfile` and free disk there about the size of the database.
+- The manager keeps its database in a new format: `managerdbfile` (default `db`)
+  is now a directory, and `managerdbbkfile` (default `db_bk`) a directory or an
+  S3 prefix. The first `wr manager start` (or `wr manager compact`) converts an
+  existing database file, and `wr manager start` and `wr manager status` show
+  the conversion's progress. The conversion is one-way. It needs free disk about
+  the size of the old file, which it keeps as `db.bolt-pre-<version>`,
+  `<version>` being what `wr version` prints. Before the first backup, the
+  manager likewise keeps an old backup file as `db_bk.bolt-pre-<version>` (on
+  S3, it moves the old object to that name). Backups now copy only the files
+  that changed, at most every 30 seconds. Completed commands' output, which wr
+  0.37.0 to 0.37.2 kept in the database, is not converted, so a database from
+  those versions no longer needs `wr manager compact` before the manager starts.
 - To go back to an older wr after the conversion: stop the manager, remove
   the `db` and `db_bk` directories, rename `db.bolt-pre-<version>` to `db`
   and, if present, `db_bk.bolt-pre-<version>` to `db_bk` (for an S3 backup,
@@ -51,20 +46,6 @@ project adheres to [Semantic Versioning](http://semver.org/).
   `.bolt-pre-<version>` object, if present, back to the prefix's name), then
   start the older wr. You lose everything done since the conversion:
   commands added, run or completed since then are not in those files.
-- `wr manager backup -p` now writes a tar of the database's files, which this
-  wr restores when started with that file as its `managerdbfile`. An older wr
-  cannot open it, so go back to an older wr with the `.bolt-pre-<version>`
-  files, not with such a backup.
-- Such a backup at `managerdbbkfile` restores a missing or corrupt
-  database, but the manager does not back up into it: each backup fails,
-  saying to move it aside, and the database directory keeps the files those
-  backups need until you do.
-- The resources of a command waiting to run again after a failure are now
-  worked out afresh from the failed run each time, rather than only ever
-  raised. With `--override 1`, a later, lower learned value can now lower
-  an earlier increase. `wr mod --override 2` on such a command now always
-  returns it to the failed run's size, even if the manager had already
-  raised it.
 - The manager creates the lock file `db.lock` beside its database directory,
   so the directory holding `managerdbfile` must be writable. Give every config
   that uses one database the same `managerdbfile` path: managers reaching it by
@@ -94,9 +75,54 @@ project adheres to [Semantic Versioning](http://semver.org/).
   it, and leaves it in place. A start that resumes an interrupted conversion
   refuses, changing nothing, when the kept `db.bolt-pre-<version>` file is gone
   or something else is at `managerdbfile`, and says what to move or put back.
+- `wr manager backup -p` now writes a tar of the database's files, which this wr
+  restores when started with that file as its `managerdbfile`. An older wr
+  cannot open it, so go back to an older wr with the `.bolt-pre-<version>`
+  files, not with such a backup. Such a backup at `managerdbbkfile` also
+  restores a missing or corrupt database, but the manager does not back up into
+  it: each backup fails, saying to move it aside, and the database directory
+  keeps the files those backups need until you do.
+- `wr cloud deploy` without an S3 backup location now uploads the database
+  directory by first writing it to a temporary file beside it, removed once
+  uploaded, so it needs write access to the directory holding `managerdbfile`
+  and free disk there about the size of the database. `wr cloud teardown`
+  without one now moves a local database directory to `<managerdbfile>.old`
+  before putting the copy of the cloud manager's database in its place (an
+  old-format database file is replaced, as before). That is the local database
+  as it was before the deployment. It takes free disk about the size of the
+  database, the next such teardown replaces it, and you can delete it once the
+  manager has started locally on the copy.
 - The `managerdbbatchdelay` and `managerdbbatchsize` config options are
   removed, as the new database format has no batched writes to tune. Config
   files that set them still load.
+- The resources of a command waiting to run again after a failure are now
+  worked out afresh from the failed run each time, rather than only ever
+  raised. With `--override 1`, a later, lower learned value can now lower
+  an earlier increase. `wr mod --override 2` on such a command now always
+  returns it to the failed run's size, even if the manager had already
+  raised it.
+- The manager log's periodic "archive fold" line is replaced by "db writer"
+  lines, one with `writer=log` for writes to the log and one with `writer=fold`
+  for moving completed commands into history, and by "add wait" and "reservation
+  wait" lines saying how long adds and reservations waited to be recorded on
+  disk. A job is now handed out only once its reservation is recorded: the
+  "reservation wait" line's `notDurable` count, which should always be 0, would
+  show one handed out before that. A reservation not recorded within 10 seconds
+  (less if the Go API's `jobqueue.ClientMinRequestTimeout` is under 40 seconds)
+  is put back and its runner gets no job, counted as `abandoned` on that line
+  and logged as "reservation not recorded on disk in time; the job was not
+  handed out and is ready again", or "... and was buried as killed" for a job
+  killed meanwhile.
+- Some manager log warnings and errors are removed or renamed. The "reservation
+  not yet recorded on disk" and "reservation handed out before it was recorded
+  on disk" warnings and the "could not record a reservation on disk" error are
+  gone, as a job is now handed out only once its reservation is recorded. The
+  three "recovering: ... job run-state record(s)" warnings are gone, as the
+  manager no longer drops run-state records. The "Database backup failed" error
+  is replaced by "incremental backup failed", logged at most once a minute while
+  backups keep failing. The "prefetched database" warning, logged by a start on
+  NFS or after an unclean stop, is gone, as the manager no longer reads the
+  whole database file when it starts.
 - Backwards incompatible changes to the Go API: removed
   `jobqueue.ServerTimings.DBBatchDelay`, `DBBatchSize` and
   `ReserveWriteWait`, `jobqueue.ServerDBBatchDelay`,
@@ -105,27 +131,6 @@ project adheres to [Semantic Versioning](http://semver.org/).
   `JobsUnreadable` and `UnreadableKeys` fields; `jobqueue.CompactDBFileStats`
   now takes the backup location (`managerdbbkfile`, "" for none) as a second
   argument.
-- The manager log's periodic "archive fold" line is replaced by "db writer"
-  lines, one with `writer=log` for writes to the log and one with
-  `writer=fold` for moving completed commands into history, and by "add wait"
-  and "reservation wait" lines saying how long adds and reservations waited
-  to be recorded on disk. The "reservation not yet recorded on disk" and
-  "reservation handed out before it was recorded on disk" warnings and the
-  "could not record a reservation on disk" error are gone: a job is now
-  handed out only once its reservation is recorded (the "reservation wait"
-  line's `notDurable` count, which should always be 0, would show one handed
-  out before that). A reservation not recorded within 10 seconds (less if
-  the client's minimum request timeout is under 40 seconds) is put back and
-  its runner gets no job, counted as `abandoned` on that line and logged as
-  "reservation not recorded on disk in time; the job was not handed out and
-  is ready again", or "... and was buried as killed" for a job killed
-  meanwhile. The three "recovering: ... job run-state record(s)"
-  warnings are gone, as the manager no longer drops run-state records. The
-  "Database backup failed" error is replaced by "incremental backup
-  failed", logged at most once a minute while backups keep failing, and the
-  "prefetched database" warning, logged by a start on NFS or after an unclean
-  stop, is gone, as the manager no longer reads the whole database file when
-  it starts.
 
 ### Fixed
 Grouped by when each bug could affect you, most likely first.
@@ -186,6 +191,12 @@ Performance only.
   ready command for its scheduler, a wait that grew with the number of ready
   commands (about 2ms per 20,000).
 
+#### If `wr status` has shown "lost contact with runner"
+- A runner's late report that a command failed (a release or bury), sent
+  after the manager buried the command as lost, now gets "bad job", as the
+  command stays buried as lost. The manager used to acknowledge it as if it
+  had been applied.
+
 #### If the manager crashed
 - A database left empty by a manager killed during its first start is now
   restored from the backup, or started new if there is none, instead of
@@ -206,8 +217,10 @@ Performance only.
   now taken as damaged and restored from the backup when this wr first
   converts it; with no backup, the start fails, leaving the file in place. A
   page of the old database file that cannot be read while converting now
-  fails the start with an error saying to start wr again, instead of
-  crashing.
+  fails the start, instead of crashing, with an error saying the old file and
+  the conversion are kept, and that the conversion resumes when wr is started
+  again once the read problem is resolved, or how to put the old file back to
+  keep using it.
 
 #### If the manager could not be reached
 - A request to the manager (from `wr` commands, runners or the Go client)

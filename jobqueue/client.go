@@ -2752,7 +2752,9 @@ func (c *Client) ShutdownServer() bool {
 //
 // The backup is fetched in chunks, and the manager's store holds its
 // checkpoint lock for the whole fetch, so its checkpoints and periodic backups
-// wait, and concurrent backups run one after another.
+// wait. Up to 4 backups may be fetched from the manager at once, run one after
+// another; while 4 are, another is refused with an error saying to try again
+// once one has finished.
 func (c *Client) BackupDB(path string) error {
 	tmpPath, err := stageBackup(path, c.fetchBackup)
 	if err != nil {

@@ -555,7 +555,11 @@ that cloud deployment.
 
 If you don't back up to S3, the teardown command tries to copy the remote
 database locally, which is only possible while the remote server is still up
-and accessible.`,
+and accessible. Before putting the copy in place, it moves a local database
+directory at your managerdbfile to managerdbfile.old, replacing what an earlier
+teardown left there. That is the local database as it was before the deploy,
+so it needs free disk about the size of the database; you can delete it once
+the manager has started locally on the copy.`,
 	Run: func(_ *cobra.Command, _ []string) {
 		ctx := context.Background()
 

@@ -12596,37 +12596,87 @@ line by 21c347ff; a dated amendment now says so (docs only).
 
 ## Spec-free pass 2, area A8 (server+client), 2026-12-11
 
-- [ ] No test pins the abandoned-reservation warnings the CHANGELOG tells
+- [x] No test pins the abandoned-reservation warnings the CHANGELOG tells
   operators to look for (reserveAbandonedLogMsg /
   reserveAbandonedKilledLogMsg): a mutant dropping the warn passes
   TestStoreReserve*. Decision: assert the plain message with the job's
   key in TestStoreReserveStalled and the killed one in
   TestStoreReserveKillDuringAbandon.
-- [ ] A runner's late release/bury of a job the manager buried as lost
+  - Approach: test only; the warn in `abandonReservation`
+    (`jobqueue/serverCLI.go`) is unchanged.
+  - Tests: `jobqueue/store_reserve_test.go` TestStoreReserveStalled new
+    case "the manager logs that the job's reservation was not recorded and
+    the job is ready again, not that it was buried": one
+    reserveAbandonedLogMsg line whose `key` is the job's, and no
+    reserveAbandonedKilledLogMsg. TestStoreReserveKillDuringAbandon now
+    logs to a file (managerLogContext): its kill-while-syncing case
+    asserts one reserveAbandonedKilledLogMsg line with the job's key, and
+    its kill-refused case one reserveAbandonedLogMsg line with the key and
+    no killed message. Mutants (scratch copy) all killed: the warn
+    dropped (both tests, "length was [0]"), the killed message never
+    chosen (TestStoreReserveKillDuringAbandon), and the killed message
+    always chosen (both tests).
+- [x] A runner's late release/bury of a job the manager buried as lost
   now gets "bad job" (261119 item 7, pinned by
   TestReleaseResendAppliedNotAfterLostBury) where develop acknowledged
   it; the CHANGELOG does not say so. Decision: add a line under the
   lost-contact heading.
-- [ ] Client.BackupDB's doc says concurrent backups run one after another,
+  - Approach: `CHANGELOG.md` Unreleased Fixed has a new heading, "If `wr
+    status` has shown "lost contact with runner"" (placed by likelihood
+    before "If the manager crashed", as in 0.39.0), whose line says such a
+    late release or bury now gets "bad job" and the command stays buried
+    as lost, where the manager used to acknowledge it as if applied
+    (develop's `handleReportOnOwnBuriedJob` acked any buried job still
+    `ReservedBy` the reporter; `Job.reportAppliedFor` now excludes
+    `FailReasonLost`).
+  - Tests: none new; docs only. TestReleaseResendAppliedNotAfterLostBury
+    already pins the behaviour.
+- [x] Client.BackupDB's doc says concurrent backups run one after another,
   but a fifth concurrent stream is refused (maxBackupStreams 4,
   errBackupStreamsFull). Decision: say so in the doc.
+  - Approach: `Client.BackupDB`'s doc (`jobqueue/client.go`) says up to 4
+    backups (maxBackupStreams) may be fetched at once, run one after
+    another, and that while 4 are another is refused saying to try again
+    once one has finished (errBackupStreamsFull). `wr manager backup`'s
+    help (`cmd/manager.go`) says the same, quoting errBackupStreamsFull's
+    message, and keeps that a later one may time out.
+  - Tests: none; docs only.
 
 Batched with the A9 findings.
 
 ## Spec-free pass 2, area A9 (cmd/tooling/docs), 2026-12-11
 
-- [ ] CHANGELOG's source-page-fault bullet ("fails the start with an error
+- [x] CHANGELOG's source-page-fault bullet ("fails the start with an error
   saying to start wr again") no longer matches db6efa70's message, which
   says the conversion is kept and resumes once the read problem is
   resolved, or the bbolt file can be renamed back. Decision: reword to
   match.
-- [ ] A non-S3 `wr cloud teardown` now leaves the pre-deploy store at
+  - Approach: the `CHANGELOG.md` bullet under "If the database file was
+    damaged" now says the start fails, instead of crashing, with an error
+    saying the old file and the conversion are kept, that the conversion
+    resumes when wr is started again once the read problem is resolved,
+    or how to put the old file back, as `failedLeft`'s advice
+    (`jobqueue/store_convert.go`) words it for an ErrDBUnreadable.
+  - Tests: none; docs only. `jobqueue/store_convert_test.go`'s page-fault
+    case already asserts that message (`soResumeAdvised` with
+    `resumeAdvice(dbFile, true)`).
+- [x] A non-S3 `wr cloud teardown` now leaves the pre-deploy store at
   `<managerdbfile>.old` (setLocalDBAside), where develop left nothing;
   neither the CHANGELOG nor the teardown help says so. Decision: document
   it in the cloud bullet and the teardown help (kept as the pre-deploy
   copy, needs about the database's size, replaced by the next teardown,
   deletable once the manager has started on the synced copy).
-- [ ] The Unreleased Changed section: develop's "resources of a command
+  - Approach: the Changed section's deploy sentence is now its own cloud
+    bullet in `CHANGELOG.md`, which adds that a teardown without an S3
+    backup location moves a local database directory to
+    `<managerdbfile>.old` (`setLocalDBAside` via `freeLocalDBForBackup`,
+    `cmd/cloud.go`) before putting the copy in place, an old-format file
+    being replaced as before; that it is the pre-deploy database, needs
+    free disk about the database's size, is replaced by the next such
+    teardown, and can be deleted once the manager has started on the
+    copy. cloudTearDownCmd's Long help (`cmd/cloud.go`) says the same.
+  - Tests: none; docs only.
+- [x] The Unreleased Changed section: develop's "resources of a command
   waiting to run again" bullet sits between the database bullets; "Such a
   backup at managerdbbkfile" belongs in the `-p` bullet; the log-lines
   bullet is one ~22-line paragraph of six changes and its "client's
@@ -12635,3 +12685,15 @@ Batched with the A9 findings.
   or renamed lines, and name jobqueue.ClientMinRequestTimeout (Go API).
   Also the `wr manager backup` help repeats BackupDB's "run one after
   another" (fix with the A8 doc item).
+  - Approach: `CHANGELOG.md` Changed is ordered format, going back,
+    `db.lock`, files wr wrote, `wr manager backup -p` (with the
+    `managerdbbkfile` sentence merged in), cloud (split out of the format
+    bullet), the removed batch options, develop's resources bullet, new
+    periodic log lines (with the abandoned-reservation warning and
+    `notDurable`), removed or renamed warnings and errors, then the Go
+    API. The reservation clause names the Go API's
+    `jobqueue.ClientMinRequestTimeout` (`reserveDurableWait` is
+    min(10s, it/4)). Every log name was checked against the code and
+    against develop for the removed ones. The backup help is the A8 item
+    above.
+  - Tests: none; docs only.
