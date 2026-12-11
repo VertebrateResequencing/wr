@@ -12995,3 +12995,8 @@ Batched with any A8/A9 findings.
   item is trusted; pin it; check rac speed is unchanged.
   - Red: TestS4A8RACLookupDuringModifyWindow (scratch): "Expected: 100
     Actual: 2000"; passes with the Get fallback.
+
+## Spec-free pass 4, area A9 (cmd/tooling/docs), 2026-12-11
+
+No verified findings (two below-the-bar notes settled). Spec-free pass 4
+is complete with findings (A5, A7, A8).
