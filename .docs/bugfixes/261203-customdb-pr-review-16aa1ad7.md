@@ -12593,3 +12593,22 @@ line by 21c347ff; a dated amendment now says so (docs only).
   and race PASS. Accepted on the orchestrator's check; the next spec-free
   pass reviews it fresh. A claimed read error at step 0 of a resumed
   conversion keeps the plain unreadable advice (settled).
+
+## Spec-free pass 2, area A8 (server+client), 2026-12-11
+
+- [ ] No test pins the abandoned-reservation warnings the CHANGELOG tells
+  operators to look for (reserveAbandonedLogMsg /
+  reserveAbandonedKilledLogMsg): a mutant dropping the warn passes
+  TestStoreReserve*. Decision: assert the plain message with the job's
+  key in TestStoreReserveStalled and the killed one in
+  TestStoreReserveKillDuringAbandon.
+- [ ] A runner's late release/bury of a job the manager buried as lost
+  now gets "bad job" (261119 item 7, pinned by
+  TestReleaseResendAppliedNotAfterLostBury) where develop acknowledged
+  it; the CHANGELOG does not say so. Decision: add a line under the
+  lost-contact heading.
+- [ ] Client.BackupDB's doc says concurrent backups run one after another,
+  but a fifth concurrent stream is refused (maxBackupStreams 4,
+  errBackupStreamsFull). Decision: say so in the doc.
+
+Batched with the A9 findings.
