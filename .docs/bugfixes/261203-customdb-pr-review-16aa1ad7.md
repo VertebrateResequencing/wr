@@ -13191,3 +13191,27 @@ observation from the 1g.3 run 3 soak.
     without the index tie-break fail it; existing TestDaemon stays
     green.
   - Accepted on the orchestrator's check (aec3357f).
+
+## Spec-free pass 6, area A7 (convert+glue), 2026-12-11
+
+A1 to A6 were clean at 48947f00 (A6's two unrun mutants, store_backlog.go
+startBlock without the one-block step back and backlogRecord without
+`frame != r.lastFrame`, were run on farm22-hgi01: the first fails
+TestLogStoreCheckpointBacklogFramesSpanBlocks, the second hangs it).
+
+- [ ] boltConversion.resumable's errConvertSourceRead case
+  (store_convert.go:613-622) is all that keeps failedLeft from telling a
+  user whose bbolt file is corrupt (no backup) that it "is kept at
+  <db>.bolt-pre-<v> and the conversion in <db>.converting, which resumes
+  when the database is next opened", after abandon has renamed it back
+  and removed `.converting`. No test checks the message: the mutant
+  `return true` passes the whole suite (one of 4 survivors in a
+  47-mutant sweep; the other 3 are equivalent or race-only). Decision
+  (test only): in a step-4 corrupt-source test (store_convert_test.go
+  ~1417) assert the error carries no resume advice (isConvertLeft false
+  and no "resumes when the database is next opened").
+  - Red: mutant `return true`; scratch TestS6A7CorruptNoResumeAdvice
+    fails with "...which resumes when the database is next opened, or
+    rename .../queue.db.bolt-pre-dev back to .../queue.db ...".
+
+Batched with later findings of this pass.
