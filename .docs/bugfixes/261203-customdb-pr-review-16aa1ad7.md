@@ -13055,3 +13055,21 @@ A1 was clean at 6d664324.
     below the cut have no copy in the checkpoint: 40".
 
 Batched with later findings of this pass.
+
+## Spec-free pass 5, area A5 (backup/compact/export), 2026-12-11
+
+A3 and A4 were clean at 46e6e709.
+
+- [ ] With `<key>.bolt-pre-<v>` taken on S3 by an object of the same size
+  as the bbolt object at `<key>` but different bytes (likely after the
+  CHANGELOG's copy-back rollback then a re-upgrade; bbolt sizes grow in
+  fixed steps), s3Target.finishMoveAside downloads both whole objects to
+  compare them on every failing tick (prod-size: ~2 x 15GB per 30s) and
+  remembers nothing. Decision: remember an errBoltPreExists refusal as
+  s3Refusal does, keyed on both listed versions; pin by counting
+  downloads over ticks.
+  - Red: scratch leaf in TestLogStoreIncrementalBackupOfConverted:
+    "downloads over 3 failing ticks: [db_bk x3, db_bk.bolt-pre-dev x3]",
+    expected <= 2.
+
+Batched with the A2 test fix after the soak runner-packing work.
