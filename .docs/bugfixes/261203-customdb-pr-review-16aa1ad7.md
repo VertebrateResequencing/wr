@@ -12951,3 +12951,12 @@ settled).
     6370525 bytes sent before, 16 GETs and 2168703 bytes after. Kills
     (scratch copy) no memo, a memo ignoring MTime and size, a key-only
     memo, and remembering any classification error.
+
+  Fixed in 9c2d7d52 (refusals remembered per object version: key, size,
+  MTime, MD5; an unchanged object is refused with no GET; docs say reads
+  are open-ended GETs). Real-client probe: 48 GETs / 6.4MB over 3 ticks
+  became 16 / 2.2MB, then nothing while unchanged. Four mutants killed;
+  farmgate runs/s4a5fix test and race PASS. Not clearing the memo when the
+  object vanishes is fine (a match needs the same listed version).
+  Accepted on the orchestrator's check; the next spec-free pass reviews it
+  fresh.
