@@ -12743,3 +12743,26 @@ A1-A4 of spec-free pass 3 were clean at 50e74e68.
   was 50334723). Three mutants killed; farmgate runs/s3a5fix test and race
   PASS. Accepted on the orchestrator's check; the next spec-free pass
   reviews it fresh.
+
+## Spec-free pass 3, area A7 (convert+glue), 2026-12-11
+
+A6 was clean at e10361ae.
+
+- [ ] db6efa70 routes publish's rename failure through failedLeft, but
+  that rename usually fails because something was put at dbFile during
+  the build (an older wr manager creating a fresh db): the advice then
+  says it "resumes when the database is next opened" (it does not: the
+  next start fails with errConvertDBFileTaken or the resumed
+  errBoltPreExists) and to "rename <pre> back to <dbFile>", which fails or
+  silently replaces whatever is at dbFile; nothing says dbFile is taken.
+  Decision: when the rename fails, check dbFile (checkDBFileFree); if
+  something is there, return errConvertDBFileTaken (which advises moving
+  it away to resume), and have failedLeft pass errConvertDBFileTaken
+  through unchanged; keep the kept/back-out advice for other publish
+  errors.
+  - Red: TestS3A7PublishTakenAdvice / TestS3A7PublishTakenByBolt
+    (scratch): following the first error's advice, the second start fails
+    with errConvertDBFileTaken / the resumed errBoltPreExists.
+
+  Not changed: depReader.depGroupEverSeen has no production caller (tests
+  and replay use it); recorded in the settled list.
