@@ -12448,3 +12448,9 @@ A3 was clean at 0e78fb51.
     still moves aside byte for byte. Kills (scratch copy) no
     refuseNotBolt call, no second stage, no tar shortcut, and
     boltHeadLen = 1KiB. The existing S3 bbolt move-aside cases pass.
+
+  All three fixed in fd5aff44 (spendLen docs; describe says "backup file"
+  only for a regular file; s3Target.moveAside classifies the object by a
+  staged ranged read before any download). Six mutants killed; farmgate
+  runs/s2a45fix test and race PASS. Accepted on the orchestrator's check;
+  the next spec-free pass reviews it fresh.
