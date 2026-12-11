@@ -12697,3 +12697,12 @@ Batched with the A9 findings.
     against develop for the removed ones. The backup help is the A8 item
     above.
   - Tests: none; docs only.
+
+  All six fixed in 437ae60e (abandoned-reservation warnings pinned, three
+  mutants killed; BackupDB doc and backup help give the 4-stream limit;
+  teardown help and CHANGELOG document `<managerdbfile>.old`; lost-contact
+  line; page-fault bullet reworded; Changed section reordered and the log
+  bullet split). Farmgate runs/s2a89fix test and race PASS. Accepted on
+  the orchestrator's check.
+
+Spec-free pass 2 is complete with findings; spec-free pass 3 follows.
