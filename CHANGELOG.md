@@ -116,9 +116,10 @@ project adheres to [Semantic Versioning](http://semver.org/).
   line's `notDurable` count, which should always be 0, would show one handed
   out before that). A reservation not recorded within 10 seconds (less if
   the client's minimum request timeout is under 40 seconds) is put back and
-  its runner gets no job, counted as `abandoned` on that line and logged as "reservation not recorded on disk in time; the job was not
-  handed out and is ready again", or "... and was buried as killed" for a
-  job killed meanwhile. The three "recovering: ... job run-state record(s)"
+  its runner gets no job, counted as `abandoned` on that line and logged as
+  "reservation not recorded on disk in time; the job was not handed out and
+  is ready again", or "... and was buried as killed" for a job killed
+  meanwhile. The three "recovering: ... job run-state record(s)"
   warnings are gone, as the manager no longer drops run-state records. The
   "Database backup failed" error is replaced by "incremental backup
   failed", logged at most once a minute while backups keep failing, and the
