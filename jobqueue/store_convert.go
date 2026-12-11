@@ -517,7 +517,7 @@ func checkDBSchemaVersion(dbFile string, version uint64) error {
 // words it. One wrapping errBoltUnconvertible is abandoned too, but the file
 // is not corrupt, so the error does not say it is. Any other, such as a write
 // error on the new store or a panic of the conversion's own, is returned
-// unchanged, for a later open to resume from.
+// unchanged, for a later open to resume from (see resumable).
 func (c *boltConversion) failed(err error) error {
 	switch {
 	case errors.Is(err, errConvertSourceRead):
@@ -549,6 +549,27 @@ func boltOpenErrorThatIsNotCorruption(err error, dbFile string) error {
 	}
 
 	return openErrorThatIsNotCorruption(err, dbFile)
+}
+
+// buildFailed is failed for err, step 4's error, adding to one it leaves to
+// resume where the bbolt file, at its pre name since step 3, and
+// ".converting" are, and what to do: start wr again to resume, or put the
+// bbolt file back at dbFile and remove ".converting" to keep using it. One
+// that says what to do already (see hasStartAdvice) is returned unchanged.
+func (c *boltConversion) buildFailed(err error) error {
+	if err == nil || !resumable(err) || hasStartAdvice(err) {
+		return c.failed(err)
+	}
+
+	return fmt.Errorf("%w; the bbolt file is kept at %s and the conversion in %s, so start wr again to resume "+
+		"it, or rename %s back to %s and remove %s to keep using the bbolt file", err, c.pre, c.converting,
+		c.pre, c.dbFile, c.converting)
+}
+
+// resumable reports whether failed returns err unchanged, leaving the
+// conversion for a later open to resume.
+func resumable(err error) bool {
+	return !errors.Is(err, errConvertSourceRead) && !errors.Is(err, errBoltUnconvertible)
 }
 
 // sourceName names the bbolt file being converted in an error about reading
@@ -1332,8 +1353,9 @@ func freeSpace(dir string) (uint64, error) {
 	return uint64(st.Bavail) * uint64(st.Bsize), nil //nolint:gosec,unconvert // types vary by platform
 }
 
-// checkPreFree returns errBoltPreExists, naming the pre name, if the bbolt
-// file is still at dbFile and its pre name is taken.
+// checkPreFree returns errBoltPreExists, naming the pre name and advising
+// that what is there, which may be an older copy of the database, be moved
+// aside, if the bbolt file is still at dbFile and its pre name is taken.
 func (c *boltConversion) checkPreFree() error {
 	if c.source != c.dbFile {
 		return nil
@@ -1341,7 +1363,8 @@ func (c *boltConversion) checkPreFree() error {
 
 	_, err := os.Lstat(c.pre)
 	if err == nil {
-		return fmt.Errorf("%w: %s", errBoltPreExists, c.pre)
+		return fmt.Errorf("%w: %s; it may be an older copy of the database, so move it aside", errBoltPreExists,
+			c.pre)
 	}
 
 	if errors.Is(err, fs.ErrNotExist) {
@@ -1467,7 +1490,7 @@ func convertBoltDB(ctx context.Context, dbFile, name string, upgrade *dbUpgradeR
 		c.begin,
 		c.setAside,
 		func() error {
-			return c.failed(buildStoreFromBolt(ctx, c.source, c.sourceName(), c.converting, upgrade))
+			return c.buildFailed(buildStoreFromBolt(ctx, c.source, c.sourceName(), c.converting, upgrade))
 		},
 		func() error { return callConvertHook(convertAtBuilt) },
 		c.publish,

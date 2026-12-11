@@ -570,10 +570,11 @@ func TestStoreConvert(t *testing.T) {
 				})
 
 				_, _, err := openStore(ctx, convertStoreConfig(dbFile))
-				So(err, ShouldNotBeNil)
+				So(err, ShouldWrap, errConvertPanicked)
 				So(err.Error(), ShouldContainSubstring, "a converter fault")
 				So(err.Error(), ShouldNotContainSubstring, "goroutine ")
 				soResumable(dbFile, err)
+				soResumeAdvised(dbFile, err)
 			})
 
 			Convey("its context cancelled between jobs", func() {
@@ -591,6 +592,7 @@ func TestStoreConvert(t *testing.T) {
 				_, _, err := openStore(cctx, convertStoreConfig(dbFile))
 				So(err, ShouldWrap, context.Canceled)
 				soResumable(dbFile, err)
+				soResumeAdvised(dbFile, err)
 			})
 
 			Convey("a write error on the new store", func() {
@@ -604,6 +606,23 @@ func TestStoreConvert(t *testing.T) {
 
 				_, _, err := openStore(ctx, convertStoreConfig(dbFile))
 				So(err, ShouldWrap, syscall.ENOSPC)
+				soResumable(dbFile, err)
+				soResumeAdvised(dbFile, err)
+			})
+
+			Convey("a refusal that says what to do already, which is not advised twice", func() {
+				setConvertHook(func(at convertPoint) error {
+					if at == convertAtRenamed {
+						return os.Mkdir(checkpointPath(dbFile+storeConvertingSuffix, convertWalFrom), logStoreDirPerm)
+					}
+
+					return nil
+				})
+
+				_, _, err := openStore(ctx, convertStoreConfig(dbFile))
+				So(err, ShouldWrap, errStoreNameTaken)
+				So(err.Error(), ShouldEndWith, "; move them aside and start wr again")
+				So(err.Error(), ShouldNotContainSubstring, "to resume it")
 				soResumable(dbFile, err)
 			})
 
@@ -728,7 +747,8 @@ func TestStoreConvert(t *testing.T) {
 
 			_, _, err := openStore(ctx, convertStoreConfig(dbFile))
 			So(err, ShouldWrap, errBoltPreExists)
-			So(err.Error(), ShouldContainSubstring, pre)
+			So(err.Error(), ShouldEqual, errBoltPreExists.Error()+": "+pre+"; it may be an older copy of the "+
+				"database, so move it aside and start wr again")
 			So(sha256Of(dbFile), ShouldEqual, original)
 			So(sha256Of(pre), ShouldEqual, preSum)
 			So(besideDBFile(dbFile), ShouldResemble, []string{convertDBName, convertPreName, convertLockName})
@@ -1988,6 +2008,17 @@ func soResumable(dbFile string, err error) {
 	source, err := os.ReadFile(filepath.Join(dbFile+storeConvertingSuffix, storeConvertSourceFile))
 	So(err, ShouldBeNil)
 	So(string(source), ShouldEqual, convertPreName)
+}
+
+// soResumeAdvised asserts that err, a failed start's that soResumable
+// accepts, says where the conversion of the bbolt file at dbFile was left and
+// what to do: start again to resume it, or put the bbolt file back.
+func soResumeAdvised(dbFile string, err error) {
+	pre, converting := dbFile+convertPreSuffix, dbFile+storeConvertingSuffix
+
+	So(err.Error(), ShouldEndWith, fmt.Sprintf("; the bbolt file is kept at %s and the conversion in %s, so "+
+		"start wr again to resume it, or rename %s back to %s and remove %s to keep using the bbolt file",
+		pre, converting, pre, dbFile, converting))
 }
 
 // zeroBoltBucketRoot pads the bucket name of the closed bbolt file at path

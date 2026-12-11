@@ -12210,7 +12210,7 @@ added to the settled list).
 
 ## Spec-free pass 1, area A7 (convert+glue), 2026-12-10
 
-- [ ] A conversion that fails mid-build with an error `failed` passes
+- [x] A conversion that fails mid-build with an error `failed` passes
   through (a write error such as ENOSPC, or errConvertPanicked) returns
   the bare cause: nothing says the bbolt file is kept at
   `<db>.bolt-pre-<v>`, that starting again resumes, or how to back out;
@@ -12223,14 +12223,57 @@ added to the settled list).
     .../queue.db.converting/00000001.hist: no space left on device" and
     "the database conversion panicked: a conversion bug" do not name
     queue.db.bolt-pre-dev.
-- [ ] errBoltPreExists says the name is taken but not what to do (e.g.
+  - Approach: `convertBoltDB`'s step 4 now returns through
+    `buildFailed` (`jobqueue/store_convert.go`): an error `failed` leaves
+    to resume (`resumable`: neither `errConvertSourceRead` nor
+    `errBoltUnconvertible`) gets "; the bbolt file is kept at <pre> and the
+    conversion in <converting>, so start wr again to resume it, or rename
+    <pre> back to <dbFile> and remove <converting> to keep using the bbolt
+    file", wrapping the cause with %w. One that already says what to do
+    (`hasStartAdvice` in `jobqueue/store.go`: what `adviseStart` advises)
+    is returned unchanged. Step 0's errors are not advised, as a schema
+    refusal does not resume. The "database upgrade failed" warn line logs
+    the error, so it now names the kept file with no other change. Spec E1
+    amended 2026-12-10.
+  - Tests: `jobqueue/store_convert_test.go` TestStoreConvert "when step 4
+    fails for a reason of the conversion's own": the panic, cancelled
+    context and ENOSPC cases now assert the advice (`soResumeAdvised`),
+    the panic case `ShouldWrap errConvertPanicked`; new case "a refusal
+    that says what to do already" (a directory at the checkpoint name in
+    .converting) asserts `errStoreNameTaken`'s "; move them aside and start
+    wr again" with no resume advice. Red on HEAD: the three cases failed
+    with e.g. "Expected 'context canceled' to end with '; the bbolt file
+    is kept at ...'". Mutants (scratch copy) all killed: no advice, no
+    `hasStartAdvice` guard, step 4 through `failed`, `resumable` always
+    true. The reviewer's scratch reds pass.
+- [x] errBoltPreExists says the name is taken but not what to do (e.g.
   after a rollback by copy rather than rename). Decision: add advice to
   move it aside (it may be an older copy of the database) and start wr
   again.
   - Red: TestS1A7PreTakenAdvice (scratch): message lacks "start wr
     again".
-- [ ] Two released log lines from the deleted bbolt code are gone without
+  - Approach: `checkPreFree` (`jobqueue/store_convert.go`) adds "; it may
+    be an older copy of the database, so move it aside", and `startAdvice`
+    (`jobqueue/store.go`) lists `errBoltPreExists` with the sibling
+    move-aside refusals, so a manager start adds " and start wr again" and
+    `wr manager compact` does not. The backup tick's `errBoltPreExists`
+    never reaches `adviseStart`. Spec E1 amended 2026-12-10.
+  - Tests: `jobqueue/store_convert_test.go` TestStoreConvert E1 test 8
+    now asserts the exact message ending "so move it aside and start wr
+    again"; red on HEAD (message ended at the pre name). Mutants killed:
+    site advice dropped, `errBoltPreExists` out of `startAdvice`.
+- [x] Two released log lines from the deleted bbolt code are gone without
   a CHANGELOG note: "Database backup failed" (now "incremental backup
   failed", at most once a minute) and the per-start "prefetched database"
   warning (prefetch removed). Decision: extend the replaced-log-lines
   CHANGELOG bullet to name both.
+  - Approach: CHANGELOG.md's replaced-log-lines bullet (Unreleased
+    Changed) now says the "Database backup failed" error is replaced by
+    "incremental backup failed", logged at most once a minute while
+    backups keep failing, and the "prefetched database" warning, logged by
+    a start on NFS or after an unclean stop, is gone. Checked against
+    v0.39.0 (`jobqueue/db.go` `clog.Error "Database backup failed"`,
+    `jobqueue/db_prefetch.go` `clog.Warn "prefetched database"` under
+    `openBoltPrefetched`) and `jobqueue/store_backup_tick.go`
+    (`backupFailedLogMsg`, `backupFailedLogEvery`).
+  - Tests: none (no product behaviour changed).
