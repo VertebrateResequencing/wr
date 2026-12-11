@@ -1,0 +1,66 @@
+# 1g.3 run 3: the four double runs reported by markers.py, traced in the
+# runner logs (runnerlogs/26.12.11/<start>.<host>.<runner pid>). Each pair:
+# the first run's last lines (cmd= fields cut), then the second run.
+# Clean stops began (restarts.tsv stop epoch minus ms): 13:38:28, 14:09:49,
+# 14:57:04; the manager logged no line naming any of these job keys.
+
+== portal_compress 20261211T131300.21723 (job key 654a31f52c7e1e6915957abc65afa530)
+-- first run, runner log 13-27-10.node-14-13.3536930
+t=2026-12-11T13:38:20+0000 lvl=info msg="reserved a job" key=654a31f52c7e1e6915957abc65afa530 attempts=0
+t=2026-12-11T13:38:20+0000 lvl=info msg="will start executing" key=654a31f52c7e1e6915957abc65afa530
+t=2026-12-11T13:38:20+0000 lvl=info msg="started executing" jobkey=654a31f52c7e1e6915957abc65afa530 pid=3818877
+t=2026-12-11T13:38:35+0000 lvl=warn msg="kill requested externally" jobkey=654a31f52c7e1e6915957abc65afa530
+t=2026-12-11T13:38:35+0000 lvl=warn msg="failed to kill child of cmd" jobkey=654a31f52c7e1e6915957abc65afa530 pid=3835143 err="os: process already finished"
+t=2026-12-11T13:38:35+0000 lvl=warn msg="jobqueue Execute(654a31f52c7e1e6915957abc65afa530): killed by user request; killing the cmd also failed: os: process already finished"
+t=2026-12-11T13:38:35+0000 lvl=info msg="wr runner exiting, having run 21 commands, because there are no more commands in scheduler group '1024:30:1:0:3c28c5333c62e6d47f52c673c060cbb8~results_portal'"
+-- second run, runner log 14-10-47.node-13-26.3680302
+t=2026-12-11T14:16:54+0000 lvl=info msg="reserved a job" key=654a31f52c7e1e6915957abc65afa530 attempts=1
+t=2026-12-11T14:16:54+0000 lvl=info msg="will start executing" key=654a31f52c7e1e6915957abc65afa530
+t=2026-12-11T14:16:54+0000 lvl=info msg="started executing" jobkey=654a31f52c7e1e6915957abc65afa530 pid=3715326
+t=2026-12-11T14:17:21+0000 lvl=info msg="command ran OK" key=654a31f52c7e1e6915957abc65afa530 exitcode=0
+
+== portal_compress 20261211T135112.6654 (job key 40fbc0a1e627ff96a5feb9fd9fd6f379)
+-- first run, runner log 14-05-20.node-14-17.1717839
+t=2026-12-11T14:09:08+0000 lvl=info msg="reserved a job" key=40fbc0a1e627ff96a5feb9fd9fd6f379 attempts=0
+t=2026-12-11T14:09:08+0000 lvl=info msg="will start executing" key=40fbc0a1e627ff96a5feb9fd9fd6f379
+t=2026-12-11T14:09:08+0000 lvl=info msg="started executing" jobkey=40fbc0a1e627ff96a5feb9fd9fd6f379 pid=1759557
+t=2026-12-11T14:09:53+0000 lvl=warn msg="kill requested externally" jobkey=40fbc0a1e627ff96a5feb9fd9fd6f379
+t=2026-12-11T14:09:53+0000 lvl=warn msg="failed to kill child of cmd" jobkey=40fbc0a1e627ff96a5feb9fd9fd6f379 pid=1769346 err="os: process already finished"
+t=2026-12-11T14:09:53+0000 lvl=warn msg="jobqueue Execute(40fbc0a1e627ff96a5feb9fd9fd6f379): killed by user request; killing the cmd also failed: os: process already finished"
+t=2026-12-11T14:09:54+0000 lvl=info msg="wr runner exiting, having run 4 commands, because there are no more commands in scheduler group '1024:30:1:0:3c28c5333c62e6d47f52c673c060cbb8~results_portal'"
+-- second run, runner log 15-03-26.node-11-2-4.772403
+t=2026-12-11T15:12:22+0000 lvl=info msg="reserved a job" key=40fbc0a1e627ff96a5feb9fd9fd6f379 attempts=1
+t=2026-12-11T15:12:22+0000 lvl=info msg="will start executing" key=40fbc0a1e627ff96a5feb9fd9fd6f379
+t=2026-12-11T15:12:22+0000 lvl=info msg="started executing" jobkey=40fbc0a1e627ff96a5feb9fd9fd6f379 pid=794395
+t=2026-12-11T15:12:46+0000 lvl=info msg="command ran OK" key=40fbc0a1e627ff96a5feb9fd9fd6f379 exitcode=0
+
+== portal_compress 20261211T135112.46264 (job key 43e258542d914b18c15094f1f098e63b)
+-- first run, runner log 14-09-22.node-13-13.809607
+t=2026-12-11T14:09:28+0000 lvl=info msg="reserved a job" key=43e258542d914b18c15094f1f098e63b attempts=0
+t=2026-12-11T14:09:28+0000 lvl=info msg="will start executing" key=43e258542d914b18c15094f1f098e63b
+t=2026-12-11T14:09:29+0000 lvl=info msg="started executing" jobkey=43e258542d914b18c15094f1f098e63b pid=810410
+t=2026-12-11T14:09:58+0000 lvl=warn msg="kill requested externally" jobkey=43e258542d914b18c15094f1f098e63b
+t=2026-12-11T14:09:58+0000 lvl=warn msg="failed to kill child of cmd" jobkey=43e258542d914b18c15094f1f098e63b pid=812195 err="os: process already finished"
+t=2026-12-11T14:09:59+0000 lvl=warn msg="jobqueue Execute(43e258542d914b18c15094f1f098e63b): killed by user request; killing the cmd also failed: os: process already finished"
+t=2026-12-11T14:09:59+0000 lvl=info msg="wr runner exiting, having run 1 commands, because there are no more commands in scheduler group '1024:30:1:0:3c28c5333c62e6d47f52c673c060cbb8~results_portal'"
+-- second run, runner log 15-03-45.node-13-22.482609
+t=2026-12-11T15:12:28+0000 lvl=info msg="reserved a job" key=43e258542d914b18c15094f1f098e63b attempts=1
+t=2026-12-11T15:12:28+0000 lvl=info msg="will start executing" key=43e258542d914b18c15094f1f098e63b
+t=2026-12-11T15:12:28+0000 lvl=info msg="started executing" jobkey=43e258542d914b18c15094f1f098e63b pid=564463
+t=2026-12-11T15:12:46+0000 lvl=info msg="reporting the command's end without waiting for the resource check in progress" jobkey=43e258542d914b18c15094f1f098e63b
+t=2026-12-11T15:12:46+0000 lvl=info msg="command ran OK" key=43e258542d914b18c15094f1f098e63b exitcode=0
+
+== portal_compress 20261211T142033.47395 (job key a3cae6444f335fd79a3f226dad28754c)
+-- first run, runner log 14-10-50.node-13-15.2347827
+t=2026-12-11T14:56:46+0000 lvl=info msg="reserved a job" key=a3cae6444f335fd79a3f226dad28754c attempts=0
+t=2026-12-11T14:56:46+0000 lvl=info msg="will start executing" key=a3cae6444f335fd79a3f226dad28754c
+t=2026-12-11T14:56:46+0000 lvl=info msg="started executing" jobkey=a3cae6444f335fd79a3f226dad28754c pid=2871440
+t=2026-12-11T14:57:16+0000 lvl=warn msg="kill requested externally" jobkey=a3cae6444f335fd79a3f226dad28754c
+t=2026-12-11T14:57:16+0000 lvl=warn msg="failed to kill child of cmd" jobkey=a3cae6444f335fd79a3f226dad28754c pid=2874868 err="os: process already finished"
+t=2026-12-11T14:57:16+0000 lvl=warn msg="jobqueue Execute(a3cae6444f335fd79a3f226dad28754c): killed by user request; killing the cmd also failed: os: process already finished"
+t=2026-12-11T14:57:16+0000 lvl=info msg="wr runner exiting, having run 76 commands, because there are no more commands in scheduler group '1024:30:1:0:3c28c5333c62e6d47f52c673c060cbb8~results_portal'"
+-- second run, runner log 15-03-18.node-14-17.2484310
+t=2026-12-11T15:12:48+0000 lvl=info msg="reserved a job" key=a3cae6444f335fd79a3f226dad28754c attempts=1
+t=2026-12-11T15:12:48+0000 lvl=info msg="will start executing" key=a3cae6444f335fd79a3f226dad28754c
+t=2026-12-11T15:12:48+0000 lvl=info msg="started executing" jobkey=a3cae6444f335fd79a3f226dad28754c pid=2603965
+t=2026-12-11T15:13:44+0000 lvl=info msg="command ran OK" key=a3cae6444f335fd79a3f226dad28754c exitcode=0

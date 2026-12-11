@@ -1,0 +1,18 @@
+# disk.tsv, last 10 samples: diskguard stopped the soak at 1797002598 (15:23:18)
+1797002328 tmp=64G root=137G dbdir=137G db_mb=0 bk_mb=0
+1797002358 tmp=64G root=133G dbdir=133G db_mb=0 bk_mb=0
+1797002388 tmp=64G root=107G dbdir=107G db_mb=0 bk_mb=0
+1797002418 tmp=64G root=103G dbdir=103G db_mb=0 bk_mb=0
+1797002448 tmp=64G root=105G dbdir=105G db_mb=0 bk_mb=0
+1797002478 tmp=64G root=78G dbdir=78G db_mb=0 bk_mb=0
+1797002508 tmp=64G root=77G dbdir=77G db_mb=0 bk_mb=0
+1797002538 tmp=64G root=61G dbdir=61G db_mb=0 bk_mb=0
+1797002568 tmp=64G root=48G dbdir=48G db_mb=0 bk_mb=0
+1797002598 tmp=64G root=32G dbdir=32G db_mb=0 bk_mb=0
+
+# watcher.log
+1796997672 crashon: stall seen: 1796997672 STALL START pid=3734459 lsfRUN=6097 load=12.71; crashing in 90s
+1796998043 crashon: burst seen: 3562.4	portal	burst 20261211T140648 jobs=66187 x2 cmdKB=10 target=6000; crashing in 60s
+1796999576 crashon: burst seen: 5095.5	portal	burst 20261211T143227 jobs=66187 x2 cmdKB=10 target=6000; crashing in 45s
+1797002598 diskguard: tmp=64G root=32G dbdir=32G, stopping the soak
+1797002630 watcher: prodsim gone, exiting

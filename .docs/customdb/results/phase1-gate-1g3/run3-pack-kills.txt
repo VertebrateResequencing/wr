@@ -1,0 +1,60 @@
+# 1g.3 run 3: bsubpack packs that LSF ended abnormally (packlogs/<id>.log),
+# with bsubpack.conf. Each pack is 40 slots; 20480MB is 40 x BSUBPACK_SLOT_MEM=512.
+# results_portal runners are in scheduler group 1024:30:... (1024MB each).
+828187.4 executed on host(s) <2*node-10-4-1> Fri Dec 11 13:11:54 2026 TERM_MEMLIMIT  Max Memory : 21373 MB  Total Requested Memory : 20480.00 MB
+828187.6 executed on host(s) <2*node-10-4-1> Fri Dec 11 13:12:21 2026 TERM_MEMLIMIT  Max Memory : 21195 MB  Total Requested Memory : 20480.00 MB
+828222.3 executed on host(s) <2*node-11-3-2> Fri Dec 11 13:17:21 2026 TERM_OWNER  Max Memory : 11 MB  Total Requested Memory : 20480.00 MB
+828222.1 executed on host(s) <2*node-11-1-1> Fri Dec 11 13:17:21 2026 TERM_OWNER  Max Memory : 12 MB  Total Requested Memory : 20480.00 MB
+828222.2 executed on host(s) <2*node-14-20> Fri Dec 11 13:17:22 2026 TERM_OWNER  Max Memory : 12 MB  Total Requested Memory : 20480.00 MB
+828690.10 executed on host(s) <2*node-14-25> Fri Dec 11 13:22:38 2026 TERM_OWNER  Max Memory : 1 MB  Total Requested Memory : 20480.00 MB
+828186.1 executed on host(s) <2*node-13-23> Fri Dec 11 13:41:36 2026 TERM_MEMLIMIT  Max Memory : 22589 MB  Total Requested Memory : 20480.00 MB
+828725.18 executed on host(s) <2*node-14-08> Fri Dec 11 14:12:05 2026 TERM_MEMLIMIT  Max Memory : 20808 MB  Total Requested Memory : 20480.00 MB
+830011.27 executed on host(s) <2*node-13-18> Fri Dec 11 14:13:38 2026 TERM_MEMLIMIT  Max Memory : 20616 MB  Total Requested Memory : 20480.00 MB
+829475.13 executed on host(s) <2*node-11-3-4> Fri Dec 11 14:58:15 2026 TERM_MEMLIMIT  Max Memory : 25684 MB  Total Requested Memory : 20480.00 MB
+828187.10 executed on host(s) <2*node-10-4-1> Fri Dec 11 15:02:09 2026 TERM_MEMLIMIT  Max Memory : 22785 MB  Total Requested Memory : 20480.00 MB
+
+# bsubpack settings for this soak (see developers/soak/README.md)
+BSUBPACK_SLOTS=40
+BSUBPACK_SLOT_MEM=512
+BSUBPACK_PACK_CORES=2
+BSUBPACK_MAX_PACKS=300
+
+# daemon.log 'pack gone' lines
+time=2026-12-11T13:41:59.939Z level=INFO msg="pack gone" id=828186[1] lsfState=EXIT known=true
+
+# runner logs whose last line is 'wr runner exiting ... because we received a signal to stop', by minute and host
+     40 T13:11
+     40 T13:12
+     40 T13:39
+     37 T14:11
+      3 T14:12
+     36 T14:13
+     40 T14:58
+     36 T15:02
+    116 node-10-4-1
+     40 node-11-3-4
+     36 node-13-18
+     40 node-13-23
+     40 node-14-08
+
+# start markers with no end marker outside the clean-stop minutes, by start minute and host
+13:11 node-10-4-1 40
+13:12 node-10-4-1 38
+13:39 node-13-23 25
+14:10 node-14-08 6
+14:11 node-14-08 16
+14:12 node-13-18 7
+14:13 node-13-18 9
+14:58 node-11-3-4 39
+15:00 node-10-4-1 3
+15:01 node-10-4-1 18
+15:02 node-10-4-1 14
+
+# one such runner (node-13-23, pack 828186[1]; LSF sends SIGINT first, SIGKILL at 13:41:36)
+t=2026-12-11T13:39:08+0000 lvl=info msg="started executing" jobkey=02bb2b7a94a35003e237fe9cb37bb73e pid=3934658
+t=2026-12-11T13:39:44+0000 lvl=warn msg="aborting due to signal" jobkey=02bb2b7a94a35003e237fe9cb37bb73e sig=interrupt
+t=2026-12-11T13:39:45+0000 lvl=info msg="killed child of cmd" jobkey=02bb2b7a94a35003e237fe9cb37bb73e pid=3935126
+t=2026-12-11T13:39:45+0000 lvl=info msg="killed child of cmd" jobkey=02bb2b7a94a35003e237fe9cb37bb73e pid=3945418
+t=2026-12-11T13:39:45+0000 lvl=info msg="killed child of cmd" jobkey=02bb2b7a94a35003e237fe9cb37bb73e pid=3945497
+t=2026-12-11T13:39:45+0000 lvl=warn msg="jobqueue Execute(02bb2b7a94a35003e237fe9cb37bb73e): runner received a signal to stop"
+t=2026-12-11T13:39:45+0000 lvl=info msg="wr runner exiting, having run 1 commands, because we received a signal to stop"

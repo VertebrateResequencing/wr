@@ -12,8 +12,16 @@ after each injected restart, and any time over 60s fails the gate. By the
 owner's ruling of 2026-11-18, `wr status -i <rep group> -z --limit 1` is
 timed and reported but does not gate; item 2b.3 owns it.
 
-Two runs so far; neither passes, and item 1g.3 stays unticked.
+Three runs so far; none passes, and item 1g.3 stays unticked.
 
+- [Run 3](#run-3-2026-12-11-5404c706-runners-packed-by-bsubpack)
+  (2026-12-11, 5404c706, runners packed by bsubpack): not passed, on
+  duration: a disk guard on shared `/nfs/hgi` stopped it at 2h15m. It held
+  about 6,100 runners with nothing pending. `soakgate.py` printed
+  `doubles outside=4`, but all four are first runs killed by a clean stop
+  and never acknowledged, counted only because its kill-line matcher
+  rejects a suffix wr adds; the other soak criteria and `wr status -l 1` (at
+  most 89ms) pass. Nothing in wr needs fixing.
 - [Run 2](#run-2-2026-11-18-097dcf8c) (2026-11-18, 097dcf8c): not passed.
   Scale peaked at 4,968 RUN with the daytime farm full;
   `relburycheck.py` printed `problems: 1`, a stale retry of a durable but
@@ -26,6 +34,300 @@ Two runs so far; neither passes, and item 1g.3 stays unticked.
 - [Run 1](#run-1-2026-11-0910-fe45846d) (2026-11-09/10, fe45846d): the
   five soak criteria pass and `wr status -l 1` peaked at 152ms; scale was
   4,110, capped by its ramp.
+
+## Run 3: 2026-12-11, 5404c706 (runners packed by bsubpack)
+
+Run on Friday 2026-12-11 from farm22-wrstat01 on LSF queue `normal`, with
+the wr binary built once from a `git archive` export of `5404c706`
+(`src-5404c706/`). Work directory
+`/nfs/hgi/wr/sb10-bigdb/customdb/1g3run3b/`, soak tree
+`soak/run3/prodsim-1796994473/`. The first manager started at 13:07:59;
+`diskguard.sh` stopped the soak at 15:23:18 and the final clean stop ended
+at 15:24:13.
+
+**Verdict: not passed**, on duration alone: 2h15m of the required 3h.
+`soakgate.py` also prints `doubles ... outside=4`, but each of the four is
+a first run killed by a clean stop that the manager never acknowledged,
+which Run 1 did not count; `soakgate.py` counts them only because wr's
+kill line carries a suffix its matcher rejects (Double runs, below). The
+other soak criteria and `wr status -l 1` (at most 89ms) pass, at a
+plateau of about 6,100 runners with nothing pending. Nothing in wr needs
+fixing from this run; `soakgate.py` and the bsubpack settings do.
+
+### Method
+
+- Launcher [run3-soak-go.sh](phase1-gate-1g3/run3-soak-go.sh) `main`: Run
+  2's launcher with its own work directory and ports, `GUARD_GB=40`,
+  `TMP_GUARD_GB=45`, `RESTART_MIN=15`, the ramp to 6,000 from t+24m
+  ([run3-ramp.log](phase1-gate-1g3/run3-ramp.log)), prodsim's portal capped at
+  `PORTAL_MAX_INCOMPLETE=300000`, `USE_FUSE=1`, the same injectors,
+  `relbury.sh` r1 and r2, `rundep.sh`, no `FIXTURE`,
+  `WRDEV_PRODSIM_KEEP_DB=1`.
+- Runners were packed 40 to a real LSF job by the soak-only stand-in
+  `developers/soak/bsubpack/` (soak README, "Packing runners into fewer LSF
+  jobs"; [bsubpack-validation.md](bsubpack-validation.md)), with
+  `BSUBPACK_SLOTS=40`, `BSUBPACK_SLOT_MEM=512` and
+  `BSUBPACK_PACK_CORES=2`. Its daemon used about 0.9 of a core on the
+  manager's host.
+- Two earlier tries from `1g3run3/` (`run3-abort1-diskguard`,
+  `run3-abort2-diskguard`) were stopped by the same guard at 70G after 35 and
+  10 minutes, as shared `/nfs/hgi` free space swung; abort1's two clean stops
+  were also slowed by a test gate wrongly running on the soak host at load
+  15-20. They are not judged here.
+- This run ended the same way: `/nfs/hgi` free space fell from 107G at
+  15:19:48 to 32G at 15:23:18, 77G to 32G in the last 90s, from other users'
+  writes; the soak's store was 3.4GB
+  ([run3-disk.txt](phase1-gate-1g3/run3-disk.txt)).
+- Analysis: [run3-analyse.sh](phase1-gate-1g3/run3-analyse.sh), Run 2's
+  chain with the export's tools, run on farm22-ibackup01. `dbstart` ran on a
+  copy of the stopped store, since it recovers the store and takes its lock
+  (26m18s, 17.2GB peak RSS). The double runs and pack kills were traced by
+  hand in `runnerlogs/`, `manager.log.*`, `restarts.tsv` and bsubpack's
+  `daemon.log` and `packlogs/`.
+
+### Soak criteria
+
+```text
+nondurable source=wait inside=0 outside=0 runs=1362690 outsidePct=0.0000
+totals n/a
+abandoned n=517 stalls=1 ok
+doubles inside=0 outside=4 acknowledged=0
+missing ran=1337620 absent=0 excused=488
+peakRUN=7835
+```
+
+| criterion | result |
+| --- | --- |
+| `missing` `absent=0` | PASS (1,337,620 keys ran, 0 absent) |
+| `relburycheck.py` `problems: 0` | PASS |
+| `nondurable source=wait inside=0 outside=0` | PASS |
+| `abandoned` line ends `ok`, `stalls` >= 1 | PASS (`n=517 stalls=1 ok`) |
+| `doubles` `outside=0` | FAIL as printed (`outside=4`); all four are killed first runs, none acknowledged (below) |
+| `wr status -l 1` under 60s after each restart | PASS (at most 89ms) |
+| at least 3h | FAIL (2h15m: diskguard on shared `/nfs/hgi`) |
+| about 6,000 runners | PASS (RUN 6,048-6,147, PEND 0, 13:33-15:22) |
+
+The 517 abandoned reservations are all in the injected stall: 18 in the
+`"reservation wait"` line at 14:01:24 and 499 at 14:02:24, while
+`fusestall` held the wal and `history.bolt` fsyncs from 14:01:12 to 14:04:38
+([run3-stall.log](phase1-gate-1g3/run3-stall.log)); every line has
+`notDurable=0`. `rundepcheck.py`: 29 OK and 5 CHECK, each a dependency run
+killed by a clean stop (`B-noend-then-stop-clean` or
+`D-noend-then-stop-clean`), as in Runs 1 and 2
+([run3-rundepcheck-summary.txt](phase1-gate-1g3/run3-rundepcheck-summary.txt)).
+`runnerlogs.py`: `problems: 0`; its 13,453 failed final-state reports are
+runners that reported while the manager was down or stopping
+([run3-runnerlogs.txt](phase1-gate-1g3/run3-runnerlogs.txt)).
+
+`relburycheck.py`
+([run3-relburycheck.txt](phase1-gate-1g3/run3-relburycheck.txt)):
+r1 (kill at D+629ms) ended with all 400 buried, every release run twice and
+every bury once. r2 added its 400 jobs with deadline D at 14:15:48, but
+`crashafter.sh` killed the manager first, at 14:15:49.595 (D+1.6s), and
+`relbury.sh` then logged "another restart holds the restart lock at
+D+2000ms; no relbury crash"
+([run3-relbury-driver.log](phase1-gate-1g3/run3-relbury-driver.log)). So r2's
+reports met a `kill -9` 1.6s after D under another tag, which
+`relburycheck.py` prints as `kill=None`; all 400 ended buried, each release
+ran twice and each bury once.
+
+Load: 1,362,690 runs of 1,337,620 keys in 2h15m. The stops were 10 `kill -9`
+of a live manager (5 injected: relbury-r1, crashon-stall in the stall,
+crashon-burst twice, crashafter; 5 scheduled), 3 clean stops mid-run and the
+final clean stop ([run3-restarts.tsv](phase1-gate-1g3/run3-restarts.tsv)).
+Two of the mid-run clean stops and the final one returned `rc=killed` with
+`aliveAtReturn=y`, the existing `wr manager stop` behaviour Run 2 describes.
+For the two mid-run ones, `stopstate.log` shows the pid as a zombie
+(`state=Z`) when the stop command returned, and gone within 1s.
+Manager RSS peaked at 27.7GB at the end, with 411,471 live jobs at
+the last start.
+
+### Double runs
+
+`markers.py` found 4 double runs and no overlap
+([run3-markers.txt](phase1-gate-1g3/run3-markers.txt)); `doubles.py` puts
+each in a clean stop's `ended-while-down` bucket and none in any crash
+window ([run3-doubles.txt](phase1-gate-1g3/run3-doubles.txt)). Each first run's
+runner log
+([run3-doubles-evidence.txt](phase1-gate-1g3/run3-doubles-evidence.txt))
+shows the same sequence. For portal_compress 20261211T142033.47395 (key
+`a3cae644...`), whose clean stop began at 14:57:04:
+
+```text
+14:56:46 started executing jobkey=a3cae644... pid=2871440
+14:57:16 kill requested externally
+14:57:16 failed to kill child of cmd pid=2874868 err="os: process already finished"
+14:57:16 jobqueue Execute(a3cae644...): killed by user request; killing the cmd also failed: os: process already finished
+14:57:16 wr runner exiting, having run 76 commands
+```
+
+| job | first run killed | clean stop began | second run |
+| --- | --- | --- | --- |
+| portal_compress 20261211T131300.21723 | 13:38:35, node-14-13 | 13:38:28 | 14:16:54, `attempts=1`, ran OK |
+| portal_compress 20261211T135112.6654 | 14:09:53, node-14-17 | 14:09:49 | 15:12:22, `attempts=1`, ran OK |
+| portal_compress 20261211T135112.46264 | 14:09:58, node-13-13 | 14:09:49 | 15:12:28, `attempts=1`, ran OK |
+| portal_compress 20261211T142033.47395 | 14:57:16, node-13-15 | 14:57:04 | 15:12:48, `attempts=1`, ran OK |
+
+So each first run was killed by the clean stop's `waitForRunnersToDie`, its
+runner logged no "command ran OK", and the manager's log names none of the
+four keys. The manager never acknowledged a completion; the second
+reservation's `attempts=1` shows the store held the first as a failed
+attempt. Each first run's exit-0 end marker is psimjob.sh's, written just
+before the kill landed, which the soakgate docstring already describes.
+This is the case Run 1 judged as not a double (its portal_dedupe
+20261110T002458.13448), so none of the four counts, and no acknowledged
+write was lost.
+
+`soakgate.py` counts them because it matches only the exact line
+`msg="jobqueue Execute(<key>): killed by user request"`, and treats any
+suffix as a different outcome. Here a child of the command had already
+exited, so `terminateChildren`'s failure is chained into the kill error and
+`execProblems.resultErr` (`jobqueue/client.go`) appends it to the bury's
+reason as `; killing the cmd also failed: os: process already finished`.
+The soakgate docstring says such errors "do not change the line, as Execute
+drops them when the command's own outcome buries the job"; at `5404c706`,
+and on this branch now, `resultErr` appends every recorded problem whenever
+the job is not archived. With the `KILLED` pattern widened to accept that
+one suffix, the same inputs give `doubles inside=0 outside=0
+acknowledged=0` and print the four as `killed`
+([run3-soakgate-suffix.txt](phase1-gate-1g3/run3-soakgate-suffix.txt)).
+
+### `wr status` just after each restart
+
+[statustime.sh](phase1-gate-1g3/statustime.sh), unchanged, ran B
+`wr status -i portal -z --limit 1`, A `wr status --limit 1`, C
+`wr status -l 1` and B2 one after another as each start line reached
+`restarts.tsv`. Times in ms; start is the `wr manager start` time from
+`restarts.tsv`; backlog is the unfolded wal at the start
+([run3-statustime.tsv](phase1-gate-1g3/run3-statustime.tsv)).
+
+| start | after | start took | backlog | B | A | C | B2 |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| 13:07:59 | initial | 0.6s | 1.8MB | 67 | 57 | 51 | 60 |
+| 13:23:26 | crash | 10.5s | 2.5MB | 56,495 | 169 | 49 | 1,146 |
+| 13:30:23 | relbury-r1 | 22.2s | 5.7MB | 30,664 | 247 | 42 | 1,925 |
+| 13:39:07 | clean | 19.2s | 0.0MB | 51,516 | 259 | 57 | 2,266 |
+| 13:54:46 | crash | 35.9s | 13.5MB | 84,620 | 292 | 62 | 5,427 |
+| 14:05:08 | crashon-stall | 25.6s | 12.2MB | 120,064, rc=1 | 353 | 68 | 32,175 |
+| 14:09:06 | crashon-burst | 38.5s | 117.9MB | 11,357 | 416 | 67 | 86,516, rc=1 |
+| 14:10:45 | clean | 29.5s | 121.7MB | 102,958 | 327 | 52 | 9,680 |
+| 14:16:29 | crashafter | 35.2s | 44.8MB | 88,433 | 275 | 80 | 9,156 |
+| 14:26:23 | crash | 35.0s | 23.4MB | 95,446 | 275 | 42 | 7,169 |
+| 14:34:21 | crashon-burst | 35.7s | 103.6MB | 120,185, rc=1 | 431 | 75 | 11,085 |
+| 14:42:01 | crash | 36.0s | 13.8MB | 120,097, rc=1 | 390 | 89 | 9,874 |
+| 14:58:00 | clean | 30.2s | 4.4MB | 120,056, rc=1 | 319 | 74 | 59,079 |
+| 15:13:43 | crash | 40.9s | 20.2MB | 120,122, rc=1 | 390 | 73 | 46,272 |
+
+- C, the gate's criterion: at most 89ms after all 14 starts, against 60s.
+  PASS.
+- A: at most 431ms.
+- B (reported, not gated, owner ruling 2026-11-18): over 60s after 9 of the
+  14 starts, and the client gave up at 120s after 5 of them. B2 took up to
+  59.1s and failed once (rc=1 after 86.5s). B's cost grows with history;
+  item 2b.3 owns it.
+- The unfolded backlog stayed at 0-128MB and the folder kept up: unlike Run
+  2, no start replayed a growing wal. Starts took 10.5-40.9s with 114,000 to
+  413,000 live jobs.
+
+### Scale
+
+Peak LSF RUN was 7,835 at 14:11:30
+([run3-lsf.tsv](phase1-gate-1g3/run3-lsf.tsv)).
+From 13:33 to 15:22, outside restarts, RUN held at 6,048-6,147 with PEND 0
+in every sample; 104 of the 133 one-minute samples were 6,000 or more. RUN
+read 0 during the clean stops at 14:10 and 14:57, when every runner exited,
+as `orphans.tsv` shows ([run3-orphans.tsv](phase1-gate-1g3/run3-orphans.tsv));
+after the crashes about 5,000 of 6,100 runners stayed up for the next
+manager.
+
+RUN went over the target twice, to 7,835 after the 14:10:45 start and 7,160
+after the 14:58:00 start, each time for about 6 minutes. Both followed a
+clean stop, which left no runners: 7,924 runners started from 14:10 to
+14:13, 7,335 of them for `results_portal`, and 83 exited without running a
+command. These
+counts are runner processes, not commands. Counted from the start and end
+markers, at most 5,989 `portal_*` commands ran at once in any minute of the
+soak, so the `results_portal` limit of 6,000 held
+([run3-portalconc.py](phase1-gate-1g3/run3-portalconc.py)).
+
+### The packed runners
+
+LSF killed seven packs, not one, for TERM_MEMLIMIT: at 13:11:54 and 13:12:21
+(node-10-4-1), 13:41:36 (node-13-23), 14:12:05 (node-14-08), 14:13:38
+(node-13-18), 14:58:15 (node-11-3-4) and 15:02:09 (node-10-4-1), with peaks
+of 20.6-25.7GB against the pack's 20,480MB reservation
+([run3-pack-kills.txt](phase1-gate-1g3/run3-pack-kills.txt)). The reservation is
+40 slots of `BSUBPACK_SLOT_MEM=512`, while `results_portal` runners are in
+scheduler group `1024:30:...`, 1GB each, so a full pack of portal runners
+was given half the memory LSF would give the same runners one per job. Four
+more packs ended `TERM_OWNER`, the daemon's own bkills of surplus packs,
+having used at most 12MB.
+
+LSF sends a pack SIGINT before its SIGKILL. 272 runners logged "wr runner
+exiting ... because we received a signal to stop", in blocks of 36-40 at the
+seven kill times and on the same hosts: for 828186[1] on node-13-23, at
+13:39:44-13:39:45, before LSF's SIGKILL at 13:41:36. Each aborted its running
+command (`runner received a signal to stop`), so 215 commands have no end
+marker near those times. That is how wr treats a runner killed by real LSF;
+here it hit 40 runners at once. None of these jobs is absent (`missing ...
+absent=0`), none ran twice, and none overlaps another run. The daemon logged
+`pack gone` for 828186[1] only, not for the other six; the runners' own exits
+are what show those kills.
+
+### Verdict and what needs fixing
+
+Nothing in wr needs fixing from this run. No acknowledged completion,
+release or bury was lost, and every double run is a first run killed by a
+clean stop. Three things outside wr's job code do:
+
+1. **`soakgate.py`'s kill matcher.** Its docstring's claim that Execute drops
+   kill errors from a buried job's line is false, so a clean-stop kill whose
+   child-process cleanup fails is counted as a double. Either widen `KILLED`
+   to accept `; killing the cmd also failed: <err>` (and fix the docstring),
+   with a test whose runner log holds that line and expects `killed`, or
+   make wr leave kill-cleanup errors out of a killed job's reason. The
+   first changes only the tool.
+2. **bsubpack's slot memory.** Set `BSUBPACK_SLOT_MEM` to at least the
+   largest runner group's memory (1024 for `results_portal`), or size packs
+   from the requests they hold, so packs are not killed in a way LSF would
+   not kill the same runners one per job. The daemon should also log every
+   pack it sees end.
+3. **Duration.** The run needs 3h on a filesystem whose free space other
+   users do not swing by 75G in minutes. The soak wrote about 6GB; the
+   guard stopped it because `/nfs/hgi` as a whole was full. A rerun should
+   put `SOAK_ROOT` and the store where the guard measures the soak's own
+   headroom, or start when `/nfs/hgi` has a margin far above the swing seen
+   here.
+
+Item 1g.3 stays unticked until a 3h run passes.
+
+### Files
+
+- [run3-soakgate.txt](phase1-gate-1g3/run3-soakgate.txt),
+  [run3-soakgate-suffix.txt](phase1-gate-1g3/run3-soakgate-suffix.txt),
+  [run3-relburycheck.txt](phase1-gate-1g3/run3-relburycheck.txt),
+  [run3-markers.txt](phase1-gate-1g3/run3-markers.txt),
+  [run3-doubles.txt](phase1-gate-1g3/run3-doubles.txt),
+  [run3-runnerlogs.txt](phase1-gate-1g3/run3-runnerlogs.txt),
+  [run3-rundepcheck-summary.txt](phase1-gate-1g3/run3-rundepcheck-summary.txt),
+  [run3-dbstart-err.txt](phase1-gate-1g3/run3-dbstart-err.txt): analysis
+  outputs.
+- [run3-doubles-evidence.txt](phase1-gate-1g3/run3-doubles-evidence.txt),
+  [run3-pack-kills.txt](phase1-gate-1g3/run3-pack-kills.txt): the double-run
+  and pack-kill traces.
+- [run3-restarts.tsv](phase1-gate-1g3/run3-restarts.tsv),
+  [run3-statustime.tsv](phase1-gate-1g3/run3-statustime.tsv),
+  [run3-hook.log](phase1-gate-1g3/run3-hook.log),
+  [run3-stall.log](phase1-gate-1g3/run3-stall.log),
+  [run3-ramp.log](phase1-gate-1g3/run3-ramp.log),
+  [run3-orphans.tsv](phase1-gate-1g3/run3-orphans.tsv),
+  [run3-relbury-driver.log](phase1-gate-1g3/run3-relbury-driver.log),
+  [run3-lsf.tsv](phase1-gate-1g3/run3-lsf.tsv),
+  [run3-disk.txt](phase1-gate-1g3/run3-disk.txt): the soak's own records.
+- [run3-soak-go.sh](phase1-gate-1g3/run3-soak-go.sh),
+  [run3-analyse.sh](phase1-gate-1g3/run3-analyse.sh),
+  [run3-portalconc.py](phase1-gate-1g3/run3-portalconc.py): the launcher and
+  analysis scripts.
 
 ## Run 2: 2026-11-18, 097dcf8c
 

@@ -1,0 +1,13 @@
+# soakgate.py from src-5404c706 with one change, its KILLED pattern (line 115):
+115:KILLED = re.compile(r'msg="jobqueue Execute\(([0-9a-f]{32})\): killed by user request(?:; killing the cmd also failed: [^"]*)?"')
+# run on the same inputs as run3-soakgate.txt
+nondurable source=wait inside=0 outside=0 runs=1362690 outsidePct=0.0000
+totals n/a
+abandoned n=517 stalls=1 ok
+doubles inside=0 outside=0 acknowledged=0
+missing ran=1337620 absent=0 excused=488
+peakRUN=7835
+killed portal_compress 20261211T142033.47395 outside reserved=1797001006
+killed portal_compress 20261211T131300.21723 outside reserved=1796996300
+killed portal_compress 20261211T135112.46264 outside reserved=1796998168
+killed portal_compress 20261211T135112.6654 outside reserved=1796998148

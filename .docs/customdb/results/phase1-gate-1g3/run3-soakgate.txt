@@ -1,0 +1,10 @@
+nondurable source=wait inside=0 outside=0 runs=1362690 outsidePct=0.0000
+totals n/a
+abandoned n=517 stalls=1 ok
+doubles inside=0 outside=4 acknowledged=0
+missing ran=1337620 absent=0 excused=488
+peakRUN=7835
+double portal_compress 20261211T142033.47395 outside reserved=1797001006 acknowledged=no
+double portal_compress 20261211T131300.21723 outside reserved=1796996300 acknowledged=no
+double portal_compress 20261211T135112.46264 outside reserved=1796998168 acknowledged=no
+double portal_compress 20261211T135112.6654 outside reserved=1796998148 acknowledged=no

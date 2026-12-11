@@ -1,0 +1,97 @@
+1796994483170	start	rc=0 	folded=1:9732727	end=1:11490263	backlogBytes=1757536	walFiles=1
+1796994483224	status	B	ms=67	rc=0	bytes=21589
+1796994483298	status	A	ms=57	rc=0	bytes=21677
+1796994483361	status	C	ms=51	rc=0	bytes=1
+1796994483419	status	B2	ms=60	rc=0	bytes=21590
+1796994483485	after	rc=0 	folded=1:9732727	end=1:12874234	backlogBytes=3141507	walFiles=1
+1796995395796	stop	rc=crash kind=crash 	folded=3:72361185	end=4:746141	backlogBytes=1108964	walFiles=2
+1796995406491	start	rc=0 	folded=3:72361185	end=5:1370513	backlogBytes=2479477	walFiles=3
+1796995406673	status	B	ms=56495	rc=0	bytes=80409
+1796995463207	status	A	ms=169	rc=0	bytes=61844
+1796995463383	status	C	ms=49	rc=0	bytes=1
+1796995463440	status	B2	ms=1146	rc=0	bytes=72757
+1796995464593	after	rc=0 	folded=5:45497949	end=5:73403704	backlogBytes=27905755	walFiles=3
+1796995798982	stop	rc=crash kind=crash manual=relbury-r1 	folded=6:22147359	end=6:27303540	backlogBytes=5156181	walFiles=1
+1796995824116	start	rc=0 manual=relbury-r1 	folded=6:22770644	end=7:1153459	backlogBytes=5686355	walFiles=2
+1796995824408	status	B	ms=30664	rc=0	bytes=82209
+1796995855086	status	A	ms=247	rc=0	bytes=69034
+1796995855343	status	C	ms=42	rc=0	bytes=1
+1796995855391	status	B2	ms=1925	rc=0	bytes=71249
+1796995857323	after	rc=0 manual=relbury-r1 	folded=6:26464400	end=7:5359499	backlogBytes=6198639	walFiles=2
+1796996328710	stop	rc=0 kind=clean 	folded=8:27308005	end=8:27308005	backlogBytes=0	walFiles=1
+1796996348339	start	rc=0 	folded=9:28	end=9:13984	backlogBytes=13956	walFiles=2
+1796996348393	status	B	ms=51516	rc=0	bytes=91400
+1796996399917	status	A	ms=259	rc=0	bytes=60447
+1796996400193	status	C	ms=57	rc=0	bytes=1
+1796996400257	status	B2	ms=2266	rc=0	bytes=77561
+1796996402531	after	rc=0 	folded=9:4632883	end=9:5633595	backlogBytes=1000712	walFiles=2
+1796997250950	stop	rc=crash kind=crash 	folded=11:119121707	end=12:1981005	backlogBytes=12960107	walFiles=2
+1796997286741	start	rc=0 	folded=11:119121707	end=13:584101	backlogBytes=13544208	walFiles=3
+1796997286816	status	B	ms=84620	rc=0	bytes=94220
+1796997371444	status	A	ms=292	rc=0	bytes=96203
+1796997371742	status	C	ms=62	rc=0	bytes=1
+1796997371813	status	B2	ms=5427	rc=0	bytes=94218
+1796997377247	after	rc=0 	folded=11:125157923	end=13:12918912	backlogBytes=19842803	walFiles=3
+1796997763092	stop	rc=crash kind=crash manual=crashon-stall 	folded=13:28645969	end=14:12166161	backlogBytes=12166161	walFiles=1
+1796997909235	start	rc=0 manual=crashon-stall 	folded=13:28645969	end=15:63723	backlogBytes=12229884	walFiles=2
+1796997909293	status	B	ms=120064	rc=1	bytes=99
+1796998029380	status	A	ms=353	rc=0	bytes=93378
+1796998029749	status	C	ms=68	rc=0	bytes=1
+1796998029823	status	B2	ms=32175	rc=0	bytes=91896
+1796998062007	after	rc=0 manual=crashon-stall 	folded=14:3755501	end=15:107298442	backlogBytes=115709102	walFiles=2
+1796998103691	stop	rc=crash kind=crash manual=crashon-burst 	folded=14:7417128	end=15:112037880	backlogBytes=116786913	walFiles=2
+1796998147260	start	rc=0 manual=crashon-burst 	folded=14:7417128	end=16:1080942	backlogBytes=117867855	walFiles=3
+1796998147344	status	B	ms=11357	rc=0	bytes=69503
+1796998158713	status	A	ms=416	rc=0	bytes=97281
+1796998159149	status	C	ms=67	rc=0	bytes=1
+1796998159235	status	B2	ms=86516	rc=1	bytes=161
+1796998245758	after	rc=0 manual=crashon-burst 	folded=14:11059620	end=17:28	backlogBytes=121589702	walFiles=4
+1796998246404	stop	rc=killed kind=clean 	folded=14:11059620	end=17:37801	backlogBytes=121627475	walFiles=4
+1796998246520	start	rc=0 	folded=14:11059620	end=17:72671	backlogBytes=121662345	walFiles=4
+1796998246718	status	B	ms=102958	rc=0	bytes=104085
+1796998349684	status	A	ms=327	rc=0	bytes=102567
+1796998350018	status	C	ms=52	rc=0	bytes=1
+1796998350077	status	B2	ms=9680	rc=0	bytes=104032
+1796998359765	after	rc=0 	folded=15:6384060	end=17:12973646	backlogBytes=127072719	walFiles=4
+1796998549595	stop	rc=crash kind=crash manual=crashafter 	folded=16:854703	end=18:2911203	backlogBytes=43620304	walFiles=5
+1796998590393	start	rc=0 manual=crashafter 	folded=16:854703	end=19:1140932	backlogBytes=44761236	walFiles=6
+1796998590462	status	B	ms=88433	rc=0	bytes=103151
+1796998678906	status	A	ms=275	rc=0	bytes=82202
+1796998679190	status	C	ms=80	rc=0	bytes=1
+1796998679282	status	B2	ms=9156	rc=0	bytes=92015
+1796998688446	after	rc=0 manual=crashafter 	folded=17:5849799	end=19:13777493	backlogBytes=43957448	walFiles=6
+1796999148274	stop	rc=crash kind=crash 	folded=20:13756734	end=20:35059409	backlogBytes=21302675	walFiles=1
+1796999183944	start	rc=0 	folded=20:13756734	end=21:2137265	backlogBytes=23439940	walFiles=2
+1796999184000	status	B	ms=95446	rc=0	bytes=77187
+1796999279453	status	A	ms=275	rc=0	bytes=81063
+1796999279734	status	C	ms=42	rc=0	bytes=1
+1796999279782	status	B2	ms=7169	rc=0	bytes=88191
+1796999286969	after	rc=0 	folded=20:23129733	end=21:14275596	backlogBytes=26205272	walFiles=2
+1796999621597	stop	rc=crash kind=crash manual=crashon-burst 	folded=22:8791342	end=22:110242489	backlogBytes=101451147	walFiles=1
+1796999662500	start	rc=0 manual=crashon-burst 	folded=22:8791342	end=23:2156493	backlogBytes=103607640	walFiles=2
+1796999662615	status	B	ms=120185	rc=1	bytes=99
+1796999782812	status	A	ms=431	rc=0	bytes=80574
+1796999783250	status	C	ms=75	rc=0	bytes=1
+1796999783335	status	B2	ms=11085	rc=0	bytes=91819
+1796999794430	after	rc=0 manual=crashon-burst 	folded=22:88268939	end=23:17841917	backlogBytes=39815467	walFiles=2
+1797000085846	stop	rc=crash kind=crash 	folded=24:6867967	end=24:17982377	backlogBytes=11114410	walFiles=1
+1797000122203	start	rc=0 	folded=24:6867967	end=25:2698727	backlogBytes=13813137	walFiles=2
+1797000122554	status	B	ms=120097	rc=1	bytes=99
+1797000242665	status	A	ms=390	rc=0	bytes=91097
+1797000243066	status	C	ms=89	rc=0	bytes=1
+1797000243174	status	B2	ms=9874	rc=0	bytes=90184
+1797000253061	after	rc=0 	folded=25:28	end=25:17873668	backlogBytes=17873640	walFiles=2
+1797001050184	stop	rc=killed kind=clean 	folded=27:26560481	end=28:4426531	backlogBytes=4426531	walFiles=1
+1797001080428	start	rc=0 	folded=27:26560481	end=29:661	backlogBytes=4427192	walFiles=2
+1797001080473	status	B	ms=120056	rc=1	bytes=99
+1797001200541	status	A	ms=319	rc=0	bytes=69039
+1797001200868	status	C	ms=74	rc=0	bytes=1
+1797001200950	status	B2	ms=59079	rc=0	bytes=77890
+1797001260038	after	rc=0 	folded=27:122887928	end=29:21784095	backlogBytes=26210626	walFiles=2
+1797001982909	stop	rc=crash kind=crash 	folded=31:108967171	end=32:1912093	backlogBytes=19252086	walFiles=2
+1797002024027	start	rc=0 	folded=31:108967171	end=33:965033	backlogBytes=20217119	walFiles=3
+1797002024137	status	B	ms=120122	rc=1	bytes=99
+1797002144268	status	A	ms=390	rc=0	bytes=94084
+1797002144667	status	C	ms=73	rc=0	bytes=1
+1797002144749	status	B2	ms=46272	rc=0	bytes=94303
+1797002191033	after	rc=0 	folded=33:497778	end=33:20632299	backlogBytes=20134521	walFiles=2

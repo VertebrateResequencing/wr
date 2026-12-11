@@ -1,0 +1,27 @@
+runs=1362690 keys=1337620 by kind: {'stat': 2555, 'portal_dedupe': 746767, 'portal_compress': 607843, 'combine': 18, 'fofnput': 5150, 'pipeline': 240, 'tidy': 18, 'put': 46, 'walk': 48, 'build': 3, 'publish': 2}
+runs with no end marker (SIGKILLed, lost, or still running at the end): 18644
+  by nearest event: {'stop-crash': 123, 'stop-clean': 18435, 'stall-end': 7, 'none': 78, 'stall-start': 1}
+runs ended by a signal: 109 {'sigINT': 80, 'sigTERM': 29}
+  by nearest event: {'stop-clean': 92, 'none': 2, 'stop-crash': 15}
+exit codes: {'0': 1330622, '3': 13315}
+
+DOUBLE RUNS (non-put key run again after a run that exited 0): 4
+  portal_compress 20261211T142033.47395: run1 node-13-15/2871440 s=1797001006669 e=1797001036386 rc=0 | run2 node-14-17/2603965 s=1797001968956 e=1797001991040 rc=0 | run1 near stop-clean@+13s run2 near stop-crash@-13s
+  portal_compress 20261211T131300.21723: run1 node-14-13/3818877 s=1796996300232 e=1796996315013 rc=0 | run2 node-13-26/3715326 s=1796998614783 e=1796998640024 rc=0 | run1 near stop-clean@+7s run2 near stop-crash@+66s
+  portal_compress 20261211T135112.46264: run1 node-13-13/810410 s=1796998169757 e=1796998198930 rc=0 | run2 node-13-22/564463 s=1797001948785 e=1797001964063 rc=0 | run1 near stop-clean@+9s run2 near stop-crash@-33s
+  portal_compress 20261211T135112.6654: run1 node-14-17/1759557 s=1796998149194 e=1796998193462 rc=0 | run2 node-11-2-4/794395 s=1797001942571 e=1797001966533 rc=0 | run1 near stop-clean@+4s run2 near stop-crash@-39s
+
+true overlaps (a second run began before an earlier one ended): 0
+
+re-runs after a run that did not exit 0 (killed, failed or lost; retries/wr retry are expected): 25030
+   11784  previous run noend  near stop-clean
+    8737  previous run rc3    near stop-crash
+    3761  previous run rc3    near stop-clean
+     411  previous run rc3    near stall-start
+     139  previous run rc3    near stall-end
+      89  previous run noend  near stop-crash
+      86  previous run rc3    near none
+      22  previous run noend  near none
+       1  previous run noend  near stall-end
+
+ctrdep: runs=0 dependency-done-file missing at start=0 started before dependency finished=0
