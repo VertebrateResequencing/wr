@@ -12454,3 +12454,9 @@ A3 was clean at 0e78fb51.
   staged ranged read before any download). Six mutants killed; farmgate
   runs/s2a45fix test and race PASS. Accepted on the orchestrator's check;
   the next spec-free pass reviews it fresh.
+
+## Spec-free pass 2, area A6 (open/record/stats), 2026-12-11
+
+A6 was clean at dc511c99. It noted spec.md's per-writer stats paragraph
+still lists `meanLock`/`maxLock` for every writer, dropped from the fold
+line by 21c347ff; a dated amendment now says so (docs only).

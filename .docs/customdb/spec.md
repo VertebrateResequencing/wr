@@ -1966,6 +1966,11 @@ Also warn `reservationWaitLogMsg = "reservation wait"` (`n`, `p50`, `p99`,
 `p50`, `p99`, `max` over `storeNewJobsGuarded` calls). Lines with `n` or `txs`
 0 are not written.
 
+Amended 2026-12-11: the `fold` line has no `meanLock` or `maxLock`. The
+folder waits for no turn or lock before its transaction, so they were
+always 0 and are dropped; it logs `txs`, `items`, `meanHold`, `maxHold`,
+`maxLag` and `interval`.
+
 ```go
 // waitHistogram is a lock-free log-linear histogram of durations.
 type waitHistogram struct{ /* atomic buckets */ }
