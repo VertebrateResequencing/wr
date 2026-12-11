@@ -12612,3 +12612,26 @@ line by 21c347ff; a dated amendment now says so (docs only).
   errBackupStreamsFull). Decision: say so in the doc.
 
 Batched with the A9 findings.
+
+## Spec-free pass 2, area A9 (cmd/tooling/docs), 2026-12-11
+
+- [ ] CHANGELOG's source-page-fault bullet ("fails the start with an error
+  saying to start wr again") no longer matches db6efa70's message, which
+  says the conversion is kept and resumes once the read problem is
+  resolved, or the bbolt file can be renamed back. Decision: reword to
+  match.
+- [ ] A non-S3 `wr cloud teardown` now leaves the pre-deploy store at
+  `<managerdbfile>.old` (setLocalDBAside), where develop left nothing;
+  neither the CHANGELOG nor the teardown help says so. Decision: document
+  it in the cloud bullet and the teardown help (kept as the pre-deploy
+  copy, needs about the database's size, replaced by the next teardown,
+  deletable once the manager has started on the synced copy).
+- [ ] The Unreleased Changed section: develop's "resources of a command
+  waiting to run again" bullet sits between the database bullets; "Such a
+  backup at managerdbbkfile" belongs in the `-p` bullet; the log-lines
+  bullet is one ~22-line paragraph of six changes and its "client's
+  minimum request timeout" clause names no setting. Decision: order by
+  impact, merge, split the log bullet into new periodic lines and removed
+  or renamed lines, and name jobqueue.ClientMinRequestTimeout (Go API).
+  Also the `wr manager backup` help repeats BackupDB's "run one after
+  another" (fix with the A8 doc item).
