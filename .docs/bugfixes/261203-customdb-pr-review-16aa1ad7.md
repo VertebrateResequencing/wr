@@ -12980,3 +12980,18 @@ A6 was clean at 3840d9e4.
     permission denied" with no kept/back-out advice.
 
 Batched with any A8/A9 findings.
+
+## Spec-free pass 4, area A8 (server+client), 2026-12-11
+
+- [ ] 14ffc717's chunked item lookup trusts a nil item found up to 1023
+  candidates earlier: a chunk lookup during a `wr mod`'s window (key
+  changed in memory before changeModifiedQueueKeys moves the item) finds
+  no item; the modify finishes, a runner reserves the job, and the cycle
+  then recomputes the running job's requirements as if it had left the
+  queue (develop's per-job Get at recompute time found it in Run and
+  skipped it). Decision: when the chunk's item is nil, fall back to
+  q.Get(job.Key()) at recompute time (nil items are rare, so the per-job
+  lock cost stays removed); say in the doc that only a non-nil earlier
+  item is trusted; pin it; check rac speed is unchanged.
+  - Red: TestS4A8RACLookupDuringModifyWindow (scratch): "Expected: 100
+    Actual: 2000"; passes with the Get fallback.
