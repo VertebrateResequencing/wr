@@ -26,6 +26,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"crypto/subtle"
 	"encoding/json"
@@ -38,6 +39,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -77,6 +79,7 @@ type daemon struct {
 	log      *slog.Logger
 	token    string
 
+	saveMu    sync.Mutex // held for a whole save; taken before mu
 	mu        sync.Mutex
 	st        *state
 	pendQ     []string // keys of pending elements, oldest first; may hold stale keys
@@ -86,6 +89,9 @@ type daemon struct {
 	stopping  bool
 	idleSince time.Time
 	backoff   time.Time // no pack submission before this
+
+	shortfallSince time.Time // when pending elements began to lack slots
+	surplusSince   time.Time // when queued packs began to be surplus
 
 	kick     chan struct{}
 	shutdown context.CancelFunc
@@ -109,6 +115,14 @@ func newDaemon(set *settings, launcher packLauncher, logger *slog.Logger) *daemo
 		idleSince: time.Now(),
 		every:     loopIntervals{saveEvery, provisionEvery, pollEvery, pruneEvery},
 	}
+}
+
+// comparePackIDs orders pack ids, id[index], by id then index, numerically.
+func comparePackIDs(a, b string) int {
+	ai, aIdx := splitPackID(a)
+	bi, bIdx := splitPackID(b)
+
+	return cmp.Or(cmp.Compare(ai, bi), cmp.Compare(aIdx, bIdx), strings.Compare(a, b))
 }
 
 // runDaemon is `bsubpack daemon [workdir]`.
@@ -411,13 +425,17 @@ func formatCounts(counts map[string]int) string {
 	return sb.String()
 }
 
+// sortedPacks returns the packs in submission order, which within an array is
+// index order, as LSF queues them.
 func (d *daemon) sortedPacks() []*pack {
 	packs := make([]*pack, 0, len(d.st.Packs))
 	for _, p := range d.st.Packs {
 		packs = append(packs, p)
 	}
 
-	slices.SortFunc(packs, func(a, b *pack) int { return a.Submitted.Compare(b.Submitted) })
+	slices.SortFunc(packs, func(a, b *pack) int {
+		return cmp.Or(a.Submitted.Compare(b.Submitted), comparePackIDs(a.ID, b.ID))
+	})
 
 	return packs
 }
@@ -433,4 +451,13 @@ func (d *daemon) packLoads() map[string]int {
 	}
 
 	return loads
+}
+
+// splitPackID returns a pack id's array id and index, 0 for any it lacks.
+func splitPackID(id string) (int64, int) {
+	arr, rest, _ := strings.Cut(id, "[")
+	n, _ := strconv.ParseInt(arr, 10, 64)                 //nolint:errcheck // 0 if not numeric
+	idx, _ := strconv.Atoi(strings.TrimSuffix(rest, "]")) //nolint:errcheck // 0 if none
+
+	return n, idx
 }

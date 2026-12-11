@@ -77,8 +77,13 @@ func (d *daemon) load() error {
 	return nil
 }
 
-// save writes the state if it changed since the last save.
+// save writes the state if it changed since the last save. Saves run one at a
+// time, so when save returns, every change made before it was called is on
+// disk.
 func (d *daemon) save() error {
+	d.saveMu.Lock()
+	defer d.saveMu.Unlock()
+
 	d.mu.Lock()
 
 	if !d.dirty {
@@ -91,11 +96,17 @@ func (d *daemon) save() error {
 	d.dirty = false
 	d.mu.Unlock()
 
-	if err != nil {
-		return err
+	if err == nil {
+		err = writeAtomic(filepath.Join(d.set.dir, stateFile), data)
 	}
 
-	return writeAtomic(filepath.Join(d.set.dir, stateFile), data)
+	if err != nil {
+		d.mu.Lock()
+		d.dirty = true
+		d.mu.Unlock()
+	}
+
+	return err
 }
 
 func (d *daemon) saveLogged() {

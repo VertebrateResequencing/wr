@@ -263,17 +263,19 @@ manager's), which keeps the state in `<workdir>/state.json` on NFS and
 advertises itself in `<workdir>/daemon.addr`. Requests need the token in
 `<workdir>/token`, which only you can read. The daemon submits real packs with
 the real `bsub` as job arrays named `bsubpack<hash>_<n>`, each of
-`BSUBPACK_SLOTS` slots, when pending elements outnumber free slots. Each pack
-runs `bsubpack agent`, which takes pending elements oldest first over HTTP. It
-runs each as a child through `bash -c` on the real exec host, in the submission's
+`BSUBPACK_SLOTS` slots, once pending elements have outnumbered free slots for
+5 seconds. Each pack runs `bsubpack agent`, which takes pending elements oldest
+first over HTTP. It runs each as a child through `bash -c` on the real exec host, in the submission's
 cwd and environment, with LSF's `HOME`, the pack's other `LSB_` variables and
 the element's own `LSB_JOBID`, `LSB_JOBINDEX` (0 for a non-array job) and
 `LSB_JOBNAME`. Runner pids are real pids on that host, so the manager's ssh
 check that a lost job is dead works unchanged. A pack exits after
 `BSUBPACK_AGENT_IDLE` with nothing to run. The daemon asks the real `bjobs`
-about its packs every 30s, and a pack LSF says has ended takes its running
-elements with it (`EXIT`). It bkills packs that have been queued for 5 minutes
-when the pending elements no longer need them.
+about its packs every 30s, and a pack LSF says has ended, or is not found,
+takes its running elements with it (`EXIT`). A `bjobs` that fails or times
+out, as when LSF is down, changes nothing. Once queued packs have been surplus
+to the pending elements for 5 minutes, the daemon bkills the newest of them,
+last in LSF's queue, so the rest keep their places.
 
 Build it into its own work dir on NFS, visible from every exec node, never
 into a dir a running soak uses:
@@ -343,8 +345,10 @@ Fidelity limits:
   the real `bsub`.
 - If the daemon dies its state survives on NFS and the next fake command
   restarts it on its own host; agents keep their runners and report them to
-  the new daemon. Fake ids handed out in the last 10s before a crash are never
-  reused (a restart skips 100,000 ids).
+  the new daemon. Each `bsub` saves the state before it replies, so the new
+  daemon knows every fake job handed out; a `bsub` whose save fails reports
+  an error and its job never runs. A restart skips 100,000 fake ids, so none
+  is reused.
 
 Sizing for about 6,000 runners: 150 packs of 40, so with
 `BSUBPACK_SLOT_MEM=512` each pack asks for 20GB and 2 cores (about 3TB of

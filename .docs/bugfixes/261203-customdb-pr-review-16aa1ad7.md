@@ -13102,7 +13102,7 @@ A6, A7 and A8 were clean at 9ad15d8f. Both A9 findings are in the soak-only
 bsubpack stand-in (681ec23e); the third item is the orchestrator's own
 observation from the 1g.3 run 3 soak.
 
-- [ ] bsubpack lsf.go `states` drops any `*exec.ExitError` from the real
+- [x] bsubpack lsf.go `states` drops any `*exec.ExitError` from the real
   bjobs, so an LSF outage (stderr only, exit 255) or a bjobs killed at
   lsfTimeout returns an empty or partial map with a nil error;
   applyPackStates then takes every UP pack older than missingGrace as
@@ -13117,7 +13117,22 @@ observation from the 1g.3 run 3 soak.
     "LSF is down. Please wait..." to stderr, exit 255): "a failed bjobs
     was taken as success: pack now DEAD, its running runner now EXIT
     exit 137".
-- [ ] bsubpack saves state every 10s, so after a daemon crash a runner
+  - Fixed in developers/soak/bsubpack/lsf.go and packs.go: states runs
+    bjobs through the new runSplit (stdout and stderr apart; a timeout or
+    cancelled ctx is the error) and errors unless bjobs exited 0 or its
+    stderr holds only "Job <id> is not found" lines. A pack of a
+    not-found array gets state packNotFound; applyPackStates takes a
+    pack as gone only when listed ended, or packNotFound once past
+    missingGrace, and leaves an unlisted pack alone. Pinned in the new
+    lsf_test.go TestPollPacks (stub bjobs scripts on a daemon with an
+    up pack running an element): red on HEAD for the outage (exit 255,
+    stderr only), a bjobs killed at its timeout after listing another
+    array's pack, an unlisted pack, and a not-found line among other
+    complaints, each "Expected: UP, Actual: DEAD"; not-found and
+    listed-EXIT packs go DEAD (with the element EXIT 137), a not-found
+    pack inside missingGrace stays. A mutant accepting a mixed stderr
+    fails it.
+- [x] bsubpack saves state every 10s, so after a daemon crash a runner
   bsubbed after the last save is unknown to the restarted daemon, and
   sync.go's Running loop orders its agent to kill it; README's
   "Fidelity limits" says agents keep their runners across a daemon
@@ -13126,7 +13141,22 @@ observation from the 1g.3 run 3 soak.
   holds.
   - Red: scratch TestRedRestartKillsUnsavedRunner: "restarted daemon
     told the agent to kill its live runner(s) [900000001[1]]".
-- [ ] bsubpack's daemon oscillates under wr's bsub/bkill churn: it
+  - Fixed in developers/soak/bsubpack/bsub.go, store.go and daemon.go:
+    bsub records the array (new record) then calls save before
+    replying; save now holds a new saveMu for its whole run, so a save
+    that returns has written every earlier change (concurrent bsubs
+    share one write), and marks the state dirty again if the write
+    fails. If the save fails, bsub kills its new elements (killKeys, as
+    bkill -r) and replies with an LSF error. README "Fidelity limits"
+    now says so. Pinned in daemon_test.go TestDaemonCrash on a rig that
+    saves only hourly: state.json as it is when bsub replies is put back
+    after the daemon stops (a crash at that moment), LSF refuses new
+    packs, and the restarted daemon must report the runner RUN with its
+    pid alive; red on HEAD at the alive check (the restarted daemon
+    killed it). A second leaf makes the work dir unwritable: the bsub
+    exits 255 "saving state", its job is EXIT and never ran (red on
+    HEAD: exit 0). A mutant skipping the save fails the first leaf.
+- [x] bsubpack's daemon oscillates under wr's bsub/bkill churn: it
   submits new packs, then "bkilling surplus queued packs" picks the
   oldest queued packs (e.g. 826011[*], 826595[*] at 12:32 in the 1g.3
   run 3 first try), the ones nearest to starting in LSF's queue, while
@@ -13136,3 +13166,25 @@ observation from the 1g.3 run 3 soak.
   shortfall persists past one provisioning interval (hysteresis), so
   queued packs keep their queue position.
   - Evidence: bsubpack/soak-1g3r3/abort1/daemon.log 12:32:12-12:32:24.
+  - Fixed in developers/soak/bsubpack/packs.go and daemon.go: the trim
+    no longer limits candidates to packs queued over surplusAge (which
+    shielded the fresh packs and offered only the old ones); it takes
+    all queued packs newest first (sortedPacks now breaks submission
+    ties by array id then index, so within an array the highest index,
+    last in LSF's queue, goes first), and kills only once the surplus
+    has lasted surplusAge (5m). packsNeeded submits only once the
+    shortfall has lasted one provisioning interval (5s). Both waits use
+    the new lasted helper, which restarts a wait whenever its condition
+    lapses. provision gained a provisionAt(ctx, now) seam for the test.
+    README's "Packing runners" paragraph updated. Pinned in the new
+    packs_test.go TestProvision (recording launcher, synthetic clock):
+    red on HEAD with packs submitted at the first sight of a shortfall
+    ("Expected [[2001[1] 2001[2]]] to be empty"), the 6-minute-old pack
+    bkilled at once while the 1-minute-old one survived ("Expected
+    [200[1]] to be empty"; later [200[1] 300[1]]), and 400[2] killed
+    instead of 400[3]. Green: no submit within one interval, 2 packs
+    after it, a cleared shortfall restarts the wait; only 300[1] killed
+    and only after surplusAge, a lapsed surplus restarts the wait, and
+    400[3] goes first. Mutants without the newest-first reversal or
+    without the index tie-break fail it; existing TestDaemon stays
+    green.

@@ -27,6 +27,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net"
@@ -42,11 +43,14 @@ import (
 	. "github.com/smartystreets/goconvey/convey"
 )
 
+var errTestRefused = errors.New("test LSF refuses jobs")
+
 const (
 	testSlots     = 2
 	testWait      = 30 * time.Second
 	testPoll      = 50 * time.Millisecond
 	testHost      = "testhost"
+	stateWait     = 2*syncWait + minSyncGap // an agent's sync and the next
 	firstID       = "900000001"
 	submittedHome = "/submitted/home"
 	sleepingCmd   = "echo $LSB_JOBID $LSB_JOBINDEX $LSB_JOBNAME > %[1]s/$LSB_JOBID.$LSB_JOBINDEX.env; " +
@@ -57,10 +61,11 @@ const (
 // testLauncher runs packs as in-process agents, and lets a test say a pack
 // ended as LSF would.
 type testLauncher struct {
-	set   *settings
-	mu    sync.Mutex
-	seq   int
-	packs map[string]*testPack
+	set    *settings
+	mu     sync.Mutex
+	seq    int
+	packs  map[string]*testPack
+	refuse bool // submit fails, as when LSF takes no more jobs
 }
 
 type testPack struct {
@@ -72,6 +77,10 @@ type testPack struct {
 func (l *testLauncher) submit(_ context.Context, n int, _ string) ([]string, error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
+
+	if l.refuse {
+		return nil, errTestRefused
+	}
 
 	l.seq++
 
@@ -137,6 +146,14 @@ func (l *testLauncher) kill(_ context.Context, ids []string) {
 	}
 }
 
+// refuseSubmits makes later submits fail.
+func (l *testLauncher) refuseSubmits() {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	l.refuse = true
+}
+
 // endPack makes the pack look ended to states, as LSF says of a killed job.
 func (l *testLauncher) endPack(id string) {
 	l.mu.Lock()
@@ -177,16 +194,59 @@ func (l *testLauncher) stopAll() {
 	}
 }
 
-// testRig is a daemon serving a temp work dir, with its launcher.
-type testRig struct {
-	set      *settings
-	launcher *testLauncher
-	cancel   context.CancelFunc
-	served   chan error
-	outDir   string
+func TestDaemonCrash(t *testing.T) {
+	Convey("Given a bsubpack daemon that saves its state only hourly", t, func() {
+		r := newTestRigSaving(t, t.TempDir(), 10, time.Hour)
+		Reset(r.cleanup)
+
+		statePath := filepath.Join(r.set.dir, stateFile)
+
+		Convey("a runner bsubbed just before the daemon crashes keeps running under the restarted daemon", func() {
+			resp := r.bsubSleepers("wrp_c[1]")
+			So(resp.Exit, ShouldEqual, 0)
+
+			// what a daemon killed the moment it replied leaves on disk
+			saved, errRead := os.ReadFile(statePath)
+
+			So(waitFor(func() bool { return r.pidOf(1) > 0 && r.stateOf(firstID+"[1]") == stateRun }), ShouldBeTrue)
+
+			pid := r.pidOf(1)
+
+			So(r.stopDaemon(), ShouldBeNil)
+
+			if errRead == nil {
+				So(os.WriteFile(statePath, saved, fileMode), ShouldBeNil)
+			} else {
+				So(os.Remove(statePath), ShouldBeNil)
+			}
+
+			r.launcher.refuseSubmits()
+			r.start(t)
+
+			So(waitFor(func() bool { return r.stateOf(firstID+"[1]") == stateRun || !alive(pid) }), ShouldBeTrue)
+			time.Sleep(stateWait)
+			So(alive(pid), ShouldBeTrue)
+			So(r.stateOf(firstID+"[1]"), ShouldEqual, stateRun)
+		})
+
+		Convey("a bsub whose job cannot be saved fails, and its job never runs", func() {
+			So(os.Chmod(r.set.dir, 0o500), ShouldBeNil)
+			Reset(func() { os.Chmod(r.set.dir, 0o700) }) //nolint:errcheck // best effort
+
+			resp := r.bsubSleepers("wrp_f[1]")
+			So(resp.Exit, ShouldEqual, exitLSF)
+			So(resp.Stderr, ShouldContainSubstring, "saving")
+			So(r.stateOf(firstID+"[1]"), ShouldEqual, stateExit)
+
+			time.Sleep(stateWait)
+			So(r.envOf(firstID, 1), ShouldBeEmpty)
+		})
+	})
 }
 
-func newTestRig(t *testing.T, dir string, maxPacks int) *testRig {
+// newTestRigSaving is newTestRig with the daemon's periodic save every
+// saveEvery.
+func newTestRigSaving(t *testing.T, dir string, maxPacks int, saveEvery time.Duration) *testRig {
 	t.Helper()
 
 	set := &settings{
@@ -194,17 +254,36 @@ func newTestRig(t *testing.T, dir string, maxPacks int) *testRig {
 		agentIdle: 300 * time.Millisecond, packMaxAge: time.Hour, keepFinished: time.Hour, daemonIdle: time.Hour,
 	}
 
-	r := &testRig{set: set, launcher: &testLauncher{set: set, packs: map[string]*testPack{}}, outDir: t.TempDir()}
+	r := &testRig{
+		set: set, launcher: &testLauncher{set: set, packs: map[string]*testPack{}}, outDir: t.TempDir(),
+		saveEvery: saveEvery,
+	}
 	r.start(t)
 
 	return r
+}
+
+// testRig is a daemon serving a temp work dir, with its launcher.
+type testRig struct {
+	set       *settings
+	launcher  *testLauncher
+	cancel    context.CancelFunc
+	served    chan error
+	outDir    string
+	saveEvery time.Duration
+}
+
+func newTestRig(t *testing.T, dir string, maxPacks int) *testRig {
+	t.Helper()
+
+	return newTestRigSaving(t, dir, maxPacks, 100*time.Millisecond)
 }
 
 func (r *testRig) start(t *testing.T) {
 	t.Helper()
 
 	d := newDaemon(r.set, r.launcher, slog.New(slog.DiscardHandler))
-	d.every = loopIntervals{save: 100 * time.Millisecond, provision: 100 * time.Millisecond,
+	d.every = loopIntervals{save: r.saveEvery, provision: 100 * time.Millisecond,
 		poll: 200 * time.Millisecond, prune: time.Hour}
 
 	ln, err := (&net.ListenConfig{}).Listen(context.Background(), "tcp", "127.0.0.1:0")

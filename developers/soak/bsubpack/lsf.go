@@ -48,7 +48,16 @@ const (
 	bjobsMinCols = 3
 )
 
-var errBsubOutput = errors.New("unexpected real bsub output")
+// packNotFound is the state lsfLauncher.states gives a pack whose array bjobs
+// says is not found.
+const packNotFound = "NOTFOUND"
+
+var (
+	errBsubOutput = errors.New("unexpected real bsub output")
+	errBjobs      = errors.New("real bjobs failed")
+
+	notFoundRe = regexp.MustCompile(`^Job <(\d+)> is not found$`)
+)
 
 // lsfLauncher runs packs as real LSF job arrays, named bsubpack<tag>_<n>,
 // where tag is unique to the work dir.
@@ -121,11 +130,35 @@ func (l *lsfLauncher) submit(ctx context.Context, n int, queue string) ([]string
 	return ids, nil
 }
 
-// states asks bjobs -a about the packs' arrays.
+// states asks bjobs -a about the packs' arrays. A pack whose array bjobs says
+// is not found has state packNotFound; a pack bjobs neither lists nor says is
+// not found is left out. It is an error for bjobs to time out, or to exit
+// non-zero with any complaint other than "Job <id> is not found" lines, as LSF
+// does when it is down, since then its silence says nothing about the packs.
 func (l *lsfLauncher) states(ctx context.Context, ids []string) (map[string]string, error) {
+	stdout, stderr, err := l.runSplit(ctx, l.bjobs, packStatesArgs(ids))
+
+	notFound, onlyNotFound := parseNotFound(stderr)
+	if err != nil && (!isExitError(err) || !onlyNotFound) {
+		return nil, fmt.Errorf("%w: %w: %s", errBjobs, err, strings.TrimSpace(stderr))
+	}
+
+	states := parsePackStates(stdout)
+
+	for _, id := range ids {
+		if _, listed := states[id]; !listed && notFound[arrayOf(id)] {
+			states[id] = packNotFound
+		}
+	}
+
+	return states, nil
+}
+
+// packStatesArgs returns bjobs' args for the states of the packs' arrays.
+func packStatesArgs(ids []string) []string {
 	arrays := map[string]bool{}
 	for _, id := range ids {
-		arrays[strings.SplitN(id, "[", 2)[0]] = true //nolint:mnd // id[index]
+		arrays[arrayOf(id)] = true
 	}
 
 	args := make([]string, 0, len(arrays)+4) //nolint:mnd // the 4 options
@@ -135,14 +168,29 @@ func (l *lsfLauncher) states(ctx context.Context, ids []string) (map[string]stri
 		args = append(args, a)
 	}
 
-	// bjobs may exit non-zero when some id is not found, but still lists the
-	// rest
-	out, err := l.runStdout(ctx, l.bjobs, args)
-	if err != nil && out == "" && !isExitError(err) {
-		return nil, err
+	return args
+}
+
+// parseNotFound returns the job ids of bjobs' "Job <id> is not found" stderr
+// lines, and whether those are all the stderr says.
+func parseNotFound(stderr string) (map[string]bool, bool) {
+	ids := map[string]bool{}
+
+	for line := range strings.Lines(stderr) {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+
+		m := notFoundRe.FindStringSubmatch(line)
+		if m == nil {
+			return ids, false
+		}
+
+		ids[m[1]] = true
 	}
 
-	return parsePackStates(out), nil
+	return ids, true
 }
 
 // parsePackStates parses bjobs -o "jobid jobindex stat" lines.
@@ -163,6 +211,11 @@ func isExitError(err error) bool {
 	exitErr, ok := errors.AsType[*exec.ExitError](err)
 
 	return ok && exitErr != nil
+}
+
+// arrayOf returns the array id of a pack id, id[index].
+func arrayOf(id string) string {
+	return strings.SplitN(id, "[", 2)[0] //nolint:mnd // id[index]
 }
 
 // kill bkills the given packs, in batches.
@@ -187,12 +240,21 @@ func (l *lsfLauncher) run(ctx context.Context, exe string, args []string) (strin
 	return string(out), err
 }
 
-// runStdout runs a real LSF command, returning its stdout.
-func (l *lsfLauncher) runStdout(ctx context.Context, exe string, args []string) (string, error) {
+// runSplit runs a real LSF command, returning its stdout and stderr. A command
+// that outlives lsfTimeout or ctx is killed, and returns that as its error.
+func (l *lsfLauncher) runSplit(ctx context.Context, exe string, args []string) (string, string, error) {
 	ctx, cancel := context.WithTimeout(ctx, lsfTimeout)
 	defer cancel()
 
-	out, err := exec.CommandContext(ctx, exe, args...).Output()
+	var stdout, stderr strings.Builder
 
-	return string(out), err
+	cmd := exec.CommandContext(ctx, exe, args...)
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+
+	err := cmd.Run()
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		err = ctxErr
+	}
+
+	return stdout.String(), stderr.String(), err
 }

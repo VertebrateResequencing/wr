@@ -94,6 +94,33 @@ func (d *daemon) handleCmd(w http.ResponseWriter, r *http.Request) {
 	encodeJSON(w, resp)
 }
 
+// record adds the bsub's array and pending elements, returning their keys and
+// the reply, or nil keys and an error reply.
+func (d *daemon) record(b *bsubArgs, req *cmdReq) ([]string, cmdResp) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+
+	if d.stopping {
+		return nil, lsfError(errBsubStopping)
+	}
+
+	a := d.newArray(b, req)
+	keys := make([]string, 0, b.last-b.first+1)
+
+	for idx := b.first; idx <= b.last; idx++ {
+		e := &element{ID: a.ID, Index: idx, Array: b.isArray, State: statePend, Order: d.st.NextOrder}
+		d.st.NextOrder++
+		d.st.Elements[e.key()] = e
+		d.pendQ = append(d.pendQ, e.key())
+		keys = append(keys, e.key())
+	}
+
+	d.notify()
+	d.kickProvision()
+
+	return keys, cmdResp{Stdout: fmt.Sprintf("Job <%d> is submitted to queue <%s>.\n", a.ID, b.queue)}
+}
+
 // bsubArgs is what bsubpack takes from a bsub command line. Every option wr
 // passes, including scheduler_misc ones, takes a value; those not named here
 // are accepted and ignored.
@@ -198,33 +225,27 @@ func (b *bsubArgs) jobName(val string) error {
 	return nil
 }
 
-// bsub records a new fake array (or job) and its pending elements.
+// bsub records a new fake array (or job) and its pending elements, and saves
+// the state before replying, so a restarted daemon knows every job it handed
+// out. If that save fails, the bsub fails and its elements are killed.
 func (d *daemon) bsub(req *cmdReq) cmdResp {
 	b, err := parseBsub(req.Args)
 	if err != nil {
 		return lsfError(fmt.Errorf("bsubpack bsub: %w", err))
 	}
 
-	d.mu.Lock()
-	defer d.mu.Unlock()
-
-	if d.stopping {
-		return lsfError(errBsubStopping)
+	keys, resp := d.record(b, req)
+	if keys == nil {
+		return resp
 	}
 
-	a := d.newArray(b, req)
+	if err = d.save(); err != nil {
+		d.killKeys(keys)
 
-	for idx := b.first; idx <= b.last; idx++ {
-		e := &element{ID: a.ID, Index: idx, Array: b.isArray, State: statePend, Order: d.st.NextOrder}
-		d.st.NextOrder++
-		d.st.Elements[e.key()] = e
-		d.pendQ = append(d.pendQ, e.key())
+		return lsfError(fmt.Errorf("bsubpack bsub: saving state: %w", err))
 	}
 
-	d.notify()
-	d.kickProvision()
-
-	return cmdResp{Stdout: fmt.Sprintf("Job <%d> is submitted to queue <%s>.\n", a.ID, b.queue)}
+	return resp
 }
 
 func (d *daemon) newArray(b *bsubArgs, req *cmdReq) *array {
@@ -237,6 +258,22 @@ func (d *daemon) newArray(b *bsubArgs, req *cmdReq) *array {
 	d.st.Arrays[a.ID] = a
 
 	return a
+}
+
+// killKeys kills the given live elements, as bkill -r would.
+func (d *daemon) killKeys(keys []string) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+
+	now := time.Now()
+
+	for _, k := range keys {
+		if e := d.st.Elements[k]; e != nil {
+			d.killElement(e, true, now)
+		}
+	}
+
+	d.notify()
 }
 
 // internEnv stores env once however many arrays share it, returning its key.

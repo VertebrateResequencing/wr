@@ -35,12 +35,12 @@ const (
 	// submitBackoff is how long the daemon waits after a failed pack bsub.
 	submitBackoff = 30 * time.Second
 
-	// missingGrace is how long a submitted pack may be missing from bjobs
-	// before it is taken as gone (bjobs can lag a submission).
+	// missingGrace is how long after its submission bjobs may say a pack is
+	// not found before it is taken as gone (bjobs can lag a submission).
 	missingGrace = 2 * time.Minute
 
-	// surplusAge is how long a pack must have been queued in LSF before the
-	// daemon bkills it as surplus to the pending elements.
+	// surplusAge is how long queued packs must have been surplus to the
+	// pending elements before the daemon bkills them.
 	surplusAge = 5 * time.Minute
 )
 
@@ -49,55 +49,66 @@ type packLauncher interface {
 	// submit submits n packs to queue, returning their ids.
 	submit(ctx context.Context, n int, queue string) ([]string, error)
 
-	// states returns the LSF state of each of the given packs that LSF still
-	// knows.
+	// states returns the LSF state of each of the given packs that LSF lists,
+	// and packNotFound for each that LSF says it does not know. It errors,
+	// rather than leaving packs out, when LSF does not answer.
 	states(ctx context.Context, ids []string) (map[string]string, error)
 
 	// kill kills the given packs.
 	kill(ctx context.Context, ids []string)
 }
 
-// provision submits enough packs for the pending elements, or bkills packs
-// still queued that are surplus to them.
+// surplus returns the newest queued packs whose slots the pending elements do
+// not need.
+func (c capacity) surplus() []*pack {
+	excess := c.free - c.pending
+
+	var packs []*pack
+
+	for _, p := range c.queued {
+		if excess < p.Slots {
+			break
+		}
+
+		excess -= p.Slots
+		packs = append(packs, p)
+	}
+
+	return packs
+}
+
+// lasted records in since when a condition that holds began, returning
+// whether it has held for longer than wait.
+func lasted(since *time.Time, holds bool, now time.Time, wait time.Duration) bool {
+	if !holds {
+		*since = time.Time{}
+
+		return false
+	}
+
+	if since.IsZero() {
+		*since = now
+	}
+
+	return now.Sub(*since) > wait
+}
+
+// provision submits enough packs for the pending elements once they have been
+// short of slots for one provisioning interval, or bkills the newest packs
+// still queued once those have been surplus to them for surplusAge. Both waits
+// stop wr's bsub and bkill churn from swapping queued packs, which keep their
+// places in LSF's queue, for new ones at the back of it.
 func (d *daemon) provision(ctx context.Context) {
-	d.mu.Lock()
-	n, queue := d.packsNeeded(time.Now())
-	d.mu.Unlock()
-
-	if n == 0 {
-		d.trimQueued(ctx)
-
-		return
-	}
-
-	ids, err := d.launcher.submit(ctx, n, queue)
-	now := time.Now()
-
-	d.mu.Lock()
-	defer d.mu.Unlock()
-
-	if err != nil {
-		d.log.Error("submitting packs failed", "n", n, "err", err)
-		d.backoff = now.Add(submitBackoff)
-
-		return
-	}
-
-	for _, id := range ids {
-		d.st.Packs[id] = &pack{ID: id, State: packQueued, Slots: d.set.slots, Submitted: now}
-	}
-
-	d.dirty = true
-	d.log.Info("submitted packs", "ids", ids, "queue", queue)
+	d.provisionAt(ctx, time.Now())
 }
 
 // capacity is the room for pending elements on live packs.
 type capacity struct {
-	free     int // free slots on packs that are queued or taking elements
-	live     int // packs queued or up
-	pending  int // pending elements
-	queue    string
-	surplusQ []*pack // queued packs old enough to bkill as surplus, newest first
+	free    int // free slots on packs that are queued or taking elements
+	live    int // packs queued or up
+	pending int // pending elements
+	queue   string
+	queued  []*pack // packs queued in LSF, newest (last in LSF's queue) first
 }
 
 // measure works out the capacity. Callers hold mu.
@@ -120,7 +131,7 @@ func (d *daemon) measure(now time.Time) capacity {
 		c.add(p, loads[p.ID], now, d.set.packMaxAge)
 	}
 
-	slices.Reverse(c.surplusQ)
+	slices.Reverse(c.queued)
 
 	return c
 }
@@ -135,13 +146,44 @@ func (c *capacity) add(p *pack, load int, now time.Time, maxAge time.Duration) {
 	switch {
 	case p.State == packQueued:
 		c.free += p.Slots
-
-		if now.Sub(p.Submitted) > surplusAge {
-			c.surplusQ = append(c.surplusQ, p)
-		}
+		c.queued = append(c.queued, p)
 	case p.taking(now, maxAge):
 		c.free += max(p.Slots-load, 0)
 	}
+}
+
+// provisionAt is provision as of now.
+func (d *daemon) provisionAt(ctx context.Context, now time.Time) {
+	d.mu.Lock()
+	n, queue := d.packsNeeded(now)
+	d.mu.Unlock()
+
+	if n == 0 {
+		d.trimQueued(ctx, now)
+
+		return
+	}
+
+	began := time.Now()
+	ids, err := d.launcher.submit(ctx, n, queue)
+	now = now.Add(time.Since(began)) // a real bsub can take a while
+
+	d.mu.Lock()
+	defer d.mu.Unlock()
+
+	if err != nil {
+		d.log.Error("submitting packs failed", "n", n, "err", err)
+		d.backoff = now.Add(submitBackoff)
+
+		return
+	}
+
+	for _, id := range ids {
+		d.st.Packs[id] = &pack{ID: id, State: packQueued, Slots: d.set.slots, Submitted: now}
+	}
+
+	d.dirty = true
+	d.log.Info("submitted packs", "ids", ids, "queue", queue)
 }
 
 // packsNeeded returns how many packs to submit, and to which queue. Callers
@@ -154,7 +196,7 @@ func (d *daemon) packsNeeded(now time.Time) (int, string) {
 	c := d.measure(now)
 
 	deficit := c.pending - c.free
-	if deficit <= 0 {
+	if !lasted(&d.shortfallSince, deficit > 0, now, d.every.provision) {
 		return 0, ""
 	}
 
@@ -163,24 +205,25 @@ func (d *daemon) packsNeeded(now time.Time) (int, string) {
 	return min(n, max(d.set.maxPacks-c.live, 0)), c.queue
 }
 
-// trimQueued bkills packs queued in LSF for a while that the pending elements
-// do not need.
-func (d *daemon) trimQueued(ctx context.Context) {
+// trimQueued bkills the newest packs queued in LSF that the pending elements
+// have not needed for surplusAge, so the older keep their queue places.
+func (d *daemon) trimQueued(ctx context.Context, now time.Time) {
 	d.mu.Lock()
 
-	c := d.measure(time.Now())
-	excess := c.free - c.pending
+	surplus := d.measure(now).surplus()
 
-	var ids []string
+	if !lasted(&d.surplusSince, len(surplus) > 0, now, surplusAge) {
+		d.mu.Unlock()
 
-	for _, p := range c.surplusQ {
-		if excess < p.Slots {
-			break
-		}
+		return
+	}
 
-		excess -= p.Slots
+	d.surplusSince = time.Time{}
+	ids := make([]string, 0, len(surplus))
+
+	for _, p := range surplus {
 		ids = append(ids, p.ID)
-		d.markDead(p, time.Now())
+		d.markDead(p, now)
 	}
 
 	d.mu.Unlock()
@@ -192,7 +235,8 @@ func (d *daemon) trimQueued(ctx context.Context) {
 }
 
 // pollPacks asks LSF about the live packs, and takes those it says ended, or
-// has not known for missingGrace, as dead.
+// says it does not know once they were submitted missingGrace ago, as dead.
+// Packs LSF neither lists nor disowns are left as they are.
 func (d *daemon) pollPacks(ctx context.Context) {
 	d.mu.Lock()
 
@@ -230,9 +274,9 @@ func (d *daemon) applyPackStates(ids []string, states map[string]string, now tim
 			continue
 		}
 
-		stat, known := states[id]
-		if (!known && now.Sub(p.Submitted) > missingGrace) || packEnded(stat) {
-			d.log.Info("pack gone", "id", id, "lsfState", stat, "known", known)
+		stat := states[id]
+		if (stat == packNotFound && now.Sub(p.Submitted) > missingGrace) || packEnded(stat) {
+			d.log.Info("pack gone", "id", id, "lsfState", stat)
 			d.markDead(p, now)
 		}
 	}
