@@ -1,0 +1,13 @@
+nondurable source=d1 inside=0 outside=0 runs=10000 outsidePct=0.0000
+totals ok
+doubles inside=0 outside=2 acknowledged=0
+missing ran=8 absent=0 excused=0
+peakRUN=6100
+double portal_split R.1 outside reserved=4400 acknowledged=no
+double portal_stats W.1 outside reserved=5400 acknowledged=no
+killed portal_compress P.1 outside reserved=4000
+killed portal_dedupe Q.1 outside reserved=4200
+killed portal_merge S.1 outside reserved=4600
+killed portal_qc T.1 outside reserved=4800
+killed portal_index U.1 outside reserved=5000
+killed portal_sort V.1 outside reserved=5200

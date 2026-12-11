@@ -1,0 +1,5 @@
+t=1969-12-31T20:16:40-0500 lvl=info msg="reserved a job" key=4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d cmd="/soak/prodsim-1/psimjob.sh portal_merge S.1 1.0 100 2" attempts=0
+t=1969-12-31T20:16:40-0500 lvl=info msg="will start executing" key=4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d cmd="/soak/prodsim-1/psimjob.sh portal_merge S.1 1.0 100 2"
+t=1969-12-31T20:16:40-0500 lvl=info msg="started executing" jobkey=4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d cmd="/soak/prodsim-1/psimjob.sh portal_merge S.1 1.0 100 2" pid=401
+t=1969-12-31T20:16:45-0500 lvl=warn msg="kill requested externally" jobkey=4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d caller=clog.go:338 caller=clog.go:338
+t=1969-12-31T20:16:45-0500 lvl=warn msg="jobqueue Execute(4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d): killed by user request; closing stderr/out of the cmd also failed: close |0: bad file descriptor" caller=clog.go:338 caller=clog.go:338

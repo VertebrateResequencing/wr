@@ -1,0 +1,8 @@
+jobscomplete	1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a	portal_compress	P.1	complete	0	2	node-9	901	1	2
+jobscomplete	2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b	portal_dedupe	Q.1	complete	0	2	node-9	901	1	2
+jobscomplete	3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c	portal_split	R.1	complete	0	2	node-9	901	1	2
+jobscomplete	4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d	portal_merge	S.1	complete	0	2	node-9	901	1	2
+jobscomplete	5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e	portal_qc	T.1	complete	0	2	node-9	901	1	2
+jobscomplete	6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f	portal_index	U.1	complete	0	2	node-9	901	1	2
+jobscomplete	7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a	portal_sort	V.1	complete	0	2	node-9	901	1	2
+jobscomplete	8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b	portal_stats	W.1	complete	0	2	node-9	901	1	2

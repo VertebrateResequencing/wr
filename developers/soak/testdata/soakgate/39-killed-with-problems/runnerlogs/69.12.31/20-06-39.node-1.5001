@@ -1,0 +1,5 @@
+t=1969-12-31T20:06:40-0500 lvl=info msg="reserved a job" key=1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a cmd="/soak/prodsim-1/psimjob.sh portal_compress P.1 1.0 100 2" attempts=0
+t=1969-12-31T20:06:40-0500 lvl=info msg="will start executing" key=1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a cmd="/soak/prodsim-1/psimjob.sh portal_compress P.1 1.0 100 2"
+t=1969-12-31T20:06:40-0500 lvl=info msg="started executing" jobkey=1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a cmd="/soak/prodsim-1/psimjob.sh portal_compress P.1 1.0 100 2" pid=101
+t=1969-12-31T20:06:45-0500 lvl=warn msg="kill requested externally" jobkey=1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a caller=clog.go:338 caller=clog.go:338
+t=1969-12-31T20:06:45-0500 lvl=warn msg="jobqueue Execute(1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a): killed by user request; killing the cmd also failed: os: process already finished" caller=clog.go:338 caller=clog.go:338

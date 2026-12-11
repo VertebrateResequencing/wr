@@ -1,0 +1,5 @@
+t=1969-12-31T20:20:00-0500 lvl=info msg="reserved a job" key=5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e cmd="/soak/prodsim-1/psimjob.sh portal_qc T.1 1.0 100 2" attempts=0
+t=1969-12-31T20:20:00-0500 lvl=info msg="will start executing" key=5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e cmd="/soak/prodsim-1/psimjob.sh portal_qc T.1 1.0 100 2"
+t=1969-12-31T20:20:00-0500 lvl=info msg="started executing" jobkey=5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e cmd="/soak/prodsim-1/psimjob.sh portal_qc T.1 1.0 100 2" pid=501
+t=1969-12-31T20:20:05-0500 lvl=warn msg="kill requested externally" jobkey=5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e caller=clog.go:338 caller=clog.go:338
+t=1969-12-31T20:20:05-0500 lvl=warn msg="jobqueue Execute(5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e): killed by user request; behaviour(s) also had problem(s): cleanup: exit status 1" caller=clog.go:338 caller=clog.go:338

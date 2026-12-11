@@ -1,0 +1,8 @@
+portal_compress	P.1	no-outage	node-1	4000000	4005000	node-9	4100000	4105000	0
+portal_dedupe	Q.1	no-outage	node-2	4200000	4205000	node-9	4300000	4305000	0
+portal_split	R.1	no-outage	node-3	4400000	4405000	node-9	4500000	4505000	0
+portal_merge	S.1	no-outage	node-4	4600000	4605000	node-9	4700000	4705000	0
+portal_qc	T.1	no-outage	node-5	4800000	4805000	node-9	4900000	4905000	0
+portal_index	U.1	no-outage	node-6	5000000	5005000	node-9	5100000	5105000	0
+portal_sort	V.1	no-outage	node-7	5200000	5205000	node-9	5300000	5305000	0
+portal_stats	W.1	no-outage	node-8	5400000	5405000	node-9	5500000	5505000	0

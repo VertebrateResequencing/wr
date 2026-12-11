@@ -54,18 +54,22 @@ the runner logs hold several reservations of the job by that pid, the one neares
 start is used.
 
 A doubles.tsv row is no double, but is printed "killed", if its first run's own reservation was
-killed: that runner log has the exact line msg="jobqueue Execute(<key>): killed by user request"
-for its key after the reservation's "reserved a job" line and before the log's next one, logged
-no later than the second run's start (in whole seconds). A kill of any other reservation by the
-same runner, earlier or later, says nothing about this run, so its row still counts.
-The runner logs that exact line only when the command's wait status was not 0 after a kill and
-the manager accepted the job's bury at the first try; a buried job runs again only once kicked or
-retried. Errors killing the command, closing its output, running behaviours or unmounting do not
-change the line, as Execute drops them when the command's own outcome buries the job.
+killed: that runner log has the line msg="jobqueue Execute(<key>): killed by user request" for
+its key, optionally followed by the problems Execute met besides the kill (each "; <phrase>:
+<error>", the phrase being one of execProblems' in jobqueue/client.go: killing the command,
+closing its output, running behaviours, deleting the mount cache or unmounting, such as "; killing
+the cmd also failed: os: process already finished" when the command exited as it was killed),
+after the reservation's "reserved a job" line and before the log's next one, logged no later than
+the second run's start (in whole seconds). A kill of any other reservation by the same runner,
+earlier or later, says nothing about this run, so its row still counts.
+The runner logs that line only when the command's wait status was not 0 after a kill; it ends
+with the reason or its problems only when the manager accepted the job's bury at the first try.
+A buried job runs again only once kicked or retried.
 psimjob.sh writes its status-0 end marker before it exits, so a stop's kill landing between them
-leaves an exit-0 marker for a run that was killed. A kill line with text before or after that
-reason (a kill before the command started, a signal after the command exited, a bury that needed
-retries, a high-memory note) is not matched, so its row still counts as a double. A reservation
+leaves an exit-0 marker for a run that was killed. A kill line with other text before or after
+that reason and its problems (a kill before the command started, a signal after the command
+exited, a bury that needed retries, a high-memory note) is not matched, so its row still counts
+as a double. A reservation
 that logged "command ran OK" was archived and never has the kill line, but a killed row is still
 acknowledged when an earlier reservation's OK line falls in its first run's start second; it is
 then counted nowhere.
@@ -117,7 +121,15 @@ ROTATED = re.compile(r'^log-(\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}\.\d{3})(?:\.gz)
 RES = re.compile(r'msg="reserved a job" key=([0-9a-f]{32}) cmd="\S*psimjob\.sh (\S+) (\S+) ')
 PID = re.compile(r' pid=(\d+)')
 OK = re.compile(r'msg="command ran OK" key=([0-9a-f]{32}) ')
-KILLED = re.compile(r'msg="jobqueue Execute\(([0-9a-f]{32})\): killed by user request"')
+# the phrases jobqueue's Execute puts before each problem it appends to a killed run's reason
+# (execProblems.add in jobqueue/client.go)
+PROBLEMS = ('killing the cmd also failed', 'closing stderr/out of the cmd also failed',
+            'behaviour(s) also had problem(s)', 'deleting the un-uploaded mount cache also failed',
+            'unmounting also caused problem(s)')
+STOP_RESERVING = '; recovered on a new server; you should stop reserving'  # a bury that needed retries
+KILLED = re.compile(r'msg="jobqueue Execute\(([0-9a-f]{32})\): killed by user request'
+                    r'(?:; (?:' + '|'.join(re.escape(p) for p in PROBLEMS) + r'): '
+                    r'(?:(?!' + re.escape(STOP_RESERVING) + r')(?:[^"\\]|\\.))*)?"')
 RUN = re.compile(r'\bRUN=(\d+)')
 
 Window = tuple[int, int]

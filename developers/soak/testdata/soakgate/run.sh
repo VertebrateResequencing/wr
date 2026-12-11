@@ -38,11 +38,16 @@
 #   notDurable.
 # - WAIT loosened to the bare 'reservation wait': serverWaitStats.report is the
 #   only writer of that text in wr's logs.
-# KILLED's prefix, with or without msg=", and its closing quote are not in that
-# list: case 31 pins them with M.1 (a signal error leads the kill reason, as
-# "sigErr; myerr") and H.1 (text after it). wr also wraps the reason when a kill
-# lands before the command started, but that run has no S marker, so it is
-# never a doubles row's first run.
+# - KILLED taking any "; <text>: " in place of PROBLEMS' phrases: the only
+#   text Execute puts after a kill reason is a problem introduced by one of
+#   them, or STOP_RESERVING, which has no ": ".
+# KILLED's prefix, with or without msg=", its closing quote, its problem
+# suffix and STOP_RESERVING guard are not in that list: case 31 pins the first
+# two with M.1 (a signal error leads the kill reason, as "sigErr; myerr") and
+# H.1 (text after it); case 39 pins each PROBLEMS phrase (P.1 and S.1 to V.1),
+# a value with escaped quotes (U.1), and retry text after a problem (R.1, W.1).
+# wr also wraps the reason when a kill lands before the command started, but
+# that run has no S marker, so it is never a doubles row's first run.
 set -u
 
 here=$(cd "$(dirname "$0")" && pwd)
