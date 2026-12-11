@@ -12706,3 +12706,18 @@ Batched with the A9 findings.
   the orchestrator's check.
 
 Spec-free pass 2 is complete with findings; spec-free pass 3 follows.
+
+## Spec-free pass 3, area A5 (backup/compact/export), 2026-12-11
+
+A1-A4 of spec-free pass 3 were clean at 50e74e68.
+
+- [ ] fd5aff44's staged read still streams 16MiB+1025 bytes of a non-bbolt,
+  non-tar S3 object at db_bk (copyBoltHead's second copyAtMost) into the
+  backup stage on every failing tick (~46GB/day of egress at a 30s tick),
+  though hasSecondBoltMeta needs only 12 bytes at each of 15 page sizes;
+  and no test bounds it (an unbounded io.Copy mutant passes). Decision:
+  probe each second-meta location with a ranged read (bounded by the
+  object's size), so a failing tick reads about 1KiB plus the probes, and
+  pin it.
+  - Red: TestS3A5BigNotBoltReadEveryTick (scratch; 32MiB non-bbolt
+    object, 3 ticks): "served 50334723 bytes", expected < 1MiB.
