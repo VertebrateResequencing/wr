@@ -853,18 +853,19 @@ func TestStoreConvert(t *testing.T) {
 		})
 
 		for _, occupant := range []struct {
-			name  string
-			place func(path string)
+			name      string
+			place     func(path string)
+			nextStart error
 		}{
-			{"a file", func(path string) { plantFileHolding(path, convertForeignContent) }},
+			{"a file", func(path string) { plantFileHolding(path, convertForeignContent) }, errConvertDBFileTaken},
 			{"a new bbolt database, as an older wr manager makes", func(path string) {
 				logConvertHook.Store(nil)
 				writeConvertFixture(path)
-			}},
+			}, errBoltPreExists},
 		} {
 			Convey("when step 5's rename fails as "+occupant.name+" is put at dbFile while the store is built, "+
-				"starting fails with errConvertDBFileTaken saying to move it away, and once that is done the "+
-				"next start converts", func() {
+				"starting fails with errConvertDBFileTaken saying to move it away, the next start refuses too, "+
+				"and once that is done the next start converts", func() {
 				setConvertHook(func(at convertPoint) error {
 					if at == convertAtPublishing {
 						occupant.place(dbFile)
@@ -880,6 +881,10 @@ func TestStoreConvert(t *testing.T) {
 				So(sha256Of(dbFile+convertPreSuffix), ShouldEqual, original)
 
 				logConvertHook.Store(nil)
+
+				_, _, err = openStore(ctx, convertStoreConfig(dbFile))
+				So(err, ShouldWrap, occupant.nextStart)
+				So(sha256Of(dbFile+convertPreSuffix), ShouldEqual, original)
 
 				So(os.Rename(dbFile, filepath.Join(dir, "aside")), ShouldBeNil)
 
@@ -906,6 +911,31 @@ func TestStoreConvert(t *testing.T) {
 			logConvertHook.Store(nil)
 
 			So(os.Chmod(dir, logStoreDirPerm), ShouldBeNil)
+			So(convertedAnswers(ctx, dbFile, f), ShouldResemble, fromBolt)
+			So(sha256Of(dbFile+convertPreSuffix), ShouldEqual, original)
+		})
+
+		conveyUnlessRoot("when step 3's directory fsync fails after its rename, starting fails saying where the "+
+			"bbolt file is kept, and the next start converts", func() {
+			setConvertHook(func(at convertPoint) error {
+				if at == convertAtCreated {
+					// the rename needs only write and search permission, the
+					// fsync's open of the directory read permission
+					return os.Chmod(dir, 0o300)
+				}
+
+				return nil
+			})
+			Reset(func() { So(os.Chmod(dir, logStoreDirPerm), ShouldBeNil) })
+
+			_, _, err := openStore(ctx, convertStoreConfig(dbFile))
+			So(err, ShouldWrap, fs.ErrPermission)
+			So(os.Chmod(dir, logStoreDirPerm), ShouldBeNil)
+			soResumable(dbFile, err)
+			soResumeAdvised(dbFile, err, false)
+
+			logConvertHook.Store(nil)
+
 			So(convertedAnswers(ctx, dbFile, f), ShouldResemble, fromBolt)
 			So(sha256Of(dbFile+convertPreSuffix), ShouldEqual, original)
 		})

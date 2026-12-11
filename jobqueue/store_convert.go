@@ -576,8 +576,8 @@ func boltOpenErrorThatIsNotCorruption(err error, dbFile string) error {
 	return openErrorThatIsNotCorruption(err, dbFile)
 }
 
-// failedLeft is failed for err, an error of step 4 or of step 5 before its
-// rename is done, adding to one failed leaves for a later open to resume (see
+// failedLeft is failed for err, an error of step 3 once its rename is done,
+// of step 4, or of step 5 before its rename is done, adding to one failed leaves for a later open to resume (see
 // resumable) where the bbolt file, at its pre name since step 3, and
 // ".converting" are, and what to do: nothing, for the next open to resume it,
 // once the reported problem is resolved if it is ErrDBUnreadable, or put the
@@ -741,8 +741,10 @@ func checkFreeSpaceFor(boltFile, name, dir, configuredDir string) error {
 // renameIntoPlace makes ".converting" durable and renames it to dbFile. Step
 // 3 left nothing at dbFile, so a rename failing with something there, as an
 // older wr manager makes a new database while the store is built, returns
-// checkDBFileFree's errConvertDBFileTaken in place of the rename's error, as
-// the next open refuses the same way until it is moved away.
+// checkDBFileFree's errConvertDBFileTaken in place of the rename's error. The
+// next open refuses too until it is moved away: with the resumed
+// errBoltPreExists when it is a bbolt file, with errConvertDBFileTaken
+// otherwise.
 func (c *boltConversion) renameIntoPlace() error {
 	if err := syncDir(c.converting); err != nil {
 		return err
@@ -1485,7 +1487,8 @@ func (c *boltConversion) begin() error {
 }
 
 // setAside is step 3: it renames a bbolt file still at dbFile to its pre
-// name, durably.
+// name, durably. An error once the rename is done is advised as step 4's (see
+// failedLeft), as the bbolt file is then kept at its pre name.
 func (c *boltConversion) setAside() error {
 	if c.source != c.dbFile {
 		return nil
@@ -1498,10 +1501,10 @@ func (c *boltConversion) setAside() error {
 	c.source = c.pre
 
 	if err := syncDir(filepath.Dir(c.dbFile)); err != nil {
-		return err
+		return c.failedLeft(err)
 	}
 
-	return callConvertHook(convertAtRenamed)
+	return c.failedLeft(callConvertHook(convertAtRenamed))
 }
 
 // publish is step 5: it makes ".converting" durable, renames it to dbFile,

@@ -2852,7 +2852,10 @@ func (s *Server) prepareReadyJob(ctx context.Context, items *racReadyItems, i in
 // is recomputed as before, since no run of it is in progress.
 //
 // item is the job's queue item, looked up before the call: an item looked up
-// earlier is checked just the same, as its state is read here.
+// earlier is checked just the same, as its state is read here. A nil item must
+// have been looked up just before the call (see racReadyItems.item), as one
+// looked up earlier may since have moved to the job's new key and been
+// reserved.
 func recomputeIfStillReady(item *queue.Item, job *Job, jobOverride uint8, rec *scheduler.Requirements) {
 	job.Lock()
 	defer job.Unlock()

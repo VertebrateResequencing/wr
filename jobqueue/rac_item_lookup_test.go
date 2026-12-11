@@ -249,6 +249,85 @@ func TestRACCycleChecksTheItemOfAJobModifiedSinceItsSnapshot(t *testing.T) {
 	}
 }
 
+// TestRACCycleLooksUpAgainAJobWithNoItemInItsChunk covers a rac cycle that
+// looks up a chunk of items while a `wr mod` has changed a job's key but not
+// yet moved its item to it, so the chunk has no item for the job. The modify
+// then finishes and a reserve takes the job before the cycle reaches it: the
+// cycle must look the job's item up again and so leave the running job at the
+// size it was reserved at, not recompute it as for a job that left the queue.
+func TestRACCycleLooksUpAgainAJobWithNoItemInItsChunk(t *testing.T) {
+	ctx := context.Background()
+
+	Convey("Given a rac cycle whose chunk lookup falls between a modify's key change and its item's move", t,
+		func() {
+			s, q, data, _ := racLookupFixture(ctx, &jqs.Requirements{RAM: racLookupLearnedRAM, DiskSet: true})
+
+			Reset(func() { So(q.Destroy(), ShouldBeNil) })
+
+			candidates := s.snapshotReadyJobs(data)
+			job := candidates[1].job
+			oldKey := job.Key()
+
+			job.Lock()
+			job.Cmd = "echo rac-lookup modified"
+			job.invalidateDerivedLocked()
+			job.Unlock()
+
+			newKey := job.Key()
+			So(newKey, ShouldNotEqual, oldKey)
+
+			// holding the job stops the cycle at it, once the chunk was looked
+			// up for the first candidate
+			job.Lock()
+
+			done := make(chan struct{})
+
+			go func() {
+				defer close(done)
+
+				s.scheduleReadyJobsByPriority(ctx, q, make(map[string]*sgroup), candidates, racLimitRunnerCmd,
+					make(map[string]*jqs.Requirements))
+			}()
+
+			// the cycle has reached the held job once it counts its work: the
+			// first candidate's work looked up the chunk. A cycle that never
+			// gets there within 10s, a thousand times its usual time, is stuck.
+			deadline := time.Now().Add(10 * time.Second)
+			for s.racScanWork.Load() < 2 && time.Now().Before(deadline) {
+				time.Sleep(time.Millisecond)
+			}
+
+			reached := s.racScanWork.Load()
+
+			// the modify finishes moving the item, and a runner reserves the job
+			errCK := q.ChangeKey(oldKey, newKey)
+			errRG := q.SetReserveGroup(newKey, "modified")
+			item, errR := q.Reserve("modified", 0)
+
+			job.Unlock()
+
+			select {
+			case <-done:
+			case <-time.After(10 * time.Second):
+				So("the cycle never finished", ShouldBeEmpty)
+			}
+
+			So(reached, ShouldEqual, 2)
+			So(errCK, ShouldBeNil)
+			So(errRG, ShouldBeNil)
+			So(errR, ShouldBeNil)
+			So(item.Key, ShouldEqual, newKey)
+
+			Convey("the cycle leaves the running job's requirements as they were", func() {
+				job.RLock()
+				ram := job.Requirements.RAM
+				job.RUnlock()
+
+				So(ram, ShouldEqual, racLookupRAM)
+			})
+		})
+}
+
 // TestRACCycleAfterQueueDestroyed covers a rac cycle that runs once its queue
 // has been destroyed, as one can while the manager shuts down: it looks up no
 // items, so it recomputes each job as for a job that left the queue, and does

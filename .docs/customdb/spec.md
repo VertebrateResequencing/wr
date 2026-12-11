@@ -3363,8 +3363,9 @@ A fault is not the converter's own panic, so it is never
 `errConvertPanicked`.
 
 Amended 2026-12-10 (spec-free pass 1, A7), revised 2026-12-11 (spec-free
-passes 2 and 3, A7): a failure of step 4, or of step 5 before its rename is done,
-that leaves the conversion for the next open to resume says where the
+passes 2 to 4, A7): a failure of step 3 once its rename is done (its
+directory fsync), of step 4, or of step 5 before its rename is done, that
+leaves the conversion for the next open to resume says where the
 bbolt file is kept and the conversion left, and what to do: nothing, as
 it resumes when the database is next opened (once the reported problem is
 resolved, for `ErrDBUnreadable`, such as an EIO opening the kept file), or
@@ -3374,11 +3375,14 @@ is not taken for corruption, so not abandoned. A manager start adds
 ", then start wr again"; `wr manager compact` does not. It still wraps its
 cause. A failure of step 5's rename while something is at `dbFile`, such as
 a new database an older wr manager made while the store was built, is
-instead the `errConvertDBFileTaken` a resumed conversion's start gives
-(amended 2026-12-04), saying to move it away to resume, as the next start
-cannot resume until it is, and renaming the pre name back would fail or
-replace it. One that says what to do already, as a manager start's advice does
-for `errStoreNameTaken`, is not advised twice, and an `ErrDBUnreadable` is
+instead `errConvertDBFileTaken`, saying to move it away to resume, as the
+next start cannot resume until it is, and renaming the pre name back would
+fail or replace it. That next start refuses with the resumed
+`errBoltPreExists` below when what is at `dbFile` is a bbolt file, and
+with the `errConvertDBFileTaken` a resumed conversion's start gives
+(amended 2026-12-04) otherwise; either leaves the files as they are.
+One that says what to do already, as a manager start's advice does for
+`errStoreNameTaken`, is not advised twice, and an `ErrDBUnreadable` is
 given this advice in place of a manager start's "so resolve the reported
 problem and start wr again". Step 1's `errBoltPreExists` says the file at
 the pre name may be an older copy of the database and to move it aside;

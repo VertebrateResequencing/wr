@@ -12965,19 +12965,38 @@ settled).
 
 A6 was clean at 3840d9e4.
 
-- [ ] renameIntoPlace's doc (and the E1 amendment / eab230a7 entry) say a
+- [x] renameIntoPlace's doc (and the E1 amendment / eab230a7 entry) say a
   later open refuses the same way when dbFile is taken, but with a bbolt
   file at dbFile the next start gives the resumed errBoltPreExists
   instead. Both messages are data-safe. Decision: reword the doc and the
   amendment to say so.
   - Red: TestS4A7PublishTakenByBoltNextStartSame (scratch).
-- [ ] A failure after step 3's rename (the directory fsync, or the
+  - Approach: renameIntoPlace's doc in `jobqueue/store_convert.go` and the
+    E1 amendment of 2026-12-10 in `.docs/customdb/spec.md` say the next
+    start refuses until the occupant is moved away: with the resumed
+    errBoltPreExists when it is a bbolt file, with errConvertDBFileTaken
+    otherwise.
+  - Tests: TestStoreConvert's step 5 occupant cases in
+    `jobqueue/store_convert_test.go` now also start again before moving
+    the occupant away and assert errConvertDBFileTaken for a file and
+    errBoltPreExists for a bbolt database, the pre name unchanged.
+- [x] A failure after step 3's rename (the directory fsync, or the
   convertAtRenamed hook) returns a bare error though the bbolt file has
   moved to its pre name and dbFile is gone. Decision: return
   c.failedLeft(err) for errors after c.source = c.pre in setAside, as
   step 5's pre-rename errors are.
   - Red: TestS4A7Step3SyncFailureAdvice (scratch): "open .../001:
     permission denied" with no kept/back-out advice.
+  - Approach: setAside in `jobqueue/store_convert.go` returns
+    c.failedLeft for the directory fsync's and the convertAtRenamed
+    hook's errors; failedLeft's doc and the spec amendment name step 3
+    once its rename is done.
+  - Tests: TestStoreConvert's "when step 3's directory fsync fails after
+    its rename" case in `jobqueue/store_convert_test.go` (directory made
+    0300 at convertAtCreated, so the rename succeeds and the fsync's open
+    fails) asserts the files are left to resume, the kept/back-out
+    advice, and that the next start converts. Red on HEAD: the error
+    ended "permission denied" without the advice.
 
 Batched with any A8/A9 findings.
 
@@ -12995,6 +13014,17 @@ Batched with any A8/A9 findings.
   item is trusted; pin it; check rac speed is unchanged.
   - Red: TestS4A8RACLookupDuringModifyWindow (scratch): "Expected: 100
     Actual: 2000"; passes with the Get fallback.
+  - Approach: racReadyItems.item in `jobqueue/ready_prepare.go` trusts
+    only a non-nil item from the chunk; for a nil one it does q.Get of
+    the job's current key, so at recompute time, before
+    recomputeIfStillReady takes the job's lock (its doc in
+    `jobqueue/server.go` says a nil item must be that fresh). No rac
+    benchmark reaches the fallback (counted in a scratch copy), so their
+    cost is one nil check per job; before/after medians are within load
+    noise.
+  - Tests: TestRACCycleLooksUpAgainAJobWithNoItemInItsChunk in
+    `jobqueue/rac_item_lookup_test.go`; red on HEAD with "Expected: 100
+    Actual: 2000", green with -race -count 20.
 
 ## Spec-free pass 4, area A9 (cmd/tooling/docs), 2026-12-11
 

@@ -241,20 +241,32 @@ func newRACReadyItems(q *queue.Queue, candidates []readyJobCandidate) *racReadyI
 
 // item returns the queue item of the ith candidate, or nil if it has none.
 // Asked for an item outside the chunk last looked up, it looks up the chunk of
-// candidates starting with this one.
+// candidates starting with this one. Only an item the chunk found is trusted:
+// one it did not find is looked up again by the job's current key, as the
+// chunk may have been looked up while a `wr mod` had changed the job's key but
+// not yet moved its item to it, and the item may since have left ready.
 func (r *racReadyItems) item(i int) *queue.Item {
 	if i < r.from || i >= r.from+len(r.items) {
 		r.lookUp(i)
 	}
 
-	return r.items[i-r.from]
+	if item := r.items[i-r.from]; item != nil {
+		return item
+	}
+
+	item, err := r.q.Get(r.candidates[i].job.Key())
+	if err != nil {
+		return nil
+	}
+
+	return item
 }
 
 // lookUp looks up the items of up to racItemChunk candidates, starting with
 // the ith, by their jobs' current keys: a job modified since the cycle's
 // snapshot has a new key, and its item moved to it. A closed queue gives no
 // items, so every candidate in the chunk gets nil, and the chunk is not looked
-// up again for each of them.
+// up again (item's own look-up of each is refused at once).
 func (r *racReadyItems) lookUp(i int) {
 	r.keys = r.keys[:0]
 
