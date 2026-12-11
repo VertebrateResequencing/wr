@@ -112,11 +112,11 @@ project adheres to [Semantic Versioning](http://semver.org/).
   to be recorded on disk. The "reservation not yet recorded on disk" and
   "reservation handed out before it was recorded on disk" warnings and the
   "could not record a reservation on disk" error are gone: a job is now
-  handed out only once its reservation is recorded, and one handed out
-  before that is counted as `notDurable` on the "reservation wait" line. A
-  reservation not recorded within 10 seconds (less if the client's minimum
-  request timeout is under 40 seconds) is put back and its runner gets no
-  job, logged as "reservation not recorded on disk in time; the job was not
+  handed out only once its reservation is recorded (the "reservation wait"
+  line's `notDurable` count, which should always be 0, would show one handed
+  out before that). A reservation not recorded within 10 seconds (less if
+  the client's minimum request timeout is under 40 seconds) is put back and
+  its runner gets no job, counted as `abandoned` on that line and logged as "reservation not recorded on disk in time; the job was not
   handed out and is ready again", or "... and was buried as killed" for a
   job killed meanwhile. The three "recovering: ... job run-state record(s)"
   warnings are gone, as the manager no longer drops run-state records. The

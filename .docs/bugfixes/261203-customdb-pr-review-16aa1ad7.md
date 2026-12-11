@@ -12326,3 +12326,19 @@ added to the settled list).
   Both handled in 6f1cbd84 (CHANGELOG bullet extended; scanKeys kept for
   develop parity, its doc comment corrected). Farmgate runs/s1a8fix test
   and race PASS. Accepted on the orchestrator's check.
+
+## Spec-free pass 1, area A9 (cmd/tooling/docs), 2026-12-11
+
+- [x] The replaced-log-lines CHANGELOG bullet said a job is handed out
+  only once recorded, then that one handed out before is counted as
+  notDurable, and never named the line's `abandoned` count. Decision:
+  notDurable "should always be 0" (only a defect makes it nonzero); name
+  `abandoned` as the count of reservations put back. Fixed on the
+  orchestrator's check (CHANGELOG only).
+
+  Not changed: the conversion status text repeats its counts and nests
+  parentheses ("50000 so far (counting ... (50000 counted))"), as
+  develop's rebuild phases did; recorded in the settled list.
+
+Spec-free pass 1 is complete with findings (A5-A9); spec-free pass 2
+follows.
