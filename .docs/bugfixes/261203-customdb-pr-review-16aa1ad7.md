@@ -13059,6 +13059,7 @@ A1 was clean at 6d664324.
     succeeds. C7 (guard removed, scratch copy) fails it at the
     checkpoint with "in-memory Refs below the cut have no copy in the
     checkpoint: 38"; HEAD code passes.
+  - Accepted on the orchestrator's check (d16904ee).
 
 Batched with later findings of this pass.
 
@@ -13091,5 +13092,6 @@ A3 and A4 were clean at 46e6e709.
     makes the next tick re-check and finish the move. Mutants keying
     the memo on only one of the two versions each fail one of those
     replaced-object leaves.
+  - Accepted on the orchestrator's check (6dbd6078).
 
 Batched with the A2 test fix after the soak runner-packing work.
