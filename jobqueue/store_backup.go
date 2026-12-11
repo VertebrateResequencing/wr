@@ -293,24 +293,29 @@ func backupTargetAt(dbBkFile, deployment string) (backupTarget, error) {
 	return s3Target{objects: objects, key: key, refused: &s3Refusal{}}, nil
 }
 
-// s3Refusal is the version of the object at an s3Target's key that moveAside
-// last refused as not bbolt, as its listing gave it, and the error it refused
-// it with. moveAside refuses that version again with the same error without
-// reading it, so that each failing tick costs a listing, not GETs of the
-// object, which the s3Objects interface cannot bound (see headHasBoltMagic):
-// the object is read again only once its listing changes. An incremental
-// backup's ticks, one at a time under its tickMu, are the only users of its
-// target's s3Refusal; another target, as a restore makes, has its own.
+// s3Refusal is what moveAside last refused, as listings gave it, and the error
+// it refused it with: the version of the object at an s3Target's key that it
+// refused as not bbolt, with no object at its pre name; or that version and
+// the version of the object at its pre name, of the same size, holding other
+// bytes. moveAside refuses those versions again with the same error without
+// reading them, so that each failing tick costs listings, not GETs of the
+// objects, which the s3Objects interface cannot bound (see headHasBoltMagic),
+// nor downloads of both whole objects (see finishMoveAside): the objects are
+// read again only once a listing of either changes. An incremental backup's
+// ticks, one at a time under its tickMu, are the only users of its target's
+// s3Refusal; another target, as a restore makes, has its own.
 type s3Refusal struct {
 	attr muxfys.RemoteAttr
+	pre  muxfys.RemoteAttr
 	err  error
 }
 
-// of returns the error the version attr of the object was refused with, or nil
-// if the version refused, if any, is another, so that a changed object is
-// judged afresh.
-func (r *s3Refusal) of(attr muxfys.RemoteAttr) error {
-	if r.err != nil && sameObjectVersion(r.attr, attr) {
+// of returns the error the version attr of the object was refused with, with
+// the version pre of the object at its pre name (the zero RemoteAttr for
+// none), or nil if the versions refused, if any, are others, so that a changed
+// object is judged afresh.
+func (r *s3Refusal) of(attr, pre muxfys.RemoteAttr) error {
+	if r.err != nil && sameObjectVersion(r.attr, attr) && sameObjectVersion(r.pre, pre) {
 		return r.err
 	}
 
@@ -323,12 +328,13 @@ func sameObjectVersion(a, b muxfys.RemoteAttr) bool {
 	return a.Name == b.Name && a.Size == b.Size && a.MTime.Equal(b.MTime) && a.MD5 == b.MD5
 }
 
-// note remembers that the version attr of the object was refused with err, if
-// err refuses it as not bbolt (errNotABackup or errBackupSelfContained), so
-// that an object a call failed to read is read again.
-func (r *s3Refusal) note(attr muxfys.RemoteAttr, err error) {
-	if errors.Is(err, errNotABackup) || errors.Is(err, errBackupSelfContained) {
-		*r = s3Refusal{attr: attr, err: err}
+// note remembers that the version attr of the object, with the version pre of
+// the object at its pre name, was refused with err, if err refuses it as not
+// bbolt (errNotABackup or errBackupSelfContained) or its pre name as taken
+// (errBoltPreExists), so that an object a call failed to read is read again.
+func (r *s3Refusal) note(attr, pre muxfys.RemoteAttr, err error) {
+	if errors.Is(err, errNotABackup) || errors.Is(err, errBackupSelfContained) || errors.Is(err, errBoltPreExists) {
+		*r = s3Refusal{attr: attr, pre: pre, err: err}
 	}
 }
 
@@ -456,9 +462,11 @@ func (t s3Target) sync() error {
 // moveAside copies the bbolt object at t.key to t.key + ".bolt-pre-" + v
 // through a download into dir, then deletes it. If that name is taken by a
 // copy of it, as a crash between the copy and the delete leaves, it finishes
-// the move (see finishMoveAside). An object that is not bbolt is refused from
-// the start of it, or from its listing alone once refused while it has not
-// changed since (see refuseNotBolt), without downloading it.
+// the move (see finishMoveAside), refusing one holding other bytes from the
+// listings alone while neither object has changed since. An object that is
+// not bbolt is refused from the start of it, or from its listing alone once
+// refused while it has not changed since (see refuseNotBolt), without
+// downloading it.
 func (t s3Target) moveAside(dir string) error {
 	pre := t.key + storeBoltPreInfix + convertVersion()
 
@@ -468,7 +476,7 @@ func (t s3Target) moveAside(dir string) error {
 	}
 
 	if i := slices.IndexFunc(entries, func(e muxfys.RemoteAttr) bool { return e.Name == pre }); i >= 0 {
-		return t.finishMoveAside(dir, pre, entries[i].Size)
+		return t.finishMoveAside(dir, entries[i])
 	}
 
 	if err = t.refuseNotBolt(dir); err != nil {
@@ -520,7 +528,7 @@ func (t s3Target) refuseNotBolt(dir string) error {
 		return err
 	}
 
-	if err = t.refused.of(attr); err != nil {
+	if err = t.refused.of(attr, muxfys.RemoteAttr{}); err != nil {
 		return err
 	}
 
@@ -532,7 +540,7 @@ func (t s3Target) refuseNotBolt(dir string) error {
 	isBolt, err := t.headHasBoltMagic(path, attr.Size)
 	if err == nil && !isBolt {
 		err = notBoltBackupError(path, "s3 backup file "+t.key)
-		t.refused.note(attr, err)
+		t.refused.note(attr, muxfys.RemoteAttr{}, err)
 	}
 
 	if errr := os.Remove(path); !errors.Is(errr, fs.ErrNotExist) {
@@ -626,32 +634,48 @@ func (t s3Target) readObjectAt(off int64, n int) ([]byte, error) {
 	return buf, nil
 }
 
-// finishMoveAside deletes the object t.key if the object pre, of size bytes,
-// holds the same bytes, comparing downloads of both into dir only when their
-// sizes match. Otherwise it returns an error wrapping errBoltPreExists, naming
-// pre, changing nothing.
-func (t s3Target) finishMoveAside(dir, pre string, size int64) error {
-	taken := fmt.Errorf("%w: s3 backup file %s", errBoltPreExists, pre)
+// finishMoveAside deletes the object t.key if the object pre, as its listing
+// gave it, holds the same bytes, comparing downloads of both into dir only
+// when their sizes match. Otherwise it returns an error wrapping
+// errBoltPreExists, naming pre, changing nothing, once per version of the two
+// objects holding other bytes (see refuseOtherPre).
+func (t s3Target) finishMoveAside(dir string, pre muxfys.RemoteAttr) error {
+	taken := fmt.Errorf("%w: s3 backup file %s", errBoltPreExists, pre.Name)
 
-	entries, err := t.objects.ListEntries(t.key)
+	attr, err := t.objectAttr()
+	if errors.Is(err, fs.ErrNotExist) || (err == nil && attr.Size != pre.Size) {
+		return taken
+	}
+
 	if err != nil {
 		return err
 	}
 
-	if !slices.ContainsFunc(entries, func(e muxfys.RemoteAttr) bool { return e.Name == t.key && e.Size == size }) {
-		return taken
-	}
-
-	same, err := t.sameObjects(dir, pre)
-	if err != nil {
+	if err = t.refuseOtherPre(dir, attr, pre, taken); err != nil {
 		return err
-	}
-
-	if !same {
-		return taken
 	}
 
 	return t.objects.DeleteFile(t.key)
+}
+
+// refuseOtherPre returns taken if the object pre, as its listing gave it,
+// holds other bytes than the version attr of the object t.key, of its size,
+// comparing downloads of both into dir (see sameObjects). It remembers those
+// versions with taken, and returns taken again without downloading either
+// while the listings give them (see s3Refusal).
+func (t s3Target) refuseOtherPre(dir string, attr, pre muxfys.RemoteAttr, taken error) error {
+	if err := t.refused.of(attr, pre); err != nil {
+		return err
+	}
+
+	same, err := t.sameObjects(dir, pre.Name)
+	if err != nil || same {
+		return err
+	}
+
+	t.refused.note(attr, pre, taken)
+
+	return taken
 }
 
 // sameObjects reports whether the objects t.key and pre hold the same bytes,

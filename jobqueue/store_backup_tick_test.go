@@ -2022,6 +2022,43 @@ func TestLogStoreIncrementalBackupOfConverted(t *testing.T) {
 				So(err, ShouldWrap, errBoltPreExists)
 				So(err.Error(), ShouldContainSubstring, preKey)
 				So(fake.keys(), ShouldResemble, []string{storeWipeS3ProdKey, preKey})
+
+				first := fake.downloaded()
+				So(first, ShouldNotBeEmpty)
+
+				Convey("2 more ticks fail the same way, downloading neither again while neither changes", func() {
+					for range 2 {
+						errt := s.backupTick()
+						So(errt, ShouldWrap, errBoltPreExists)
+						So(errt.Error(), ShouldEqual, err.Error())
+					}
+
+					So(fake.downloaded(), ShouldResemble, first)
+					So(fake.keys(), ShouldResemble, []string{storeWipeS3ProdKey, preKey})
+
+					Convey("and once db_bk.bolt-pre-dev is replaced by a copy of db_bk, the next tick finishes "+
+						"the move and ships the store under db_bk/", func() {
+						putFileObject(fake, boltFile, preKey)
+
+						So(s.backupTick(), ShouldBeNil)
+
+						keys := fake.keys()
+						So(keys, ShouldContain, preKey)
+						So(keys, ShouldNotContain, storeWipeS3ProdKey)
+						So(keys, ShouldContain, storeWipeS3ProdKey+"/"+storeVersionFile)
+					})
+
+					Convey("and once db_bk is replaced by a copy of db_bk.bolt-pre-dev, the next tick finishes "+
+						"the move", func() {
+						fake.putData(storeWipeS3ProdKey, data)
+
+						So(s.backupTick(), ShouldBeNil)
+
+						keys := fake.keys()
+						So(keys, ShouldContain, preKey)
+						So(keys, ShouldNotContain, storeWipeS3ProdKey)
+					})
+				})
 			})
 
 			Convey("with the upload of db_bk.bolt-pre-dev failing, the tick fails with that error and leaves "+

@@ -13043,7 +13043,7 @@ is complete with findings (A5, A7, A8).
 
 A1 was clean at 6d664324.
 
-- [ ] TestLogStoreRecoverCheckpointChoice's "names another walFrom" leaf
+- [x] TestLogStoreRecoverCheckpointChoice's "names another walFrom" leaf
   cannot catch removal of openCheckpoint's walFrom-vs-name guard (its
   misnamed file is a byte copy, so the live views match either way);
   without the guard every later checkpoint fails with
@@ -13053,6 +13053,12 @@ A1 was clean at 6d664324.
   - Red: mutant C7 (guard removed) passes the existing test;
     TestS5A2MisnamedCheckpoint (scratch) fails it with "in-memory Refs
     below the cut have no copy in the checkpoint: 40".
+  - Fixed in jobqueue/store_checkpoint_test.go: the walFrom case leaves
+    the damage table for its own leaf, which after the reopen (now
+    returned by soReopensWith) stores 5 jobs and asserts a checkpoint
+    succeeds. C7 (guard removed, scratch copy) fails it at the
+    checkpoint with "in-memory Refs below the cut have no copy in the
+    checkpoint: 38"; HEAD code passes.
 
 Batched with later findings of this pass.
 
@@ -13060,7 +13066,7 @@ Batched with later findings of this pass.
 
 A3 and A4 were clean at 46e6e709.
 
-- [ ] With `<key>.bolt-pre-<v>` taken on S3 by an object of the same size
+- [x] With `<key>.bolt-pre-<v>` taken on S3 by an object of the same size
   as the bbolt object at `<key>` but different bytes (likely after the
   CHANGELOG's copy-back rollback then a re-upgrade; bbolt sizes grow in
   fixed steps), s3Target.finishMoveAside downloads both whole objects to
@@ -13071,5 +13077,19 @@ A3 and A4 were clean at 46e6e709.
   - Red: scratch leaf in TestLogStoreIncrementalBackupOfConverted:
     "downloads over 3 failing ticks: [db_bk x3, db_bk.bolt-pre-dev x3]",
     expected <= 2.
+  - Fixed in jobqueue/store_backup.go: s3Refusal also holds the pre
+    object's listed version, and of/note key on both versions (the
+    not-bbolt refusal passes the zero RemoteAttr for no pre object).
+    finishMoveAside takes pre's listing and, for same-size objects,
+    calls the new refuseOtherPre, which checks the memo before
+    downloading and notes errBoltPreExists once sameObjects finds the
+    two differ; the error wording is unchanged. Pinned in
+    TestLogStoreIncrementalBackupOfConverted: 2 more ticks fail with the
+    same error and download nothing beyond the first tick's 2 objects
+    (red on HEAD: db_bk x3, db_bk.bolt-pre-dev x3), and replacing
+    either object (pre by a copy of db_bk, or db_bk by a copy of pre)
+    makes the next tick re-check and finish the move. Mutants keying
+    the memo on only one of the two versions each fail one of those
+    replaced-object leaves.
 
 Batched with the A2 test fix after the soak runner-packing work.
