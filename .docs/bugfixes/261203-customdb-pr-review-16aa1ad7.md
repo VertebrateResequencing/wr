@@ -13038,3 +13038,20 @@ is complete with findings (A5, A7, A8).
   convertAtRenamed hook (no production behaviour); rac benchmarks
   unchanged within noise; farmgate runs/s4a78fix test and race PASS.
   Accepted on the orchestrator's check; spec-free pass 5 reviews it fresh.
+
+## Spec-free pass 5, area A2 (wal+recovery), 2026-12-11
+
+A1 was clean at 6d664324.
+
+- [ ] TestLogStoreRecoverCheckpointChoice's "names another walFrom" leaf
+  cannot catch removal of openCheckpoint's walFrom-vs-name guard (its
+  misnamed file is a byte copy, so the live views match either way);
+  without the guard every later checkpoint fails with
+  errCheckpointRefsUnswapped and wal/checkpoint files pile up. Decision
+  (test only): in that leaf, write to the reopened store and assert a
+  checkpoint succeeds.
+  - Red: mutant C7 (guard removed) passes the existing test;
+    TestS5A2MisnamedCheckpoint (scratch) fails it with "in-memory Refs
+    below the cut have no copy in the checkpoint: 40".
+
+Batched with later findings of this pass.
