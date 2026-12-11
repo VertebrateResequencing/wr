@@ -12797,3 +12797,22 @@ A6 was clean at e10361ae.
   errors keep the kept/back-out advice; E1 amendment revised). Four
   mutants killed; farmgate runs/s3a7fix test and race PASS. Accepted on
   the orchestrator's check; the next spec-free pass reviews it fresh.
+
+## Spec-free pass 3, area A8 (server+client), 2026-12-11
+
+- [ ] The CHANGELOG does not mention the fix for concurrent key-changing
+  modifies (Server.modifyMutex): on develop two `wr mod` (or web) changes
+  to the same command's key at once left it missing from its rep-group
+  lookup and, after a restart, back as two commands (reproduced on
+  develop: lookup 0 jobs, 2 recovered). Decision: add a Fixed line.
+- [ ] The CHANGELOG's `wr manager backup -p` bullet does not say the
+  client and manager must both be this version (the chunked "backupchunk"
+  method replaces "backup", so mixed versions fail with "unknown
+  command"), nor that at most 4 backups are fetched at once. Decision:
+  extend the bullet; note under Fixed that neither side holds the whole
+  database in memory any more.
+- [ ] respondWithReservedJob's and handleReserve's docs omit that a
+  reservation not recorded in time is abandoned and nothing is returned.
+  Decision: say so.
+
+Batched with the A9 findings.
