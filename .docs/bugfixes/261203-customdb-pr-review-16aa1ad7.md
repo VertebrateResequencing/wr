@@ -12387,23 +12387,39 @@ A1 was clean at fe9657fc.
 
 A3 was clean at 0e78fb51.
 
-- [ ] Doc comments in jobqueue/store_history_page.go name a budget
+- [x] Doc comments in jobqueue/store_history_page.go name a budget
   method that no longer exists: `spendLen`'s doc says "spendLen is spend
   for a record of n bytes" and isArchivedHistoryTooBig's says "spend
   wraps the sentinel"; archivedBytesBudget has only spendLen. Decision:
   rewrite both to describe spendLen. Comment only; batched with the next
   fix.
+  - Approach: spendLen's doc in `jobqueue/store_history_page.go` now says
+    it charges n bytes and counts one more priced job, failing with
+    ErrArchivedHistoryTooBig once the budget is overspent, and that a nil
+    budget is unlimited; isArchivedHistoryTooBig's doc says spendLen wraps
+    the sentinel.
+  - Tests: none, as no behaviour changed (comment only); the gates pass.
 
 ## Spec-free pass 2, area A5 (backup/compact/export), 2026-12-11
 
-- [ ] dirTarget.describe stats the path, so once a backup directory is
+- [x] dirTarget.describe stats the path, so once a backup directory is
   removed it falls back to "backup file": the backupGoneLogMsg warning
   about that very removal says `backup="backup file .../db_bk"`.
   Decision: say "backup file" only when form() finds a regular file,
   "backup directory" otherwise.
   - Red: TestS2A5GoneDescribesDirectory (scratch): gone line has
     "backup file .../db_bk".
-- [ ] s3Target.moveAside downloads the whole object at an S3 db_bk
+  - Approach: dirTarget.describe in `jobqueue/store_backup.go` returns
+    "backup file <location>" only when form() is backupFile, else "backup
+    directory <location>".
+  - Tests: the "directory is removed" (and "emptied") cases of
+    TestLogStoreIncrementalBackupIdentityEachTick in
+    `jobqueue/store_backup_identity_test.go` assert the gone warning says
+    "backup directory <dbBkFile>" (red on HEAD: "backup file .../db_bk").
+    Kills the old condition (this test) and an always-directory mutant
+    (TestStoreOpenRestoreBoltDBFile and TestStoreOpenSymlinkedDBFile pin
+    "from backup file"), scratch copy.
+- [x] s3Target.moveAside downloads the whole object at an S3 db_bk
   (fetchFile) before uploadBolt reads its magic, so with a self-contained
   backup (or any non-bbolt object) there, every failing tick downloads
   all of it into the store's backup stage, with no free-space check.
@@ -12412,3 +12428,23 @@ A3 was clean at 0e78fb51.
   object without downloading it; download only a real bbolt file.
   - Red: TestS2A5S3TarDownloadedEveryTick (scratch, fakeS3Objects): "tar
     of 4608 bytes downloaded whole 3 times over 3 ticks", Expected 0.
+  - Approach: s3Target.moveAside in `jobqueue/store_backup.go` first calls
+    refuseNotBolt, which writes the object's start, read through
+    objects.OpenFile, to the download's name in the stage and classifies
+    it with hasBoltMagic/notBoltBackupError (messages unchanged, naming
+    the s3 backup file key). It reads the first 1KiB (bbolt's smallest
+    page: the first meta magic and the tar magic) and only for neither
+    the rest of boltHeadLen (largest page size + smallest + 1, all that
+    hasBoltMagic's second-meta scan reads), so it judges as the whole
+    file would. Only a bbolt object is then downloaded (fetchFile);
+    uploadBolt's own check stays for an object replaced in between.
+  - Tests: in TestLogStoreIncrementalBackupOfConverted
+    (`jobqueue/store_backup_tick_test.go`), the S3 self-contained case
+    runs 3 ticks, each wrapping errBackupSelfContained, and asserts no
+    download of the key and exactly 3KiB read of the 4608-byte tar (red
+    on HEAD: 3 downloads); the S3 not-bbolt case asserts the message
+    names the object and nothing is downloaded (red on HEAD: 1
+    download); a new S3 bbolt case with its first meta magic damaged
+    still moves aside byte for byte. Kills (scratch copy) no
+    refuseNotBolt call, no second stage, no tar shortcut, and
+    boltHeadLen = 1KiB. The existing S3 bbolt move-aside cases pass.

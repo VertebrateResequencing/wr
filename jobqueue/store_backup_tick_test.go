@@ -1726,9 +1726,13 @@ func TestLogStoreIncrementalBackupOfConverted(t *testing.T) {
 			fake.putData(storeWipeS3ProdKey, []byte("not a bbolt file"))
 			addIncTestJobs(ctx, s, "inc s3 not bolt", 5)
 
-			Convey("a tick fails wrapping errNotABackup, leaves the object in place and ships nothing", func() {
-				So(s.backupTick(), ShouldWrap, errNotABackup)
+			Convey("a tick fails wrapping errNotABackup, naming the object, leaves it in place, ships "+
+				"nothing and downloads none of it", func() {
+				err := s.backupTick()
+				So(err, ShouldWrap, errNotABackup)
+				So(err.Error(), ShouldContainSubstring, "s3 backup file "+storeWipeS3ProdKey+" is not a bbolt file")
 				So(fake.keys(), ShouldResemble, []string{storeWipeS3ProdKey})
+				So(fake.downloaded(), ShouldBeEmpty)
 			})
 		})
 
@@ -1773,10 +1777,16 @@ func TestLogStoreIncrementalBackupOfConverted(t *testing.T) {
 			So(s.backup(&tarball), ShouldBeNil)
 			fake.putData(storeWipeS3ProdKey, tarball.Bytes())
 
-			Convey("a tick fails naming it a self-contained backup to move aside, leaving it in place and "+
-				"shipping nothing", func() {
-				soSelfContainedRefused(s.backupTick(), "s3 backup file "+storeWipeS3ProdKey)
+			Convey("each tick fails naming it a self-contained backup to move aside, leaving it in place, "+
+				"shipping nothing and downloading none of it", func() {
+				for range 3 {
+					soSelfContainedRefused(s.backupTick(), "s3 backup file "+storeWipeS3ProdKey)
+				}
+
 				So(fake.keys(), ShouldResemble, []string{storeWipeS3ProdKey})
+				So(fake.downloaded(), ShouldBeEmpty)
+				So(tarball.Len(), ShouldBeGreaterThan, boltMinPageSize)
+				So(fake.servedOf(storeWipeS3ProdKey), ShouldEqual, 3*boltMinPageSize)
 			})
 		})
 
@@ -1871,6 +1881,29 @@ func TestLogStoreIncrementalBackupOfConverted(t *testing.T) {
 				})
 
 			preKey := storeWipeS3ProdKey + storeBoltPreInfix + convertVersion()
+
+			Convey("with its first meta page's magic damaged, as bbolt then opens it from its second, the "+
+				"first tick still copies it to db_bk.bolt-pre-dev and ships the store under db_bk/", func() {
+				data, err := os.ReadFile(boltFile)
+				So(err, ShouldBeNil)
+
+				data[boltMetaMagicOffset] ^= 0xff
+				fake.putData(storeWipeS3ProdKey, data)
+
+				So(s.backupTick(), ShouldBeNil)
+
+				keys := fake.keys()
+				So(keys, ShouldContain, preKey)
+				So(keys, ShouldNotContain, storeWipeS3ProdKey)
+				So(keys, ShouldContain, storeWipeS3ProdKey+"/"+storeVersionFile)
+
+				preFile := filepath.Join(t.TempDir(), "pre")
+				So(fake.DownloadFile(preKey, preFile), ShouldBeNil)
+
+				got, err := os.ReadFile(preFile)
+				So(err, ShouldBeNil)
+				So(got, ShouldResemble, data)
+			})
 
 			Convey("with db_bk.bolt-pre-dev already a copy of it, as a crash between that copy and the delete "+
 				"leaves, the first tick finishes the move and ships the store under db_bk/", func() {

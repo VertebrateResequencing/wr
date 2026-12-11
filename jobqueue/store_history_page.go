@@ -247,7 +247,9 @@ func (a *archivedScan) selector(group string) *oldestArchivedJobs {
 	return selector
 }
 
-// spendLen is spend for a record of n bytes.
+// spendLen charges n bytes, a record's length, to the budget and counts one more
+// priced job, failing with ErrArchivedHistoryTooBig once the budget is
+// overspent. A nil budget is unlimited.
 func (b *archivedBytesBudget) spendLen(n int) error {
 	if b == nil {
 		return nil
@@ -331,8 +333,8 @@ type completedElsewhere struct {
 }
 
 // isArchivedHistoryTooBig reports whether a getJobsByRepGroup error string is the
-// ErrArchivedHistoryTooBig refusal rather than a genuine failure. spend wraps the
-// sentinel with the numbers that produced it, so it is recognised by its prefix -
+// ErrArchivedHistoryTooBig refusal rather than a genuine failure. spendLen wraps
+// the sentinel with the numbers that produced it, so it is recognised by its prefix -
 // the pricing pass returns no other error of its own. It exists so that a caller
 // which has to translate the refusal (restJobsStatusByID, into an HTTP status)
 // does not have to decide what the message looks like for itself.

@@ -616,7 +616,10 @@ func TestLogStoreIncrementalBackupIdentityEachTick(t *testing.T) {
 				capture := captureLogsAtLevel("warn")
 
 				So(s.backupTick(), ShouldBeNil)
-				So(logLinesContaining(capture.String(), backupGoneLogMsg), ShouldHaveLength, 1)
+
+				lines := logLinesContaining(capture.String(), backupGoneLogMsg)
+				So(lines, ShouldHaveLength, 1)
+				So(lines[0], ShouldContainSubstring, "backup directory "+cfg.dbBkFile)
 				So(readIdentity(cfg.dbBkFile), ShouldEqual, s.identity)
 
 				restored := restoredBackup(cfg.dbBkFile)

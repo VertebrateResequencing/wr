@@ -129,6 +129,12 @@ var (
 	backupPaceHook func()
 )
 
+// boltHeadLen is how many bytes from the start of a file hasBoltMagic reads
+// at most: up to its second meta page at bbolt's largest page size, which it
+// looks for only in a file longer than that by its smallest page size, so it
+// finds a file's magic in its first boltHeadLen bytes as it does in all of it.
+const boltHeadLen = boltMaxPageSize + boltMinPageSize + 1
+
 // s3ProfilePathParts is the number of parts in a "profile@path" S3 spec.
 const s3ProfilePathParts = 2
 
@@ -412,7 +418,8 @@ func (t s3Target) sync() error {
 // moveAside copies the bbolt object at t.key to t.key + ".bolt-pre-" + v
 // through a download into dir, then deletes it. If that name is taken by a
 // copy of it, as a crash between the copy and the delete leaves, it finishes
-// the move (see finishMoveAside).
+// the move (see finishMoveAside). An object that is not bbolt is refused from
+// the start of it (see refuseNotBolt), without downloading it.
 func (t s3Target) moveAside(dir string) error {
 	pre := t.key + storeBoltPreInfix + convertVersion()
 
@@ -423,6 +430,10 @@ func (t s3Target) moveAside(dir string) error {
 
 	if i := slices.IndexFunc(entries, func(e muxfys.RemoteAttr) bool { return e.Name == pre }); i >= 0 {
 		return t.finishMoveAside(dir, pre, entries[i].Size)
+	}
+
+	if err = t.refuseNotBolt(dir); err != nil {
+		return err
 	}
 
 	path, done, err := t.fetchFile(dir)
@@ -453,6 +464,70 @@ func uploadBolt(objects s3Objects, path, pre, key string) error {
 	}
 
 	return objects.DeleteFile(key)
+}
+
+// refuseNotBolt returns notBoltBackupError's error, naming the object, if the
+// object at t.key is not bbolt, judging it from no more of its start than
+// hasBoltMagic reads of a file (see boltHeadLen), which it writes to the
+// download's name in dir and then removes. Something other than a regular
+// file at that name is errStoreNameTaken, and is left (see download).
+func (t s3Target) refuseNotBolt(dir string) error {
+	path := filepath.Join(dir, backupDownloadName)
+	if err := refuseNotRegular(path, errStoreNameTaken); err != nil {
+		return err
+	}
+
+	isBolt, err := t.headHasBoltMagic(path)
+	if err == nil && !isBolt {
+		err = notBoltBackupError(path, "s3 backup file "+t.key)
+	}
+
+	if errr := os.Remove(path); !errors.Is(errr, fs.ErrNotExist) {
+		err = errors.Join(err, errr)
+	}
+
+	return err
+}
+
+// headHasBoltMagic writes the start of the object at t.key to path, through a
+// ranged read of it, and reports whether it has bbolt's magic (see
+// copyBoltHead).
+func (t s3Target) headHasBoltMagic(path string) (bool, error) {
+	f, err := openStoreFile(path, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, errStoreNameTaken)
+	if err != nil {
+		return false, err
+	}
+
+	rc, err := t.objects.OpenFile(t.key, 0)
+	if err != nil {
+		return false, errors.Join(err, f.Close())
+	}
+
+	isBolt, err := copyBoltHead(f, rc, path)
+
+	return isBolt, errors.Join(err, rc.Close(), f.Close())
+}
+
+// copyBoltHead copies the start of a file from r to f, the file at path, and
+// reports whether hasBoltMagic finds bbolt's magic in it. It copies its first
+// page at bbolt's smallest page size, which holds a bbolt file's first magic
+// and a tar's, and only if it holds neither copies the rest of boltHeadLen,
+// which holds every second meta page hasBoltMagic looks for.
+func copyBoltHead(f *os.File, r io.Reader, path string) (bool, error) {
+	if err := copyAtMost(f, r, boltMinPageSize); err != nil {
+		return false, err
+	}
+
+	isBolt, isTar, err := boltOrTarMagic(path)
+	if err != nil || isBolt || isTar {
+		return isBolt, err
+	}
+
+	if err = copyAtMost(f, r, boltHeadLen-boltMinPageSize); err != nil {
+		return false, err
+	}
+
+	return hasBoltMagic(path, path)
 }
 
 // finishMoveAside deletes the object t.key if the object pre, of size bytes,
@@ -1049,14 +1124,14 @@ func (t dirTarget) fetchFile(string) (string, func() error, error) {
 	return t.path, func() error { return nil }, nil
 }
 
-// describe returns "backup directory <location>" if t.path is a directory,
-// else "backup file <location>".
+// describe returns "backup file <location>" if t.path is a regular file, else
+// "backup directory <location>", as a store backup is once it is removed.
 func (t dirTarget) describe() string {
-	if form, err := t.form(); err == nil && form == backupStore {
-		return "backup directory " + t.location()
+	if form, err := t.form(); err == nil && form == backupFile {
+		return "backup file " + t.location()
 	}
 
-	return "backup file " + t.location()
+	return "backup directory " + t.location()
 }
 
 // location returns t.name, or t.path if it has none.
@@ -1156,6 +1231,29 @@ func (w *backupCopyWriter) Write(p []byte) (int, error) {
 	}
 
 	return total, nil
+}
+
+// copyAtMost copies n bytes from r to w, or all of r if it ends sooner.
+func copyAtMost(w io.Writer, r io.Reader, n int64) error {
+	_, err := io.CopyN(w, r, n)
+	if errors.Is(err, io.EOF) {
+		return nil
+	}
+
+	return err
+}
+
+// boltOrTarMagic reports whether hasBoltMagic finds bbolt's magic in the file
+// at path and, if it does not, whether the file holds a tar's.
+func boltOrTarMagic(path string) (bool, bool, error) {
+	isBolt, err := hasBoltMagic(path, path)
+	if err != nil || isBolt {
+		return isBolt, false, err
+	}
+
+	isTar, err := hasTarMagic(path, path)
+
+	return false, isTar, err
 }
 
 // isBackupMarkName reports whether name is backupMarkFile or
