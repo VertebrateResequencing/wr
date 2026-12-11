@@ -13520,3 +13520,13 @@ Evidence: .docs/customdb/results/phase2-gate-2g3.md, Run 1 (soak of
     against the bbolt base (no benchmark or scenario worse by over 10% at
     p<0.05 beyond its limit; the only accepted entries are
     RepGroupFullDetails cold, item 15's existing limits).
+
+## Startup time with many segments, from the 2g.3 fix review, 2026-12-11
+
+- [ ] Reopening a store with 300 sealed segments x 1,000 keys plus 118k
+  live jobs takes 9.9-10.5s at cc369808 (1.1s at 60 segments), so open
+  time grows faster than the segment count; production adds a segment per
+  256MB of history. Investigate where the time goes and whether it breaks
+  the fast-startup requirement at a year's history; fix if so. Evidence:
+  reviewer's open benchmark in
+  /nfs/hgi/wr/sb10-bigdb/customdb/g3rev/ (open*.sh, open-*.raw).
