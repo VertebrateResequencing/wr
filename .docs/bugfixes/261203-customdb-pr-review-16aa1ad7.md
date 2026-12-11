@@ -13259,3 +13259,32 @@ Batched with later findings of this pass.
     Reserve() a Job before passing it to other methods".
 
 Batched with later findings of this pass.
+
+## Spec-free pass 6, area A9 (cmd+tooling+docs), 2026-12-11
+
+Both findings are in aec3357f's bsubpack changes; red tests are kept in
+<scratchpad>/s6-a9/ (s6a9_surplus_test.go; s6a9_savefail_test.go with
+daemon_test-rig.patch).
+
+- [ ] bsubpack bsub.go: `record` calls notify() and kickProvision()
+  before `bsub` saves state, so an idle pack's agent can start a new
+  element while the save is in progress; when the save fails,
+  killKeys kills an already-running runner under a fake id wr was told
+  never existed, contradicting bsub's doc and README ("a bsub whose
+  save fails reports an error and its job never runs"). Decision:
+  record adds elements without queueing them in pendQ, notifying or
+  kicking provision; bsub queues, notifies and kicks only after a
+  successful save; on failure the unqueued elements are marked EXIT
+  and never handed out.
+  - Red: scratch TestS6A9FailedSaveJobNeverRuns (pack up and idle,
+    400k finished elements to slow the write, state.json replaced by a
+    non-empty directory): "Expected 900000002 1 wrp_b[1] to be empty",
+    3 of 3 runs.
+- [ ] bsubpack packs.go trimQueued keeps one surplusSince timer for
+  "some pack is surplus", so once any pack has been surplus for
+  surplusAge, every currently surplus pack is bkilled, including older
+  ones needed until seconds before, contradicting its doc and README.
+  Decision: track surplus-since per pack (reset when not surplus) and
+  bkill only packs surplus for longer than surplusAge.
+  - Red: scratch TestS6A9SurplusOnlyThoseLongSurplus: Expected
+    ["300[1]"], Actual ["300[1]", "200[1]", "100[1]"].
