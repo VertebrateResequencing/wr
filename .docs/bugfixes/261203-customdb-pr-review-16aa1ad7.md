@@ -12460,3 +12460,41 @@ A3 was clean at 0e78fb51.
 A6 was clean at dc511c99. It noted spec.md's per-writer stats paragraph
 still lists `meanLock`/`maxLock` for every writer, dropped from the fold
 line by 21c347ff; a dated amendment now says so (docs only).
+
+## Spec-free pass 2, area A7 (convert+glue), 2026-12-11
+
+- [ ] eb46da0c's errBoltPreExists advice is wrong on a resumed conversion:
+  after a crash past step 3, the file at the pre name is the bbolt file
+  this conversion kept (SOURCE names it), so when something then writes a
+  bbolt file at dbFile (an older wr manager creating a fresh db, or a
+  rollback by copy leaving .converting), checkPreFree calls the real
+  database "an older copy" and says to move it aside; following that
+  converts the new empty file and starts with 0 jobs. Decision: when
+  resumed, say SOURCE in <converting> names <pre> as the bbolt file this
+  interrupted conversion kept and <dbFile> holds a bbolt file written
+  since, and advise removing whichever is not the database to use; never
+  call the pre file an older copy.
+  - Red: TestS2A7PreTakenOnResume (scratch): advice given, then "open ok,
+    0 live jobs recovered" after following it.
+- [ ] resumable's doc says it is false when failed abandons, but a claimed
+  errConvertSourceRead (EIO/ESTALE opening the kept file at step 4) is not
+  abandoned, yet gets no kept/back-out advice. Decision: resumable means
+  "failed does not abandon"; give those errors the kept/back-out wording
+  without doubling adviseStart's dbUnreadableError advice.
+  - Red: TestS2A7Messages "EIO reading the kept bbolt file as step 4 opens
+    it" (scratch): message lacks queue.db.converting.
+- [ ] buildFailed's error says "start wr again", which `wr manager compact`
+  then shows, against the rule that only a manager start adds it.
+  Decision: end the error at the state and back-out ("...; it resumes
+  when the database is next opened") and let startAdvice add " and start
+  wr again" for the start path.
+  - Red: TestS2A7Messages "compact: ..." (scratch).
+- [ ] A step-5 failure before publish's rename returns a bare error,
+  without naming the kept bbolt file. Decision: route step 5's
+  pre-rename errors through the same advice as buildFailed.
+  - Red: TestS2A7PreTakenOnResume second Convey (scratch): "rename
+    .../queue.db.converting .../queue.db: not a directory".
+
+  Not changed: an errStoreNameTaken raised inside .converting in step 4
+  (needs something else writing there) keeps its move-aside advice;
+  recorded in the settled list.
