@@ -664,6 +664,11 @@ Compaction cannot run online, so the manager must be stopped: it refuses to
 run (exiting non-zero, leaving the database untouched) if a manager is
 currently running.
 
+A database that is a self-contained backup file, as a teardown or 'wr manager
+backup -p' leaves it, is restored by the manager when it next starts; compact
+refuses one (exiting non-zero, leaving it untouched), so start the manager
+once, stop it, then compact.
+
 A database made by an older wr, a single BoltDB file, is first converted to
 a directory, as starting the manager would, keeping the BoltDB file beside
 it as <db>.bolt-pre-<version> for rollback (needing free disk about its

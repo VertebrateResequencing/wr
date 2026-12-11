@@ -588,21 +588,36 @@ file.
 nothing of jobs. In `jobqueue/`, `store.go` is the `store` interface the
 server calls, `store_log.go` the log store and its in-memory indexes
 (`store_log_changes.go` its change queue, `store_log_read.go` its batched
-reads of live jobs), `store_records.go` and `store_flat.go` the records and
-their codec, `store_recover.go`, `store_checkpoint.go`, `store_fold.go`,
-`store_seal.go` and `store_segment.go` recovery, checkpoints and history
-(`store_segment_builder.go` a segment's footer builder),
-`reqstat_cache.go` the learned requirements, `store_history*.go` the history
-queries (`store_readahead.go` their read-ahead of record blocks),
-`store_open.go` the lock, VERSION, IDENTITY and open order
-(`store_restore.go` the restore from backup,
-`store_wipe.go` the development wipe, `store_content.go` which files are a
-store's, `store_symlink.go` a symlinked db file, `store_fsutil.go` durable
-renames and writes), `store_backup*.go` the backups (`store_backup_parts.go`
-rebuilding wal files from a backup's parts), `store_record.go`,
-`store_replay.go` and `store_record_digest.go` the record/replay harness,
-`store_compact.go` `wr manager compact` and `store_export.go` the read-only
-API for tools such as `developers/soak/dbstart`.
+reads of live jobs, `store_log_claims.go` the claims and reviving keys that
+order the writes of one key), `store_add.go` what an add of new jobs reports
+and how it guards the dependents it read, `store_runstate.go` a job's run
+state, the fields a reservation or start sets, recorded apart from its spec,
+`store_limits.go` what storing a limit group does, `store_stats.go` the
+periodic log lines of what the store's writes and their waits cost,
+`store_records.go` and `store_flat.go` the records and their codec,
+`store_recover.go`, `store_checkpoint.go`, `store_fold.go`, `store_seal.go`
+and `store_segment.go` recovery, checkpoints and history
+(`store_backlog.go` a checkpoint's fold backlog, `store_barriers.go` the
+append barrier and readers' holds a checkpoint waits for, `store_files.go`
+the in-memory lists of wal and checkpoint files,
+`store_segment_builder.go` a segment's footer builder, `store_facets.go` the
+facets of a segment's records that status queries and summaries read in
+place of the records), `reqstat_cache.go` the learned requirements
+(`reqstat_samples.go` turning finished jobs into samples and samples into
+recommendations), `store_history*.go` the history queries
+(`store_readahead.go` their read-ahead of record blocks), `store_open.go`
+the lock, VERSION, IDENTITY and open order (`store_restore.go` the restore
+from backup, `store_wipe.go` the development wipe, `store_content.go` which
+files are a store's, `store_symlink.go` a symlinked db file,
+`store_fsutil.go` durable renames and writes), `store_convert_progress.go`
+a bbolt conversion's progress in the log and the `.upgrade` sidecar,
+`store_backup*.go` the backups (`store_backup_parts.go` rebuilding wal files
+from a backup's parts), `backup_stream.go` streaming `wr manager backup -p`
+to the client in chunks, `store_record.go`, `store_replay.go` and
+`store_record_digest.go` the record/replay harness (`store_record_learned.go`
+how a replay checks learned-requirement reads), `store_compact.go`
+`wr manager compact` and `store_export.go` the read-only API for tools such
+as `developers/soak/dbstart`.
 
 **On disk.** `managerdbfile` (default `db`) is a directory. `NNNNNNNN` is an
 8-digit lower-case hex file number from one counter, starting at `00000001`;

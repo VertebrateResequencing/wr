@@ -1348,10 +1348,12 @@ func chmod600OrWarn(server *cloud.Server, remotePath string) {
 	}
 }
 
-// uploadLocalDB uploads the local database at dbFile to remote on server: a
-// bbolt file unchanged, which the remote manager converts on its first start,
-// and a store directory as the self-contained file exportStore makes of it,
-// which the remote manager restores on its first start. That file is made
+// uploadLocalDB uploads the local database at dbFile to remote on server: any
+// file that is not a directory unchanged, such as a bbolt file, which the
+// remote manager converts on its first start, or a self-contained backup (as
+// a teardown leaves), which it restores; and a store directory as the
+// self-contained file exportStore makes of it, which the remote manager
+// restores on its first start. That file is made
 // beside dbFile, or beside the path a dbFile that is a symbolic link leads to
 // (see jobqueue.ResolveDBFile), and removed once uploaded; those a killed
 // deploy left there are removed first (see removeStaleExports). The store is

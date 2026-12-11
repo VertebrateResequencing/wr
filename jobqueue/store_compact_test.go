@@ -679,6 +679,23 @@ func TestStoreCompact(t *testing.T) {
 		})
 	})
 
+	Convey("Given a self-contained backup at dbFile, as a teardown or `wr manager backup -p` leaves it", t, func() {
+		dbDir, _ := exportSourceStore(ctx, t)
+		dbFile := filepath.Join(t.TempDir(), convertDBName)
+		exportStoreTo(dbDir, dbFile)
+		original := sha256Of(dbFile)
+
+		Convey("CompactDBFileStats refuses it, advising a manager start first, changing nothing and leaving "+
+			"no lock beside it", func() {
+			_, err := CompactDBFileStats(dbFile, "")
+			So(err, ShouldWrap, errCompactSelfContained)
+			So(err.Error(), ShouldEqual, errCompactSelfContained.Error()+" ("+dbFile+"), which the manager "+
+				"restores from when it next starts; start the manager once, then compact")
+			So(sha256Of(dbFile), ShouldEqual, original)
+			So(besideDBFile(dbFile), ShouldResemble, []string{convertDBName})
+		})
+	})
+
 	Convey("Given a db file that is a symbolic link to a file that is neither a bbolt file nor a store", t, func() {
 		link := filepath.Join(t.TempDir(), convertDBName)
 		target := filepath.Join(t.TempDir(), "other")

@@ -46,6 +46,11 @@ import (
 	"github.com/ugorji/go/codec"
 )
 
+// errCompactSelfContained is CompactDBFileStats's error for a self-contained
+// backup at dbFile, as a teardown or `wr manager backup -p` leaves it: there is
+// no store to compact until a manager start restores one from it.
+var errCompactSelfContained = errors.New("the db file is a self-contained backup")
+
 // compactPoint is a point in a merge of segments at which logCompactHook is
 // called.
 type compactPoint uint8
@@ -532,16 +537,21 @@ type CompactStats struct {
 // managerDBOpenTimeout for it. Unlike a manager start, it puts nothing back
 // at a missing dbFile: if nothing is at dbFile, it returns os.Stat's error
 // and creates nothing, though a .corrupt or .sync a manager start would put
-// back is beside it. dbBkFile is the manager's backup location, "" for none:
-// with one, compaction deletes no wal file or checkpoint, so that the next
-// start's backup ticks continue the incremental backup (spec E4) rather than
-// make it again, and delete them once they have shipped what it lacks.
+// back is beside it. Nor does it restore a self-contained backup at dbFile, as
+// a teardown or `wr manager backup -p` leaves it: it refuses one, before
+// taking the lock or changing anything, with an error wrapping
+// errCompactSelfContained, advising a manager start first. dbBkFile is the
+// manager's backup location, "" for none: with one, compaction deletes no wal
+// file or checkpoint, so that the next start's backup ticks continue the
+// incremental backup (spec E4) rather than make it again, and delete them once
+// they have shipped what it lacks.
 func CompactDBFileStats(dbFile, dbBkFile string) (stats CompactStats, err error) {
 	dbFile, dbBkFile = cleanStorePath(dbFile), cleanStorePath(dbBkFile)
 
-	// a missing dbFile is reported as stat's error before taking the lock, so
-	// it names dbFile and leaves no dbFile + ".lock" behind.
-	if _, err = os.Stat(dbFile); err != nil {
+	// a missing dbFile is reported as stat's error, and a self-contained
+	// backup refused, before taking the lock, so that it names dbFile and
+	// leaves no dbFile + ".lock" behind.
+	if err = refuseSelfContained(dbFile); err != nil {
 		return stats, err
 	}
 
@@ -587,6 +597,29 @@ func compactLocked(ctx context.Context, dbFile, dbBkFile string) (stats CompactS
 	stats.AfterSize, err = storeBytes(cfg.dbFile)
 
 	return stats, err
+}
+
+// refuseSelfContained returns os.Stat's error for dbFile, or one wrapping
+// errCompactSelfContained, naming dbFile, if it is a regular file holding a
+// tar, as a self-contained backup is. A read error is returned as hasTarMagic
+// words it.
+func refuseSelfContained(dbFile string) error {
+	info, err := os.Stat(dbFile)
+	if err != nil || !info.Mode().IsRegular() {
+		return err
+	}
+
+	isTar, err := hasTarMagic(dbFile, dbFile)
+	if err != nil {
+		return err
+	}
+
+	if isTar {
+		return fmt.Errorf("%w (%s), which the manager restores from when it next starts; start the manager "+
+			"once, then compact", errCompactSelfContained, dbFile)
+	}
+
+	return nil
 }
 
 // storeBytes returns the size of the database at path: a bbolt file's own

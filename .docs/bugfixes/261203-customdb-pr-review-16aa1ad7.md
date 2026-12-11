@@ -12800,26 +12800,52 @@ A6 was clean at e10361ae.
 
 ## Spec-free pass 3, area A8 (server+client), 2026-12-11
 
-- [ ] The CHANGELOG does not mention the fix for concurrent key-changing
+- [x] The CHANGELOG does not mention the fix for concurrent key-changing
   modifies (Server.modifyMutex): on develop two `wr mod` (or web) changes
   to the same command's key at once left it missing from its rep-group
   lookup and, after a restart, back as two commands (reproduced on
   develop: lookup 0 jobs, 2 recovered). Decision: add a Fixed line.
-- [ ] The CHANGELOG's `wr manager backup -p` bullet does not say the
+  - Approach: `CHANGELOG.md` Fixed, "Everyone", last: two `wr mod` changes
+    (or status web page edits) to the same command at once, each changing
+    something that identifies it (command line, working directory, mounts
+    or container, the inputs of Job.Key), no longer sometimes leave it
+    missing from `wr status -i` of its report group, and back as two
+    commands after a restart.
+  - Tests: none, a CHANGELOG line; the fix's own tests are unchanged.
+- [x] The CHANGELOG's `wr manager backup -p` bullet does not say the
   client and manager must both be this version (the chunked "backupchunk"
   method replaces "backup", so mixed versions fail with "unknown
   command"), nor that at most 4 backups are fetched at once. Decision:
   extend the bullet; note under Fixed that neither side holds the whole
   database in memory any more.
-- [ ] respondWithReservedJob's and handleReserve's docs omit that a
+  - Approach: `CHANGELOG.md` Changed, the `wr manager backup -p` bullet now
+    says `wr manager backup -p` and the manager must both be this version
+    (else "unknown command": HEAD's serverCLI has no "backup" case and
+    develop's has no "backupchunk"), and that at most 4 backups are fetched
+    at once (maxBackupStreams), another failing with errBackupStreamsFull's
+    text, quoted. Fixed, "With large queues or many runners": it no longer
+    holds the whole database in memory, in the manager or in `wr`, being
+    sent in pieces of at most 4MB (backupChunkSize; checked against
+    `jobqueue/backup_stream.go` and Client.fetchBackupChunks writing each
+    chunk to the staging file, where develop's manager filled a
+    bytes.Buffer and its client took the whole resp.DB).
+  - Tests: none, CHANGELOG text.
+- [x] respondWithReservedJob's and handleReserve's docs omit that a
   reservation not recorded in time is abandoned and nothing is returned.
   Decision: say so.
+  - Approach: `jobqueue/serverCLI.go`: respondWithReservedJob's doc says it
+    returns the job once the reservation is durably recorded, and that one
+    whose record fails or is not durable within reserveDurableWait is
+    abandoned (see abandonReservation) and nil returned, so the client is
+    answered as if no job were ready; handleReserve's lists that as a case
+    of returning nothing.
+  - Tests: none, doc comments only.
 
 Batched with the A9 findings.
 
 ## Spec-free pass 3, area A9 (cmd/tooling/docs), 2026-12-11
 
-- [ ] `wr manager compact` on a managerdbfile that is a self-contained
+- [x] `wr manager compact` on a managerdbfile that is a self-contained
   backup file (as a non-S3 teardown or `wr manager backup -p` leaves until
   the next start) fails with a bare "not a store directory: /x/db" (and
   leaves a db.lock beside it); develop compacted the bbolt copy it had
@@ -12828,11 +12854,43 @@ Batched with the A9 findings.
   and then compact; say so in compact's help.
   - Red: TestS3A9CompactSelfContained (scratch): "not a store directory:
     .../db".
-- [ ] uploadLocalDB's comment names only a bbolt file and a store
+  - Approach: CompactDBFileStats (`jobqueue/store_compact.go`) now calls
+    refuseSelfContained in place of its bare os.Stat, before taking the
+    lock: os.Stat's error as before, or, for a regular file hasTarMagic
+    finds a tar in, errCompactSelfContained ("the db file is a
+    self-contained backup") wrapped as "... (<dbFile>), which the manager
+    restores from when it next starts; start the manager once, then
+    compact". Only a manager start adds advice (adviseStart), so nothing
+    appends " and start wr again". CompactDBFileStats's doc and `wr manager compact`'s help
+    (`cmd/manager.go`, a paragraph before the BoltDB one, which
+    TestManagerCompactHelpSaysAnOldDatabaseIsConverted pins as last) say it
+    refuses one, leaving it untouched, and to start the manager once, stop
+    it, then compact.
+  - Tests: `jobqueue/store_compact_test.go` TestStoreCompact, new "Given a
+    self-contained backup at dbFile ..." (exportSourceStore, exportStoreTo):
+    ShouldWrap errCompactSelfContained, the exact message, the file's
+    sha256 unchanged and only queue.db beside it (no queue.db.lock). Red on
+    HEAD: "not a store directory: .../queue.db". Kills (scratch copy) no
+    refusal (not a store directory), the refusal after taking the lock
+    (queue.db.lock left beside it) and changed advice (exact message).
+- [x] uploadLocalDB's comment names only a bbolt file and a store
   directory, but any regular file (e.g. a teardown's self-contained
   backup) is uploaded unchanged. Decision: say so.
-- [ ] DEVELOPERS.md §6's code map does not name a dozen store files
+  - Approach: `cmd/cloud.go` uploadLocalDB's doc: any file that is not a
+    directory is uploaded unchanged, such as a bbolt file, which the remote
+    converts, or a self-contained backup (as a teardown leaves), which it
+    restores (the code's test is !info.IsDir()).
+  - Tests: none, a doc comment.
+- [x] DEVELOPERS.md §6's code map does not name a dozen store files
   (store_add, store_runstate, store_stats, store_backlog, store_limits,
   store_log_claims, store_barriers, store_facets, store_files,
   store_record_learned, store_convert_progress, reqstat_samples,
   backup_stream). Decision: add a short clause for each.
+  - Approach: `DEVELOPERS.md` §6 **Code.** names each, from its file
+    comment: store_log_claims with the log store, store_add,
+    store_runstate, store_limits and store_stats beside it; store_backlog,
+    store_barriers, store_files and store_facets under recovery,
+    checkpoints and history; reqstat_samples under reqstat_cache;
+    store_convert_progress before the backups; backup_stream after them;
+    store_record_learned under the record/replay harness.
+  - Tests: none, docs.

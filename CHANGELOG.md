@@ -81,7 +81,11 @@ project adheres to [Semantic Versioning](http://semver.org/).
   files, not with such a backup. Such a backup at `managerdbbkfile` also
   restores a missing or corrupt database, but the manager does not back up into
   it: each backup fails, saying to move it aside, and the database directory
-  keeps the files those backups need until you do.
+  keeps the files those backups need until you do. `wr manager backup -p` and
+  the manager must both be this version: with an older `wr` or an older
+  manager, it fails with "unknown command". At most 4 backups can be fetched
+  from a manager at once; another fails with "too many backups are being
+  fetched from the manager; try again once one has finished".
 - `wr cloud deploy` without an S3 backup location now uploads the database
   directory by first writing it to a temporary file beside it, removed once
   uploaded, so it needs write access to the directory holding `managerdbfile`
@@ -169,6 +173,11 @@ Grouped by when each bug could affect you, most likely first.
   run reserved. For a command waiting to run again after a failure, they
   could appear when it stayed within that reservation, or be missing when it
   did not.
+- Two `wr mod` changes (or status web page edits) to the same command at
+  once, each changing something that identifies it, such as its command line,
+  working directory, mounts or container, no longer sometimes leave the
+  command missing from `wr status -i` of its report group, and back as two
+  commands after the manager restarts.
 
 #### With large queues or many runners
 Performance only.
@@ -179,6 +188,8 @@ Performance only.
   completed commands to compressed files in the background.
 - Backing up the database no longer stalls the manager: each backup copies
   only the files that changed, without holding up the manager's own writes.
+- `wr manager backup -p` no longer holds the whole database in memory, in
+  the manager or in `wr`: the backup is now sent in pieces of at most 4MB.
 - `wr manager compact` now merges the files holding completed commands and
   deletes log files whose changes it has folded in, instead of copying the
   whole database, so it no longer needs twice the database's size in free

@@ -1100,7 +1100,9 @@ func (s *Server) handleWaitForUpdates(cr *clientRequest) (*serverResponse, strin
 }
 
 // handleReserve returns the next ready job for a client to run, or nothing (as
-// if the queue were empty) when draining or no suitable job is available.
+// if the queue were empty) when draining, when no suitable job is available,
+// or when a reservation is not durably recorded within reserveDurableWait and
+// so is abandoned (see respondWithReservedJob).
 func (s *Server) handleReserve(ctx context.Context, cr *clientRequest, drain bool) (*serverResponse, string, string) {
 	if cr.ClientID.String() == "00000000-0000-0000-0000-000000000000" {
 		return nil, ErrBadRequest, ""
@@ -1175,7 +1177,10 @@ func (s *Server) reserveItem(ctx context.Context, cr *clientRequest) (*queue.Ite
 }
 
 // respondWithReservedJob resets the reserved item's job to a fresh run state and
-// returns a client copy of it in a response.
+// returns a client copy of it in a response, once the reservation is durably
+// recorded. A reservation whose record fails or is not durable within
+// reserveDurableWait is abandoned (see abandonReservation) and nil is
+// returned, so the client is answered as if no job were ready.
 func (s *Server) respondWithReservedJob(ctx context.Context, cr *clientRequest, item *queue.Item) *serverResponse {
 	// clean up any past state to have a fresh job ready to run
 	sjob := item.Data().(*Job) //nolint:errcheck,forcetypeassert // queue only ever stores *Job
