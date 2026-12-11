@@ -13132,6 +13132,7 @@ observation from the 1g.3 run 3 soak.
     listed-EXIT packs go DEAD (with the element EXIT 137), a not-found
     pack inside missingGrace stays. A mutant accepting a mixed stderr
     fails it.
+  - Accepted on the orchestrator's check (aec3357f).
 - [x] bsubpack saves state every 10s, so after a daemon crash a runner
   bsubbed after the last save is unknown to the restarted daemon, and
   sync.go's Running loop orders its agent to kill it; README's
@@ -13156,6 +13157,7 @@ observation from the 1g.3 run 3 soak.
     killed it). A second leaf makes the work dir unwritable: the bsub
     exits 255 "saving state", its job is EXIT and never ran (red on
     HEAD: exit 0). A mutant skipping the save fails the first leaf.
+  - Accepted on the orchestrator's check (aec3357f).
 - [x] bsubpack's daemon oscillates under wr's bsub/bkill churn: it
   submits new packs, then "bkilling surplus queued packs" picks the
   oldest queued packs (e.g. 826011[*], 826595[*] at 12:32 in the 1g.3
@@ -13188,3 +13190,4 @@ observation from the 1g.3 run 3 soak.
     400[3] goes first. Mutants without the newest-first reversal or
     without the index tie-break fail it; existing TestDaemon stays
     green.
+  - Accepted on the orchestrator's check (aec3357f).
