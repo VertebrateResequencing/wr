@@ -8,8 +8,8 @@ that look for jobs run twice, and releases or buries lost, across manager
 crashes. Two injectors reproduce issues #649 and #654 at soak scale.
 
 Nothing here is part of wr. `make lint` and `go vet` check the Go helpers;
-`make test` and `make race` run the tests of `dbstart/`, the one helper here
-with tests.
+`make test` and `make race` run the tests of `dbstart/` and `bsubpack/`, the
+helpers here with tests.
 
 ## Tools
 
@@ -87,6 +87,7 @@ Build these with `go build -o <dir> ./developers/soak/<name>`. `run.sh` builds
 | --- | --- |
 | `psinspect/` | Prints state, exit code, attempts and fail reason of the jobs in the given rep groups (`inc:` for incomplete only, `key:` for one job) of the manager `WR_CONFIG_DIR` names. |
 | `dbstart/` | Reads a stopped manager's store directory, taking its lock and recovering the store in place as a manager start would, and prints each soak job's state, attempts, host, pid and start and end times. It reads no bbolt file. The lock sits beside the path it is given, so give it the manager's `managerdbfile` as configured (`$SOAK_ROOT/.wr-prod_production/db` for a soak, a link to `$SOAK_DBDIR/db`), not the link's target, or it will not fail while a manager runs on the store. |
+| `bsubpack/` | A stand-in for LSF's `bsub`, `bjobs` and `bkill` that packs many runners into each real LSF job, for soaks that need more concurrent runners than the farm has free slots. See [Packing runners into fewer LSF jobs](#packing-runners-into-fewer-lsf-jobs). |
 
 ### Isolated repros
 
@@ -243,6 +244,118 @@ The soak finds problems; it is not a gate unless a spec makes
 `soakgate.py`'s counts one. A double run, a stuck job or an
 acknowledged release that was lost is a defect to reproduce in `repro/` or a
 `jobqueue` test.
+
+## Packing runners into fewer LSF jobs
+
+A crash soak at production scale wants about 6,000 concurrent runners, which
+under real LSF needs about 6,500 free slots. `bsubpack/` stands in for the
+`bsub`, `bjobs` and `bkill` that the manager's LSF scheduler and these scripts
+run, and runs many runners inside each real LSF job (a "pack"): 6,000 runners
+at 40 per pack take about 150 slots. The manager still sees each runner as its
+own LSF job. `bsub` gives each submission a stable fake job id (from
+900000001) with its array indices. `bjobs` reports each fake element's real
+state: `PEND` until a pack starts it, `RUN` while its process lives, then
+`DONE` or `EXIT`. `bkill` kills exactly that runner's process and its
+descendants. Only LSF's own scheduling is not under test.
+
+How it works: the first fake command starts a daemon on its host (the
+manager's), which keeps the state in `<workdir>/state.json` on NFS and
+advertises itself in `<workdir>/daemon.addr`. Requests need the token in
+`<workdir>/token`, which only you can read. The daemon submits real packs with
+the real `bsub` as job arrays named `bsubpack<hash>_<n>`, each of
+`BSUBPACK_SLOTS` slots, when pending elements outnumber free slots. Each pack
+runs `bsubpack agent`, which takes pending elements oldest first over HTTP. It
+runs each as a child through `bash -c` on the real exec host, in the submission's
+cwd and environment, with LSF's `HOME`, the pack's other `LSB_` variables and
+the element's own `LSB_JOBID`, `LSB_JOBINDEX` (0 for a non-array job) and
+`LSB_JOBNAME`. Runner pids are real pids on that host, so the manager's ssh
+check that a lost job is dead works unchanged. A pack exits after
+`BSUBPACK_AGENT_IDLE` with nothing to run. The daemon asks the real `bjobs`
+about its packs every 30s, and a pack LSF says has ended takes its running
+elements with it (`EXIT`). It bkills packs that have been queued for 5 minutes
+when the pending elements no longer need them.
+
+Build it into its own work dir on NFS, visible from every exec node, never
+into a dir a running soak uses:
+
+```bash
+W=/nfs/.../bsubpack      # the work dir
+go build -o /tmp/bsubpack ./developers/soak/bsubpack
+/tmp/bsubpack install "$W"   # copies itself to $W/bin, hard links bsub, bjobs, bkill
+cat > "$W/bsubpack.conf" <<'CONF'
+BSUBPACK_SLOTS=40
+BSUBPACK_SLOT_MEM=512
+CONF
+```
+
+Enable it by putting `$W/bin` first on the `PATH` of whatever launches the
+soak, for example `PATH=$W/bin:$PATH ./my-soak-launcher.sh`. Nothing else
+changes: the manager, `run.sh`'s checks, `lsfprobe.sh`, `wrdev.sh`'s
+`lsf.tsv`, `orphans.tsv` and cleanup all then see the fake jobs. The links are
+hard links because wr's scheduler resolves symlinks when it looks up `bsub`.
+After the soak, `$W/bin/bsubpack status $W` summarises elements and packs, and
+`$W/bin/bsubpack stop $W` kills every live element and pack and stops the
+daemon (it also exits after `BSUBPACK_DAEMON_IDLE` with nothing live).
+`$W/daemon.log` and `$W/packlogs/` hold the daemon's and the packs' logs.
+
+Settings, from the environment or `$W/bsubpack.conf` (environment wins), read
+when the daemon or an agent starts:
+
+| setting | default | meaning |
+| --- | --- | --- |
+| `BSUBPACK_SLOTS` | 40 | runners per pack |
+| `BSUBPACK_SLOT_MEM` | 512 | MB each pack reserves per slot |
+| `BSUBPACK_PACK_MEM` | slots x slot mem | MB each pack reserves (`-M` and `rusage[mem]`) |
+| `BSUBPACK_PACK_CORES` | 2 | cores each pack reserves (`-n`) |
+| `BSUBPACK_QUEUE` | the oldest pending element's | queue for the packs |
+| `BSUBPACK_MAX_PACKS` | 300 | most packs queued or running at once |
+| `BSUBPACK_PACK_BSUB_ARGS` | none | more `bsub` args for every pack |
+| `BSUBPACK_AGENT_IDLE` | 1m | an empty pack exits after this |
+| `BSUBPACK_PACK_MAX_AGE` | 10h | a pack takes no new elements after this (the queue's run limit must be longer) |
+| `BSUBPACK_KEEP_FINISHED` | 30m | how long `bjobs -a` keeps reporting finished elements |
+| `BSUBPACK_DAEMON_IDLE` | 1h | the daemon exits after this with nothing live |
+| `BSUBPACK_REAL_BIN` | the next on `PATH` | dir of the real `bsub`, `bjobs` and `bkill` |
+| `BSUBPACK_DIR` | the parent of the links' `bin` | the work dir |
+
+Fidelity limits:
+
+- LSF's scheduling, queue limits, pending reasons and per-job resource
+  enforcement are not exercised. A pack reserves one memory and core amount
+  for all its runners whatever each submission asked for, and LSF kills the
+  whole pack, so all of its runners, if their total exceeds it.
+- Elements start in submission order on any pack with a free slot, whatever
+  queue they asked for. `-q`, `-M`, `-R`, `-o` and `-e` are recorded and
+  reported (`-o` and `-e` files are written); other options are accepted and
+  ignored. `bjobs` understands `-w -a -r -p -J -q -u -o -noheader` and ids;
+  `bkill` understands `-b -r -J -s -q -u` and ids (`-s` is ignored: kills are
+  always LSF's SIGINT, SIGTERM, then SIGKILL 10s later).
+- `bjobs` lists only fake jobs, so a script counting all of your jobs sees
+  none of your other real jobs. Find packs with the real `bjobs` by full path.
+- A bkilled element stays `RUN` until its pack's agent has killed it (a
+  couple of seconds, like LSF); `-r` reports it `EXIT` at once. An element
+  killed or ended with its pack is `EXIT` even if its runner exits 0 on the
+  signal, as LSF reports.
+- If a pack's agent dies but its runners do not, LSF keeps the pack running
+  and `bjobs` goes on reporting those runners `RUN` (they are alive) until LSF
+  ends the pack, when they become `EXIT`; runners of that pack that exit
+  before then are not seen to.
+- `bsub` with `BSUB_CHK_RESREQ` set (wr's `scheduler_misc` validation) goes to
+  the real `bsub`.
+- If the daemon dies its state survives on NFS and the next fake command
+  restarts it on its own host; agents keep their runners and report them to
+  the new daemon. Fake ids handed out in the last 10s before a crash are never
+  reused (a restart skips 100,000 ids).
+
+Sizing for about 6,000 runners: 150 packs of 40, so with
+`BSUBPACK_SLOT_MEM=512` each pack asks for 20GB and 2 cores (about 3TB of
+reserved memory in all). LSF may put several packs on one host, so a host can
+run a few hundred runners plus their jobs; farm22 nodes allow 131,072 open
+files and practically unlimited processes per user. At the validation's
+`sleep` jobs a pack of 40 used about 360MB, but prodsim's portal jobs hold
+100MB to 341MB each, so 40 of them can use up to about 14GB: keep
+`BSUBPACK_SLOT_MEM` at 512 or more for prodsim. The daemon serves the manager's
+`bjobs` (a few hundred KB at 6,000 elements) and about one sync a second from
+each agent, from one process on the manager's host.
 
 ## Without LSF or FUSE
 
