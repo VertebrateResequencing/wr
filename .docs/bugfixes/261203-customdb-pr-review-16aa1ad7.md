@@ -12393,3 +12393,22 @@ A3 was clean at 0e78fb51.
   wraps the sentinel"; archivedBytesBudget has only spendLen. Decision:
   rewrite both to describe spendLen. Comment only; batched with the next
   fix.
+
+## Spec-free pass 2, area A5 (backup/compact/export), 2026-12-11
+
+- [ ] dirTarget.describe stats the path, so once a backup directory is
+  removed it falls back to "backup file": the backupGoneLogMsg warning
+  about that very removal says `backup="backup file .../db_bk"`.
+  Decision: say "backup file" only when form() finds a regular file,
+  "backup directory" otherwise.
+  - Red: TestS2A5GoneDescribesDirectory (scratch): gone line has
+    "backup file .../db_bk".
+- [ ] s3Target.moveAside downloads the whole object at an S3 db_bk
+  (fetchFile) before uploadBolt reads its magic, so with a self-contained
+  backup (or any non-bbolt object) there, every failing tick downloads
+  all of it into the store's backup stage, with no free-space check.
+  Decision: read the tar and bbolt magic with a ranged read
+  (objects.OpenFile, as readStart does) first; refuse a tar or non-bbolt
+  object without downloading it; download only a real bbolt file.
+  - Red: TestS2A5S3TarDownloadedEveryTick (scratch, fakeS3Objects): "tar
+    of 4608 bytes downloaded whole 3 times over 3 ticks", Expected 0.
