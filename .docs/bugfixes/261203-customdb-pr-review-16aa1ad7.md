@@ -13372,3 +13372,26 @@ daemon_test-rig.patch).
     newest first, once they have been surplus for surplusAge). Red at
     HEAD: Expected ["300[1]"], Actual ["300[1]", "200[1]", "100[1]"].
   - Accepted on the orchestrator's check (9262af7b..ab2b44f8).
+
+## Spec-free pass 7, area A1 (live log), 2026-12-11
+
+Mutation sweep of 28 mutants (scripts and logs in
+/nfs/hgi/wr/sb10-bigdb/customdb/s7a1/): 26 killed by the store tests. M21
+(store_log_read.go `if false && recs[0].ref.Idx < idx {`) is being rerun
+against the full package. A2, A3 and A4 were clean (19/20, 23/25 and 31/31
+killed; the survivors are equivalent).
+
+- [ ] registerRerunGuard (store_log.go ~2393) starts a new guard with every
+  in-flight archive noted as archived, so an add that reads its dependents
+  while a dependency's archive is appended but not settled still reruns
+  them. Nothing tests it: mutant M27 (the loop body
+  `g.noteArchived(k.String())` replaced by `_ = k`) passes the whole
+  jobqueue package (rc=0, 1158s). Develop covered the equivalent race with
+  test hooks (archiveGuardsSeenHook, dependentsGuardHook in develop's
+  db.go). Decision (test only): add a test that holds an archive in flight
+  (appended, not settled), registers the add's guard, and shows the
+  dependent is rerun; it must fail under M27.
+  - Red: M27 survives `go test` of the full jobqueue package at 915c9f93
+    (s7a1/out/summary, M27 rc=0 secs=1158).
+
+Batched with the 2g.3 gate failure fix.
