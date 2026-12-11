@@ -129,12 +129,6 @@ var (
 	backupPaceHook func()
 )
 
-// boltHeadLen is how many bytes from the start of a file hasBoltMagic reads
-// at most: up to its second meta page at bbolt's largest page size, which it
-// looks for only in a file longer than that by its smallest page size, so it
-// finds a file's magic in its first boltHeadLen bytes as it does in all of it.
-const boltHeadLen = boltMaxPageSize + boltMinPageSize + 1
-
 // s3ProfilePathParts is the number of parts in a "profile@path" S3 spec.
 const s3ProfilePathParts = 2
 
@@ -467,10 +461,11 @@ func uploadBolt(objects s3Objects, path, pre, key string) error {
 }
 
 // refuseNotBolt returns notBoltBackupError's error, naming the object, if the
-// object at t.key is not bbolt, judging it from no more of its start than
-// hasBoltMagic reads of a file (see boltHeadLen), which it writes to the
-// download's name in dir and then removes. Something other than a regular
-// file at that name is errStoreNameTaken, and is left (see download).
+// object at t.key is not bbolt, judging it as hasBoltMagic would the whole of
+// it from no more than the bytes it looks at (see headHasBoltMagic), the
+// first page of which it writes to the download's name in dir and then
+// removes. Something other than a regular file at that name is
+// errStoreNameTaken, and is left (see download).
 func (t s3Target) refuseNotBolt(dir string) error {
 	path := filepath.Join(dir, backupDownloadName)
 	if err := refuseNotRegular(path, errStoreNameTaken); err != nil {
@@ -489,32 +484,14 @@ func (t s3Target) refuseNotBolt(dir string) error {
 	return err
 }
 
-// headHasBoltMagic writes the start of the object at t.key to path, through a
-// ranged read of it, and reports whether it has bbolt's magic (see
-// copyBoltHead).
+// headHasBoltMagic reports whether hasBoltMagic finds bbolt's magic in the
+// object at t.key. It writes its first page at bbolt's smallest page size,
+// which holds a bbolt file's first magic and a tar's, to path through a
+// ranged read and judges that, and only if it holds neither reads, through a
+// ranged read of each, the places secondBoltMetaIn looks in an object of its
+// size.
 func (t s3Target) headHasBoltMagic(path string) (bool, error) {
-	f, err := openStoreFile(path, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, errStoreNameTaken)
-	if err != nil {
-		return false, err
-	}
-
-	rc, err := t.objects.OpenFile(t.key, 0)
-	if err != nil {
-		return false, errors.Join(err, f.Close())
-	}
-
-	isBolt, err := copyBoltHead(f, rc, path)
-
-	return isBolt, errors.Join(err, rc.Close(), f.Close())
-}
-
-// copyBoltHead copies the start of a file from r to f, the file at path, and
-// reports whether hasBoltMagic finds bbolt's magic in it. It copies its first
-// page at bbolt's smallest page size, which holds a bbolt file's first magic
-// and a tar's, and only if it holds neither copies the rest of boltHeadLen,
-// which holds every second meta page hasBoltMagic looks for.
-func copyBoltHead(f *os.File, r io.Reader, path string) (bool, error) {
-	if err := copyAtMost(f, r, boltMinPageSize); err != nil {
+	if err := t.stageFirstPage(path); err != nil {
 		return false, err
 	}
 
@@ -523,11 +500,69 @@ func copyBoltHead(f *os.File, r io.Reader, path string) (bool, error) {
 		return isBolt, err
 	}
 
-	if err = copyAtMost(f, r, boltHeadLen-boltMinPageSize); err != nil {
+	size, err := t.objectSize()
+	if err != nil {
 		return false, err
 	}
 
-	return hasBoltMagic(path, path)
+	return secondBoltMetaIn(size, t.readObjectAt)
+}
+
+// stageFirstPage writes the first boltMinPageSize bytes of the object at
+// t.key, or all of it if it is shorter, to path, through a ranged read of it.
+func (t s3Target) stageFirstPage(path string) error {
+	f, err := openStoreFile(path, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, errStoreNameTaken)
+	if err != nil {
+		return err
+	}
+
+	rc, err := t.objects.OpenFile(t.key, 0)
+	if err != nil {
+		return errors.Join(err, f.Close())
+	}
+
+	return errors.Join(copyAtMost(f, rc, boltMinPageSize), rc.Close(), f.Close())
+}
+
+// objectSize returns the size of the object at t.key, as its listing gives it.
+// An object not listed wraps fs.ErrNotExist, naming it.
+func (t s3Target) objectSize() (int64, error) {
+	entries, err := t.objects.ListEntries(t.key)
+	if err != nil {
+		return 0, err
+	}
+
+	i := slices.IndexFunc(entries, func(e muxfys.RemoteAttr) bool { return e.Name == t.key })
+	if i < 0 {
+		return 0, fmt.Errorf("%w: s3 backup file %s", fs.ErrNotExist, t.key)
+	}
+
+	return entries[i].Size, nil
+}
+
+// readObjectAt returns n bytes of the object at t.key from offset off, through
+// a ranged read of it, or nil if it ends before them.
+func (t s3Target) readObjectAt(off int64, n int) ([]byte, error) {
+	rc, err := t.objects.OpenFile(t.key, off)
+	if err != nil {
+		return nil, err
+	}
+
+	buf := make([]byte, n)
+	_, err = io.ReadFull(rc, buf)
+
+	if errc := rc.Close(); err == nil {
+		err = errc
+	}
+
+	switch {
+	case errors.Is(err, io.EOF), errors.Is(err, io.ErrUnexpectedEOF):
+		return nil, nil
+	case err != nil:
+		return nil, err
+	}
+
+	return buf, nil
 }
 
 // finishMoveAside deletes the object t.key if the object pre, of size bytes,

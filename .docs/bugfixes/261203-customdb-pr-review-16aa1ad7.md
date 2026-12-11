@@ -12711,7 +12711,7 @@ Spec-free pass 2 is complete with findings; spec-free pass 3 follows.
 
 A1-A4 of spec-free pass 3 were clean at 50e74e68.
 
-- [ ] fd5aff44's staged read still streams 16MiB+1025 bytes of a non-bbolt,
+- [x] fd5aff44's staged read still streams 16MiB+1025 bytes of a non-bbolt,
   non-tar S3 object at db_bk (copyBoltHead's second copyAtMost) into the
   backup stage on every failing tick (~46GB/day of egress at a 30s tick),
   though hasSecondBoltMeta needs only 12 bytes at each of 15 page sizes;
@@ -12721,3 +12721,19 @@ A1-A4 of spec-free pass 3 were clean at 50e74e68.
   pin it.
   - Red: TestS3A5BigNotBoltReadEveryTick (scratch; 32MiB non-bbolt
     object, 3 ticks): "served 50334723 bytes", expected < 1MiB.
+  - Approach: s3Target.headHasBoltMagic in `jobqueue/store_backup.go`
+    keeps the 1KiB first stage (stageFirstPage, judged by boltOrTarMagic)
+    and, for neither magic, takes the object's size from its listing
+    (objectSize) and probes each second-meta place with a 12-byte ranged
+    read (readObjectAt, through objects.OpenFile). hasSecondBoltMeta in
+    `jobqueue/store_convert.go` now delegates to secondBoltMetaIn(size,
+    readAt), which both paths share, so the page-size rule has one home;
+    boltHeadLen and copyBoltHead are gone. Messages unchanged. A failing
+    tick reads 1204 bytes of the object.
+  - Tests: in TestLogStoreIncrementalBackupOfConverted
+    (`jobqueue/store_backup_tick_test.go`), a new S3 case with a 32MiB
+    object that is neither bbolt nor a tar runs 3 ticks, each wrapping
+    errNotABackup, and asserts nothing downloaded and at most 6KiB served
+    (red on HEAD: 50334723 served; 3612 after). Kills (scratch copy) an
+    unbounded io.Copy second stage (100666368 served) and, in the
+    damaged-first-meta bbolt case, a probe at off+1 and an ignored size.

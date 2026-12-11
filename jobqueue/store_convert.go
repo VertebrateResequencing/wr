@@ -2212,10 +2212,21 @@ func hasSecondBoltMeta(path, name string) (bool, error) {
 		return false, unreadableOr(err, name)
 	}
 
-	last := min(int64(boltMaxPageSize), info.Size()-boltMinPageSize-1)
+	return secondBoltMetaIn(info.Size(), func(off int64, n int) ([]byte, error) {
+		return readFileAt(path, name, off, n)
+	})
+}
+
+// secondBoltMetaIn reports whether a file of size bytes holds a bbolt meta
+// page, with the magic and its own page size, as its second page at one of
+// the page sizes bbolt tries (see hasSecondBoltMeta), reading each place it
+// looks through readAt, which returns n bytes of the file from offset off, or
+// nil if it ends before them.
+func secondBoltMetaIn(size int64, readAt func(off int64, n int) ([]byte, error)) (bool, error) {
+	last := min(int64(boltMaxPageSize), size-boltMinPageSize-1)
 
 	for pageSize := int64(boltMinPageSize); pageSize <= last; pageSize <<= 1 {
-		found, err := boltMetaAt(path, name, pageSize)
+		found, err := boltMetaAt(readAt, pageSize)
 		if err != nil || found {
 			return found, err
 		}
@@ -2224,11 +2235,11 @@ func hasSecondBoltMeta(path, name string) (bool, error) {
 	return false, nil
 }
 
-// boltMetaAt reports whether the file at path holds, as its second page at
-// pageSize, a bbolt meta page with the magic and that page size. Its errors
-// name path as name.
-func boltMetaAt(path, name string, pageSize int64) (bool, error) {
-	meta, err := readFileAt(path, name, pageSize+boltMetaMagicOffset, boltMetaPageSizeEnd)
+// boltMetaAt reports whether the file readAt reads (see secondBoltMetaIn)
+// holds, as its second page at pageSize, a bbolt meta page with the magic and
+// that page size.
+func boltMetaAt(readAt func(off int64, n int) ([]byte, error), pageSize int64) (bool, error) {
+	meta, err := readAt(pageSize+boltMetaMagicOffset, boltMetaPageSizeEnd)
 	if err != nil || meta == nil {
 		return false, err
 	}

@@ -1736,6 +1736,31 @@ func TestLogStoreIncrementalBackupOfConverted(t *testing.T) {
 			})
 		})
 
+	Convey("Given a log store in production deployment and a 32MiB object that is neither bbolt nor a tar "+
+		"at an S3 db_bk", t, func() {
+		withManualBackupTicks()
+
+		fake := withFakeS3Objects()
+
+		cfg := incBackupConfig(t, internal.Production)
+		cfg.dbBkFile = storeWipeS3Backup
+		s := openIncBackupStore(ctx, cfg)
+
+		fake.putData(storeWipeS3ProdKey, make([]byte, 32<<20))
+		addIncTestJobs(ctx, s, "inc s3 big not bolt", 5)
+
+		Convey("each tick fails wrapping errNotABackup, reading a few KiB of it and downloading none of it",
+			func() {
+				for range 3 {
+					So(s.backupTick(), ShouldWrap, errNotABackup)
+				}
+
+				So(fake.keys(), ShouldResemble, []string{storeWipeS3ProdKey})
+				So(fake.downloaded(), ShouldBeEmpty)
+				So(fake.servedOf(storeWipeS3ProdKey), ShouldBeLessThanOrEqualTo, 3*2*boltMinPageSize)
+			})
+	})
+
 	Convey("Given a log store in production deployment and its self-contained backup at a local db_bk", t,
 		func() {
 			withManualBackupTicks()
