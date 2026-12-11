@@ -12382,3 +12382,14 @@ A1 was clean at fe9657fc.
   a distinct-files case killing both swap mutants; keepCheckpoint logs
   folded_file=none when nothing shipped). Farmgate runs/s2a2fix test and
   race PASS. Accepted on the orchestrator's check.
+
+## Spec-free pass 2, area A4 (history+fold), 2026-12-11
+
+A3 was clean at 0e78fb51.
+
+- [ ] Doc comments in jobqueue/store_history_page.go name a budget
+  method that no longer exists: `spendLen`'s doc says "spendLen is spend
+  for a record of n bytes" and isArchivedHistoryTooBig's says "spend
+  wraps the sentinel"; archivedBytesBudget has only spendLen. Decision:
+  rewrite both to describe spendLen. Comment only; batched with the next
+  fix.
