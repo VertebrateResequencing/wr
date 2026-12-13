@@ -66,6 +66,11 @@ var (
 	// what it reads of the overlay, before it takes the segment index.
 	logViewHistoryHook atomic.Pointer[func()] //nolint:gochecknoglobals // a test seam
 
+	// logHistCountHook is called by each count of a rep group's archived jobs
+	// (see historyRead.classCounts) once it has read history's sums, before it
+	// searches the segments for the keys it corrects them for.
+	logHistCountHook atomic.Pointer[func()] //nolint:gochecknoglobals // a test seam
+
 	// logSamplesPublishedHook is called by addSegment once it has published
 	// the new segment index, and by each fold once it has published the open
 	// segment's samples, before either makes stale the learned requirements

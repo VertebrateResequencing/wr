@@ -51,6 +51,13 @@ const (
 	// adds and archives each makes for history to fold before then.
 	histCountsCrashSeeds = 6
 	histCountsCrashTail  = 6
+
+	// histCountsFreezeMin is the fewest keys and rglookups the count tests let
+	// an open segment's footer builder hold before it freezes them (see
+	// histFreezeMinOverride), so that its frozen key index and rglookups, and
+	// the drops of frozen ones, are read as a store with thousands of
+	// completions a segment reads them.
+	histCountsFreezeMin = 4
 )
 
 // histCountsRepGroups are the rep groups generated histories add jobs under.
@@ -60,7 +67,8 @@ var histCountsRepGroups = []string{"rga", "rgb", "rgc"} //nolint:gochecknoglobal
 // again under other rep groups while queued, re-adds of complete jobs to run
 // again, archives of live and deleted jobs with varied classes and start
 // times, some keeping their jobs live to run again, deletes, modifies that
-// move a job to a new key, folds, seals and reopens, from a seeded generator.
+// move a job to a new key, folds, seals, reopens and compactions, which
+// merge the sealed segments, from a seeded generator.
 type histCountsHistory struct {
 	ctx   context.Context //nolint:containedctx // a test's
 	rng   *rand.Rand
@@ -75,6 +83,9 @@ type histCountsHistory struct {
 // closed when the Convey block ends.
 func newHistCountsHistory(ctx context.Context, t *testing.T, seed uint64) *histCountsHistory {
 	t.Helper()
+
+	histFreezeMinOverride.Store(histCountsFreezeMin)
+	Reset(func() { histFreezeMinOverride.Store(0) })
 
 	h := &histCountsHistory{ctx: ctx, rng: rand.New(rand.NewPCG(seed, seed^0x9e3779b97f4a7c15)), //nolint:gosec // a test's
 		s: openLogStoreIn(ctx, t.TempDir()), jobs: make(map[string]*Job), live: make(map[string]bool),
@@ -108,7 +119,7 @@ func (h *histCountsHistory) repGroup() string {
 
 // step makes one operation of the history.
 func (h *histCountsHistory) step() error {
-	switch op := h.rng.IntN(13); {
+	switch op := h.rng.IntN(14); {
 	case op < 3:
 		return h.add()
 	case op == 3:
@@ -127,8 +138,10 @@ func (h *histCountsHistory) step() error {
 		}
 
 		return h.s.sealNow()
-	default:
+	case op == 12:
 		return h.reopen()
+	default:
+		return h.compact()
 	}
 }
 
@@ -249,6 +262,30 @@ func (h *histCountsHistory) modify() error {
 	h.live[cmds[0]] = false
 	h.jobs[job.Cmd] = job
 	h.live[job.Cmd] = true
+
+	return nil
+}
+
+// compact closes the store, compacts it as wr manager compact does, which
+// merges its small sealed segments into one (see compactStoreDir), and opens
+// it again.
+func (h *histCountsHistory) compact() error {
+	if err := h.s.close(h.ctx); err != nil {
+		return err
+	}
+
+	dir := h.s.dir
+
+	if err := compactStoreDir(h.ctx, storeConfig{dbFile: dir, configuredDBFile: dir}); err != nil {
+		return err
+	}
+
+	s, err := openLogStore(h.ctx, dir)
+	if err != nil {
+		return err
+	}
+
+	h.s = s
 
 	return nil
 }
@@ -477,4 +514,70 @@ func histCountsCrashPoints() map[string]func(take func()) func() {
 			return func() { logSealedHook.Store(nil) }
 		},
 	}
+}
+
+func TestHistoryCountsAcrossFreeze(t *testing.T) {
+	if runnermode || servermode {
+		return
+	}
+
+	ctx := context.Background()
+
+	Convey("Given an open history segment whose footer builder froze the rglookups of jobs added under rga", t,
+		func() {
+			pauseLogFolder()
+			histFreezeMinOverride.Store(histCountsFreezeMin)
+			Reset(func() { histFreezeMinOverride.Store(0) })
+
+			s := openLogStoreIn(ctx, t.TempDir())
+
+			Reset(func() { So(s.close(ctx), ShouldBeNil) })
+
+			jobs := make([]*Job, histCountsFreezeMin)
+			for i := range jobs {
+				jobs[i] = testDBJob(fmt.Sprintf("echo freeze %d", i), "rga")
+			}
+
+			_, err := s.storeNewJobsGuarded(ctx, jobs, false, nil)
+			So(err, ShouldBeNil)
+			So(s.foldNow(), ShouldBeNil)
+			So(s.open.open.foot.frozenLookupCount, ShouldEqual, histCountsFreezeMin)
+
+			complete := func(job *Job) {
+				job.State, job.Exited = JobStateComplete, true
+				job.StartTime = time.Date(2026, 12, 11, 0, 0, 0, 0, time.UTC)
+				job.EndTime = job.StartTime.Add(time.Minute)
+
+				So(archiveJobsInStore(s, []*Job{job}), ShouldBeNil)
+				So(s.foldNow(), ShouldBeNil)
+			}
+
+			Convey("a job looked up under rga again, then completed before the next freeze, is counted in rga once",
+				func() {
+					So(s.storeRepGroupLookups(ctx, []*Job{testDBJob(jobs[0].Cmd, "rga")}), ShouldBeNil)
+					So(s.foldNow(), ShouldBeNil)
+
+					complete(jobs[0])
+
+					So(s.open.open.foot.recentLookups, ShouldBeGreaterThan, 0)
+					So(histCountsDisagree(s, "after the completion"), ShouldBeEmpty)
+				})
+
+			Convey("a job moved to a new key, then added again under rgb and completed before the next freeze, is "+
+				"counted in rgb and not rga", func() {
+				So(s.modifyLiveJobs(ctx, []string{jobs[0].Key()}, []*Job{testDBJob("echo freeze moved", "rgc")}),
+					ShouldBeNil)
+				So(s.foldNow(), ShouldBeNil)
+
+				again := testDBJob(jobs[0].Cmd, "rgb")
+				_, err = s.storeNewJobsGuarded(ctx, []*Job{again}, false, nil)
+				So(err, ShouldBeNil)
+				So(s.foldNow(), ShouldBeNil)
+
+				complete(again)
+
+				So(s.open.open.foot.frozenDropped, ShouldContainKey, logKeyOf(again))
+				So(histCountsDisagree(s, "after the completion"), ShouldBeEmpty)
+			})
+		})
 }

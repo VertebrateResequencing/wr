@@ -1797,6 +1797,9 @@ func comparableLogState(st *logState) logState {
 	// counts of what the store dropped or changed since it opened, which a
 	// replay starts afresh
 	c.overlayDrops, c.unlookedDrops, c.lookupDrops, c.unlookedChanges = 0, 0, nil, 0
+	// what history has folded of liveHist's keys, resolved as the folder
+	// reaches them, which a reopen resolves afresh (see liveCountsKeys)
+	c.liveCounts = nil
 	c.keyRepGroups = make(map[logKey][]string, len(st.keyRepGroups))
 
 	for k, rgs := range st.keyRepGroups {

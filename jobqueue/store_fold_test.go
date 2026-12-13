@@ -1571,6 +1571,11 @@ func soStateLikeReplay(ctx context.Context, s *logStore, dir, crashed string) *l
 	s.mu.RUnlock()
 
 	So(comparableLogState(&reopened.state), ShouldResemble, memory)
+	So(liveCountsKeys(&reopened.state), ShouldResemble, keysOfSet(reopened.state.liveHist))
+
+	s.mu.RLock()
+	So(liveCountsKeys(&s.state), ShouldResemble, keysOfSet(s.state.liveHist))
+	s.mu.RUnlock()
 	So(overlayEndAnswers(reopened), ShouldResemble, overlayEndAnswers(s))
 
 	return reopened
@@ -3910,4 +3915,20 @@ func foldCrashAnswers(ctx context.Context, s *logStore, jobs []*Job) string {
 	fmt.Fprintf(&b, "inspect complete=%d\n", inspectedCount(s, kindComplete))
 
 	return b.String()
+}
+
+// liveCountsKeys returns, sorted, the keys st's liveCounts holds, resolved or
+// not, which are liveHist's.
+func liveCountsKeys(st *logState) []logKey {
+	l := st.liveCounts
+
+	l.mu.RLock()
+	defer l.mu.RUnlock()
+
+	keys := maps.Clone(l.unresolved)
+	for k := range l.folded {
+		keys[k] = struct{}{}
+	}
+
+	return keysOfSet(keys)
 }

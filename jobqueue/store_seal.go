@@ -136,6 +136,10 @@ type histFoldDelta struct {
 	samples  []histSample
 	counts   []histCountDelta
 	attrs    []histRGAttr
+
+	// folded is what history holds folded, once d is committed, of each key d
+	// touches, which no fold frame holds, as recovery derives nothing.
+	folded []histKeyFolded
 }
 
 // empty reports whether d adds nothing.
@@ -330,6 +334,11 @@ type histOpen struct {
 	// it changes o, so a reader that sees it unchanged since an earlier
 	// lookup of o knows o's key index is as that lookup read it.
 	commits atomic.Uint64
+
+	// live is the store's histLiveCounts, which each commit applied to o
+	// changes under mu (see histLiveCounts.applyCommit), nil for an open
+	// segment no store queries, or until recovery has applied its commits.
+	live *histLiveCounts
 }
 
 // newHistOpen returns the histOpen of open segment n in dir, with no commit.
@@ -377,6 +386,10 @@ func (o *histOpen) applyFold(blocks []uint64, d *histFoldDelta, mark histOpenMar
 	o.blocks = append(o.blocks, blocks...)
 	d.applyTo(&o.foot)
 	o.histOpenMark = mark
+
+	if o.live != nil {
+		o.live.applyCommit(d.folded)
+	}
 }
 
 // freeze freezes o's keys and rglookups (see apply).
@@ -892,6 +905,7 @@ func (s *logStore) openSegmentFor() (*histSegmentWriter, error) {
 	}
 
 	w.prior = s.segs()
+	w.open.live = s.state.liveCounts
 	s.open = w
 	s.publishOpen(w.open)
 

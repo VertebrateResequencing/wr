@@ -404,6 +404,57 @@ func (r *historyRead) archivedJobsByKey(keys []logKey) (map[logKey]*Job, error) 
 	return jobs, nil
 }
 
+// viewHistoryCounting is viewHistory for a count of repGroup's archived jobs
+// (see classCounts), whose historyRead also takes, with its copy, what the
+// count needs of the store's live keys with a history entry. A count fails
+// with errHistCountMoved if a commit to history came during it, so it is
+// taken again, up to histCountTries times, then once more holding foldMu, so
+// that none can: a count searches about a fold's worth of keys, so it takes
+// far less than a fold, which the folder makes once a second, and a second
+// try rarely overtakes one.
+func (s *logStore) viewHistoryCounting(repGroup string, fn func(r *historyRead) error) error {
+	for range histCountTries {
+		if err := s.viewHistoryOf(repGroup, true, fn); !errors.Is(err, errHistCountMoved) {
+			return err
+		}
+	}
+
+	s.foldMu.Lock()
+	defer s.foldMu.Unlock()
+
+	return s.viewHistoryOf(repGroup, true, fn)
+}
+
+// viewHistoryOf is viewHistory, or, if counting, viewHistoryCounting's view.
+func (s *logStore) viewHistoryOf(repGroup string, counting bool, fn func(r *historyRead) error) error {
+	if s.isClosed() {
+		return errDBClosed
+	}
+
+	r := &historyRead{s: s, repGroup: repGroup}
+
+	s.mu.RLock()
+	r.overlay = maps.Clone(s.state.overlay)
+
+	r.lookups = maps.Clone(s.state.repGroupKeys[repGroup])
+	r.unlooked = maps.Clone(s.state.unlooked)
+
+	if counting {
+		r.counting = s.state.liveCounts.view(repGroup, r.deltaKeys(), s.state.isLive)
+	}
+
+	gen := s.holdRefs()
+	s.mu.RUnlock()
+
+	defer s.releaseRefs(gen)
+
+	callHook(&logViewHistoryHook)
+
+	r.takeSegs()
+
+	return s.closedOr(fn(r))
+}
+
 // keyCursorHeap is a heap of keyCursors, by their keys.
 type keyCursorHeap struct {
 	keyCursors []*keyCursor
@@ -491,9 +542,10 @@ type historyRead struct {
 	openCommits uint64
 	lastSealed  uint32
 
-	// liveHist is a copy of the store's live keys with a history entry (see
-	// logState.liveHist), which classCounts corrects its counts for.
-	liveHist map[logKey]struct{}
+	// counting is what a count of the rep group took of the store's live
+	// keys with a history entry at the copy (see classCounts), nil unless r
+	// is a counting view (see viewHistoryCounting).
+	counting *histCountView
 
 	// records holds the records of overlay entries the read has read, by Ref,
 	// and unread the index of each of the others by its frame's Ref (see
@@ -888,7 +940,7 @@ func (r *historyRead) completedUnder(k logKey, repGroup string) (bool, error) {
 // segments read from their facets (see segUsages).
 func (r *historyRead) addRepGroupStatus(summary *RepGroupStatus, includeDetails bool) error {
 	if !includeDetails {
-		counts, _, err := r.stableCounts(newHistFacetReader(r.segs), false)
+		counts, _, err := r.classCounts(newHistFacetReader(r.segs), false)
 		summary.AddState(JobStateComplete, int(counts[histClass{}]))
 
 		return err
@@ -1063,7 +1115,9 @@ func (s *logStore) retrieveOldestCompleteJobsByRepGroup(repgroup string,
 
 	page := &completeJobsPage{fetched: make(map[string]int), counted: make(map[string]int)}
 
-	err := s.viewHistory(repgroup, func(r *historyRead) error {
+	err := s.viewHistoryCounting(repgroup, func(r *historyRead) error {
+		page = &completeJobsPage{fetched: make(map[string]int), counted: make(map[string]int)}
+
 		selected, err := r.selectOldest(query, page.counted)
 		if err != nil {
 			return err
@@ -1086,7 +1140,14 @@ func (s *logStore) retrieveCompleteJobStatusByRepGroup(repgroup string,
 
 	summary := NewRepGroupStatus()
 
-	err := s.viewHistory(repgroup, func(r *historyRead) error {
+	view := s.viewHistoryCounting
+	if includeDetails {
+		view = s.viewHistory
+	}
+
+	err := view(repgroup, func(r *historyRead) error {
+		summary = NewRepGroupStatus()
+
 		return r.addRepGroupStatus(summary, includeDetails)
 	})
 
@@ -1128,28 +1189,7 @@ func (s *logStore) spendArchivedBytesByRepGroup(repgroup string, budget *archive
 // are repGroup's, or returns errDBClosed once s is closed, also for a read of
 // fn's that failed once s closed (see closedOr).
 func (s *logStore) viewHistory(repGroup string, fn func(r *historyRead) error) error {
-	if s.isClosed() {
-		return errDBClosed
-	}
-
-	r := &historyRead{s: s, repGroup: repGroup}
-
-	s.mu.RLock()
-	r.overlay = maps.Clone(s.state.overlay)
-
-	r.lookups = maps.Clone(s.state.repGroupKeys[repGroup])
-	r.unlooked = maps.Clone(s.state.unlooked)
-	r.liveHist = maps.Clone(s.state.liveHist)
-	gen := s.holdRefs()
-	s.mu.RUnlock()
-
-	defer s.releaseRefs(gen)
-
-	callHook(&logViewHistoryHook)
-
-	r.takeSegs()
-
-	return s.closedOr(fn(r))
+	return s.viewHistoryOf(repGroup, false, fn)
 }
 
 // keyCursor walks sorted keys of one source of eachRepGroupKey's: those of

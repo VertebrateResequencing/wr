@@ -622,13 +622,18 @@ func (s *logStore) foldNow() error {
 	}
 }
 
-// foldChunk freezes the open history segment's keys if due (see freezeOpen),
-// then folds the log's next chunk towards to (see foldNow), noting how
-// long its oldest record may have waited, since foldLagFrom, and reports true,
-// having noted that a fold that began at began reached its target, and sealed
-// the open segment if it is due, if there was none.
+// foldChunk freezes the open history segment's keys if due (see freezeOpen)
+// and resolves the live keys with a history entry newly live (see
+// resolveLive), then folds the log's next chunk towards to (see foldNow),
+// noting how long its oldest record may have waited, since foldLagFrom, and
+// reports true, having noted that a fold that began at began reached its
+// target, and sealed the open segment if it is due, if there was none.
 func (s *logStore) foldChunk(to historyPos, began time.Time) (bool, error) {
 	s.freezeOpen()
+
+	if err := s.resolveLive(); err != nil {
+		return false, err
+	}
 
 	f, err := s.readFold(to)
 	if err != nil {

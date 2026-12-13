@@ -915,6 +915,7 @@ func (s *logStore) loadHistory() (historyPos, uint64, error) {
 
 	if s.open != nil {
 		s.open.prior = segments
+		s.open.open.live = s.state.liveCounts
 		segments.open, folded = s.open.open, s.open.open.folded
 		s.publishLoadedOpenSamples()
 	}

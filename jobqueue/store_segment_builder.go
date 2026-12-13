@@ -38,6 +38,7 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"sync/atomic"
 )
 
 const (
@@ -59,6 +60,10 @@ const (
 	// insertion.
 	histInsertionMax = 32
 )
+
+// histFreezeMinOverride, if above 0, is used in place of histFreezeMin, so
+// that a test's builders freeze after a few keys.
+var histFreezeMinOverride atomic.Int64 //nolint:gochecknoglobals // a test seam
 
 // histBuiltJob is what the footer indexes of a key's completed-job record of
 // the highest seq: its seq, its block and index there, its end and start
@@ -267,7 +272,12 @@ func (b *histFooterBuilder) repGroupNames() []string {
 func (b *histFooterBuilder) freezeDue() bool {
 	recent := len(b.jobs) + b.recentLookups
 
-	return recent >= max(histFreezeMin, (len(b.frozenJobs)+b.frozenLookupCount)/histFreezeRatio)
+	least := histFreezeMin
+	if n := histFreezeMinOverride.Load(); n > 0 {
+		least = int(n)
+	}
+
+	return recent >= max(least, (len(b.frozenJobs)+b.frozenLookupCount)/histFreezeRatio)
 }
 
 // frozen returns the builder's key index and rglookups merged into sorted

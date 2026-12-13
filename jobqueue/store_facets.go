@@ -128,14 +128,22 @@ func histClassOf(job *Job) histClass {
 	return histClass{state: job.State, exitcode: job.Exitcode, failReason: job.FailReason, lost: job.Lost}
 }
 
-// class returns the index of cl in b's classes, adding it, its strings cloned,
-// if b does not hold it.
+// owned returns cl with strings of its own, so that holding it keeps no
+// record, frame or footer it was read from in memory.
+func (cl histClass) owned() histClass {
+	cl.state, cl.failReason = ownedJobState(cl.state), strings.Clone(cl.failReason)
+
+	return cl
+}
+
+// class returns the index of cl in b's classes, adding it, its strings its
+// own, if b does not hold it.
 func (b *histFooterBuilder) class(cl histClass) uint32 {
 	if i, ok := b.classIdx[cl]; ok {
 		return i
 	}
 
-	cl.state, cl.failReason = JobState(strings.Clone(string(cl.state))), strings.Clone(cl.failReason)
+	cl = cl.owned()
 	i := uint32(len(b.classes)) //nolint:gosec // at most one a record
 	b.classes = append(b.classes, cl)
 	b.classIdx[cl] = i
