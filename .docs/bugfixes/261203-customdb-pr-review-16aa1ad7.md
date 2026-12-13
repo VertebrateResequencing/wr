@@ -13520,6 +13520,95 @@ Evidence: .docs/customdb/results/phase2-gate-2g3.md, Run 1 (soak of
     against the bbolt base (no benchmark or scenario worse by over 10% at
     p<0.05 beyond its limit; the only accepted entries are
     RepGroupFullDetails cold, item 15's existing limits).
+  - Review round 2 (2026-12-11, FAIL), fixed 2026-12-13. Findings: (1) a
+    count corrected for every live key with a history entry, store-wide,
+    each by searching every segment, and retried until no commit came
+    during it: 2.6s a count at 300 segments and 20,000 such keys, in any
+    rep group, and a count racing the folder's commits never finished; (2)
+    the open segment's frozen rglookups were never read by the count test
+    (mutants M5, M6 survived); (3) a merge's attributions were never
+    checked (M8 survived); (4) selectOldest's counts and attributions are of
+    different states; (5) nothing tested the retry (M7 survived); (6)
+    store_history_counts.go was 1,231 lines and cloned class strings four
+    ways.
+  - Fixed: what history has folded of the live keys with a history entry is
+    kept by rep group and class (histLiveCounts, store_history_live.go):
+    the reducer notes a key going live as unresolved and takes a resolved
+    key out when it stops being live; each commit, under the open segment's
+    lock, replaces what it holds of each resolved key the commit touches
+    with what the commit's derivation found (histFoldDelta.folded) and
+    counts itself (ver); the folder, at the start of each fold, resolves
+    the unresolved keys in one pass of the segments. A count takes, with
+    the overlay copy, that sum for its rep group, ver, the unresolved keys
+    and the delta keys' liveness and resolved facts (histCountView), and
+    corrects the segments' sums only for the delta keys (overlay entries,
+    rglookups and modifies not yet folded: about a fold's worth) and the
+    unresolved keys, searching the segments once for all of them, so its
+    cost depends on neither the live keys outside them nor, otherwise, the
+    segment count. It fails with errHistCountMoved if ver changed during it;
+    viewHistoryCounting takes it again up to histCountTries (3) times, then
+    once holding foldMu, so no commit can come and it always finishes. An
+    attribution of a key live now does not stand (the walk's check).
+    selectOldest documents that only its counts are of one state (4).
+    Test seam histFreezeMinOverride; the count tests freeze after 4 keys,
+    and the generator compacts the store (compactStoreDir) between steps.
+    store_history_counts.go split: encoding in
+    store_history_counts_encoding.go (441 lines), derivation and index in
+    store_history_counts.go (808); histClass.owned is the one class
+    string-ownership helper (five sites).
+  - Red at c9ab7944 (farm22-hgi01): TestHistoryCountsIndependentOfLiveKeysAndSegments,
+    3,000 live keys with a history entry in 60 segments: a count allocated
+    151,336B against 3,368B (4 segments, no live keys) and took 55.7ms warm
+    against 32us, the same with the live keys in another rep group.
+  - Tests: TestHistoryCountsIndependentOfLiveKeysAndSegments (60 segments,
+    3,000 live keys in the rep group or another: counts exact; a count
+    allocates under twice and takes under 5 times what one of 4 segments
+    and no live keys does; a limit 1 query allocates under twice what one
+    of 60 segments without live keys does, as its selection notes each
+    segment holding the rep group; green: about 4KB, 10-25us);
+    TestHistoryCountOvertakenByCommits (logHistCountHook has a fold commit
+    an archive of the rep group during each try that can: a status count
+    and a limit 1 query take exactly 4 tries, 3 overtaken, and answer as
+    the walk does); TestHistoryCountsAcrossFreeze (a key looked up again
+    under its rep group after a freeze, and a key moved away then added
+    under another, each completed before the next freeze, count as the
+    walk does); TestHistoryCountsAgreeWithWalk and
+    TestHistoryCountsSurviveCrashes with freezes and compactions.
+  - Mutants (scratch copies, farm22-hgi01/ibackup01; regex the count,
+    freeze, rerun and limit tests): killed M5 and M6 (by
+    TestHistoryCountsAcrossFreeze, also at 2b1b683a with the new tests; the
+    generator alone did not reach them), M8 (by the compacting generator,
+    also at 2b1b683a), M7a no ver check, M7b retry without bound, M7c last
+    try without foldMu, L1 commits not applied to resolved keys, L2 a key
+    leaving not taken out, L3b resolver installs nothing, L4 delta keys'
+    resolved facts not put back, L5 delta keys' liveness ignored, L6 live
+    attributions standing, L7 keys going live not noted, L9 overlay keys'
+    rep groups not searched, L11 no resolution in the folder. Survives,
+    equivalent: L10 (no skip of an overlay entry older than the segments'
+    newest completion of its key): history can hold a newer completion than
+    the overlay copy only when a fold overtook its record before the reducer
+    applied it, and until then the key is live from the re-add that ran it
+    again, so the count skips it as live; the check stays as the walk's.
+  - Numbers (the review's bench, farm22-ibackup01, old = 2b1b683a with the
+    new tests, back to back): 300 segments, 20,000 live keys in the rep
+    group or another: status count 16-46us (review: 2.43-2.61s), limit 1
+    query 0.38-1.74ms (2.48-2.59s), a count during folding 57-76us (not done
+    after 90s). 60 segments, 20,000 live keys: count 16-29us against
+    519-551ms, query 95-600us against 552-579ms, during folding 41us
+    against 1.83s. 500 segments, 5,000 live keys: count 21-23us against
+    1.06-1.29s, during folding 55us against not done after 90s. Folding
+    20,000 adds then their archives: 60 segments 85-91ms and 348-354ms
+    against 81-84ms and 339-396ms; 500 segments 169-185ms and 637-649ms against
+    176-192ms and 621-655ms. Open of 300 segments x 1,000 and 118,000 live
+    jobs 9.5-10.4s against 10.6-10.8s, 60 segments 1.00-1.03s against
+    0.94-0.96s, heap after open 49MB and 37MB both.
+  - comparableLogState leaves out liveCounts, which a reopen resolves
+    afresh; soStateLikeReplay checks instead that it holds liveHist's keys,
+    resolved or not.
+  - Gates (farmgate, all remote): test 1486 passed, race 1486 passed, lint
+    0 issues (3 runs, fresh caches), vet 5 tag sets clean; speed PASS
+    against the bbolt base (accepted entries only RepGroupFullDetails cold,
+    item 15's existing limits).
 
 ## Startup time with many segments, from the 2g.3 fix review, 2026-12-11
 
