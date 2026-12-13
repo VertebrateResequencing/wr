@@ -29,11 +29,18 @@ package jobqueue
 // and many live keys with a history entry (jobs run again): the 2g.3 fix's
 // review (2026-12-11) found a count corrected for every such key, store-wide,
 // searching every segment for each, so 20,000 of them in 300 segments took
-// 2.6s a count, and a count racing the folder's commits never finished.
+// 2.6s a count, and a count racing the folder's commits never finished; its
+// second review (2026-12-13) found each count still searched the segments for
+// each such key the folder had yet to note, after a reopen or a burst of
+// re-adds: 1.2s a count with 236,000 of them in 300 segments, until the
+// folder's next round.
 
 import (
 	"context"
 	"fmt"
+	"maps"
+	"slices"
+	"sync"
 	"testing"
 	"time"
 
@@ -50,41 +57,75 @@ const (
 	histLiveCostPerSeg    = 100
 	histLiveCostLive      = 3000
 
-	// histLiveCostSlower is how many times as long as the smaller store's the
-	// cost test lets a warm count of the larger take, and histLiveCostRepeats
-	// how many it takes the quickest of. One that corrected for each live key
-	// took thousands of times as long.
-	histLiveCostSlower  = 5
-	histLiveCostRepeats = 20
+	// histLiveCostRepeats is how many counts and limit 1 queries the cost
+	// test makes of each store, and histLiveCostCounters how many it makes at
+	// once.
+	histLiveCostRepeats  = 20
+	histLiveCostCounters = 8
 )
 
+func TestHistoryLiveCountsForgetRepGroupsNoKeyNames(t *testing.T) {
+	Convey("Given the counts of live keys with a history entry, two resolved, under rep groups a and b, and b", t,
+		func() {
+			l := newHistLiveCounts()
+			k1, k2 := logKey{1}, logKey{2}
+			complete := histClass{state: JobStateComplete}
+
+			l.reset(map[logKey]struct{}{k1: {}, k2: {}})
+			l.install([]logKey{k1, k2}, []histFolded{{rgs: []string{"a", "b"}, class: complete, has: true},
+				{rgs: []string{"b"}, class: complete, has: true}})
+
+			names := func() []string {
+				l.mu.RLock()
+				defer l.mu.RUnlock()
+
+				return slices.Sorted(maps.Keys(l.names))
+			}
+
+			So(names(), ShouldResemble, []string{"a", "b"})
+
+			Convey("they hold the name of no rep group once a commit leaves no key in it, nor once its keys stop "+
+				"being live", func() {
+				l.applyCommit([]histKeyFolded{{key: k1, histFolded: histFolded{rgs: []string{"c"}, class: complete,
+					has: true}}})
+				So(names(), ShouldResemble, []string{"b", "c"})
+
+				l.leave(k2)
+				So(names(), ShouldResemble, []string{"c"})
+
+				l.leave(k1)
+				So(names(), ShouldBeEmpty)
+				So(l.byRG, ShouldBeEmpty)
+			})
+		})
+}
+
 // histLiveCost is what the cost test measures of a store's histGrowRepGroup:
-// its status count and limit 1 query, the bytes each allocates and the
-// quickest of each warm.
+// its status count and limit 1 query, the bytes each allocates, and how many
+// times all histLiveCostRepeats of each, from the first, search a segment for
+// a key (see histIndex.keySearches).
 type histLiveCost struct {
-	count, counted         int
-	countBytes, queryBytes uint64
-	countWarm, queryWarm   time.Duration
+	count, counted               int
+	countBytes, queryBytes       uint64
+	countSearches, querySearches int64
 }
 
 // histLiveCostMeasure returns what the cost test measures of s.
 func histLiveCostMeasure(s *logStore) histLiveCost {
 	var c histLiveCost
 
-	count := func() {
-		status, err := s.retrieveCompleteJobStatusByRepGroup(histGrowRepGroup, false)
-		So(err, ShouldBeNil)
-
-		c.count = status.Counts[JobStateComplete]
+	count := func() { c.count = histLiveCount(s) }
+	query := func() { c.counted = histLimitQuery(s, 1, false).counted[""] }
+	repeat := func(fn func()) func() {
+		return func() {
+			for range histLiveCostRepeats {
+				fn()
+			}
+		}
 	}
 
-	query := func() { c.counted = histLimitQuery(s, 1, false).counted[""] }
-
-	count()
-	query()
-
+	c.countSearches, c.querySearches = keySearchesBy(s, repeat(count)), keySearchesBy(s, repeat(query))
 	c.countBytes, c.queryBytes = bytesAllocatedBy(count), bytesAllocatedBy(query)
-	c.countWarm, c.queryWarm = quickestOf(count), quickestOf(query)
 
 	return c
 }
@@ -111,8 +152,9 @@ func TestHistoryCountsIndependentOfLiveKeysAndSegments(t *testing.T) {
 			cost histLiveCost
 		}{{"small", small}, {"15 times the segments", segs}, {"live keys in the rep group", same},
 			{"live keys in another", other}} {
-			t.Logf("%-27s count=%d (%dB, warm %v) limit 1 query counted=%d (%dB, warm %v)", c.name, c.cost.count,
-				c.cost.countBytes, c.cost.countWarm, c.cost.counted, c.cost.queryBytes, c.cost.queryWarm)
+			t.Logf("%-27s count=%d (%dB, %d key searches) limit 1 query counted=%d (%dB, %d key searches)", c.name,
+				c.cost.count, c.cost.countBytes, c.cost.countSearches, c.cost.counted, c.cost.queryBytes,
+				c.cost.querySearches)
 		}
 
 		Convey("its status count and limit 1 query count every completion but those live", func() {
@@ -139,14 +181,13 @@ func TestHistoryCountsIndependentOfLiveKeysAndSegments(t *testing.T) {
 			So(other.queryBytes, ShouldBeLessThan, 2*segs.queryBytes)
 		})
 
-		Convey(fmt.Sprintf("a warm count and limit 1 query take under %d times as long with the live keys in "+
-			"either rep group, in 15 times the segments", histLiveCostSlower), func() {
-			So(segs.countWarm, ShouldBeLessThan, histLiveCostSlower*small.countWarm)
-			So(segs.queryWarm, ShouldBeLessThan, histLiveCostSlower*small.queryWarm)
-			So(same.countWarm, ShouldBeLessThan, histLiveCostSlower*small.countWarm)
-			So(other.countWarm, ShouldBeLessThan, histLiveCostSlower*small.countWarm)
-			So(same.queryWarm, ShouldBeLessThan, histLiveCostSlower*small.queryWarm)
-			So(other.queryWarm, ShouldBeLessThan, histLiveCostSlower*small.queryWarm)
+		Convey(fmt.Sprintf("%d counts and limit 1 queries, from the first after the folder's round, search the "+
+			"segments for no key, with the live keys in either rep group, in 15 times the segments",
+			histLiveCostRepeats), func() {
+			for _, cost := range []histLiveCost{small, segs, same, other} {
+				So(cost.countSearches, ShouldEqual, 0)
+				So(cost.querySearches, ShouldEqual, 0)
+			}
 		})
 	})
 }
@@ -158,7 +199,15 @@ func TestHistoryCountsIndependentOfLiveKeysAndSegments(t *testing.T) {
 func histLiveCostStore(ctx context.Context, t *testing.T, segments, live int, liveRepGroup string) *logStore {
 	t.Helper()
 
-	dir := t.TempDir()
+	s := histLiveCostStoreIn(ctx, t.TempDir(), segments, live, liveRepGroup)
+
+	Reset(func() { So(s.close(ctx), ShouldBeNil) })
+
+	return s
+}
+
+// histLiveCostStoreIn is histLiveCostStore in dir, which the caller closes.
+func histLiveCostStoreIn(ctx context.Context, dir string, segments, live int, liveRepGroup string) *logStore {
 	s := openLogStoreIn(ctx, dir)
 	start := time.Date(2026, 12, 11, 0, 0, 0, 0, time.UTC)
 
@@ -185,9 +234,6 @@ func histLiveCostStore(ctx context.Context, t *testing.T, segments, live int, li
 	So(s.close(ctx), ShouldBeNil)
 
 	s = openLogStoreIn(ctx, dir)
-
-	Reset(func() { So(s.close(ctx), ShouldBeNil) })
-
 	So(s.foldNow(), ShouldBeNil)
 
 	return s
@@ -217,19 +263,121 @@ func histLiveCostCompleted(jobs []*Job) []*Job {
 	return jobs
 }
 
-// quickestOf returns the quickest of histLiveCostRepeats calls of fn.
-func quickestOf(fn func()) time.Duration {
-	var quickest time.Duration
-
-	for range histLiveCostRepeats {
-		began := time.Now()
-
-		fn()
-
-		if d := time.Since(began); quickest == 0 || d < quickest {
-			quickest = d
-		}
+func TestHistoryCountsSearchForUnnotedLiveKeysOnce(t *testing.T) {
+	if runnermode || servermode {
+		return
 	}
 
-	return quickest
+	ctx := context.Background()
+
+	segments := histCountResolveMin/histLiveCostPerSeg + 1
+
+	Convey(fmt.Sprintf("Given rep group %s with %d completions in each of %d sealed segments, %d of them added "+
+		"again, so live keys with a history entry the folder has yet to note", histGrowRepGroup, histLiveCostPerSeg,
+		segments, histCountResolveMin), t, func() {
+		pauseLogFolder()
+
+		dir := t.TempDir()
+		s := histLiveCostStoreIn(ctx, dir, segments, 0, histGrowRepGroup)
+
+		Reset(func() { So(s.close(ctx), ShouldBeNil) })
+
+		again := make([]*Job, 0, histCountResolveMin)
+		for i := range histCountResolveMin {
+			again = append(again, testDBJob(fmt.Sprintf("echo live cost %d %d", i/histLiveCostPerSeg,
+				i%histLiveCostPerSeg), histGrowRepGroup))
+		}
+
+		_, err := s.storeNewJobsGuarded(ctx, again, false, nil)
+		So(err, ShouldBeNil)
+
+		want := segments*histLiveCostPerSeg - histCountResolveMin
+
+		// oneSearch returns how many times the segments are searched for the
+		// live keys the folder has yet to note, searching for each once.
+		oneSearch := func() int64 {
+			keys := s.state.liveCounts.unresolvedKeys()
+			So(keys, ShouldHaveLength, histCountResolveMin)
+
+			return keySearchesBy(s, func() { s.segs().newestRefs(keys) })
+		}
+
+		// soSearchedOnce checks that the first count searches the segments for
+		// each of the keys once, and later counts and limit 1 queries for none,
+		// all counting the rest.
+		soSearchedOnce := func() {
+			once := oneSearch()
+			So(once, ShouldBeGreaterThanOrEqualTo, histCountResolveMin)
+
+			So(keySearchesBy(s, func() { So(histLiveCount(s), ShouldEqual, want) }), ShouldEqual, once)
+			So(keySearchesBy(s, func() { So(histLiveCount(s), ShouldEqual, want) }), ShouldEqual, 0)
+			So(keySearchesBy(s, func() { So(histLimitQuery(s, 1, false).counted[""], ShouldEqual, want) }),
+				ShouldEqual, 0)
+		}
+
+		Convey("the first count searches the segments for each of them once, and later counts and limit 1 "+
+			"queries for none, all counting the rest", func() {
+			soSearchedOnce()
+		})
+
+		Convey(fmt.Sprintf("%d counts made at once search the segments for each of them once between them, all "+
+			"counting the rest", histLiveCostCounters), func() {
+			once := oneSearch()
+
+			counts := make([]int, histLiveCostCounters)
+			errs := make([]error, histLiveCostCounters)
+
+			searches := keySearchesBy(s, func() {
+				var wg sync.WaitGroup
+
+				for i := range histLiveCostCounters {
+					wg.Go(func() {
+						var status *RepGroupStatus
+
+						status, errs[i] = s.retrieveCompleteJobStatusByRepGroup(histGrowRepGroup, false)
+						if errs[i] == nil {
+							counts[i] = status.Counts[JobStateComplete]
+						}
+					})
+				}
+
+				wg.Wait()
+			})
+
+			So(searches, ShouldEqual, once)
+
+			for i := range histLiveCostCounters {
+				So(errs[i], ShouldBeNil)
+				So(counts[i], ShouldEqual, want)
+			}
+		})
+
+		Convey("once the store is reopened, the first count searches the segments for each of them once, and "+
+			"later counts and limit 1 queries for none, all counting the rest", func() {
+			So(s.foldNow(), ShouldBeNil)
+			So(s.close(ctx), ShouldBeNil)
+
+			s = openLogStoreIn(ctx, dir)
+
+			soSearchedOnce()
+		})
+	})
+}
+
+// keySearchesBy returns how many times s's segments are searched for a key
+// while fn runs (see histIndex.keySearches).
+func keySearchesBy(s *logStore, fn func()) int64 {
+	before := s.segs().keySearches.Load()
+
+	fn()
+
+	return s.segs().keySearches.Load() - before
+}
+
+// histLiveCount returns the status count of s's histGrowRepGroup.
+func histLiveCount(s *logStore) int {
+	status, err := s.retrieveCompleteJobStatusByRepGroup(histGrowRepGroup, false)
+	So(err, ShouldBeNil)
+
+	return status.Counts[JobStateComplete]
 }

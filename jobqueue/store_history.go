@@ -503,7 +503,7 @@ type histBlockCache = histLRU[histBlockKey, []byte]
 // of the folder's open one, if any. Once published it is never changed (see
 // withSegment), but for its open segment's histOpen, which the folder adds to
 // under its own lock until the segment seals; its footer and block caches and
-// block read count are shared by every index of the store.
+// block read and key search counts are shared by every index of the store.
 type histIndex struct {
 	dir  string
 	segs []*histSegment // ascending by number
@@ -543,9 +543,11 @@ type histIndex struct {
 	footers *histFooterCache
 	blocks  *histBlockCache
 
-	// blockReads counts the record blocks read, from blocks or from disk:
-	// inert observability, as footers.reads.
-	blockReads *atomic.Int64
+	// blockReads counts the record blocks read, from blocks or from disk,
+	// and keySearches the searches of a segment for a key that newestRefs
+	// makes: inert observability, as footers.reads.
+	blockReads  *atomic.Int64
+	keySearches *atomic.Int64
 }
 
 // loadHistIndex returns the index of the sealed segments in dir, reading each
@@ -574,17 +576,18 @@ func loadHistIndex(dir string) (*histIndex, error) {
 // newHistIndex returns the index of no segments of dir.
 func newHistIndex(dir string) *histIndex {
 	return &histIndex{
-		dir:        dir,
-		repGroups:  make(map[string][]uint32),
-		revDeps:    make(map[string][]uint32),
-		groupEnds:  make(map[string]int64),
-		counts:     make(map[string]map[histClass]int64),
-		attrSegs:   make(map[string][]uint32),
-		dropped:    make(map[logKey]uint32),
-		samples:    make(map[string]*histSamples),
-		footers:    newHistLRU[histSectionKey, *histFooter](histFooterCacheBytes),
-		blocks:     newHistLRU[histBlockKey, []byte](histBlockCacheBytes),
-		blockReads: new(atomic.Int64),
+		dir:         dir,
+		repGroups:   make(map[string][]uint32),
+		revDeps:     make(map[string][]uint32),
+		groupEnds:   make(map[string]int64),
+		counts:      make(map[string]map[histClass]int64),
+		attrSegs:    make(map[string][]uint32),
+		dropped:     make(map[logKey]uint32),
+		samples:     make(map[string]*histSamples),
+		footers:     newHistLRU[histSectionKey, *histFooter](histFooterCacheBytes),
+		blocks:      newHistLRU[histBlockKey, []byte](histBlockCacheBytes),
+		blockReads:  new(atomic.Int64),
+		keySearches: new(atomic.Int64),
 	}
 }
 

@@ -29,11 +29,15 @@ package jobqueue
 // commits keep overtaking still finishes, in a bounded number of tries, with
 // the count of one state of the store: the 2g.3 fix's review (2026-12-11)
 // found one that took itself again until no commit came during it, which,
-// with a commit a second, never finished.
+// with a commit a second, never finished. It also checks counts made while a
+// fold is part done, at states its second review (2026-12-13) found no test
+// reached.
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"sync"
 	"testing"
 	"time"
 
@@ -48,6 +52,10 @@ const (
 	histRaceSegments = 3
 	histRaceLive     = 20
 )
+
+// errFoldMadeNoBatch is histCountsDisagreeDuringFold's error for a fold that
+// made no batch of changes to hold.
+var errFoldMadeNoBatch = errors.New("the fold made no batch of changes")
 
 func TestHistoryCountOvertakenByCommits(t *testing.T) {
 	if runnermode || servermode {
@@ -160,7 +168,146 @@ func histRaceHook(ctx context.Context, s *logStore, tries, commits *int) func() 
 // prefix and an index, started from start, keeping them live to run again if
 // rerun.
 func histRaceArchive(ctx context.Context, s *logStore, prefix string, n int, rerun bool, start time.Time) error {
-	jobs := histLiveCostJobs(prefix, histRaceRepGroup, n, start)
+	return histRaceArchiveIn(ctx, s, histRaceRepGroup, prefix, n, rerun, start)
+}
+
+func TestHistoryCountWhileAFoldOvertakesAnArchive(t *testing.T) {
+	if runnermode || servermode {
+		return
+	}
+
+	ctx := context.Background()
+
+	Convey("Given a job of rga whose completion history has yet to fold, archived again while not live, its "+
+		"second archive held once written, before it applies", t, func() {
+		hold := newAppendedHold()
+
+		pauseLogFolder()
+
+		s := openLogStoreIn(ctx, t.TempDir())
+
+		Reset(func() { So(s.close(ctx), ShouldBeNil) })
+
+		start := time.Date(2026, 12, 13, 0, 0, 0, 0, time.UTC)
+
+		So(histRaceArchiveIn(ctx, s, "rga", "echo overtaken other", 1, false, start), ShouldBeNil)
+		So(s.foldNow(), ShouldBeNil)
+
+		job := testDBJob("echo overtaken", "rga")
+		_, err := s.storeNewJobsGuarded(ctx, []*Job{job}, false, nil)
+		So(err, ShouldBeNil)
+		So(archiveJobsInStore(s, histLiveCostCompleted([]*Job{job})), ShouldBeNil)
+
+		key := logKeyOf(job)
+		So(s.liveKey(key), ShouldBeFalse)
+
+		file, off := s.w.Durable()
+		before := historyPos{file: file, off: uint64(off)} //nolint:gosec // an offset
+
+		hold.arm()
+
+		again := histLiveCostCompleted([]*Job{testDBJob(job.Cmd, "rga")})[0]
+		again.Exitcode, again.StartTime = 1, start.Add(time.Hour)
+		again.EndTime = again.StartTime.Add(time.Minute)
+
+		archived := make(chan error, 1)
+
+		go func() { archived <- archiveJobsInStore(s, []*Job{again}) }()
+
+		hold.awaitEntered()
+		So(pollUntilFor(logSyncHoldWait, func() bool {
+			file, off = s.w.Durable()
+
+			return historyPos{file: file, off: uint64(off)}.after(before) //nolint:gosec // an offset
+		}), ShouldBeTrue)
+		So(s.liveKey(key), ShouldBeFalse)
+
+		Convey("counts made once a fold of both completions has committed, before it drops them from memory, "+
+			"while the overlay still holds the first, answer as the walk does", func() {
+			var overtaken bool
+
+			diffs, err := histCountsDisagreeDuringFold(s, func() []string {
+				errv := s.viewHistory("rga", func(r *historyRead) error {
+					h, inOverlay := r.overlay[key]
+					ref, found := r.segs.lookup(key)
+					overtaken = inOverlay && found && ref.entry.seq > h.seq
+
+					return nil
+				})
+				if errv != nil {
+					return []string{errv.Error()}
+				}
+
+				return histCountsDisagree(s, "during the fold")
+			})
+
+			hold.Release()
+
+			So(err, ShouldBeNil)
+			So(<-archived, ShouldBeNil)
+			So(overtaken, ShouldBeTrue)
+			So(diffs, ShouldBeEmpty)
+			So(histCountsDisagree(s, "after the fold"), ShouldBeEmpty)
+		})
+	})
+}
+
+func TestHistoryCountBetweenChunksOfAFold(t *testing.T) {
+	if runnermode || servermode {
+		return
+	}
+
+	ctx := context.Background()
+
+	Convey("Given a job of rga completed and kept live to run again, whose add and completion history has yet "+
+		"to fold, folded a record a chunk", t, func() {
+		pauseLogFolder()
+
+		s := openLogStoreIn(ctx, t.TempDir())
+
+		Reset(func() { So(s.close(ctx), ShouldBeNil) })
+
+		start := time.Date(2026, 12, 13, 0, 0, 0, 0, time.UTC)
+
+		So(histRaceArchiveIn(ctx, s, "rga", "echo chunked other", 1, false, start), ShouldBeNil)
+		So(s.foldNow(), ShouldBeNil)
+
+		jobs := histLiveCostJobs("echo chunked", "rga", 1, start.Add(time.Hour))
+		So(histRaceArchiveIn(ctx, s, "rga", "echo chunked", 1, true, start.Add(time.Hour)), ShouldBeNil)
+
+		key := logKeyOf(jobs[0])
+		So(s.liveKey(key), ShouldBeTrue)
+
+		logFoldChunkRecords.Store(1)
+		Reset(func() { logFoldChunkRecords.Store(0) })
+
+		Convey("counts made once the chunk of its rglookup has committed, before that of its completion, answer "+
+			"as the walk does", func() {
+			var lookedUpOnly bool
+
+			diffs, err := histCountsDisagreeDuringFold(s, func() []string {
+				s.state.liveCounts.mu.RLock()
+				f, resolved := s.state.liveCounts.folded[key]
+				s.state.liveCounts.mu.RUnlock()
+
+				lookedUpOnly = resolved && !f.has && len(f.rgs) > 0
+
+				return histCountsDisagree(s, "between the chunks")
+			})
+
+			So(err, ShouldBeNil)
+			So(lookedUpOnly, ShouldBeTrue)
+			So(diffs, ShouldBeEmpty)
+			So(histCountsDisagree(s, "after the fold"), ShouldBeEmpty)
+		})
+	})
+}
+
+// histRaceArchiveIn is histRaceArchive of rep group rg.
+func histRaceArchiveIn(ctx context.Context, s *logStore, rg, prefix string, n int, rerun bool,
+	start time.Time,
+) error {
+	jobs := histLiveCostJobs(prefix, rg, n, start)
 
 	if _, err := s.storeNewJobsGuarded(ctx, jobs, false, nil); err != nil {
 		return err
@@ -171,4 +318,44 @@ func histRaceArchive(ctx context.Context, s *logStore, prefix string, n int, rer
 	}
 
 	return archiveJobsInStore(s, histLiveCostCompleted(jobs))
+}
+
+// histCountsDisagreeDuringFold folds s, holding the fold once it has committed
+// its first batch of changes, before it drops what it folded from memory, and
+// returns what during returns meanwhile and the fold's error, having let the
+// fold finish.
+func histCountsDisagreeDuringFold(s *logStore, during func() []string) ([]string, error) {
+	entered, release := make(chan struct{}), make(chan struct{})
+
+	var once sync.Once
+
+	hook := func() {
+		once.Do(func() {
+			close(entered)
+			<-release
+		})
+	}
+
+	logFoldBatchHook.Store(&hook)
+	defer logFoldBatchHook.Store(nil)
+
+	folded := make(chan error, 1)
+
+	go func() { folded <- s.foldNow() }()
+
+	select {
+	case <-entered:
+	case err := <-folded:
+		return nil, errors.Join(errFoldMadeNoBatch, err)
+	case <-time.After(logSyncHoldWait):
+		close(release)
+
+		return nil, fmt.Errorf("%w in %s", errFoldMadeNoBatch, logSyncHoldWait)
+	}
+
+	diffs := during()
+
+	close(release)
+
+	return diffs, <-folded
 }

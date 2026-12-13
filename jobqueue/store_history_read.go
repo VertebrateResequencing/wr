@@ -406,13 +406,22 @@ func (r *historyRead) archivedJobsByKey(keys []logKey) (map[logKey]*Job, error) 
 
 // viewHistoryCounting is viewHistory for a count of repGroup's archived jobs
 // (see classCounts), whose historyRead also takes, with its copy, what the
-// count needs of the store's live keys with a history entry. A count fails
-// with errHistCountMoved if a commit to history came during it, so it is
-// taken again, up to histCountTries times, then once more holding foldMu, so
-// that none can: a count searches about a fold's worth of keys, so it takes
-// far less than a fold, which the folder makes once a second, and a second
-// try rarely overtakes one.
+// count needs of the store's live keys with a history entry, having first
+// resolved those the folder has yet to, if there are many (see
+// resolveLiveForCount). A count fails with errHistCountMoved if a commit to
+// history came during it, so it is taken again, up to histCountTries times,
+// then once more holding foldMu, so that none can. A count searches the
+// segments for the keys history has yet to fold and the few live keys with a
+// history entry still unresolved: usually far fewer than a fold, which the
+// folder makes once a second, holds, so a second try rarely overtakes one.
+// After a burst of adds or archives, before the folder's next round, it
+// searches for as many keys as that round will fold, and can take as long;
+// the last try's wait for foldMu bounds it.
 func (s *logStore) viewHistoryCounting(repGroup string, fn func(r *historyRead) error) error {
+	if err := s.resolveLiveForCount(); err != nil {
+		return err
+	}
+
 	for range histCountTries {
 		if err := s.viewHistoryOf(repGroup, true, fn); !errors.Is(err, errHistCountMoved) {
 			return err

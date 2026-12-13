@@ -35,11 +35,14 @@ package jobqueue
 // many there are and of how many segments history has (see
 // historyRead.classCounts). The 2g.3 fix's review (2026-12-11) found a count
 // that corrected for each such key, store-wide, searching every segment for
-// each: 2.6s a count with 20,000 of them in 300 segments.
+// each: 2.6s a count with 20,000 of them in 300 segments. Its second review
+// (2026-12-13) found each count still did so for the keys the folder had yet
+// to resolve, after a reopen or a burst of re-adds: 1.2s a count with 236,000
+// of them in 300 segments, until the folder's next round; a count now
+// resolves that many itself (see logStore.resolveLiveForCount).
 
 import (
 	"maps"
-	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -52,16 +55,6 @@ type histFolded struct {
 	rgs   []string
 	class histClass
 	has   bool
-}
-
-// countsIn returns the class history counts f's key by in rep group rg, and
-// whether it counts it there.
-func (f *histFolded) countsIn(rg string) (histClass, bool) {
-	if !f.has || !slices.Contains(f.rgs, rg) {
-		return histClass{}, false
-	}
-
-	return f.class, true
 }
 
 // foldedOf returns what x holds folded of each of keys, which are sorted,
@@ -97,23 +90,30 @@ type histKeyFolded struct {
 
 // histCountView is what a count of a rep group takes of l, with the overlay
 // copy (see historyRead.classCounts): byRG's counts of the rep group (adj),
-// ver, the unresolved keys, and, of each delta key, whether it was live then
-// (live) and, of those l had resolved, their histFolded.
+// ver, the keys the count corrects for (keys, sorted), and those of them
+// that were live then (live).
 type histCountView struct {
-	adj        map[histClass]int64
-	ver        uint64
-	unresolved []logKey
-	live       map[logKey]bool
-	folded     map[logKey]histFolded
+	adj  map[histClass]int64
+	ver  uint64
+	keys []logKey
+	live map[logKey]bool
+}
+
+// histRGName is a rep group's string as histLiveCounts holds it, and how many
+// of its resolved keys' histFolded name it.
+type histRGName struct {
+	held string
+	refs int
 }
 
 // histLiveCounts is what history has folded of the store's live keys with a
 // history entry: of each it has resolved, its histFolded (folded), and their
 // sum by rep group and class (byRG); the others are unresolved, until the
-// folder resolves them (see logStore.resolveLive). ver counts the commits
-// applied to history, each under mu and under the open segment's lock, so a
-// count that reads the same ver before and after read history unchanged
-// between.
+// folder, or a count, resolves them (see logStore.resolveLive). ver counts the
+// commits applied to history, each under mu and under the open segment's
+// lock, so a count that reads the same ver before and after read history
+// unchanged between. names holds each rep group a resolved key's histFolded
+// names, so that they share its string, until none does.
 //
 // mu is a leaf: its holders take no other lock.
 type histLiveCounts struct {
@@ -121,14 +121,14 @@ type histLiveCounts struct {
 	folded     map[logKey]histFolded
 	unresolved map[logKey]struct{}
 	byRG       map[string]map[histClass]int64
-	names      map[string]string
+	names      map[string]*histRGName
 	ver        atomic.Uint64
 }
 
 // newHistLiveCounts returns a histLiveCounts of no keys.
 func newHistLiveCounts() *histLiveCounts {
 	return &histLiveCounts{folded: make(map[logKey]histFolded), unresolved: make(map[logKey]struct{}),
-		byRG: make(map[string]map[histClass]int64), names: make(map[string]string)}
+		byRG: make(map[string]map[histClass]int64), names: make(map[string]*histRGName)}
 }
 
 // reset makes keys, all of them, unresolved, as recovery finds them.
@@ -137,7 +137,7 @@ func (l *histLiveCounts) reset(keys map[logKey]struct{}) {
 	defer l.mu.Unlock()
 
 	l.folded, l.byRG, l.names = make(map[logKey]histFolded), make(map[string]map[histClass]int64),
-		make(map[string]string)
+		make(map[string]*histRGName)
 	l.unresolved = maps.Clone(keys)
 }
 
@@ -159,6 +159,7 @@ func (l *histLiveCounts) leave(k logKey) {
 
 	if f, ok := l.folded[k]; ok {
 		l.add(&f, -1)
+		l.release(&f)
 		delete(l.folded, k)
 	}
 
@@ -185,6 +186,7 @@ func (l *histLiveCounts) applyCommit(touched []histKeyFolded) {
 
 		l.add(&old, -1)
 		l.put(t.key, t.histFolded)
+		l.release(&old)
 	}
 }
 
@@ -206,6 +208,14 @@ func keysOfSet[V any](set map[logKey]V) []logKey {
 	sortByLogKey(keys, func(k logKey) logKey { return k })
 
 	return keys
+}
+
+// unresolvedCount returns how many keys l holds unresolved.
+func (l *histLiveCounts) unresolvedCount() int {
+	l.mu.RLock()
+	defer l.mu.RUnlock()
+
+	return len(l.unresolved)
 }
 
 // install resolves each of keys still unresolved, as history holds folded of
@@ -234,19 +244,35 @@ func (l *histLiveCounts) put(k logKey, f histFolded) {
 	l.add(&f, 1)
 }
 
-// name returns rg as l holds it, adding it if it holds none.
+// name returns rg as l holds it, adding it if it holds none, for a histFolded
+// that names it until it is released (see release).
 func (l *histLiveCounts) name(rg string) string {
-	if held, ok := l.names[rg]; ok {
-		return held
+	n, ok := l.names[rg]
+	if !ok {
+		held := strings.Clone(rg)
+		n = &histRGName{held: held}
+		l.names[held] = n
 	}
 
-	held := strings.Clone(rg)
-	l.names[held] = held
+	n.refs++
 
-	return held
+	return n.held
 }
 
-// add adds delta to byRG of each rep group f counts its key in.
+// release forgets the rep groups f, no longer held, names, once no histFolded
+// l holds names them.
+func (l *histLiveCounts) release(f *histFolded) {
+	for _, rg := range f.rgs {
+		if n := l.names[rg]; n != nil {
+			if n.refs--; n.refs == 0 {
+				delete(l.names, rg)
+			}
+		}
+	}
+}
+
+// add adds delta to byRG of each rep group f, which l holds, counts its key
+// in.
 func (l *histLiveCounts) add(f *histFolded, delta int64) {
 	if !f.has {
 		return
@@ -256,7 +282,7 @@ func (l *histLiveCounts) add(f *histFolded, delta int64) {
 		counts := l.byRG[rg]
 		if counts == nil {
 			counts = make(map[histClass]int64)
-			l.byRG[l.name(rg)] = counts
+			l.byRG[rg] = counts
 		}
 
 		if counts[f.class] += delta; counts[f.class] == 0 {
@@ -270,28 +296,63 @@ func (l *histLiveCounts) add(f *histFolded, delta int64) {
 }
 
 // view returns l's histCountView of repGroup and deltaKeys, of which isLive
-// says whether each is live. The caller holds the store's lock, so l's keys
-// are live, and isLive's answers, as of one moment.
+// says whether each is live. Its keys are the unresolved keys and deltaKeys
+// but those resolved: as the caller holds the store's lock, l's keys are
+// live, and isLive's answers, as of one moment, so a resolved key is live,
+// and a count, which skips it as live, takes out of history's sums what l
+// holds folded of it, as it does of each resolved key. So a count after a
+// burst of re-adds of complete jobs, once they are resolved, searches the
+// segments for none of them.
 func (l *histLiveCounts) view(repGroup string, deltaKeys map[logKey]struct{}, isLive func(logKey) bool) *histCountView {
 	l.mu.RLock()
 	defer l.mu.RUnlock()
 
-	v := &histCountView{adj: maps.Clone(l.byRG[repGroup]), ver: l.ver.Load(), live: make(map[logKey]bool),
-		folded: make(map[logKey]histFolded)}
+	v := &histCountView{adj: maps.Clone(l.byRG[repGroup]), ver: l.ver.Load(), live: make(map[logKey]bool)}
+	keys := make(map[logKey]struct{}, len(l.unresolved))
+
+	for k := range l.unresolved {
+		keys[k] = struct{}{}
+	}
 
 	for k := range deltaKeys {
+		if _, resolved := l.folded[k]; resolved {
+			continue
+		}
+
+		keys[k] = struct{}{}
+
 		if isLive(k) {
 			v.live[k] = true
 		}
-
-		if f, ok := l.folded[k]; ok {
-			v.folded[k] = f
-		}
 	}
 
-	v.unresolved = keysOfSet(l.unresolved)
+	v.keys = keysOfSet(keys)
 
 	return v
+}
+
+// resolveLiveForCount resolves the live keys with a history entry the store's
+// histLiveCounts holds unresolved, as the folder does each round (see
+// resolveLive), if it holds at least histCountResolveMin: after a reopen or a
+// burst of re-adds, before the folder's next round, every count would
+// otherwise search the segments for each of them (see historyRead.classCounts).
+// So the first count pays for one search, holding foldMu, as the folder
+// would, and those that come meanwhile wait for it, then find them resolved.
+// Below histCountResolveMin, a count's search for them costs less than
+// waiting for a fold the folder is making.
+func (s *logStore) resolveLiveForCount() error {
+	if s.state.liveCounts.unresolvedCount() < histCountResolveMin {
+		return nil
+	}
+
+	s.foldMu.Lock()
+	defer s.foldMu.Unlock()
+
+	if s.foldClosed {
+		return nil
+	}
+
+	return s.resolveLive()
 }
 
 // resolveLive resolves the live keys with a history entry the store's

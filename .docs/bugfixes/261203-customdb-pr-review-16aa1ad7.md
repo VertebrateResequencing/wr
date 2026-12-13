@@ -13583,12 +13583,13 @@ Evidence: .docs/customdb/results/phase2-gate-2g3.md, Run 1 (soak of
     leaving not taken out, L3b resolver installs nothing, L4 delta keys'
     resolved facts not put back, L5 delta keys' liveness ignored, L6 live
     attributions standing, L7 keys going live not noted, L9 overlay keys'
-    rep groups not searched, L11 no resolution in the folder. Survives,
-    equivalent: L10 (no skip of an overlay entry older than the segments'
-    newest completion of its key): history can hold a newer completion than
-    the overlay copy only when a fold overtook its record before the reducer
-    applied it, and until then the key is live from the re-add that ran it
-    again, so the count skips it as live; the check stays as the walk's.
+    rep groups not searched, L11 no resolution in the folder. Survived: L10
+    (no skip of an overlay entry older than the segments' newest completion
+    of its key), which this round called equivalent, wrongly: it argued that
+    the key is live from a re-add until the reducer applies the overtaken
+    record, but an archive of a key that is not live writes its own spec
+    record in the same block (decideArchive), so no re-add need make it
+    live; review round 3 killed it (below).
   - Numbers (the review's bench, farm22-ibackup01, old = 2b1b683a with the
     new tests, back to back): 300 segments, 20,000 live keys in the rep
     group or another: status count 16-46us (review: 2.43-2.61s), limit 1
@@ -13609,6 +13610,90 @@ Evidence: .docs/customdb/results/phase2-gate-2g3.md, Run 1 (soak of
     0 issues (3 runs, fresh caches), vet 5 tag sets clean; speed PASS
     against the bbolt base (accepted entries only RepGroupFullDetails cold,
     item 15's existing limits).
+  - Review round 3 (2026-12-13, FAIL on test strength; no correctness bug
+    found), fixed 2026-12-13. Findings: (F1) mutant L10 is not equivalent
+    (see round 2's mutants above): a key not live, its completion unfolded,
+    archived again with the appender's apply delayed, both completions
+    folded and committed, then a count before the overlay drops them: count
+    2 against the walk's 1; (F2) R14, a resolved key whose rglookup a chunked
+    fold committed before its completion counted as if completed, survived
+    the full package; (F3) histLiveCounts.names only grew until a restart;
+    (F4) viewHistoryCounting's comment that a count "takes far less than a
+    fold" is false after a reopen or a burst; (F5)
+    TestHistoryCountsIndependentOfLiveKeysAndSegments asserted microsecond
+    timing ratios; (F6, the orchestrator's) until the folder's next round
+    after a reopen or a burst of re-adds, every count searched the segments
+    for each unresolved key, 1.2s a count at 236,000 keys in 300 segments,
+    paid again by each rep group (a web status seed, or many `wr status`).
+  - Fixed: a count that finds at least histCountResolveMin (1,024) unresolved
+    keys resolves them itself first, holding foldMu as the folder does
+    (logStore.resolveLiveForCount, store_history_live.go); counts that come
+    meanwhile wait for it, then find them resolved; below that, the per-key
+    search costs less than waiting for a fold. The count view now leaves out
+    every resolved delta key: the caller's lock makes a resolved key live, so
+    its correction (put back what history folded of it, take the same out)
+    was none, and searching for it after a burst of re-adds cost a search of
+    every segment for each; putBackResolved and histFolded.countsIn were
+    then dead and are gone, and the view carries the keys a count corrects
+    for (histCountView.keys). histLiveCounts.names counts the histFolded
+    naming each rep group and drops the name at none (release, on leave and
+    on a commit's replacement). The comment says a count searches the keys
+    history has yet to fold, and after a burst as many as the next round
+    folds, bounded by the last try's wait for foldMu. histIndex.keySearches
+    counts newestRefs' searches of a segment for a key (inert observability,
+    as blockReads).
+  - Red: TestHistoryCountsSearchForUnnotedLiveKeysOnce at 37064ab9 with the
+    counter (farm22-hgi01): after a burst of 1,024 re-adds in 11 segments, a
+    second count searched 6,524 times against 0, 8 counts at once 52,192
+    against one search's 6,524, and after a reopen a second count 7,548
+    against 0. TestHistoryLiveCountsForgetRepGroupsNoKeyNames at 37064ab9
+    (farm22-ibackup01): names [a b c] against [b c]. The F1 and F2 tests
+    pass at 37064ab9 (no production bug) and fail with L10 and R14 applied.
+  - Tests: TestHistoryCountWhileAFoldOvertakesAnArchive (F1's scenario,
+    asserting it is reached: the overlay copy holds the first completion and
+    the segments a newer one; every rga query and count equal the walk's
+    during and after the fold); TestHistoryCountBetweenChunksOfAFold (F2's,
+    logFoldChunkRecords 1, asserting the key is resolved with an rglookup and
+    no completion between the chunks); both in
+    store_history_counts_race_test.go, via histCountsDisagreeDuringFold,
+    which holds a fold after its first batch.
+    TestHistoryCountsSearchForUnnotedLiveKeysOnce (1,024 re-adds in 11
+    segments: the first count searches the segments once for them, later
+    counts and limit 1 queries not at all, 8 counts at once once between
+    them, and the same after a reopen; all exact).
+    TestHistoryCountsIndependentOfLiveKeysAndSegments now asserts that 20
+    counts and 20 limit 1 queries, from the first after the folder's round,
+    search the segments for no key in any of its four stores, in place of
+    the timing ratios; its allocation checks stay.
+    TestHistoryLiveCountsForgetRepGroupsNoKeyNames (a commit moving a key to
+    another rep group, and keys leaving, drop the names no key holds).
+  - Mutants (scratch copies of the final tree under
+    /nfs/hgi/wr/sb10-bigdb/customdb/g3fix3/, regex the count, limit, rerun,
+    compact and live-count tests; unmutated passes): killed L10 (by the F1
+    test), R14 (round 2's site, countsIn, is gone; its counterpart, add
+    counting a key without a completion, by the F2 test), L3b, L11, F6a no
+    resolve by a count, F6b resolved delta keys searched, F3a no release on
+    leave, F3b no release on a commit. The cost test alone kills L3b (120,000
+    key searches, against 0) and L11 (3,000). On the full package: L10 by
+    the F1 test, R14 by the F2 test, L11 by the cost test, L3b by the names
+    test (a first run stopped at TestReleaseAfterLost, "address already in
+    use" on its manager port, so it was rerun).
+  - Numbers (the review's bench, farm22-ibackup01, 300 segments x 1,000,
+    118,000 live keys with a history entry in another rep group, a burst of
+    118,000 re-adds; old = 37064ab9, back to back): after the burst, before
+    a fold, status count 749ms and 831ms against 906ms (the first, which
+    resolves) then 60ms, limit 1 query 877ms and 845ms against 40ms and 44ms;
+    the fold after it 2.27s against 1.31s; after a reopen, before a fold,
+    count 1.26s and 1.21s against 1.70s (resolving) then 25us, query 1.39s
+    and 1.33s against 1.1ms and 0.40ms; the first fold after the reopen
+    1.85s against 46ms. Steady and folded counts 17-49us both. What a count
+    still costs after a burst, 40-60ms, is copying the overlay and its
+    unfolded rglookups, about the next fold's worth.
+  - Gates (farmgate, all remote): test 1490 passed (farm22-hgi01), race 1490
+    passed (farm22-ibackup01), lint 0 issues (3 runs, fresh caches), vet 5
+    tag sets clean; speed PASS against the bbolt base (farm22-ibackup01;
+    accepted entries only RepGroupFullDetails cold, item 15's existing
+    limits).
 
 ## Startup time with many segments, from the 2g.3 fix review, 2026-12-11
 

@@ -40,9 +40,17 @@ import (
 	"slices"
 )
 
-// histCountTries is how many times viewHistoryCounting takes a count a commit
-// to history overtook before it takes it holding foldMu.
-const histCountTries = 3
+const (
+	// histCountTries is how many times viewHistoryCounting takes a count a
+	// commit to history overtook before it takes it holding foldMu.
+	histCountTries = 3
+
+	// histCountResolveMin is the fewest live keys with a history entry the
+	// folder has yet to resolve for which a count resolves them itself (see
+	// logStore.resolveLiveForCount), rather than search the segments for each
+	// of them as every count until the folder's next round would.
+	histCountResolveMin = 1024
+)
 
 // errHistCountMoved is the error of a count a commit to history overtook (see
 // historyRead.classCounts).
@@ -340,15 +348,6 @@ func countGroups(query completeJobsQuery, counts map[histClass]int64, counted ma
 	return groups
 }
 
-// classOrZero returns cl with classes, else the zero class.
-func classOrZero(cl histClass, classes bool) histClass {
-	if !classes {
-		return histClass{}
-	}
-
-	return cl
-}
-
 // totalled returns the total of counts, in the zero class.
 func totalled(counts map[histClass]int64) map[histClass]int64 {
 	var total int64
@@ -395,11 +394,13 @@ func (r *historyRead) isDeltaKey(k logKey) bool {
 // reading each one's entry (archivedJob) would count them at r's copy: the
 // sum of r's segments' count deltas of the rep group, less what history has
 // folded of the live keys with a history entry r's count view holds
-// resolved (see histLiveCounts), corrected for each of deltaKeys and the
-// keys it holds unresolved, whose folded answer it takes out and, for a
-// delta key not live, whose current one it puts in. So it searches the
+// resolved (see histLiveCounts), corrected for each of the keys its count
+// view holds (deltaKeys, but those resolved, and those unresolved; see
+// histLiveCounts.view), whose folded answer it takes out and, for a delta
+// key not live, whose current one it puts in. So it searches the
 // segments for those keys alone: about a fold's worth, as the folder folds
-// every second, and resolves those unresolved each time.
+// every second, and resolves those unresolved each time, as does a count
+// that finds many (see logStore.resolveLiveForCount).
 //
 // With classes, it also returns the facets of each of deltaKeys that it puts
 // in, which a selection takes in place of their attributions; without, it
@@ -439,13 +440,13 @@ type histCountKey struct {
 	lookedUp bool
 }
 
-// correctCounts corrects counts for each of countKeys (see correctCount),
-// searching r's segments once for all of them, and returns the facets of
-// those it puts in.
+// correctCounts corrects counts for each of the keys r's count view holds
+// (see correctCount), searching r's segments once for all of them, and
+// returns the facets of those it puts in.
 func (r *historyRead) correctCounts(facets *histFacetReader, classes bool,
 	counts map[histClass]int64,
 ) (map[logKey]archivedJobFacets, error) {
-	keys := r.countKeys()
+	keys := r.counting.keys
 	refs, found := r.segs.newestRefs(keys)
 	rgs := r.segs.lookupRGsOf(keys, r.wantRGs(keys, found))
 	current := make(map[logKey]archivedJobFacets)
@@ -481,17 +482,6 @@ func (r *historyRead) foldedCounts() map[histClass]int64 {
 	return counts
 }
 
-// countKeys returns, sorted, the keys classCounts corrects for: deltaKeys and
-// the live keys with a history entry r's count view holds unresolved.
-func (r *historyRead) countKeys() []logKey {
-	keys := r.deltaKeys()
-	for _, k := range r.counting.unresolved {
-		keys[k] = struct{}{}
-	}
-
-	return keysOfSet(keys)
-}
-
 // wantRGs returns, for each of keys, of which found says whether r's
 // segments hold a completion of each, whether classCounts needs its rep
 // groups: those of a key with a completion, which history counts it in, and
@@ -507,18 +497,15 @@ func (r *historyRead) wantRGs(keys []logKey, found []bool) []bool {
 	return want
 }
 
-// correctCount corrects counts for c: it puts back what history has folded of
-// c's key if r's count view holds it resolved, as foldedCounts took that
-// out; takes out the class of its newest folded completion if r's segments
-// count it in r's rep group; and, if it is one of deltaKeys and was not live
-// at r's copy, puts in that of the entry r answers with for it, if r answers
-// with one, noting the entry's facets in current. Without classes, it reads
-// no class, counting in the zero class.
+// correctCount corrects counts for c, a key r's count view holds no
+// resolved answer of: it takes out the class of its newest folded completion
+// if r's segments count it in r's rep group; and, if it is one of deltaKeys
+// and was not live at r's copy, puts in that of the entry r answers with for
+// it, if r answers with one, noting the entry's facets in current. Without
+// classes, it reads no class, counting in the zero class.
 func (r *historyRead) correctCount(c *histCountKey, facets *histFacetReader, classes bool,
 	counts map[histClass]int64, current map[logKey]archivedJobFacets,
 ) error {
-	r.putBackResolved(c.key, classes, counts)
-
 	if err := r.uncountFolded(c, facets, classes, counts); err != nil {
 		return err
 	}
@@ -528,19 +515,6 @@ func (r *historyRead) correctCount(c *histCountKey, facets *histFacetReader, cla
 	}
 
 	return r.countCurrent(c, facets, classes, counts, current)
-}
-
-// putBackResolved puts back in counts what history has folded of k, if r's
-// count view holds it resolved, as foldedCounts took that out.
-func (r *historyRead) putBackResolved(k logKey, classes bool, counts map[histClass]int64) {
-	f, ok := r.counting.folded[k]
-	if !ok {
-		return
-	}
-
-	if cl, in := f.countsIn(r.repGroup); in {
-		counts[classOrZero(cl, classes)]++
-	}
 }
 
 // uncountFolded takes c's key out of counts by the class of its newest

@@ -559,12 +559,18 @@ func (h logKeyHalves) gallop(n, from int, keyAt func(i int) *logKey) int {
 
 // newestRefs returns where the history entry of each of keys, which are
 // sorted, is in x's segments, from the newest holding it, the open one first,
-// and whether it has one.
+// and whether it has one, counting each search of a segment for a key in
+// x.keySearches.
 func (x *histIndex) newestRefs(keys []logKey) ([]histRef, []bool) {
 	refs, found := make([]histRef, len(keys)), make([]bool, len(keys))
 	pending := x.openRefs(keys, refs, found)
 
+	if x.open != nil {
+		x.keySearches.Add(int64(len(keys)))
+	}
+
 	for _, seg := range slices.Backward(x.segs) {
+		x.keySearches.Add(int64(len(pending)))
 		pending = seg.refsOf(keys, pending, refs, found)
 	}
 
