@@ -71,6 +71,11 @@ var (
 	// searches the segments for the keys it corrects them for.
 	logHistCountHook atomic.Pointer[func()] //nolint:gochecknoglobals // a test seam
 
+	// logHistResolveHook is called by each resolve of the live keys with a
+	// history entry (see logStore.resolveLive) once it has taken the keys,
+	// before it searches the segments for them.
+	logHistResolveHook atomic.Pointer[func()] //nolint:gochecknoglobals // a test seam
+
 	// logSamplesPublishedHook is called by addSegment once it has published
 	// the new segment index, and by each fold once it has published the open
 	// segment's samples, before either makes stale the learned requirements

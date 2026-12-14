@@ -13694,6 +13694,145 @@ Evidence: .docs/customdb/results/phase2-gate-2g3.md, Run 1 (soak of
     tag sets clean; speed PASS against the bbolt base (farm22-ibackup01;
     accepted entries only RepGroupFullDetails cold, item 15's existing
     limits).
+  - Review round 4 (2026-12-14, FAIL), fixed 2026-12-14. Finding: a count
+    could wait on foldMu for a whole fold, which foldNow holds from its
+    first chunk to its last, both to resolve many live keys with a history
+    entry (resolveLiveForCount, round 3) and for its last try (round 2).
+    The review's bench (300 segments x 1,000 completions, 118,000 live keys
+    with a history entry, a backlog of N added and archived jobs, reopened
+    with the folder running, counts and limit 1 queries looping from 1.1s):
+    the first count waited for the whole backlog's fold, 11s at N=300,000
+    and 40s at N=1M, growing with the backlog, where cc369808 took 7-10s a
+    count; a 2.3GB wal backlog would pass the 60s ClientMinRequestTimeout.
+    Red: TestZZRev3CountWaitsForWholeFold (a fold held at
+    logFoldReadHook, 1,100 re-adds, a count): waited the 10s at 23bc6574.
+  - Fixed: no count takes foldMu. Commits wait on a gate, not counts on
+    folds: histLiveCounts.gate, an RWMutex each commit applies under
+    (histOpen.applyFold, taken before the open segment's lock) and each
+    resolve of live keys installs under, and that a count's last try, once
+    commits have overtaken histCountTries tries, holds shared, so it waits
+    for the commit or resolve in hand, then holds off the folder's next
+    commit until it is done. resolveLive takes the gate itself, so the
+    folder (holding foldMu) and a count (not) resolve alike, one at a time;
+    a count racing close maps whatever reading history then fails with to
+    errDBClosed (closedOr), in place of the foldClosed guard it read under
+    foldMu. So that commits of other rep groups never overtake a count, a
+    commit no longer counts itself in one ver but in the vers of the
+    buckets (64, by FNV-1a) of the rep groups whose counts it may change:
+    histFoldDelta.derive notes in rgMask each touched key's rep groups
+    before and after it (those before of a key with no completion before or
+    in the commit, which it does not search, need not be noted: no count
+    counts the key by them, and a count reads them only for a completion of
+    the key newer than the commit, whose copy holds the commit's modifies of
+    it too). A count of a rep group reads its bucket's ver. foldMu still
+    makes folds one at a time and guards foldClosed, the open segment,
+    foldTo, foldLagFrom and foldBacklog for the folder; checkpoints, seals,
+    merges, compaction and stopFolder are unchanged, as none took foldMu
+    for a count's sake; commits still happen only in the folder holding
+    foldMu, and resolveLive's assumption that history does not change while
+    it reads and installs now holds by the gate.
+  - With no wait left, a count's own cost after a reopen with a backlog
+    showed: it searched every sealed segment for every overlay key, 7.5-8.8s
+    a count at N=1M with the folder paused (profile: newestRefs and
+    lookupRGsOf 83%). newestRefs and lookupRGsOf now walk, of each sealed
+    segment, whichever is shorter of its keys (rglookups) and the keys
+    sought, galloping through the other, and histLiveCounts.view builds the
+    count's keys as a sorted slice rather than two maps: 1.2-1.6s a count
+    at N=1M paused, against 7.8-8.5s at 23bc6574 (farm22-hgi01). The same
+    walk serves derive: a fold of the 1M backlog with no counts running
+    took 33.5s against 37.7s at 23bc6574.
+  - Red at 23bc6574 (farm22-hgi01): TestHistoryCountDuringAHeldFold, the
+    review's red made behavioural (a status count and a limit 1 query each
+    must finish while a fold is held after reading its chunk, with 1,100
+    re-adds unresolved, and count as the walk does): "Expected true, Actual
+    false" (not finished after 10s) for both; green after (0.3s).
+  - Tests: TestHistoryCountDuringAHeldFold; TestHistoryCountDuringABacklogFold
+    (a backlog of 20 jobs of the rep group folded a record a chunk by one
+    foldNow, stepped a chunk at a time through logFoldReadHook: a status
+    count and a limit 1 query, each try overtaken by one chunk's commit,
+    take histCountTries+1 tries, the last with the next commit waiting at
+    the gate (a pending writer, seen by TryRLock), answer as the walk does
+    at that point, and return with the fold still going; counters, not
+    clocks); TestHistoryCountOvertakenByAModify (a commit that only takes a
+    completion out of the rep group, a modify of a re-added job, overtakes
+    a count, which is taken again and counts as the walk does);
+    TestHistoryCountRacingCloseFailsClosed (a count resolving 1,024 keys
+    after a reopen, the store closed and its segment files gone meanwhile
+    via logHistResolveHook, fails with errDBClosed, the read itself failing
+    otherwise); TestHistoryCountsSearchOpenSegmentForUnnotedLiveKeys (with
+    history in the open segment alone, the first count searches it once for
+    each of 1,024 re-added keys, the next for none: covers the open segment
+    term of keySearches, the KSOPEN mutant);
+    TestHistoryIndexSearchesAgreeKeyByKey (6 generated histories: newestRefs
+    and lookupRGsOf of 1 key to all keys, some absent, agree with each key
+    searched alone, with segments smaller than the batch so both walks
+    run). histRaceHook now asks the gate, not foldMu, whether a commit can
+    come.
+  - Comments: viewHistoryCounting and resolveLiveForCount now state the
+    bound: no count waits for a fold; the last try waits for the commit or
+    resolve in hand; a try after a burst or reopen with a backlog costs
+    about reading the overlay's keys.
+  - Mutants (scratch copies of the final tree under
+    /nfs/hgi/wr/sb10-bigdb/customdb/g3fix4/, mut.sh; regex the count, limit,
+    rerun, compact and live-count tests, then the full package with
+    -failfast; unmutated passes both): GATECOMMIT (a commit applies without
+    the gate) killed by TestHistoryCountDuringABacklogFold, targeted and
+    full; GATECOUNT (the last try without it) by it and
+    TestHistoryCountOvertakenByCommits; FOLDMULAST (the last try holding
+    foldMu again) by TestHistoryCountDuringABacklogFold (targeted, the
+    during tests; in the wider regex it hangs
+    TestHistoryCountOvertakenByCommits, whose hook folds in the count's
+    goroutine, and was stopped by hand); FOLDMURESOLVE (a count resolving
+    under foldMu again) by TestHistoryCountDuringAHeldFold, targeted and
+    full (a first full run stopped at TestKilledLostJobSparesItsSecondRun,
+    "the server's publication gave up", a port taken while another full run
+    shared the host, so it was rerun alone); NOFALLBACK (no last try) by
+    TestHistoryCountOvertakenByCommits, targeted and full; NOCLOSED (no
+    closedOr on the count's resolve) by
+    TestHistoryCountRacingCloseFailsClosed, targeted and full; NOMASK
+    (commits bump no ver) by TestHistoryCountOvertakenByCommits;
+    MASKNOBEFORE (only the rep groups after a commit noted) by
+    TestHistoryCountOvertakenByAModify, targeted and full (a first full run
+    stopped at TestClientTokenReload, the same port collision, and was rerun
+    alone); SEGFOUND (the segment-side walk overwrites a newer find) by
+    TestHistoryCountsAgreeWithWalk; SEGRGWANT (it ignores want) by
+    TestHistoryIndexSearchesAgreeKeyByKey; L10 and R14 still by their round
+    3 tests, targeted and full; KSOPEN by
+    TestHistoryCountsSearchOpenSegmentForUnnotedLiveKeys, targeted and full.
+  - Numbers (the review's bench, farm22-hgi01, back to back; worst count
+    and limit 1 query from 1.1s after the reopen, and when the backlog was
+    folded): N=300,000: 0.79s and 0.72s, folded at 13.1s; 23bc6574 11.1s
+    and 11.1s, 12.6s; cc369808 7.6s and 8.1s, 5.1s. N=1M: 2.46s and 2.26s,
+    folded at 54.1s; 23bc6574 37.9s and 37.9s, 39.2s; cc369808 10.2s and
+    11.3s, 16.2s. With the folder paused after the reopen (N=1M): a count
+    1.2-1.6s against 7.8-8.5s, and the fold of the backlog alone 33.5s
+    against 37.7s. Round 2's bench (REV_LIVE=118000, REV_BURST=118000)
+    against 23bc6574: steady counts 27-64us against 39-44us; after the
+    burst, before a fold, the first count (which resolves) 393ms against
+    959ms, then 27ms against 43ms, limit 1 queries 27-29ms against 42-43ms;
+    the fold after the burst 0.91s against 1.43s; 100 counts with the
+    folder running worst 33ms against 133ms; after a reopen the first count
+    789ms against 1.63s, then 27us against 33us; folded counts 22-139us
+    both.
+  - Open: with counts looping without pause through a 1M backlog's fold,
+    the fold took 54s against 39s at 23bc6574, whose counts were blocked
+    for the whole fold instead of running: each count copies and sorts the
+    1M-key overlay (about 2.4s of CPU and a few hundred MB of garbage), so
+    the folder shares the CPU and the collector with them. The fold alone
+    is faster than at 23bc6574. A count of a rep group whose own backlog is
+    being folded is overtaken by each chunk's commit, so its last try holds
+    off the next commit for its own duration (about 1.5s at 1M); counts of
+    other rep groups never hold the folder.
+  - Gates (farmgate, all remote): test 1496 passed (farm22-hgi01), race 1496
+    passed (farm22-ibackup01), lint 0 issues (3 runs, fresh caches,
+    farm22-hgi01), vet 5 tag sets clean; speed PASS against the bbolt base
+    (farm22-ibackup01; accepted entries only RepGroupFullDetails cold, item
+    15's existing limits). The first launch put race and speed on the local
+    host (farm22-ibackup01's load from other users over half its CPUs); they
+    were stopped by PID and relaunched there once its load fell. A first
+    speed run, sharing its host with race, flagged QueueLifecycle/groups=100
+    +10.6% (p=0.014); the queue package and its tests depend on nothing this
+    round changed (go list -deps -test), and the rerun alone passed.
 
 ## Startup time with many segments, from the 2g.3 fix review, 2026-12-11
 

@@ -87,7 +87,7 @@ func TestHistoryLiveCountsForgetRepGroupsNoKeyNames(t *testing.T) {
 			Convey("they hold the name of no rep group once a commit leaves no key in it, nor once its keys stop "+
 				"being live", func() {
 				l.applyCommit([]histKeyFolded{{key: k1, histFolded: histFolded{rgs: []string{"c"}, class: complete,
-					has: true}}})
+					has: true}}}, histRGMask([]string{"a", "c"}))
 				So(names(), ShouldResemble, []string{"b", "c"})
 
 				l.leave(k2)
@@ -362,6 +362,50 @@ func TestHistoryCountsSearchForUnnotedLiveKeysOnce(t *testing.T) {
 			soSearchedOnce()
 		})
 	})
+}
+
+func TestHistoryCountsSearchOpenSegmentForUnnotedLiveKeys(t *testing.T) {
+	if runnermode || servermode {
+		return
+	}
+
+	ctx := context.Background()
+
+	Convey(fmt.Sprintf("Given rep group %s with %d completions history has folded into its open segment alone, %d "+
+		"of them added again", histGrowRepGroup, histCountResolveMin+histLiveCostPerSeg, histCountResolveMin), t,
+		func() {
+			pauseLogFolder()
+
+			s := openLogStoreIn(ctx, t.TempDir())
+
+			Reset(func() { So(s.close(ctx), ShouldBeNil) })
+
+			jobs := histLiveCostJobs("echo open cost", histGrowRepGroup, histCountResolveMin+histLiveCostPerSeg,
+				time.Date(2026, 12, 14, 0, 0, 0, 0, time.UTC))
+
+			_, err := s.storeNewJobsGuarded(ctx, jobs, false, nil)
+			So(err, ShouldBeNil)
+			So(archiveJobsInStore(s, histLiveCostCompleted(jobs)), ShouldBeNil)
+			So(s.foldNow(), ShouldBeNil)
+			So(s.segs().segs, ShouldBeEmpty)
+			So(s.segs().open, ShouldNotBeNil)
+
+			again := make([]*Job, 0, histCountResolveMin)
+			for _, job := range jobs[:histCountResolveMin] {
+				again = append(again, testDBJob(job.Cmd, histGrowRepGroup))
+			}
+
+			_, err = s.storeNewJobsGuarded(ctx, again, false, nil)
+			So(err, ShouldBeNil)
+
+			Convey("the first count searches the open segment for each of them once, and the next for none, "+
+				"both counting the rest", func() {
+				So(keySearchesBy(s, func() { So(histLiveCount(s), ShouldEqual, histLiveCostPerSeg) }),
+					ShouldEqual, histCountResolveMin)
+				So(keySearchesBy(s, func() { So(histLiveCount(s), ShouldEqual, histLiveCostPerSeg) }),
+					ShouldEqual, 0)
+			})
+		})
 }
 
 // keySearchesBy returns how many times s's segments are searched for a key

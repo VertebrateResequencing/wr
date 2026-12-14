@@ -516,6 +516,113 @@ func histCountsCrashPoints() map[string]func(take func()) func() {
 	}
 }
 
+func TestHistoryIndexSearchesAgreeKeyByKey(t *testing.T) {
+	if runnermode || servermode {
+		return
+	}
+
+	ctx := context.Background()
+
+	for seed := range uint64(histCountsCrashSeeds) {
+		Convey(fmt.Sprintf("Given generated history %d, folded", seed), t, func() {
+			h := newHistCountsHistory(ctx, t, seed)
+
+			for range histCountsSteps {
+				So(h.step(), ShouldBeNil)
+			}
+
+			So(h.s.foldNow(), ShouldBeNil)
+
+			Convey("searching its segments for many keys at once finds, for each, the history entry and rep "+
+				"groups searching for it alone does", func() {
+				x := h.s.segs()
+				keys, smallest := histIndexKeys(x)
+
+				So(len(keys), ShouldBeGreaterThan, smallest)
+
+				rng := rand.New(rand.NewPCG(seed, 1)) //nolint:gosec // a test's
+				diffs := make([]string, 0)
+
+				for _, n := range []int{1, 2, len(keys) / 4, len(keys) / 2, len(keys)} {
+					diffs = append(diffs, histIndexSearchDiffs(x, histIndexSubset(rng, keys, n), rng)...)
+				}
+
+				So(diffs, ShouldBeEmpty)
+			})
+		})
+	}
+}
+
+// histIndexKeys returns the keys x's sealed segments hold an entry or an
+// rglookup of, and as many that x holds none of, sorted, and the fewest keys
+// a sealed segment holds.
+func histIndexKeys(x *histIndex) ([]logKey, int) {
+	set := make(map[logKey]struct{})
+	smallest := -1
+
+	for _, seg := range x.segs {
+		for _, e := range seg.keys {
+			set[e.key] = struct{}{}
+		}
+
+		for _, l := range seg.lookupKeys {
+			set[l.key] = struct{}{}
+		}
+
+		if smallest < 0 || len(seg.keys) < smallest {
+			smallest = len(seg.keys)
+		}
+	}
+
+	held := len(set)
+	for i := range held {
+		set[logKeyOf(testDBJob(fmt.Sprintf("echo absent %d", i), "rga"))] = struct{}{}
+	}
+
+	return keysOfSet(set), smallest
+}
+
+// histIndexSearchDiffs returns how x's newestRefs and lookupRGsOf of keys,
+// wanting the rep groups of each drawn by rng, differ from those of each key
+// alone, as lines, empty if they do not.
+func histIndexSearchDiffs(x *histIndex, keys []logKey, rng *rand.Rand) []string {
+	var diffs []string
+
+	want := make([]bool, len(keys))
+	for i := range want {
+		want[i] = rng.IntN(4) > 0
+	}
+
+	refs, found := x.newestRefs(keys)
+	rgs := x.lookupRGsOf(keys, want)
+
+	for i, k := range keys {
+		ref, alone := x.newestRefs([]logKey{k})
+		if found[i] != alone[0] || found[i] && refs[i] != ref[0] {
+			diffs = append(diffs, fmt.Sprintf("%d keys: key %x found %v at %+v, alone %v at %+v",
+				len(keys), k, found[i], refs[i], alone[0], ref[0]))
+		}
+
+		if rg := x.lookupRGsOf([]logKey{k}, []bool{want[i]}); !slices.Equal(rgs[i], rg[0]) {
+			diffs = append(diffs, fmt.Sprintf("%d keys: key %x rep groups %v, alone %v", len(keys), k, rgs[i],
+				rg[0]))
+		}
+	}
+
+	return diffs
+}
+
+// histIndexSubset returns n of keys, sorted, drawn by rng.
+func histIndexSubset(rng *rand.Rand, keys []logKey, n int) []logKey {
+	subset := slices.Clone(keys)
+	rng.Shuffle(len(subset), func(i, j int) { subset[i], subset[j] = subset[j], subset[i] })
+	subset = subset[:max(n, 1)]
+
+	slices.SortFunc(subset, compareLogKeys)
+
+	return subset
+}
+
 func TestHistoryCountsAcrossFreeze(t *testing.T) {
 	if runnermode || servermode {
 		return

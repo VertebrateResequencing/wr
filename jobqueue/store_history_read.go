@@ -408,15 +408,17 @@ func (r *historyRead) archivedJobsByKey(keys []logKey) (map[logKey]*Job, error) 
 // (see classCounts), whose historyRead also takes, with its copy, what the
 // count needs of the store's live keys with a history entry, having first
 // resolved those the folder has yet to, if there are many (see
-// resolveLiveForCount). A count fails with errHistCountMoved if a commit to
-// history came during it, so it is taken again, up to histCountTries times,
-// then once more holding foldMu, so that none can. A count searches the
+// resolveLiveForCount). A count fails with errHistCountMoved if a commit that
+// may change repGroup's count came during it (see histLiveCounts.vers), so it
+// is taken again, up to histCountTries times, then once more holding the
+// histLiveCounts' gate shared, so that none can. A count searches the
 // segments for the keys history has yet to fold and the few live keys with a
-// history entry still unresolved: usually far fewer than a fold, which the
-// folder makes once a second, holds, so a second try rarely overtakes one.
-// After a burst of adds or archives, before the folder's next round, it
-// searches for as many keys as that round will fold, and can take as long;
-// the last try's wait for foldMu bounds it.
+// history entry still unresolved, so a try of a count after a burst of adds
+// or archives, or a reopen with a backlog, can take as long as reading the
+// overlay's keys takes, and a commit to repGroup can overtake it, but none of
+// other rep groups. No count waits for a fold: the last try waits for the
+// commit, or resolve, in hand, if one is, and then holds off the folder's next
+// commit until it is done.
 func (s *logStore) viewHistoryCounting(repGroup string, fn func(r *historyRead) error) error {
 	if err := s.resolveLiveForCount(); err != nil {
 		return err
@@ -428,8 +430,10 @@ func (s *logStore) viewHistoryCounting(repGroup string, fn func(r *historyRead) 
 		}
 	}
 
-	s.foldMu.Lock()
-	defer s.foldMu.Unlock()
+	gate := &s.state.liveCounts.gate
+
+	gate.RLock()
+	defer gate.RUnlock()
 
 	return s.viewHistoryOf(repGroup, true, fn)
 }
@@ -449,7 +453,7 @@ func (s *logStore) viewHistoryOf(repGroup string, counting bool, fn func(r *hist
 	r.unlooked = maps.Clone(s.state.unlooked)
 
 	if counting {
-		r.counting = s.state.liveCounts.view(repGroup, r.deltaKeys(), s.state.isLive)
+		r.counting = s.state.liveCounts.view(repGroup, r.deltaKeys, s.state.isLive)
 	}
 
 	gen := s.holdRefs()

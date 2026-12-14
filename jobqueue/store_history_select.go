@@ -42,7 +42,8 @@ import (
 
 const (
 	// histCountTries is how many times viewHistoryCounting takes a count a
-	// commit to history overtook before it takes it holding foldMu.
+	// commit to history overtook before it takes it holding the gate that
+	// commits wait on (see histLiveCounts).
 	histCountTries = 3
 
 	// histCountResolveMin is the fewest live keys with a history entry the
@@ -358,26 +359,29 @@ func totalled(counts map[histClass]int64) map[histClass]int64 {
 	return map[histClass]int64{{}: total}
 }
 
-// deltaKeys returns the keys whose answer for r's rep group can differ from
+// deltaKeys yields the keys whose answer for r's rep group can differ from
 // what r's segments have folded, other than for being live: those r's
 // overlay copy holds an entry of, and those looked up under r's rep group or
-// dropped by a modify that history has yet to fold.
-func (r *historyRead) deltaKeys() map[logKey]struct{} {
-	keys := make(map[logKey]struct{}, len(r.overlay)+len(r.lookups)+len(r.unlooked))
-
+// dropped by a modify that history has yet to fold. It may yield a key more
+// than once.
+func (r *historyRead) deltaKeys(yield func(logKey) bool) {
 	for k := range r.overlay {
-		keys[k] = struct{}{}
+		if !yield(k) {
+			return
+		}
 	}
 
 	for k := range r.lookups {
-		keys[k] = struct{}{}
+		if !yield(k) {
+			return
+		}
 	}
 
 	for k := range r.unlooked {
-		keys[k] = struct{}{}
+		if !yield(k) {
+			return
+		}
 	}
-
-	return keys
 }
 
 // isDeltaKey reports whether k is one of r's deltaKeys.
@@ -419,7 +423,7 @@ func (r *historyRead) classCounts(facets *histFacetReader, classes bool) (map[hi
 		return nil, nil, err
 	}
 
-	if r.s.state.liveCounts.ver.Load() != r.counting.ver {
+	if r.s.state.liveCounts.verOf(r.repGroup) != r.counting.ver {
 		return nil, nil, errHistCountMoved
 	}
 

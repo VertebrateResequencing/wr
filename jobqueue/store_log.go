@@ -1680,6 +1680,9 @@ type logStore struct {
 	// record a fold has not folded can at the earliest have been written: when
 	// the last fold that reached its target began (see foldNow).
 	//
+	// No count of a rep group's archived jobs takes foldMu, so none waits
+	// for a fold, only for the commit in hand (see histLiveCounts.gate).
+	//
 	// foldMu also guards the folder's open history segment, open, nil until
 	// it folds a record into one, and foldTo, how far it has read the log:
 	// the folded position, where its last commit to the open segment left it,

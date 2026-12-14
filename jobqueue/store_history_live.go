@@ -39,14 +39,24 @@ package jobqueue
 // (2026-12-13) found each count still did so for the keys the folder had yet
 // to resolve, after a reopen or a burst of re-adds: 1.2s a count with 236,000
 // of them in 300 segments, until the folder's next round; a count now
-// resolves that many itself (see logStore.resolveLiveForCount).
+// resolves that many itself (see logStore.resolveLiveForCount). Its third
+// (2026-12-13) found a count waited for the whole of a fold, holding foldMu,
+// to resolve them or for its last try: 40s with a backlog of 1M jobs after a
+// reopen; a count now waits for one commit at most (see histLiveCounts.gate).
 
 import (
+	"iter"
 	"maps"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
 )
+
+// histCountVerBuckets is how many buckets histLiveCounts.vers hashes rep
+// groups into: two rep groups that share one have a count of either taken
+// again for a commit of the other, needlessly but correctly.
+const histCountVerBuckets = 64
 
 // histFolded is what history has folded of a key: the rep groups its
 // rglookups that no modify has dropped are under, and the class of its newest
@@ -90,7 +100,7 @@ type histKeyFolded struct {
 
 // histCountView is what a count of a rep group takes of l, with the overlay
 // copy (see historyRead.classCounts): byRG's counts of the rep group (adj),
-// ver, the keys the count corrects for (keys, sorted), and those of them
+// the ver of its bucket (see verOf), the keys the count corrects for (keys, sorted), and those of them
 // that were live then (live).
 type histCountView struct {
 	adj  map[histClass]int64
@@ -109,26 +119,62 @@ type histRGName struct {
 // histLiveCounts is what history has folded of the store's live keys with a
 // history entry: of each it has resolved, its histFolded (folded), and their
 // sum by rep group and class (byRG); the others are unresolved, until the
-// folder, or a count, resolves them (see logStore.resolveLive). ver counts the
-// commits applied to history, each under mu and under the open segment's
-// lock, so a count that reads the same ver before and after read history
-// unchanged between. names holds each rep group a resolved key's histFolded
-// names, so that they share its string, until none does.
+// folder, or a count, resolves them (see logStore.resolveLive). names holds
+// each rep group a resolved key's histFolded names, so that they share its
+// string, until none does.
 //
-// mu is a leaf: its holders take no other lock.
+// vers count the commits applied to history, each under mu and under the open
+// segment's lock, by the rep groups whose counts each may change, hashed into
+// histCountVerBuckets (see histRGMask): a commit adds 1 to the ver of each
+// bucket its mask names, so a count of a rep group that reads its bucket's
+// ver the same before and after read history unchanged between, as far as
+// the rep group's count goes, whatever commits of other rep groups came
+// meanwhile.
+//
+// gate is what makes a commit wait for a count, and a count wait for a
+// commit, never for a fold: each commit applies, and each resolve of keys
+// installs, holding it, and a count that commits have overtaken too often
+// (see logStore.viewHistoryCounting) holds it shared, so that none can, and
+// waits only for the commit or resolve in hand.
+//
+// mu is a leaf: its holders take no other lock. gate is taken before the open
+// segment's lock and mu.
 type histLiveCounts struct {
 	mu         sync.RWMutex
 	folded     map[logKey]histFolded
 	unresolved map[logKey]struct{}
 	byRG       map[string]map[histClass]int64
 	names      map[string]*histRGName
-	ver        atomic.Uint64
+	vers       [histCountVerBuckets]atomic.Uint64
+	gate       sync.RWMutex
 }
 
 // newHistLiveCounts returns a histLiveCounts of no keys.
 func newHistLiveCounts() *histLiveCounts {
 	return &histLiveCounts{folded: make(map[logKey]histFolded), unresolved: make(map[logKey]struct{}),
 		byRG: make(map[string]map[histClass]int64), names: make(map[string]*histRGName)}
+}
+
+// verOf returns the ver of repGroup's bucket of l.vers.
+func (l *histLiveCounts) verOf(repGroup string) uint64 {
+	return l.vers[histRGBucket(repGroup)].Load()
+}
+
+// histRGBucket returns the histLiveCounts.vers bucket of rg.
+func histRGBucket(rg string) uint {
+	const (
+		offset = 14695981039346656037
+		prime  = 1099511628211
+	)
+
+	h := uint64(offset)
+
+	for i := range len(rg) {
+		h ^= uint64(rg[i])
+		h *= prime
+	}
+
+	return uint(h % histCountVerBuckets)
 }
 
 // reset makes keys, all of them, unresolved, as recovery finds them.
@@ -166,15 +212,20 @@ func (l *histLiveCounts) leave(k logKey) {
 	delete(l.unresolved, k)
 }
 
-// applyCommit counts a commit, then replaces what l holds of each resolved key
-// the commit touched with what history now holds folded of it. The caller
-// holds the open segment's lock, so no read of it sees the commit before l
-// counts it.
-func (l *histLiveCounts) applyCommit(touched []histKeyFolded) {
+// applyCommit counts a commit in the vers of the buckets of mask, those of
+// the rep groups whose counts it may change, then replaces what l holds of
+// each resolved key the commit touched with what history now holds folded of
+// it. The caller holds the open segment's lock, so no read of it sees the
+// commit before l counts it.
+func (l *histLiveCounts) applyCommit(touched []histKeyFolded, mask uint64) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 
-	l.ver.Add(1)
+	for b := range uint(histCountVerBuckets) {
+		if mask&(1<<b) != 0 {
+			l.vers[b].Add(1)
+		}
+	}
 
 	for i := range touched {
 		t := &touched[i]
@@ -303,15 +354,15 @@ func (l *histLiveCounts) add(f *histFolded, delta int64) {
 // holds folded of it, as it does of each resolved key. So a count after a
 // burst of re-adds of complete jobs, once they are resolved, searches the
 // segments for none of them.
-func (l *histLiveCounts) view(repGroup string, deltaKeys map[logKey]struct{}, isLive func(logKey) bool) *histCountView {
+func (l *histLiveCounts) view(repGroup string, deltaKeys iter.Seq[logKey], isLive func(logKey) bool) *histCountView {
 	l.mu.RLock()
 	defer l.mu.RUnlock()
 
-	v := &histCountView{adj: maps.Clone(l.byRG[repGroup]), ver: l.ver.Load(), live: make(map[logKey]bool)}
-	keys := make(map[logKey]struct{}, len(l.unresolved))
+	v := &histCountView{adj: maps.Clone(l.byRG[repGroup]), ver: l.verOf(repGroup), live: make(map[logKey]bool)}
+	keys := make([]logKey, 0, len(l.unresolved))
 
 	for k := range l.unresolved {
-		keys[k] = struct{}{}
+		keys = append(keys, k)
 	}
 
 	for k := range deltaKeys {
@@ -319,16 +370,29 @@ func (l *histLiveCounts) view(repGroup string, deltaKeys map[logKey]struct{}, is
 			continue
 		}
 
-		keys[k] = struct{}{}
+		keys = append(keys, k)
 
 		if isLive(k) {
 			v.live[k] = true
 		}
 	}
 
-	v.keys = keysOfSet(keys)
+	sortByLogKey(keys, func(k logKey) logKey { return k })
+	v.keys = slices.Compact(keys)
 
 	return v
+}
+
+// histRGMask returns the mask of the histLiveCounts.vers buckets of rgs, by
+// their FNV-1a hashes.
+func histRGMask(rgs []string) uint64 {
+	var mask uint64
+
+	for _, rg := range rgs {
+		mask |= 1 << histRGBucket(rg)
+	}
+
+	return mask
 }
 
 // resolveLiveForCount resolves the live keys with a history entry the store's
@@ -336,41 +400,46 @@ func (l *histLiveCounts) view(repGroup string, deltaKeys map[logKey]struct{}, is
 // resolveLive), if it holds at least histCountResolveMin: after a reopen or a
 // burst of re-adds, before the folder's next round, every count would
 // otherwise search the segments for each of them (see historyRead.classCounts).
-// So the first count pays for one search, holding foldMu, as the folder
-// would, and those that come meanwhile wait for it, then find them resolved.
-// Below histCountResolveMin, a count's search for them costs less than
-// waiting for a fold the folder is making.
+// So the first count pays for one search, as the folder would, and those that
+// come meanwhile wait for it, then find them resolved. It waits for no fold,
+// only for the commit, resolve or count holding histLiveCounts.gate, if one
+// does. Below histCountResolveMin, a count's search for them costs less than
+// a resolve. A count racing close fails with errDBClosed, whatever reading
+// history once the store has closed fails with.
 func (s *logStore) resolveLiveForCount() error {
 	if s.state.liveCounts.unresolvedCount() < histCountResolveMin {
 		return nil
 	}
 
-	s.foldMu.Lock()
-	defer s.foldMu.Unlock()
-
-	if s.foldClosed {
-		return nil
-	}
-
-	return s.resolveLive()
+	return s.closedOr(s.resolveLive())
 }
 
 // resolveLive resolves the live keys with a history entry the store's
-// histLiveCounts holds unresolved, as history holds them folded: only the
-// folder changes that, holding foldMu, as the caller does, so it is the same
-// when they are resolved as when they were read.
+// histLiveCounts holds unresolved, as history holds them folded, holding the
+// histLiveCounts' gate: no commit changes what history holds folded but under
+// it, so it is the same when they are resolved as when they were read.
 func (s *logStore) resolveLive() error {
-	keys := s.state.liveCounts.unresolvedKeys()
+	l := s.state.liveCounts
+	if l.unresolvedCount() == 0 {
+		return nil
+	}
+
+	l.gate.Lock()
+	defer l.gate.Unlock()
+
+	keys := l.unresolvedKeys()
 	if len(keys) == 0 {
 		return nil
 	}
+
+	callHook(&logHistResolveHook)
 
 	folded, err := s.segs().foldedOf(keys)
 	if err != nil {
 		return s.underName(err)
 	}
 
-	s.state.liveCounts.install(keys, folded)
+	l.install(keys, folded)
 
 	return nil
 }

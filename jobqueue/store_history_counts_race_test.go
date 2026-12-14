@@ -142,7 +142,8 @@ func histRaceStore(ctx context.Context, t *testing.T) *logStore {
 
 // histRaceHook returns a hook for logHistCountHook that, on each try of a
 // count, has a commit to history come during it, by archiving a job of
-// histRaceRepGroup and folding it, unless foldMu is held, so it cannot; and
+// histRaceRepGroup and folding it, unless the count holds the gate commits
+// wait on (see histLiveCounts), so it cannot; and
 // that stops once the count has had histCountTries+2 tries, so that one that
 // would take itself again forever stops. It counts the tries and commits.
 func histRaceHook(ctx context.Context, s *logStore, tries, commits *int) func() {
@@ -151,17 +152,82 @@ func histRaceHook(ctx context.Context, s *logStore, tries, commits *int) func() 
 	return func() {
 		*tries++
 
-		if *tries > histCountTries+2 || !s.foldMu.TryLock() {
+		gate := &s.state.liveCounts.gate
+		if *tries > histCountTries+2 || !gate.TryLock() {
 			return
 		}
 
-		s.foldMu.Unlock()
+		gate.Unlock()
 
 		So(histRaceArchive(ctx, s, fmt.Sprintf("echo race during %d", *tries), 1, false, start), ShouldBeNil)
 		So(s.foldNow(), ShouldBeNil)
 
 		*commits++
 	}
+}
+
+func TestHistoryCountOvertakenByAModify(t *testing.T) {
+	if runnermode || servermode {
+		return
+	}
+
+	ctx := context.Background()
+
+	Convey(fmt.Sprintf("Given a completion of rep group %s, added again, then moved by a modify to a new key of "+
+		"another rep group, which history has yet to fold", histRaceRepGroup), t, func() {
+		pauseLogFolder()
+
+		s := openLogStoreIn(ctx, t.TempDir())
+
+		Reset(func() { So(s.close(ctx), ShouldBeNil) })
+
+		start := time.Date(2026, 12, 14, 0, 0, 0, 0, time.UTC)
+
+		So(histRaceArchive(ctx, s, "echo modified", 3, false, start), ShouldBeNil)
+		So(s.foldNow(), ShouldBeNil)
+		So(s.sealNow(), ShouldBeNil)
+
+		again := testDBJob("echo modified 0", histRaceRepGroup)
+		_, err := s.storeNewJobsGuarded(ctx, []*Job{again}, false, nil)
+		So(err, ShouldBeNil)
+		So(s.foldNow(), ShouldBeNil)
+
+		moved := testDBJob("echo modified elsewhere", "other")
+		So(s.modifyLiveJobs(ctx, []string{again.Key()}, []*Job{moved}), ShouldBeNil)
+
+		Convey("a status count whose first try the commit of the modify overtakes, which takes the completion "+
+			"out of the rep group alone, counts as the walk does", func() {
+			var tries, commits int
+
+			hook := func() {
+				tries++
+
+				if tries > 1 {
+					return
+				}
+
+				So(s.foldNow(), ShouldBeNil)
+
+				commits++
+			}
+
+			logHistCountHook.Store(&hook)
+			Reset(func() { logHistCountHook.Store(nil) })
+
+			got, err := histStatusCount(s, histRaceRepGroup)
+			So(err, ShouldBeNil)
+
+			logHistCountHook.Store(nil)
+
+			want, err := walkCompleteCount(s, histRaceRepGroup)
+			So(err, ShouldBeNil)
+			So(want, ShouldEqual, 2)
+			So(got, ShouldEqual, want)
+
+			So(commits, ShouldEqual, 1)
+			So(tries, ShouldEqual, 2)
+		})
+	})
 }
 
 // histRaceArchive adds then archives n jobs of histRaceRepGroup, of commands

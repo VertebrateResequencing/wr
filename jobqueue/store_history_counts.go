@@ -71,6 +71,12 @@ import (
 	"unsafe"
 )
 
+// unfound returns those of pending, in its place, that found says are not
+// found.
+func unfound(pending []int, found []bool) []int {
+	return slices.DeleteFunc(pending, func(i int) bool { return found[i] })
+}
+
 // facets returns the archivedJobFacets of a completion of cl started at start
 // and ended at end.
 func (cl histClass) facets(start, end histTime) archivedJobFacets {
@@ -158,6 +164,8 @@ func (d *histFoldDelta) deriveKey(k logKey, t *histTouch, before *histEntryFacts
 
 	countIn(counts, rgs, before, -1)
 	countIn(counts, after, now, 1)
+
+	d.rgMask |= histRGMask(rgs) | histRGMask(after)
 
 	if now == nil {
 		d.folded = append(d.folded, histKeyFolded{key: k, histFolded: histFolded{rgs: after}})
@@ -256,9 +264,16 @@ type histRGClass struct {
 // either outranks its earlier attributions. It notes in d.folded what
 // history holds folded of each key once d is committed; of a key with no
 // completion, before d or in it, it searches no rep groups, as history counts
-// it in none, so notes only those of d's rglookups.
+// it in none, so notes only those of d's rglookups. It notes in d.rgMask the
+// rep groups of each key before and after d, so that a count of any other
+// rep group need not be taken again for d (see histLiveCounts). Those of a
+// key it searches no rep groups of need not be noted: no count counts the
+// key by them, and a count reads them only to count a completion of the key
+// its overlay copy holds, which, folded after d, is newer than d's records,
+// so that the copy holds what d's modifies of the key drop too (see
+// historyRead.looksUp), as the store applies records in log order.
 func (d *histFoldDelta) derive(x *histIndex) error {
-	d.counts, d.attrs, d.folded = nil, nil, nil
+	d.counts, d.attrs, d.folded, d.rgMask = nil, nil, nil, 0
 
 	touched := d.touched()
 	if len(touched) == 0 {
@@ -560,7 +575,10 @@ func (h logKeyHalves) gallop(n, from int, keyAt func(i int) *logKey) int {
 // newestRefs returns where the history entry of each of keys, which are
 // sorted, is in x's segments, from the newest holding it, the open one first,
 // and whether it has one, counting each search of a segment for a key in
-// x.keySearches.
+// x.keySearches. It walks whichever is shorter of a sealed segment's keys and
+// those still to find (see refsOf and segRefsOf), so that a search for many
+// more keys than a segment holds, as of the overlay's keys after a reopen with
+// a backlog, costs about that segment's keys, not the keys searched for.
 func (x *histIndex) newestRefs(keys []logKey) ([]histRef, []bool) {
 	refs, found := make([]histRef, len(keys)), make([]bool, len(keys))
 	pending := x.openRefs(keys, refs, found)
@@ -569,12 +587,50 @@ func (x *histIndex) newestRefs(keys []logKey) ([]histRef, []bool) {
 		x.keySearches.Add(int64(len(keys)))
 	}
 
+	left, stale := len(pending), false
+
 	for _, seg := range slices.Backward(x.segs) {
-		x.keySearches.Add(int64(len(pending)))
+		x.keySearches.Add(int64(left))
+
+		if len(seg.keys) < left {
+			n := seg.segRefsOf(keys, pending, refs, found)
+			left -= n
+			stale = stale || n > 0
+
+			continue
+		}
+
+		if stale {
+			pending, stale = unfound(pending, found), false
+		}
+
 		pending = seg.refsOf(keys, pending, refs, found)
+		left = len(pending)
 	}
 
 	return refs, found
+}
+
+// segRefsOf is refsOf walking seg's keys instead, searching pending, of which
+// those found are ignored, for each, and returns how many it found, leaving
+// pending as it was.
+func (seg *histSegment) segRefsOf(keys []logKey, pending []int, refs []histRef, found []bool) int {
+	at, n := 0, 0
+	keyAt := func(j int) *logKey { return &keys[pending[j]] }
+
+	for _, e := range seg.keys {
+		at = halvesOf(&e.key).gallop(len(pending), at, keyAt)
+		if at == len(pending) {
+			break
+		}
+
+		if i := pending[at]; !found[i] && keys[i] == e.key {
+			refs[i], found[i] = histRef{seg: seg, entry: e}, true
+			n++
+		}
+	}
+
+	return n
 }
 
 // openRefs sets refs and found of each of keys x's open segment holds an
@@ -620,7 +676,9 @@ func (seg *histSegment) refsOf(keys []logKey, pending []int, refs []histRef, fou
 
 // lookupRGsOf returns the rep groups each of keys, which are sorted, is
 // looked up under in x's segments, sealed or open, by rglookups no modify has
-// dropped since, but none for a key want says it does not want.
+// dropped since, but none for a key want says it does not want. Of each
+// sealed segment it walks whichever is shorter of its rglookups by key and the
+// keys wanted, as newestRefs does.
 func (x *histIndex) lookupRGsOf(keys []logKey, want []bool) [][]string {
 	rgs := make([][]string, len(keys))
 
@@ -628,17 +686,56 @@ func (x *histIndex) lookupRGsOf(keys []logKey, want []bool) [][]string {
 		x.open.lookupRGsOf(keys, want, rgs)
 	}
 
-	for _, seg := range x.segs {
-		at := 0
+	wanted := 0
 
-		for i := range keys {
-			if want[i] {
-				at = x.addSealedRGs(seg, keys[i], at, &rgs[i])
-			}
+	for _, w := range want {
+		if w {
+			wanted++
+		}
+	}
+
+	for _, seg := range x.segs {
+		if len(seg.lookupKeys) < wanted {
+			x.addSegRGs(seg, keys, want, rgs)
+		} else {
+			x.addKeysRGs(seg, keys, want, rgs)
 		}
 	}
 
 	return rgs
+}
+
+// addKeysRGs is addSealedRGs of each of keys, sorted, that want says is
+// wanted, adding to rgs at the same index.
+func (x *histIndex) addKeysRGs(seg *histSegment, keys []logKey, want []bool, rgs [][]string) {
+	at := 0
+
+	for i := range keys {
+		if want[i] {
+			at = x.addSealedRGs(seg, keys[i], at, &rgs[i])
+		}
+	}
+}
+
+// addSegRGs is addSealedRGs of each of keys, sorted, that want says is wanted,
+// walking seg's rglookups by key, searching keys for each, adding to rgs at
+// the same index.
+func (x *histIndex) addSegRGs(seg *histSegment, keys []logKey, want []bool, rgs [][]string) {
+	at := 0
+	keyAt := func(i int) *logKey { return &keys[i] }
+
+	for j := range seg.lookupKeys {
+		k := &seg.lookupKeys[j].key
+
+		at = halvesOf(k).gallop(len(keys), at, keyAt)
+		if at == len(keys) {
+			return
+		}
+
+		if want[at] && keys[at] == *k {
+			x.addSealedRG(seg, j, &rgs[at])
+		}
+	}
 }
 
 // lookupRGsOf adds to rgs the rep groups each of keys that want says it wants
@@ -662,12 +759,19 @@ func (x *histIndex) addSealedRGs(seg *histSegment, k logKey, at int, rgs *[]stri
 	at = halvesOf(&k).gallop(len(seg.lookupKeys), at, func(i int) *logKey { return &seg.lookupKeys[i].key })
 
 	for j := at; j < len(seg.lookupKeys) && seg.lookupKeys[j].key == k; j++ {
-		if rg := seg.postingNames[seg.lookupKeys[j].rg]; !slices.Contains(*rgs, rg) && !x.droppedSince(k, seg.n) {
-			*rgs = append(*rgs, rg)
-		}
+		x.addSealedRG(seg, j, rgs)
 	}
 
 	return at
+}
+
+// addSealedRG adds to rgs the rep group of seg's rglookup by key j, unless rgs
+// holds it or a modify a segment holds has dropped it since.
+func (x *histIndex) addSealedRG(seg *histSegment, j int, rgs *[]string) {
+	l := &seg.lookupKeys[j]
+	if rg := seg.postingNames[l.rg]; !slices.Contains(*rgs, rg) && !x.droppedSince(l.key, seg.n) {
+		*rgs = append(*rgs, rg)
+	}
 }
 
 // addCount adds delta to the builder's count deltas of repGroup and class.

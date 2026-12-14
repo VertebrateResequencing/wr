@@ -138,8 +138,11 @@ type histFoldDelta struct {
 	attrs    []histRGAttr
 
 	// folded is what history holds folded, once d is committed, of each key d
-	// touches, which no fold frame holds, as recovery derives nothing.
+	// touches, and rgMask the histLiveCounts.vers buckets of the rep groups
+	// whose counts d may change (see histRGMask), which no fold frame holds,
+	// as recovery derives nothing.
 	folded []histKeyFolded
+	rgMask uint64
 }
 
 // empty reports whether d adds nothing.
@@ -376,8 +379,15 @@ func (o *histOpen) apply(blocks []uint64, d *histFoldDelta, mark histOpenMark) {
 	}
 }
 
-// applyFold is apply without the freeze.
+// applyFold is apply without the freeze, holding the gate of o's
+// histLiveCounts, if it has one, so that it waits for a count holding it
+// shared, which no commit may overtake (see histLiveCounts).
 func (o *histOpen) applyFold(blocks []uint64, d *histFoldDelta, mark histOpenMark) {
+	if o.live != nil {
+		o.live.gate.Lock()
+		defer o.live.gate.Unlock()
+	}
+
 	o.mu.Lock()
 	defer o.mu.Unlock()
 
@@ -388,7 +398,7 @@ func (o *histOpen) applyFold(blocks []uint64, d *histFoldDelta, mark histOpenMar
 	o.histOpenMark = mark
 
 	if o.live != nil {
-		o.live.applyCommit(d.folded)
+		o.live.applyCommit(d.folded, d.rgMask)
 	}
 }
 
