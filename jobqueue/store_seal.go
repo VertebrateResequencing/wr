@@ -138,11 +138,11 @@ type histFoldDelta struct {
 	attrs    []histRGAttr
 
 	// folded is what history holds folded, once d is committed, of each key d
-	// touches, and rgMask the histLiveCounts.vers buckets of the rep groups
-	// whose counts d may change (see histRGMask), which no fold frame holds,
-	// as recovery derives nothing.
+	// touches, and rgs the rep groups whose counts d may change (see
+	// histPending.vers), which no fold frame holds, as recovery derives
+	// nothing.
 	folded []histKeyFolded
-	rgMask uint64
+	rgs    []string
 }
 
 // empty reports whether d adds nothing.
@@ -338,10 +338,10 @@ type histOpen struct {
 	// lookup of o knows o's key index is as that lookup read it.
 	commits atomic.Uint64
 
-	// live is the store's histLiveCounts, which each commit applied to o
-	// changes under mu (see histLiveCounts.applyCommit), nil for an open
+	// live is the store's histPending, which each commit applied to o
+	// changes too (see histPending.vers), nil for an open
 	// segment no store queries, or until recovery has applied its commits.
-	live *histLiveCounts
+	live *histPending
 }
 
 // newHistOpen returns the histOpen of open segment n in dir, with no commit.
@@ -380,25 +380,27 @@ func (o *histOpen) apply(blocks []uint64, d *histFoldDelta, mark histOpenMark) {
 }
 
 // applyFold is apply without the freeze, holding the gate of o's
-// histLiveCounts, if it has one, so that it waits for a count holding it
-// shared, which no commit may overtake (see histLiveCounts).
+// histPending, if it has one, so that it waits for a count holding it
+// shared, which no commit may overtake (see histPending), and changing the
+// histPending once it has let go of o's lock (see histPending.vers).
 func (o *histOpen) applyFold(blocks []uint64, d *histFoldDelta, mark histOpenMark) {
 	if o.live != nil {
 		o.live.gate.Lock()
 		defer o.live.gate.Unlock()
+
+		o.live.beginCommit(d.rgs)
 	}
 
 	o.mu.Lock()
-	defer o.mu.Unlock()
-
 	o.commits.Add(1)
-
 	o.blocks = append(o.blocks, blocks...)
 	d.applyTo(&o.foot)
 	o.histOpenMark = mark
+	o.mu.Unlock()
 
 	if o.live != nil {
-		o.live.applyCommit(d.folded, d.rgMask)
+		callHook(&logHistCommitHook)
+		o.live.endCommit(d.folded, d.rgs)
 	}
 }
 
@@ -915,7 +917,7 @@ func (s *logStore) openSegmentFor() (*histSegmentWriter, error) {
 	}
 
 	w.prior = s.segs()
-	w.open.live = s.state.liveCounts
+	w.open.live = s.state.pending
 	s.open = w
 	s.publishOpen(w.open)
 
@@ -977,9 +979,10 @@ func (s *logStore) appendCompletions(w *histSegmentWriter, complete []historyFol
 // dropped the rglookups of, which the segment's drops now hide, before any
 // rglookup they would hide once their own is dropped; then the overlay's
 // completions, with their history key index entries, which the segment's key
-// index now holds, and rglookups. Then it shrinks the maps it dropped from
-// (see logState.shrinkDropped). Last it notes f's position as the one from
-// which no overlay entry is folded (logState.dropped).
+// index now holds, and rglookups. Then it notes why each key it dropped from
+// is still pending, if it is (see notePendingDropped), and shrinks the maps it
+// dropped from (see logState.shrinkDropped). Last it notes f's position as the
+// one from which no overlay entry is folded (logState.dropped).
 func (s *logStore) dropFolded(f *historyFold) {
 	s.raisePosition(&s.state.folded, f.to)
 	callHook(&logFoldBatchHook)
@@ -1004,11 +1007,30 @@ func (s *logStore) dropFolded(f *historyFold) {
 		}
 	})
 
+	s.notePendingDropped(f)
+
 	s.mu.Lock()
 	s.state.shrinkDropped()
 	s.mu.Unlock()
 
 	s.raisePosition(&s.state.dropped, f.to)
+}
+
+// notePendingDropped notes why each key f folded is pending now that
+// dropFolded has dropped what f folded of it (see logState.notePending), a
+// batch at a time under the store's lock.
+func (s *logStore) notePendingDropped(f *historyFold) {
+	keys := make([]logKey, 0, len(f.lookups)+len(f.complete))
+
+	for _, l := range f.lookups {
+		keys = append(keys, l.key)
+	}
+
+	for i := range f.complete {
+		keys = append(keys, f.complete[i].key)
+	}
+
+	s.inFoldBatches(len(keys), func(i int) { s.state.notePendingDropped(keys[i]) })
 }
 
 // openSamplesWith returns the update that publishes the open segment's

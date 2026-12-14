@@ -139,7 +139,13 @@ func (cl histClass) owned() histClass {
 // class returns the index of cl in b's classes, adding it, its strings its
 // own, if b does not hold it.
 func (b *histFooterBuilder) class(cl histClass) uint32 {
+	if i := b.lastClass; int(i) < len(b.classes) && b.classes[i] == cl {
+		return i
+	}
+
 	if i, ok := b.classIdx[cl]; ok {
+		b.lastClass = i
+
 		return i
 	}
 
@@ -147,6 +153,7 @@ func (b *histFooterBuilder) class(cl histClass) uint32 {
 	i := uint32(len(b.classes)) //nolint:gosec // at most one a record
 	b.classes = append(b.classes, cl)
 	b.classIdx[cl] = i
+	b.lastClass = i
 
 	return i
 }

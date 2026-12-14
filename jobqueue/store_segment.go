@@ -226,7 +226,7 @@ func (w *histSegmentWriter) addRemovedDeps(k logKey, seq uint64, depDeps []strin
 // w.open. On error w.open is unchanged, and reset must be called before
 // anything more is added.
 func (w *histSegmentWriter) commit(to historyPos) error {
-	if err := w.pend.derive(w.prior.withOpen(w.dir, w.open)); err != nil {
+	if err := w.pend.derive(w.prior.withOpen(w.dir, w.open), w.open.live); err != nil {
 		return err
 	}
 

@@ -1,0 +1,662 @@
+/*******************************************************************************
+ * Copyright (c) 2026 Genome Research Ltd.
+ *
+ * Author: Sendu Bala <sb10@sanger.ac.uk>
+ *
+ * Permission is hereby granted, free of charge, to any person obtaining
+ * a copy of this software and associated documentation files (the
+ * "Software"), to deal in the Software without restriction, including
+ * without limitation the rights to use, copy, modify, merge, publish,
+ * distribute, sublicense, and/or sell copies of the Software, and to
+ * permit persons to whom the Software is furnished to do so, subject to
+ * the following conditions:
+ *
+ * The above copyright notice and this permission notice shall be included
+ * in all copies or substantial portions of the Software.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
+ * EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+ * MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
+ * IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+ * CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,
+ * TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
+ * SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+ ******************************************************************************/
+
+package jobqueue
+
+// These tests defend what keeps counts of rep groups' archived jobs, and the
+// folds they share the store with, cheap (the 2g.3 fix's fourth review,
+// 2026-12-14), by counters rather than clocks: a commit of other rep groups
+// overtakes no count; a count reads its own rep group's pending keys alone; a
+// fold's commit searches the segments for no key the store has resolved; a
+// search of the segments for keys searches for a few and walks the segments
+// for many; the open segment finds a key's rep groups by the key's own
+// rglookups; and no count or search holds a lock adds or the folder need
+// across all the keys it reads.
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"sync"
+	"testing"
+	"time"
+
+	. "github.com/smartystreets/goconvey/convey"
+)
+
+func TestHistoryCountNotOvertakenByOtherRepGroups(t *testing.T) {
+	if runnermode || servermode {
+		return
+	}
+
+	ctx := context.Background()
+
+	Convey("Given rep group "+histRaceRepGroup+", and a fold of rep group other committed during each try of a "+
+		"count of it", t, func() {
+		s := histRaceStore(ctx, t)
+		So(s.foldNow(), ShouldBeNil)
+
+		start := time.Date(2026, 12, 12, 0, 0, 0, 0, time.UTC)
+
+		tries, commits := 0, 0
+		hook := func() {
+			tries++
+			if tries > histCountTries+2 {
+				return
+			}
+
+			So(histRaceArchiveIn(ctx, s, "other", fmt.Sprintf("echo other during %d", tries), 1, false, start),
+				ShouldBeNil)
+
+			gate := &s.state.pending.gate
+			if !gate.TryLock() {
+				return
+			}
+
+			gate.Unlock()
+			So(s.foldNow(), ShouldBeNil)
+
+			commits++
+		}
+
+		logHistCountHook.Store(&hook)
+		Reset(func() { logHistCountHook.Store(nil) })
+
+		Convey("the count is taken once, and answers as the walk does", func() {
+			status, err := s.retrieveCompleteJobStatusByRepGroup(histRaceRepGroup, false)
+			So(err, ShouldBeNil)
+
+			logHistCountHook.Store(nil)
+
+			want, err := walkCompleteCount(s, histRaceRepGroup)
+			So(err, ShouldBeNil)
+			So(status.Counts[JobStateComplete], ShouldEqual, want)
+			So(commits, ShouldEqual, 1)
+			So(tries, ShouldEqual, 1)
+		})
+	})
+}
+
+func TestHistoryOpenSegmentLetsGoBetweenBatches(t *testing.T) {
+	if runnermode || servermode {
+		return
+	}
+
+	ctx := context.Background()
+
+	Convey(fmt.Sprintf("Given an open segment of %d rglookups", 2*histPendingBatch+1), t, func() {
+		pauseLogFolder()
+
+		s := openLogStoreIn(ctx, t.TempDir())
+
+		Reset(func() { So(s.close(ctx), ShouldBeNil) })
+
+		jobs := histLiveCostJobs("echo batch", histGrowRepGroup, 2*histPendingBatch+1,
+			time.Date(2026, 12, 15, 0, 0, 0, 0, time.UTC))
+
+		_, err := s.storeNewJobsGuarded(ctx, jobs, false, nil)
+		So(err, ShouldBeNil)
+		So(s.foldNow(), ShouldBeNil)
+
+		x := s.segs()
+		So(x.open, ShouldNotBeNil)
+
+		keys := make([]logKey, len(jobs))
+		for i, job := range jobs {
+			keys[i] = logKeyOf(job)
+		}
+
+		sortByLogKey(keys, func(k logKey) logKey { return k })
+
+		Convey("finding their rep groups lets go of its lock after each batch of keys", func() {
+			batches, free := 0, 0
+			hook := func() {
+				batches++
+
+				if x.open.mu.TryLock() {
+					x.open.mu.Unlock()
+
+					free++
+				}
+			}
+
+			logHistOpenBatchHook.Store(&hook)
+			Reset(func() { logHistOpenBatchHook.Store(nil) })
+
+			rgs := x.lookupRGsOf(keys, nil)
+
+			So(batches, ShouldEqual, 3)
+			So(free, ShouldEqual, batches)
+			So(rgs[len(rgs)-1], ShouldResemble, []string{histGrowRepGroup})
+		})
+	})
+}
+
+func TestHistoryCountLetsGoBetweenBatches(t *testing.T) {
+	if runnermode || servermode {
+		return
+	}
+
+	ctx := context.Background()
+
+	Convey(fmt.Sprintf("Given %d jobs of rep group %s added and archived, that history has yet to fold",
+		2*histPendingBatch+1, histGrowRepGroup), t, func() {
+		pauseLogFolder()
+
+		s := openLogStoreIn(ctx, t.TempDir())
+
+		Reset(func() { So(s.close(ctx), ShouldBeNil) })
+
+		So(histRaceArchiveIn(ctx, s, histGrowRepGroup, "echo count batch", 2*histPendingBatch+1, false,
+			time.Date(2026, 12, 15, 0, 0, 0, 0, time.UTC)), ShouldBeNil)
+
+		Convey("a count of it lets go of the store's lock after each batch of keys it reads, and counts them",
+			func() {
+				batches, free := 0, 0
+				hook := func() {
+					batches++
+
+					if s.mu.TryLock() {
+						s.mu.Unlock()
+
+						free++
+					}
+				}
+
+				logHistCountBatchHook.Store(&hook)
+				Reset(func() { logHistCountBatchHook.Store(nil) })
+
+				So(histLiveCount(s), ShouldEqual, 2*histPendingBatch+1)
+				So(batches, ShouldEqual, 3)
+				So(free, ShouldEqual, batches)
+			})
+	})
+}
+
+func TestHistoryCountDuringAHalfAppliedCommit(t *testing.T) {
+	if runnermode || servermode {
+		return
+	}
+
+	ctx := context.Background()
+
+	Convey("Given jobs of rep group "+histRaceRepGroup+" whose rglookups history has folded, then archived, "+
+		"their completions folded by a commit", t, func() {
+		pauseLogFolder()
+
+		s := openLogStoreIn(ctx, t.TempDir())
+
+		Reset(func() { So(s.close(ctx), ShouldBeNil) })
+
+		jobs := histLiveCostJobs("echo half", histRaceRepGroup, 10, time.Date(2026, 12, 15, 0, 0, 0, 0, time.UTC))
+		_, err := s.storeNewJobsGuarded(ctx, jobs, false, nil)
+		So(err, ShouldBeNil)
+		So(s.foldNow(), ShouldBeNil)
+		So(archiveJobsInStore(s, histLiveCostCompleted(jobs)), ShouldBeNil)
+
+		Convey("a try of a count made once the commit has changed the open segment, and let go of its lock, "+
+			"before the store's pending keys, is taken again or answers as the walk does", func() {
+			var (
+				got, want           int
+				tryErr, wErr        error
+				tried, walked, free bool
+			)
+
+			hook := func() {
+				if tried {
+					return
+				}
+
+				tried = true
+
+				// the open segment's lock, which adds wait for, is free while
+				// the commit changes the store's pending keys; a count, which
+				// reads the segment, could not go on were it held here
+				o := s.segs().open
+				if free = o.mu.TryLock(); !free {
+					return
+				}
+
+				o.mu.Unlock()
+
+				tryErr = s.viewCounting(histRaceRepGroup, func(r *historyRead) error {
+					counts, _, errc := r.classCounts(newHistFacetReader(r.segs), false)
+					got = int(counts[histClass{}])
+
+					return errc
+				})
+				want, wErr = walkCompleteCount(s, histRaceRepGroup)
+				walked = true
+			}
+
+			logHistCommitHook.Store(&hook)
+			Reset(func() { logHistCommitHook.Store(nil) })
+
+			So(s.foldNow(), ShouldBeNil)
+
+			logHistCommitHook.Store(nil)
+
+			So(walked, ShouldBeTrue)
+			So(free, ShouldBeTrue)
+			So(wErr, ShouldBeNil)
+			So(want, ShouldEqual, 10)
+
+			if !errors.Is(tryErr, errHistCountMoved) {
+				So(tryErr, ShouldBeNil)
+				So(got, ShouldEqual, want)
+			}
+
+			n, err := histStatusCount(s, histRaceRepGroup)
+			So(err, ShouldBeNil)
+			So(n, ShouldEqual, 10)
+		})
+	})
+}
+
+func TestHistoryCountSearchesForFewKeysAndWalksForMany(t *testing.T) {
+	if runnermode || servermode {
+		return
+	}
+
+	ctx := context.Background()
+
+	Convey("Given 3 sealed segments of 3000 completions each, 10 of them added again, a count searches the "+
+		"segments for those 10 and walks no segment", t, func() {
+		s := histSpeedStore(ctx, t, 3, 3000)
+		histSpeedReadd(ctx, s, 10)
+
+		walks, searches := keyWalksBy(s, func() { So(histLiveCount(s), ShouldEqual, 3*3000-10) })
+		So(walks, ShouldEqual, 0)
+		So(searches, ShouldBeBetweenOrEqual, 10, 2*10*3)
+	})
+
+	Convey("Given 40 sealed segments of 20 completions each, 800 of them added again, a count walks each "+
+		"segment's keys and rglookups at most once and searches the segments for few keys", t, func() {
+		s := histSpeedStore(ctx, t, 40, 20)
+		histSpeedReadd(ctx, s, 20)
+
+		for n := 1; n < 40; n++ {
+			again := make([]*Job, 20)
+			for i := range again {
+				again[i] = testDBJob(fmt.Sprintf("echo speed %d %d", n, i), histGrowRepGroup)
+			}
+
+			_, err := s.storeNewJobsGuarded(ctx, again, false, nil)
+			So(err, ShouldBeNil)
+		}
+
+		So(s.state.pending.unresolvedCount(), ShouldEqual, 800)
+
+		// it searches the oldest segment, of the last 20 to find, for those
+		// alone, as there are no more of them than its keys
+		walks, searches := keyWalksBy(s, func() { So(histLiveCount(s), ShouldEqual, 0) })
+		So(searches, ShouldBeLessThanOrEqualTo, 20)
+		So(walks, ShouldBeBetweenOrEqual, 40, 2*40*20)
+	})
+}
+
+func TestHistoryCountReadsItsOwnPendingKeys(t *testing.T) {
+	if runnermode || servermode {
+		return
+	}
+
+	ctx := context.Background()
+
+	Convey("Given 2 sealed segments of rep group grow, then 3000 jobs added and archived over rep groups a, b "+
+		"and c that history has yet to fold, resolved", t, func() {
+		s := histSpeedStore(ctx, t, 2, 100)
+		start := time.Date(2026, 12, 15, 0, 0, 0, 0, time.UTC)
+
+		for _, rg := range []string{"a", "b", "c"} {
+			So(histRaceArchiveIn(ctx, s, rg, "echo own "+rg, 1000, false, start), ShouldBeNil)
+		}
+
+		So(s.resolvePending(), ShouldBeNil)
+
+		read := func(rg string) (int64, int64) {
+			before := s.countKeyReads.Load()
+
+			searched := keySearchesBy(s, func() {
+				_, err := s.retrieveCompleteJobStatusByRepGroup(rg, false)
+				So(err, ShouldBeNil)
+			})
+
+			return s.countKeyReads.Load() - before, searched
+		}
+
+		Convey("a count of grow reads none of them, a count of a only its own, and neither searches the "+
+			"segments", func() {
+			grow, growSearched := read(histGrowRepGroup)
+			a, aSearched := read("a")
+
+			So(grow, ShouldEqual, 0)
+			So(growSearched, ShouldEqual, 0)
+			So(a, ShouldEqual, 1000)
+			So(aSearched, ShouldEqual, 0)
+			So(histLiveCount(s), ShouldEqual, 200)
+			So(histCountsDisagreeFor(s, "with the backlog", []string{"a", "b", "c", histGrowRepGroup}),
+				ShouldBeEmpty)
+		})
+	})
+}
+
+func TestHistoryFoldTakesResolvedKeysFromPending(t *testing.T) {
+	if runnermode || servermode {
+		return
+	}
+
+	ctx := context.Background()
+
+	Convey("Given 20 sealed segments, then 500 jobs added and archived, and 50 of the first segment's added "+
+		"again, that history has yet to fold, resolved", t, func() {
+		s := histSpeedStore(ctx, t, 20, 100)
+		histSpeedReadd(ctx, s, 50)
+		So(histRaceArchiveIn(ctx, s, "fresh", "echo fresh", 500, false, time.Date(2026, 12, 15, 0, 0, 0, 0,
+			time.UTC)), ShouldBeNil)
+		So(s.resolvePending(), ShouldBeNil)
+		So(s.state.pending.unresolvedCount(), ShouldEqual, 0)
+
+		Convey("their fold searches the segments for none of them, and counts answer as the walk does", func() {
+			So(keySearchesBy(s, func() { So(s.foldNow(), ShouldBeNil) }), ShouldEqual, 0)
+			So(histCountsDisagreeFor(s, "after the fold", []string{"fresh", histGrowRepGroup}), ShouldBeEmpty)
+		})
+	})
+}
+
+// histSpeedStore returns a store, its folder paused, holding segments sealed
+// segments, each of perSeg completions of histGrowRepGroup, of commands
+// "echo speed <segment> <index>".
+func histSpeedStore(ctx context.Context, t *testing.T, segments, perSeg int) *logStore {
+	t.Helper()
+
+	pauseLogFolder()
+
+	s := openLogStoreIn(ctx, t.TempDir())
+
+	Reset(func() { So(s.close(ctx), ShouldBeNil) })
+
+	start := time.Date(2026, 12, 14, 0, 0, 0, 0, time.UTC)
+
+	for n := range segments {
+		jobs := histLiveCostJobs(fmt.Sprintf("echo speed %d", n), histGrowRepGroup, perSeg,
+			start.Add(time.Duration(n*perSeg)*time.Second))
+
+		_, err := s.storeNewJobsGuarded(ctx, jobs, false, nil)
+		So(err, ShouldBeNil)
+		So(archiveJobsInStore(s, histLiveCostCompleted(jobs)), ShouldBeNil)
+		So(s.foldNow(), ShouldBeNil)
+		So(s.sealNow(), ShouldBeNil)
+	}
+
+	return s
+}
+
+// histSpeedReadd adds again n of the completions of histSpeedStore's first
+// segment, so live keys with a history entry the store has yet to resolve.
+func histSpeedReadd(ctx context.Context, s *logStore, n int) {
+	again := make([]*Job, n)
+	for i := range again {
+		again[i] = testDBJob(fmt.Sprintf("echo speed 0 %d", i), histGrowRepGroup)
+	}
+
+	_, err := s.storeNewJobsGuarded(ctx, again, false, nil)
+	So(err, ShouldBeNil)
+	So(s.state.pending.unresolvedCount(), ShouldEqual, n)
+}
+
+func TestHistoryOpenSegmentFindsRepGroupsByKey(t *testing.T) {
+	if runnermode || servermode {
+		return
+	}
+
+	ctx := context.Background()
+
+	Convey("Given an open segment holding rglookups of 300 rep groups, one key each", t, func() {
+		pauseLogFolder()
+
+		s := openLogStoreIn(ctx, t.TempDir())
+
+		Reset(func() { So(s.close(ctx), ShouldBeNil) })
+
+		jobs := make([]*Job, 300)
+		for i := range jobs {
+			jobs[i] = testDBJob(fmt.Sprintf("echo open rg %d", i), fmt.Sprintf("open%03d", i))
+		}
+
+		_, err := s.storeNewJobsGuarded(ctx, jobs, false, nil)
+		So(err, ShouldBeNil)
+		So(s.foldNow(), ShouldBeNil)
+
+		x := s.segs()
+		So(x.open, ShouldNotBeNil)
+
+		keys := make([]logKey, 10)
+		for i := range keys {
+			keys[i] = logKeyOf(jobs[i*7])
+		}
+
+		sortByLogKey(keys, func(k logKey) logKey { return k })
+
+		Convey("finding 10 keys' rep groups examines each key's one rglookup alone", func() {
+			var rgs [][]string
+
+			walks, _ := keyWalksBy(s, func() { rgs = x.lookupRGsOf(keys, nil) })
+
+			So(walks, ShouldEqual, 10)
+
+			for i := range rgs {
+				So(rgs[i], ShouldHaveLength, 1)
+			}
+		})
+	})
+}
+
+// keyWalksBy returns how many segment entries are walked, and how many
+// times a segment is searched for a key, while fn runs.
+func keyWalksBy(s *logStore, fn func()) (walks, searches int64) {
+	x := s.segs()
+	w, k := x.keyWalks.Load(), x.keySearches.Load()
+
+	fn()
+
+	return x.keyWalks.Load() - w, x.keySearches.Load() - k
+}
+
+func TestHistoryResolveRacingACommit(t *testing.T) {
+	if runnermode || servermode {
+		return
+	}
+
+	ctx := context.Background()
+
+	Convey(fmt.Sprintf("Given %d completions of rga folded, one completed again with another exit code "+
+		"unfolded, a fold of it held once it has read, then all of them added again under rgb", histCountResolveMin),
+		t, func() {
+			pauseLogFolder()
+
+			s := openLogStoreIn(ctx, t.TempDir())
+
+			// letGo lets the fold the test holds go on, so that close, which
+			// waits for it, closes the store if the test fails while it is held.
+			var letGo func()
+
+			Reset(func() {
+				if letGo != nil {
+					letGo()
+				}
+
+				So(s.close(ctx), ShouldBeNil)
+			})
+
+			start := time.Date(2026, 12, 14, 0, 0, 0, 0, time.UTC)
+
+			// one more than histCountResolveMin, as the one completed again is
+			// pending, so resolved, before they are added again
+			jobs := histLiveCostJobs("echo gate", "rga", histCountResolveMin+1, start)
+			_, err := s.storeNewJobsGuarded(ctx, jobs, false, nil)
+			So(err, ShouldBeNil)
+			So(archiveJobsInStore(s, histLiveCostCompleted(jobs)), ShouldBeNil)
+			So(s.foldNow(), ShouldBeNil)
+			So(s.sealNow(), ShouldBeNil)
+
+			k := testDBJob("echo gate 0", "rga")
+			_, err = s.storeNewJobsGuarded(ctx, []*Job{k}, false, nil)
+			So(err, ShouldBeNil)
+
+			k.StartTime = start.Add(48 * time.Hour)
+			histLiveCostCompleted([]*Job{k})
+			k.Exitcode = 1
+			So(archiveJobsInStore(s, []*Job{k}), ShouldBeNil)
+
+			var folded <-chan error
+
+			letGo, folded = holdFoldAtRead(s)
+
+			again := make([]*Job, 0, histCountResolveMin+1)
+			for i := range histCountResolveMin + 1 {
+				again = append(again, testDBJob(fmt.Sprintf("echo gate %d", i), "rgb"))
+			}
+
+			_, err = s.storeNewJobsGuarded(ctx, again, false, nil)
+			So(err, ShouldBeNil)
+			So(s.state.pending.unresolvedCount(), ShouldBeGreaterThanOrEqualTo, histCountResolveMin)
+
+			p := s.state.pending
+			v0 := p.verOf("rga")
+
+			var (
+				once      sync.Once
+				committed bool
+			)
+
+			hook := func() {
+				once.Do(func() {
+					letGo()
+
+					committed = pollUntilFor(time.Second, func() bool { return p.verOf("rga") != v0 })
+				})
+			}
+
+			logHistResolveReadHook.Store(&hook)
+			Reset(func() { logHistResolveReadHook.Store(nil) })
+
+			Convey("a count that resolves them while the fold goes on makes the fold wait to commit, and "+
+				"counts of both rep groups then answer as the walk does", func() {
+				_, err := s.retrieveCompleteJobStatusByRepGroup("rgb", false)
+				So(err, ShouldBeNil)
+
+				logHistResolveReadHook.Store(nil)
+				letGo()
+
+				So(<-folded, ShouldBeNil)
+				So(committed, ShouldBeFalse)
+				So(histCountsDisagreeFor(s, "after the fold", []string{"rga", "rgb"}), ShouldBeEmpty)
+			})
+		})
+}
+
+func TestHistoryFoldOfAKeyNotedMidChunk(t *testing.T) {
+	if runnermode || servermode {
+		return
+	}
+
+	ctx := context.Background()
+
+	Convey("Given a queued job of rga whose rglookup history has folded, added again under rgb, the add held "+
+		"once written, before it applies", t, func() {
+		hold := newAppendedHold()
+
+		pauseLogFolder()
+
+		s := openLogStoreIn(ctx, t.TempDir())
+
+		Reset(func() { So(s.close(ctx), ShouldBeNil) })
+
+		rga, rgb := histCountsRepGroups[0], histCountsRepGroups[1]
+		job := testDBJob("echo noted mid chunk", rga)
+		_, err := s.storeNewJobsGuarded(ctx, []*Job{job}, false, nil)
+		So(err, ShouldBeNil)
+		So(s.foldNow(), ShouldBeNil)
+
+		file, off := s.w.Durable()
+		before := historyPos{file: file, off: uint64(off)} //nolint:gosec // an offset
+
+		hold.arm()
+
+		added := make(chan error, 1)
+
+		go func() {
+			_, erra := s.storeNewJobsGuarded(ctx, []*Job{testDBJob(job.Cmd, rgb)}, false, nil)
+			added <- erra
+		}()
+
+		hold.awaitEntered()
+		So(pollUntilFor(logSyncHoldWait, func() bool {
+			file, off = s.w.Durable()
+
+			return historyPos{file: file, off: uint64(off)}.after(before) //nolint:gosec // an offset
+		}), ShouldBeTrue)
+
+		Convey("a fold whose chunk the add applies during, once the folder has resolved what it then knew, "+
+			"keeps both rep groups of the job, so that once it completes, before a fold of that, counts of both "+
+			"answer as the walk does", func() {
+			var (
+				once   sync.Once
+				during bool
+			)
+
+			read := func() {
+				once.Do(func() {
+					hold.Release()
+
+					during = <-added == nil &&
+						archiveJobsInStore(s, histLiveCostCompleted([]*Job{job})) == nil
+				})
+			}
+
+			logFoldReadHook.Store(&read)
+			Reset(func() { logFoldReadHook.Store(nil) })
+
+			So(s.foldNow(), ShouldBeNil)
+
+			logFoldReadHook.Store(nil)
+
+			So(during, ShouldBeTrue)
+			So(histCountsDisagreeFor(s, "with the completion unfolded", []string{rga, rgb}), ShouldBeEmpty)
+			So(s.foldNow(), ShouldBeNil)
+			So(histCountsDisagreeFor(s, "after the fold", []string{rga, rgb}), ShouldBeEmpty)
+		})
+	})
+}
+
+// histCountsDisagreeFor is histCountsDisagree of rgs.
+func histCountsDisagreeFor(s *logStore, at string, rgs []string) []string {
+	saved := histCountsRepGroups
+	histCountsRepGroups = rgs
+
+	defer func() { histCountsRepGroups = saved }()
+
+	return histCountsDisagree(s, at)
+}

@@ -404,42 +404,182 @@ func (r *historyRead) archivedJobsByKey(keys []logKey) (map[logKey]*Job, error) 
 	return jobs, nil
 }
 
+// indexCountKeys sets r's overlay copy, lookups and unlooked to those of the
+// keys its count view holds (see countingKeys), so that r reads those keys as
+// a view of the whole overlay would, as a selection does.
+func (r *historyRead) indexCountKeys() {
+	r.overlay, r.lookups, r.unlooked = make(map[logKey]*logHistory), make(map[logKey]uint64), make(map[logKey]uint64)
+
+	for i := range r.counting.keys {
+		c := &r.counting.keys[i]
+
+		if c.h != nil {
+			r.overlay[c.key] = c.h
+		}
+
+		if c.looked {
+			r.lookups[c.key] = 0
+		}
+
+		if c.unlooked {
+			r.unlooked[c.key] = 0
+		}
+	}
+}
+
 // viewHistoryCounting is viewHistory for a count of repGroup's archived jobs
-// (see classCounts), whose historyRead also takes, with its copy, what the
-// count needs of the store's live keys with a history entry, having first
-// resolved those the folder has yet to, if there are many (see
-// resolveLiveForCount). A count fails with errHistCountMoved if a commit that
-// may change repGroup's count came during it (see histLiveCounts.vers), so it
-// is taken again, up to histCountTries times, then once more holding the
-// histLiveCounts' gate shared, so that none can. A count searches the
-// segments for the keys history has yet to fold and the few live keys with a
-// history entry still unresolved, so a try of a count after a burst of adds
-// or archives, or a reopen with a backlog, can take as long as reading the
-// overlay's keys takes, and a commit to repGroup can overtake it, but none of
-// other rep groups. No count waits for a fold: the last try waits for the
-// commit, or resolve, in hand, if one is, and then holds off the folder's next
-// commit until it is done.
+// (see classCounts), whose historyRead takes, in place of a copy of the
+// overlay, what the count needs of the store's pending keys (see
+// viewCounting), having first resolved those the folder has yet to, if there
+// are many (see resolvePendingForCount). A count fails with errHistCountMoved
+// if a commit that may change repGroup's count came during it (see
+// histPending.vers), so it is taken again, up to histCountTries times, then
+// once more holding the histPending's gate shared, so that none can. A try
+// costs about repGroup's own pending keys, plus a search of the segments for
+// those still unresolved, so only a commit of repGroup's records overtakes
+// it, and only while history folds a backlog of them: the folder commits a
+// chunk of foldChunkRecords records at a time, which takes longer than a
+// count of a chunk's worth of keys. No count waits for a fold: the last try
+// waits for the commit, or resolve, in hand, if one is, and then holds off
+// the folder's next commit until it is done, which costs about repGroup's
+// pending keys.
 func (s *logStore) viewHistoryCounting(repGroup string, fn func(r *historyRead) error) error {
-	if err := s.resolveLiveForCount(); err != nil {
+	if err := s.resolvePendingForCount(); err != nil {
 		return err
 	}
 
 	for range histCountTries {
-		if err := s.viewHistoryOf(repGroup, true, fn); !errors.Is(err, errHistCountMoved) {
+		if err := s.viewCounting(repGroup, fn); !errors.Is(err, errHistCountMoved) {
 			return err
 		}
 	}
 
-	gate := &s.state.liveCounts.gate
+	gate := &s.state.pending.gate
 
 	gate.RLock()
 	defer gate.RUnlock()
 
-	return s.viewHistoryOf(repGroup, true, fn)
+	return s.viewCounting(repGroup, fn)
 }
 
-// viewHistoryOf is viewHistory, or, if counting, viewHistoryCounting's view.
-func (s *logStore) viewHistoryOf(repGroup string, counting bool, fn func(r *historyRead) error) error {
+// viewCounting is viewHistoryCounting's view: a historyRead of repGroup whose
+// counting holds the histCountView of repGroup (see histPending.view), with
+// what the count needs now of each of its keys (see countingKeys), and that
+// copies no overlay entry of any other key (see indexCountKeys).
+func (s *logStore) viewCounting(repGroup string, fn func(r *historyRead) error) error {
+	if s.isClosed() {
+		return errDBClosed
+	}
+
+	r := &historyRead{s: s, repGroup: repGroup}
+
+	s.mu.RLock()
+	view, lookups, byRG, unresolved := s.state.pending.view(repGroup, s.state.repGroupKeys[repGroup])
+	gens := []uint64{s.holdRefs()}
+	s.mu.RUnlock()
+
+	defer func() {
+		for _, gen := range gens {
+			s.releaseRefs(gen)
+		}
+	}()
+
+	view.cands = histCountCands(byRG, lookups, unresolved)
+	r.counting = view
+	s.countingKeys(r, &gens)
+
+	callHook(&logViewHistoryHook)
+
+	r.takeSegs()
+
+	return s.closedOr(fn(r))
+}
+
+// histCountCands returns the keys of byRG, lookups and unresolved, each once.
+func histCountCands(byRG map[logKey]struct{}, lookups map[logKey]uint64, unresolved map[logKey]struct{}) []logKey {
+	cands := make([]logKey, 0, len(byRG)+len(lookups)+len(unresolved))
+
+	for k := range byRG {
+		cands = append(cands, k)
+	}
+
+	for k := range lookups {
+		if _, ok := byRG[k]; !ok {
+			cands = append(cands, k)
+		}
+	}
+
+	for k := range unresolved {
+		_, inByRG := byRG[k]
+		if _, looked := lookups[k]; !inByRG && !looked {
+			cands = append(cands, k)
+		}
+	}
+
+	return cands
+}
+
+// countingKeys sets r.counting.keys to what a count needs, as of now, of each
+// of r.counting.cands that is pending now: its overlay entry, whether it is
+// live, looked up under r's rep group by an unfolded rglookup or dropped by an
+// unfolded modify, and, if the store's histPending has resolved it, what
+// history holds folded of it. It holds the store's lock a batch of keys at a
+// time, noting a hold of the Refs it copies for each in gens, so that no job's
+// path waits long for it. A key the count corrects for answers by its own
+// state alone (see classCounts), so that it may be read at another moment
+// than the rest.
+func (s *logStore) countingKeys(r *historyRead, gens *[]uint64) {
+	cands, p := r.counting.cands, s.state.pending
+	r.counting.keys = make([]histCountKey, 0, len(cands))
+
+	for start := 0; start < len(cands); start += histPendingBatch {
+		s.mu.RLock()
+		p.mu.RLock()
+
+		for _, k := range cands[start:min(start+histPendingBatch, len(cands))] {
+			if c, ok := s.countingKey(r, p, k); ok {
+				r.counting.keys = append(r.counting.keys, c)
+			}
+		}
+
+		*gens = append(*gens, s.holdRefs())
+
+		p.mu.RUnlock()
+		s.mu.RUnlock()
+		callHook(&logHistCountBatchHook)
+	}
+
+	s.countKeyReads.Add(int64(len(cands)))
+}
+
+// countingKey returns what a count of r's rep group needs now of k, and
+// whether k is pending now: if not, it has no record history has yet to fold
+// and is not live with a history entry, so it answers as history holds it
+// folded, live or not, and the count needs nothing of it. The caller holds the
+// store's lock and p's.
+func (s *logStore) countingKey(r *historyRead, p *histPending, k logKey) (histCountKey, bool) {
+	e, ok := p.keys[k]
+	if !ok {
+		return histCountKey{}, false
+	}
+
+	st := &s.state
+	c := histCountKey{key: k, h: st.overlay[k], resolved: e.resolved}
+	_, c.live = st.live[k]
+	_, c.looked = st.repGroupKeys[r.repGroup][k]
+	_, c.unlooked = st.unlooked[k]
+
+	if c.resolved {
+		c.folded = p.foldedLocked(k, &e)
+	}
+
+	return c, true
+}
+
+// viewHistory calls fn with a historyRead of the whole overlay, whose lookups
+// are repGroup's, or returns errDBClosed once s is closed, also for a read of
+// fn's that failed once s closed (see closedOr).
+func (s *logStore) viewHistory(repGroup string, fn func(r *historyRead) error) error {
 	if s.isClosed() {
 		return errDBClosed
 	}
@@ -451,10 +591,6 @@ func (s *logStore) viewHistoryOf(repGroup string, counting bool, fn func(r *hist
 
 	r.lookups = maps.Clone(s.state.repGroupKeys[repGroup])
 	r.unlooked = maps.Clone(s.state.unlooked)
-
-	if counting {
-		r.counting = s.state.liveCounts.view(repGroup, r.deltaKeys, s.state.isLive)
-	}
 
 	gen := s.holdRefs()
 	s.mu.RUnlock()
@@ -555,9 +691,11 @@ type historyRead struct {
 	openCommits uint64
 	lastSealed  uint32
 
-	// counting is what a count of the rep group took of the store's live
-	// keys with a history entry at the copy (see classCounts), nil unless r
-	// is a counting view (see viewHistoryCounting).
+	// counting is what a count of the rep group took of the store's pending
+	// keys (see classCounts), nil unless r is a counting view (see
+	// viewHistoryCounting), whose overlay copy, lookups and unlooked hold
+	// nothing, or, once a selection has counted, only the entries of the keys
+	// counting holds (see indexCountKeys), with no seqs.
 	counting *histCountView
 
 	// records holds the records of overlay entries the read has read, by Ref,
@@ -1196,13 +1334,6 @@ func (s *logStore) spendArchivedBytesByRepGroup(repgroup string, budget *archive
 
 		return r.spendSegments(refs, budget)
 	})
-}
-
-// viewHistory calls fn with a historyRead of the whole overlay, whose lookups
-// are repGroup's, or returns errDBClosed once s is closed, also for a read of
-// fn's that failed once s closed (see closedOr).
-func (s *logStore) viewHistory(repGroup string, fn func(r *historyRead) error) error {
-	return s.viewHistoryOf(repGroup, false, fn)
 }
 
 // keyCursor walks sorted keys of one source of eachRepGroupKey's: those of

@@ -43,13 +43,13 @@ import (
 const (
 	// histCountTries is how many times viewHistoryCounting takes a count a
 	// commit to history overtook before it takes it holding the gate that
-	// commits wait on (see histLiveCounts).
+	// commits wait on (see histPending).
 	histCountTries = 3
 
-	// histCountResolveMin is the fewest live keys with a history entry the
-	// folder has yet to resolve for which a count resolves them itself (see
-	// logStore.resolveLiveForCount), rather than search the segments for each
-	// of them as every count until the folder's next round would.
+	// histCountResolveMin is the fewest pending keys the folder has yet to
+	// resolve for which a count resolves them itself (see
+	// logStore.resolvePendingForCount), rather than search the segments for
+	// each of them as every count until the folder's next chunk would.
 	histCountResolveMin = 1024
 )
 
@@ -135,10 +135,10 @@ type histSelection struct {
 //
 // An attribution stands if its key is none of those, is not live now, its
 // completion is its key's newest, and no modify has dropped its key's
-// rglookups since it was made. Checking the second searches the segments newer than the one holding
-// that completion, so one that does not stand costs that search: the
-// attributions of a rep group's jobs run again, older than their reruns',
-// are each passed over so.
+// rglookups since it was made. Checking the second searches the segments
+// newer than the one holding that completion, so one that does not stand
+// costs that search: the attributions of a rep group's jobs run again, older
+// than their reruns', are each passed over so.
 func (s *histSelection) run() ([]archivedJobCandidate, error) {
 	h := &histAttrHeap{cursors: s.sealedCursors()}
 
@@ -349,6 +349,74 @@ func countGroups(query completeJobsQuery, counts map[histClass]int64, counted ma
 	return groups
 }
 
+// histKeyIdx is a key and an index that moves with it as keys sort.
+type histKeyIdx struct {
+	key logKey
+	idx int
+}
+
+// sortByLogKeyWith sorts keys, which hold no key twice, moving each of idx
+// with the key at its index.
+func sortByLogKeyWith(keys []logKey, idx []int) {
+	pairs := make([]histKeyIdx, len(keys))
+	for i := range keys {
+		pairs[i] = histKeyIdx{key: keys[i], idx: idx[i]}
+	}
+
+	sortByLogKey(pairs, func(p histKeyIdx) logKey { return p.key })
+
+	for i, p := range pairs {
+		keys[i], idx[i] = p.key, p.idx
+	}
+}
+
+// delta reports whether c's key is one of r's delta keys (see isDeltaKey).
+func (c *histCountKey) delta() bool {
+	return c.h != nil || c.looked || c.unlooked
+}
+
+// countsCurrent reports whether a count puts in the entry c's key answers
+// with: if it is a delta key, not live, and looked up under the count's rep
+// group, by an unfolded rglookup or by a folded one (lookedUp) that no
+// unfolded modify has dropped.
+func (c *histCountKey) countsCurrent(lookedUp bool) bool {
+	return c.delta() && !c.live && (c.looked || (lookedUp && !c.unlooked))
+}
+
+// currentFacetsOf returns the facets of the entry r answers with for c's key,
+// and false if it has none: of its overlay entry, unless history holds a
+// newer completion of it, which archivedJob would skip it for, else of its
+// folded completion. Without classes it decodes and reads nothing.
+func (r *historyRead) currentFacetsOf(c *histCountKey, classes bool) (archivedJobFacets, bool, error) {
+	switch {
+	case c.h != nil && c.folded.has && c.folded.seq > c.h.seq:
+		return archivedJobFacets{}, false, nil
+	case c.h != nil:
+		return r.overlayFacetsOf(c, classes)
+	case !c.folded.has:
+		return archivedJobFacets{}, false, nil
+	case classes:
+		return c.folded.class.facets(c.folded.start, c.folded.end), true, nil
+	default:
+		return archivedJobFacets{}, true, nil
+	}
+}
+
+// overlayFacetsOf is currentFacetsOf of c, whose key has an overlay entry,
+// decoding its job.
+func (r *historyRead) overlayFacetsOf(c *histCountKey, classes bool) (archivedJobFacets, bool, error) {
+	if !classes {
+		return archivedJobFacets{}, true, nil
+	}
+
+	job, err := r.job(c.key)
+	if err != nil || job == nil {
+		return archivedJobFacets{}, false, err
+	}
+
+	return facetsOf(job), true, nil
+}
+
 // totalled returns the total of counts, in the zero class.
 func totalled(counts map[histClass]int64) map[histClass]int64 {
 	var total int64
@@ -359,32 +427,35 @@ func totalled(counts map[histClass]int64) map[histClass]int64 {
 	return map[histClass]int64{{}: total}
 }
 
-// deltaKeys yields the keys whose answer for r's rep group can differ from
-// what r's segments have folded, other than for being live: those r's
-// overlay copy holds an entry of, and those looked up under r's rep group or
-// dropped by a modify that history has yet to fold. It may yield a key more
-// than once.
-func (r *historyRead) deltaKeys(yield func(logKey) bool) {
-	for k := range r.overlay {
-		if !yield(k) {
-			return
+// searchedFolded returns what history holds folded of a key a search found
+// under rgs, with its newest completion at ref, if found, reading the
+// completion's facets only with classes, as a count without reads only its
+// seq.
+func searchedFolded(facets *histFacetReader, ref histRef, found bool, rgs []string, classes bool) (histFolded,
+	error,
+) {
+	f := histFolded{rgs: rgs, has: found}
+
+	switch {
+	case !found:
+	case classes:
+		facts, err := factsAt(facets, ref, true)
+		if err != nil {
+			return f, err
 		}
+
+		f.histEntryFacts = *facts
+	default:
+		f.seq = ref.entry.seq
 	}
 
-	for k := range r.lookups {
-		if !yield(k) {
-			return
-		}
-	}
-
-	for k := range r.unlooked {
-		if !yield(k) {
-			return
-		}
-	}
+	return f, nil
 }
 
-// isDeltaKey reports whether k is one of r's deltaKeys.
+// isDeltaKey reports whether k is a key whose answer for r's rep group can
+// differ from what r's segments have folded, other than for being live: one
+// r's overlay copy holds an entry of, or looked up under r's rep group or
+// dropped by a modify that history has yet to fold.
 func (r *historyRead) isDeltaKey(k logKey) bool {
 	_, overlaid := r.overlay[k]
 	_, looked := r.lookups[k]
@@ -393,24 +464,37 @@ func (r *historyRead) isDeltaKey(k logKey) bool {
 	return overlaid || looked || unlooked
 }
 
+// histCountKey is what a count needs of a key it corrects for (see
+// classCounts), as of the moment it read it (see logStore.countingKey): its
+// overlay entry (h), whether it was live, looked up under the count's rep
+// group by an unfolded rglookup (looked), or dropped by an unfolded modify
+// (unlooked), and what history holds folded of it, if the store's histPending
+// had resolved it, else once the count has searched the segments for it.
+type histCountKey struct {
+	key                              logKey
+	h                                *logHistory
+	folded                           histFolded
+	resolved, live, looked, unlooked bool
+}
+
 // classCounts returns how many of the archived jobs of r's rep group that
 // are not live are of each class, as walking its keys (eachRepGroupKey) and
-// reading each one's entry (archivedJob) would count them at r's copy: the
-// sum of r's segments' count deltas of the rep group, less what history has
-// folded of the live keys with a history entry r's count view holds
-// resolved (see histLiveCounts), corrected for each of the keys its count
-// view holds (deltaKeys, but those resolved, and those unresolved; see
-// histLiveCounts.view), whose folded answer it takes out and, for a delta
-// key not live, whose current one it puts in. So it searches the
-// segments for those keys alone: about a fold's worth, as the folder folds
-// every second, and resolves those unresolved each time, as does a count
-// that finds many (see logStore.resolveLiveForCount).
+// reading each one's entry (archivedJob) would count them: the sum of r's
+// segments' count deltas of the rep group, less what history has folded of
+// the pending keys r's count view takes out in one go (adj; see
+// histPending), corrected for each of the keys its count view holds, as each
+// was when the view read it: it takes out the class of its folded completion
+// if history counts it in the rep group, and puts in that of the entry it
+// answers with now, if it has one and is not live. So it reads the segments
+// for none of them but those the store had yet to resolve, which it searches
+// the segments for once, together.
 //
-// With classes, it also returns the facets of each of deltaKeys that it puts
+// With classes, it also returns the facets of each delta key that it puts
 // in, which a selection takes in place of their attributions; without, it
 // counts every job in the zero class, so that a total reads no overlay
-// entry's record. It returns errHistCountMoved if a commit to history came
-// since r's copy, as its counts would then mix two states of history.
+// entry's record. It returns errHistCountMoved if a commit to history that
+// may change the rep group's count came since r's count view, as its counts
+// would then mix two states of history.
 func (r *historyRead) classCounts(facets *histFacetReader, classes bool) (map[histClass]int64,
 	map[logKey]archivedJobFacets, error,
 ) {
@@ -418,12 +502,16 @@ func (r *historyRead) classCounts(facets *histFacetReader, classes bool) (map[hi
 
 	callHook(&logHistCountHook)
 
-	current, err := r.correctCounts(facets, classes, counts)
+	if err := r.searchUnresolved(facets, classes); err != nil {
+		return nil, nil, err
+	}
+
+	current, err := r.correctCounts(classes, counts)
 	if err != nil {
 		return nil, nil, err
 	}
 
-	if r.s.state.liveCounts.verOf(r.repGroup) != r.counting.ver {
+	if r.counting.dirty || r.s.state.pending.verOf(r.repGroup) != r.counting.ver {
 		return nil, nil, errHistCountMoved
 	}
 
@@ -434,30 +522,18 @@ func (r *historyRead) classCounts(facets *histFacetReader, classes bool) (map[hi
 	return counts, current, nil
 }
 
-// histCountKey is a key classCounts corrects for: where r's segments hold its
-// newest completion (ref), if they hold one (found), and whether its
-// rglookups there under r's rep group stand (lookedUp).
-type histCountKey struct {
-	key      logKey
-	ref      histRef
-	found    bool
-	lookedUp bool
-}
-
 // correctCounts corrects counts for each of the keys r's count view holds
-// (see correctCount), searching r's segments once for all of them, and
-// returns the facets of those it puts in.
-func (r *historyRead) correctCounts(facets *histFacetReader, classes bool,
-	counts map[histClass]int64,
-) (map[logKey]archivedJobFacets, error) {
-	keys := r.counting.keys
-	refs, found := r.segs.newestRefs(keys)
-	rgs := r.segs.lookupRGsOf(keys, r.wantRGs(keys, found))
+// (see correctCount), returning the facets of those it puts in, which, with
+// classes, a selection reads, so that it indexes them (see indexCountKeys).
+func (r *historyRead) correctCounts(classes bool, counts map[histClass]int64) (map[logKey]archivedJobFacets, error) {
+	if classes {
+		r.indexCountKeys()
+	}
+
 	current := make(map[logKey]archivedJobFacets)
 
-	for i, k := range keys {
-		c := histCountKey{key: k, ref: refs[i], found: found[i], lookedUp: slices.Contains(rgs[i], r.repGroup)}
-		if err := r.correctCount(&c, facets, classes, counts, current); err != nil {
+	for i := range r.counting.keys {
+		if err := r.correctCount(&r.counting.keys[i], classes, counts, current); err != nil {
 			return nil, err
 		}
 	}
@@ -465,9 +541,45 @@ func (r *historyRead) correctCounts(facets *histFacetReader, classes bool,
 	return current, nil
 }
 
+// searchUnresolved sets what history holds folded of each of r's count
+// view's keys that the store had yet to resolve, searching r's segments once
+// for all of them; with classes, it reads the facets of their completions.
+func (r *historyRead) searchUnresolved(facets *histFacetReader, classes bool) error {
+	var (
+		keys []logKey
+		idx  []int
+	)
+
+	for i := range r.counting.keys {
+		if c := &r.counting.keys[i]; !c.resolved {
+			keys, idx = append(keys, c.key), append(idx, i)
+		}
+	}
+
+	if len(keys) == 0 {
+		return nil
+	}
+
+	sortByLogKeyWith(keys, idx)
+
+	refs, found := r.segs.newestRefs(keys)
+	rgs := r.segs.lookupRGsOf(keys, nil)
+
+	for j, i := range idx {
+		f, err := searchedFolded(facets, refs[j], found[j], rgs[j], classes)
+		if err != nil {
+			return err
+		}
+
+		r.counting.keys[i].folded = f
+	}
+
+	return nil
+}
+
 // foldedCounts returns, by class, the sum of r's segments' count deltas of
-// r's rep group, less what history has folded of the live keys with a
-// history entry r's count view holds resolved.
+// r's rep group, less adj, what history has folded of the pending keys r's
+// count view takes out in one go.
 func (r *historyRead) foldedCounts() map[histClass]int64 {
 	counts := make(map[histClass]int64)
 
@@ -486,62 +598,35 @@ func (r *historyRead) foldedCounts() map[histClass]int64 {
 	return counts
 }
 
-// wantRGs returns, for each of keys, of which found says whether r's
-// segments hold a completion of each, whether classCounts needs its rep
-// groups: those of a key with a completion, which history counts it in, and
-// of one r's overlay copy holds an entry of, which it counts in.
-func (r *historyRead) wantRGs(keys []logKey, found []bool) []bool {
-	want := make([]bool, len(keys))
-
-	for i, k := range keys {
-		_, overlaid := r.overlay[k]
-		want[i] = found[i] || overlaid
-	}
-
-	return want
-}
-
-// correctCount corrects counts for c, a key r's count view holds no
-// resolved answer of: it takes out the class of its newest folded completion
-// if r's segments count it in r's rep group; and, if it is one of deltaKeys
-// and was not live at r's copy, puts in that of the entry r answers with for
-// it, if r answers with one, noting the entry's facets in current. Without
-// classes, it reads no class, counting in the zero class.
-func (r *historyRead) correctCount(c *histCountKey, facets *histFacetReader, classes bool,
-	counts map[histClass]int64, current map[logKey]archivedJobFacets,
+// correctCount corrects counts for c: it takes out the class of c's key's
+// folded completion if history counts it in r's rep group, unless it is not
+// a delta key and not live, as such a key answers as history holds it; then,
+// if it counts the entry the key answers with (see countsCurrent), puts in
+// that entry's class, noting its facets in current. Without classes, it
+// reads no class, counting in the zero class.
+func (r *historyRead) correctCount(c *histCountKey, classes bool, counts map[histClass]int64,
+	current map[logKey]archivedJobFacets,
 ) error {
-	if err := r.uncountFolded(c, facets, classes, counts); err != nil {
-		return err
+	f := &c.folded
+	lookedUp := slices.Contains(f.rgs, r.repGroup)
+
+	if f.has && lookedUp && (c.live || c.delta()) {
+		counts[f.classIf(classes)]--
 	}
 
-	if !r.isDeltaKey(c.key) || r.counting.live[c.key] || !r.looksUp(c.key, c.lookedUp) {
+	if !c.countsCurrent(lookedUp) {
 		return nil
 	}
 
-	return r.countCurrent(c, facets, classes, counts, current)
-}
-
-// uncountFolded takes c's key out of counts by the class of its newest
-// folded completion, if r's segments count it in r's rep group.
-func (r *historyRead) uncountFolded(c *histCountKey, facets *histFacetReader, classes bool,
-	counts map[histClass]int64,
-) error {
-	if !c.found || !c.lookedUp {
-		return nil
-	}
-
-	cl, err := r.classAt(c.ref, facets, classes)
-	counts[cl]--
-
-	return err
+	return r.countCurrent(c, classes, counts, current)
 }
 
 // countCurrent puts in counts the class of the entry r answers with for c's
-// key, if r answers with one, noting its facets in current.
-func (r *historyRead) countCurrent(c *histCountKey, facets *histFacetReader, classes bool,
-	counts map[histClass]int64, current map[logKey]archivedJobFacets,
+// key, if it has one, noting its facets in current (see currentFacetsOf).
+func (r *historyRead) countCurrent(c *histCountKey, classes bool, counts map[histClass]int64,
+	current map[logKey]archivedJobFacets,
 ) error {
-	f, ok, err := r.currentFacets(c, facets, classes)
+	f, ok, err := r.currentFacetsOf(c, classes)
 	if err != nil || !ok {
 		return err
 	}
@@ -556,75 +641,6 @@ func (r *historyRead) countCurrent(c *histCountKey, facets *histFacetReader, cla
 	counts[cl]++
 
 	return nil
-}
-
-// looksUp reports whether k is a key eachRepGroupKey gives of r's rep group:
-// looked up under it in the overlay, or, if lookedUp, by rglookups in r's
-// segments, and not dropped by a modify history has yet to fold.
-func (r *historyRead) looksUp(k logKey, lookedUp bool) bool {
-	if _, looked := r.lookups[k]; looked {
-		return true
-	}
-
-	_, unlooked := r.unlooked[k]
-
-	return lookedUp && !unlooked
-}
-
-// classAt returns the class of the history entry ref names, read from its
-// facets (see histFacetReader), or the zero class without classes.
-func (r *historyRead) classAt(ref histRef, facets *histFacetReader, classes bool) (histClass, error) {
-	if !classes {
-		return histClass{}, nil
-	}
-
-	f, err := facets.facets(ref)
-
-	return histClassOfFacets(&f), err
-}
-
-// currentFacets returns the facets of the entry r answers with for c's key,
-// as archivedJob would read it at r's copy, and false if it has none or r's
-// segments hold a newer completion than its overlay copy's entry: of that
-// entry, decoding its job, else of its newest entry in r's segments. Without
-// classes it decodes and reads nothing.
-func (r *historyRead) currentFacets(c *histCountKey, facets *histFacetReader, classes bool) (archivedJobFacets,
-	bool, error,
-) {
-	if h, ok := r.overlay[c.key]; ok {
-		return r.overlayFacets(c, h, classes)
-	}
-
-	if !c.found {
-		return archivedJobFacets{}, false, nil
-	}
-
-	if !classes {
-		return archivedJobFacets{}, true, nil
-	}
-
-	f, err := facets.facets(c.ref)
-
-	return f, err == nil, err
-}
-
-// overlayFacets is currentFacets of c, whose key's entry in r's overlay copy
-// is h.
-func (r *historyRead) overlayFacets(c *histCountKey, h *logHistory, classes bool) (archivedJobFacets, bool, error) {
-	if c.found && c.ref.entry.seq > h.seq {
-		return archivedJobFacets{}, false, nil
-	}
-
-	if !classes {
-		return archivedJobFacets{}, true, nil
-	}
-
-	job, err := r.job(c.key)
-	if err != nil || job == nil {
-		return archivedJobFacets{}, false, err
-	}
-
-	return facetsOf(job), true, nil
 }
 
 // liveNow reports whether k is live now.

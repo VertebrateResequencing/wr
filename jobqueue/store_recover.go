@@ -915,7 +915,7 @@ func (s *logStore) loadHistory() (historyPos, uint64, error) {
 
 	if s.open != nil {
 		s.open.prior = segments
-		s.open.open.live = s.state.liveCounts
+		s.open.open.live = s.state.pending
 		segments.open, folded = s.open.open, s.open.open.folded
 		s.publishLoadedOpenSamples()
 	}
@@ -1039,7 +1039,10 @@ func (s *logStore) recover(ctx context.Context) (uint32, error) {
 	}
 
 	s.seq.Store(max(s.state.maxSeq, historySeq))
-	s.state.findLiveHist()
+
+	if err = s.resolveRecovered(s.state.findLiveHist()); err != nil {
+		return 0, err
+	}
 
 	s.state.dropped = s.state.folded
 	s.delFrom = s.ckptFrom

@@ -13816,9 +13816,11 @@ Evidence: .docs/customdb/results/phase2-gate-2g3.md, Run 1 (soak of
     both.
   - Open: with counts looping without pause through a 1M backlog's fold,
     the fold took 54s against 39s at 23bc6574, whose counts were blocked
-    for the whole fold instead of running: each count copies and sorts the
-    1M-key overlay (about 2.4s of CPU and a few hundred MB of garbage), so
-    the folder shares the CPU and the collector with them. The fold alone
+    for the whole fold instead of running: each try of a count copies and
+    sorts the 1M-key overlay (about 2.4s of CPU and a few hundred MB of
+    garbage), and a count overtaken by commits takes up to histCountTries+1
+    (4) tries, so up to four times that, so the folder shares the CPU and
+    the collector with them. The fold alone
     is faster than at 23bc6574. A count of a rep group whose own backlog is
     being folded is overtaken by each chunk's commit, so its last try holds
     off the next commit for its own duration (about 1.5s at 1M); counts of
@@ -13833,6 +13835,249 @@ Evidence: .docs/customdb/results/phase2-gate-2g3.md, Run 1 (soak of
     speed run, sharing its host with race, flagged QueueLifecycle/groups=100
     +10.6% (p=0.014); the queue package and its tests depend on nothing this
     round changed (go list -deps -test), and the rerun alone passed.
+  - Review round 4 (2026-12-14, FAIL on cost; no counting error in 32,000
+    generated overtakes), fixed 2026-12-14. Findings: (F1) after a reopen
+    with a backlog over 200 rep groups (the review's seed bench, 300 segments
+    x 1,000, 118,000 live keys, N added and archived jobs over 200 rep
+    groups, counts of big and the 200 looping while a probe adds and
+    archives 100 jobs every 250ms), the worst count took 30.9s at N=1M
+    (cc369808 9.3s), the fold 4m49s (17.6s at cc369808), 73 of 201 counts
+    finishing within it: the 64 buckets were all bumped by every chunk, each
+    try copied and sorted every overlay key, and the last held the gate for
+    as long; (F2) job paths stalled 7-8s (cc369808 58ms):
+    histOpen.lookupRGsOf held the open segment's lock across 943k keys, each
+    visiting every rep group of the builder, so the folder queued for the
+    lock and adds behind it; (F3) mutants ALLMASK, BUCKET0, NEWESTSEG,
+    LOOKUPSEG, NEWESTKEYS and LOOKUPKEYS survived, keySearches could not
+    tell a walk from a search, and RESOLVENOGATE was killed only by a cost
+    assertion; (F4) stale comments, a 103-column line, the Open note left out
+    the 4-try multiplier, and TestHistoryCountDuringABacklogFold asserted an
+    exact bump count; (F5) a 1M backlog's fold with no counts took 45.2s
+    against 17.6s at cc369808, from round 1's derivation searching every
+    segment for each key it folds; (F6) TestOwnMemoryMB failed 2 of 2 full
+    runs under load on farm22-ibackup01.
+  - Fixed: the store keeps what history has folded of each pending key, one
+    with a record history has yet to fold (an overlay entry, an unfolded
+    rglookup or modify) or live with a history entry (histPending,
+    store_history_live.go, in place of histLiveCounts): its folded rep
+    groups and newest folded completion (seq, start, end, class), interned
+    so that its maps hold no pointers, indexed by rep group: byRG, the
+    resolved keys a count corrects for, under each rep group they are folded
+    under; adj, the class sums of the others (live with a history entry and
+    no unfolded record), which a count takes out in one go. The reducer
+    tracks a key as it becomes pending and forgets it once it is not (a
+    fold's drops note each key once, at the end, notePendingDropped);
+    recovery resolves every pending key in one pass of the segments
+    (resolveRecovered); the folder resolves the keys newly pending at the
+    start of each chunk, and a count those it finds if 1,024 or more are
+    (as round 3); each commit replaces what it holds of each key it touches
+    with what its derivation found. Versions are exact, by rep group (vers,
+    a map under the histPending's lock, forgotten past 65,536 rep groups
+    behind a floor): a commit bumps those of the rep groups of each key it
+    touches, before and after, as it begins and again as it ends, noting
+    them meanwhile in committing, so a commit of other rep groups never
+    overtakes a count, and a count that read history while a commit of its
+    rep group was half applied is taken again (histCountView.dirty). A
+    count (viewCounting) copies, under the store's lock, adj, its version
+    and the keys of byRG[R], R's unfolded rglookups and the unresolved keys
+    (cands), then reads each one's overlay entry, liveness, rglookup and
+    modify, and what histPending holds of it, 1,024 keys per hold of the
+    store's lock, searching the segments only for those unresolved; each
+    key's correction depends on its own state alone (correctCount), so the
+    batches may read it at different moments, and a key in adj is in no
+    count's cands. So a count costs its rep group's own pending keys: a
+    count of big during a 1M backlog of other rep groups reads none
+    (countKeyReads), and a 201-group seed reads each key of the backlog
+    about once. A status count builds no copy of the overlay; a selection
+    indexes the keys it read (indexCountKeys).
+  - The commit's derivation takes what history held of each key it touches
+    from histPending, searching the segments only for keys the reducer had
+    yet to apply (derive, foldedBefore); its keys are in log order, so it
+    sorts only those it searches; one-rglookup keys share one slice of
+    their rep group. A commit applies to the open segment under the
+    segment's lock and changes histPending after letting it go, 1,024 keys
+    per hold of histPending's lock, so adds, whose history check reads the
+    open segment, wait for neither. The open segment's builder keeps its
+    recent rglookups by key (recentRGs), so a key's rep groups and a drop
+    of them cost its own rglookups, not every rep group's (F2), and a
+    freeze merges them into its rglookups by key rather than sorting all of
+    them again (mergedInv). histOpen.lookupRGsOf holds the segment's lock
+    1,024 keys at a time.
+  - Lock order: histPending.gate, then the store's lock, then the open
+    segment's lock, then histPending.mu, a leaf; nothing holds two of the
+    last three but the reducer (the store's lock, then the open segment's,
+    to check a key's history, or histPending.mu, to note a key) and a
+    count's batch (the store's lock, then histPending.mu). A commit holds
+    the gate, takes the segment's lock to apply and lets it go, then takes
+    histPending.mu a batch at a time, so the segment's lock is never held
+    while histPending.mu is waited for (round 4 held both, and held the
+    segment's lock for the whole of histPending's change); a resolve holds
+    the gate, reads the segments (their lock a batch at a time) and
+    installs under histPending.mu; a count's last try holds the gate
+    shared, then takes the others as any try does; a fold's drop holds the
+    store's lock a batch at a time and histPending.mu per key under it. No
+    holder of the gate waits for anything that waits for the gate.
+  - Tests (store_history_counts_speed_test.go, counters, not clocks):
+    TestHistoryCountNotOvertakenByOtherRepGroups (the review's: a fold of
+    rep group other committed during a count of race: one try);
+    TestHistoryCountReadsItsOwnPendingKeys (3,000 jobs over a, b and c
+    unfolded and resolved: a count of grow reads none of them, of a its
+    1,000, neither searches the segments);
+    TestHistoryFoldTakesResolvedKeysFromPending (a fold of 500 resolved
+    archives and 50 re-adds in 20 segments searches the segments for none);
+    TestHistoryCountSearchesForFewKeysAndWalksForMany (10 unresolved keys
+    over 3 segments of 3,000: searched, no segment
+    walked; 800 over 40 of 20: walked, at most the last segment's 20
+    searched; keySearches now counts searches and keyWalks the entries
+    walked, by newestRefs and lookupRGsOf both);
+    TestHistoryOpenSegmentFindsRepGroupsByKey (10 keys' rep groups in an open
+    segment of 300 rep groups examine 10 rglookups);
+    TestHistoryOpenSegmentLetsGoBetweenBatches and
+    TestHistoryCountLetsGoBetweenBatches (seams logHistOpenBatchHook and
+    logHistCountBatchHook: the open segment's lock, and the store's, are free
+    between batches); TestHistoryResolveRacingACommit (the review's
+    RESOLVENOGATE race, seam logHistResolveReadHook: a fold held at read is
+    let go during a count's resolve, and must not commit before the resolve
+    installs); TestHistoryCountDuringAHalfAppliedCommit (seam
+    logHistCommitHook: with the segment changed and histPending not yet, the
+    segment's lock is free, and a try is taken again or answers as the walk
+    does; 20 against 10 without the dirty check);
+    TestHistoryFoldOfAKeyNotedMidChunk (a re-add under rgb applied during a
+    fold's chunk, after the folder resolved, and the job archived then:
+    counts of rga and rgb answer as the walk does before the next fold).
+    TestHistoryPendingForgetsRepGroupsNoKeyHas (interned sets and classes
+    are let go once no key has them). TestHistoryCountDuringABacklogFold now
+    asserts that the commit its last try held off goes on, not a count of
+    bumps (F4). pendingDisagreements, in the crash and replay comparisons,
+    checks histPending tracks exactly the pending keys, each for why it is.
+    Tests adapted: a reopen now resolves at open, so its first count
+    searches nothing (TestHistoryCountsSearchForUnnotedLiveKeysOnce), and
+    TestHistoryCountRacingCloseFailsClosed resolves re-adds without a
+    reopen.
+  - Numbers (the review's seed bench, zz_rev4_seed_test.go with a profile
+    and dump option only, farm22-hgi01, back to back, 2026-12-14; cc =
+    cc369808, r4 = 986ba8db; "fold" is when the backlog was folded,
+    "probe" the worst add-and-archive of 100 jobs):
+
+    | N=1M                  | new        | r4         | cc        |
+    |-----------------------|------------|------------|-----------|
+    | worst count (seed)    | 125ms      | 29.3s      | 9.29s     |
+    | fold with counts      | 28.2s      | 4m39.8s    | 18.5s     |
+    | fold, no counts       | 24.0s      | 45.2s (rv) | 17.0s     |
+    | probe with counts     | 144ms      | 7.19s      | 74ms      |
+    | probe, no counts      | 62ms       | -          | 98ms      |
+    | reopen                | 19.8-20.3s | 18.6s      | 17.6-17.7s|
+
+    | N=300k                | new        | r4         | cc        |
+    |-----------------------|------------|------------|-----------|
+    | worst count (seed)    | 41ms       | 5.04s      | 7.83s     |
+    | fold with counts      | 8.0s       | 41.1s      | 6.0s      |
+    | fold, no counts       | 7.0s       | -          | 5.5s      |
+    | probe with counts     | 54ms       | 1.35s      | 69ms      |
+    | probe, no counts      | 82ms       | -          | 50ms      |
+    | reopen                | 13.3-14.0s | 13.0s      | 12.4s     |
+
+    The 1M r4 row is from the run of the same set an hour earlier (b2):
+    farm22-hgi01 rebooted during each of the two later r4 1M runs, so it
+    was not run a third time; r4's no-count fold is the review's 45.2s
+    (rv). Big's count, at the top of every seed, was never the worst
+    (under 125ms at 1M) against 9.3s at cc. The worst 201-group seed took
+    1.2s at 300k and 2.0s at 1M (the backlog's keys, about once). Run to
+    run the worst probe varies:
+    over three earlier 1M runs of the same code it was 102ms, 142ms, 212ms,
+    366ms and 527ms (one probe in 90, at 15s into the fold) against cc's
+    64-137ms; before histPending changed after the open segment's lock was
+    let go it was 212-366ms (see below). The review's rev3 bench at 1M
+    (worst count and limit 1 query, folder running from 1.1s): 53ms and
+    94ms, backlog folded at 20.6s, against r4 3.08s and 2.28s at 58.2s and
+    cc 10.9s and 12.0s at 16.2s. Its rev2 bench (REV_LIVE=REV_BURST=118000)
+    against r4: steady counts 40-46us (r4 27-81us); after the burst of
+    118,000 re-adds of big, before a fold, the first count 568ms (r4 457ms),
+    then 144ms (r4 37ms) and limit 1 queries 162-164ms (r4 36-42ms), as each
+    reads big's 118,000 unfolded rglookups; the fold after it 0.70s (r4
+    0.94s); 100 counts with the folder running worst 41ms (r4 35ms); after a
+    reopen the first count 30us (r4 765ms, its resolve) and the first fold
+    58ms (r4 51ms).
+  - Mutants (scratch copies under /nfs/hgi/wr/sb10-bigdb/customdb/g3fix5/,
+    mutants.py and mut.sh; targeted: the count, limit, rerun, fold,
+    recover, crash and compact tests; full: the whole jobqueue package with
+    -failfast, one run per host at a time; unmutated runs pass both). The
+    review's survivors, adapted: VERALL (every rep group's version moves
+    with every commit; ALLMASK and BUCKET0) killed by
+    TestHistoryCountNotOvertakenByOtherRepGroups, targeted and full;
+    NEWESTSEG, NEWESTKEYS, LOOKUPSEG and LOOKUPKEYS by
+    TestHistoryCountSearchesForFewKeysAndWalksForMany, targeted and full;
+    RESOLVENOGATE by TestHistoryResolveRacingACommit and
+    TestHistoryCountsSearchForUnnotedLiveKeysOnce, targeted, and the latter,
+    full. This round's: CANDSALL (a count reads every pending key) by
+    TestHistoryCountReadsItsOwnPendingKeys and the walk tests, full first by
+    TestStatusSummaryWithoutDecodingHistory; DERIVESEARCH (derive ignores
+    histPending) by TestHistoryFoldTakesResolvedKeysFromPending, targeted
+    and full; DIRTYOFF (no check of a half-applied commit) by
+    TestHistoryCountDuringAHalfAppliedCommit, targeted and full;
+    ENDUNDEROMU (histPending changed under the open segment's lock) by the
+    same test, which a first version of it hung on, now failing at once;
+    RECENTALLRGS (the builder visits every recent rep group for a key) by
+    TestHistoryOpenSegmentFindsRepGroupsByKey; OPENBATCHOFF and
+    COUNTBATCHOFF (one hold for all keys) by the let-go tests; DERIVEWANT
+    (derive skips the rep groups of a key it searched with no completion)
+    survived the first set and is killed by TestHistoryFoldOfAKeyNotedMidChunk,
+    added for it; VERNONE, RGSAFTERONLY (only the rep groups after a commit
+    move), CANDSNOBYRG, CANDSNOUNRES, COUNTEDLIVEONLY (adj takes keys with
+    an unfolded record), NONDELTALIVE, SEQCHECK (round 3's L10 at its new
+    site), COMMITNOSET, NOTEDROPSKIP, RECOVERNORESOLVE, GATECOMMIT,
+    GATECOUNT, NOFALLBACK and INVNODROP (a freeze keeps dropped rglookups)
+    by the count, walk, crash and freeze tests, targeted. TRACKNOOVERLAY (no
+    note in putOverlay) survives and is equivalent: applyComplete notes the
+    key through noteLiveHist right after, whenever it makes an overlay entry
+    of a live key, and an overlay entry it replaces is of a key tracked
+    already. The review's 200-seed overtake stress
+    (zz_rev4_overtake_test.go): 32,000 overtakes, 8,752 counts taken again,
+    0 disagreements.
+  - TestOwnMemoryMB (F6): a load-matched A/B on farm22-ibackup01, ten busy
+    loops (load 10.6-11.3), three full jobqueue runs each, alternating, with
+    the test logging the heap at its first sample: this tree failed 2 of 3
+    (diff 124MB, 134MB passing, 121MB; the heap's idle but unreleased
+    124MB, 139MB, 143MB), cc369808 3 of 3 (126MB, 125MB, 127MB; 142MB,
+    149MB, 142MB). Not this tree: the test samples its own memory, calls
+    debug.FreeOSMemory, then samples with its 256MB child, so whatever idle
+    heap the earlier tests left is let go between the two samples, and the
+    excess it asserts (128MB) shrinks by it; under load the scavenger lags
+    and leaves about 120-150MB. A fix is to call FreeOSMemory before the
+    first sample too (an incidental issue, not changed here). The other
+    failure in the A/B runs: TestMovedOnRunner once in this tree, "the
+    server's publication gave up" (a known flake under load).
+  - Gates (farmgate, all remote): test 1506 passed (farm22-hgi01, on the
+    final tree), race 1506 passed (farm22-ibackup01), lint 0 issues (3
+    runs, fresh caches, farm22-hgi01), vet 5 tag sets clean (farm22-hgi01);
+    speed PASS against the bbolt base (farm22-ibackup01; accepted entries
+    only RepGroupFullDetails cold, item 15's existing limits). The first
+    combined run's lint found goconst on the last test's rep group names,
+    fixed by taking them from histCountsRepGroups; test and race were then
+    run again on the final tree.
+  - Open (F5, not met): the fold without counts is 1.41 times cc's at 1M
+    (24.0s against 17.0s) and 1.27 times at 300k (7.0s against 5.5s), from
+    45.2s at r4; the target was about 1.2. Profile of the 1M fold
+    (farm22-ibackup01, folder CPU 19.0s against cc's 12.9s): the commit's
+    derivation 1.3s (round 1's design: what each key's records change),
+    histPending's changes at commit 2.0s and at the drop 1.6s, the
+    builder's count deltas and attributions 0.7s more than cc's, the freeze
+    0.35s more; the rest is cc's. Each pending key of a backlog costs about
+    ten operations on maps of a million keys between derivation, commit and
+    drop, most of them cache misses. What would lift it: (a) forget at
+    commit a key whose every unfolded record the commit covers (by log
+    position, which recovery would have to note per key during replay), so
+    the drop does nothing for it, about 2s at 1M; (b) derive no count deltas
+    at fold time but at seal, which changes footer and fold-frame formats;
+    (c) accept it: at soak rates (a few hundred items a second) the added
+    cost is about 3ms a second of folder CPU, and the backlog folds at about
+    40,000 jobs a second. The fold with counts looping is 1.17 times the
+    fold without at 1M and 1.14 at 300k (target met).
+  - Open: after a burst of re-adds of a rep group's completions, before
+    the folder's next chunk, each count of that rep group reads its unfolded
+    rglookups (144ms at 118,000, r4 37ms), as the design direction asked
+    (a count costs its own unfolded keys); r4 instead searched them in the
+    segments from a sorted copy.
 
 ## Startup time with many segments, from the 2g.3 fix review, 2026-12-11
 

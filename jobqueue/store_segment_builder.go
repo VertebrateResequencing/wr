@@ -144,13 +144,23 @@ type histFooterBuilder struct {
 	maxSeq        uint64
 
 	// classes are the distinct classes of the completions noted, which
-	// classIdx indexes.
-	classes  []histClass
-	classIdx map[histClass]uint32
+	// classIdx indexes, and lastClass the index of the last one class gave,
+	// which most completions share, so that it seldom hashes one.
+	classes   []histClass
+	classIdx  map[histClass]uint32
+	lastClass uint32
 
 	// recentLookups and frozenLookupCount count the keys of lookups and
 	// frozenLookups.
 	recentLookups, frozenLookupCount int
+
+	// recentRGs is lookups by key, so that a key's rep groups, and a drop of
+	// its rglookups, cost about its own rglookups, however many rep groups
+	// lookups holds (see lookupRGs). lookupNames holds each rep group of
+	// lookups as a slice of it alone, whose string is the one lookups holds it
+	// by, which a key of one rglookup, as most are, shares as its recentRGs.
+	recentRGs   map[logKey][]string
+	lookupNames map[string][]string
 
 	// frozenInv is frozenLookups by key, each naming its rep group by its
 	// index in frozenInvNames, so that a commit's derivation finds a key's rep
@@ -173,6 +183,8 @@ func newHistFooterBuilder() histFooterBuilder {
 	return histFooterBuilder{
 		jobs:          make(map[logKey]histBuiltJob),
 		lookups:       make(map[string]map[logKey]struct{}),
+		recentRGs:     make(map[logKey][]string),
+		lookupNames:   make(map[string][]string),
 		frozenLookups: make(map[string][]logKey),
 		frozenDropped: make(map[logKey]struct{}),
 		drops:         make(map[logKey]uint64),
@@ -308,7 +320,7 @@ func (b *histFooterBuilder) frozen() histFrozen {
 		f.count += len(keys)
 	}
 
-	f.inv, f.invNames = histLookupKeysOf(f.lookups)
+	f.inv, f.invNames = b.mergedInv(f.lookups)
 
 	return f
 }
@@ -364,12 +376,105 @@ func mergeSortedBy[T any](old, recent []T, key func(T) logKey) []T {
 	return append(append(merged, old...), recent...)
 }
 
+// mergedInv returns the builder's rglookups by key once frozen as lookups,
+// naming each rep group by its index in the names it returns, lookups' rep
+// groups sorted: frozenInv, but those of keys a drop since dropped, merged
+// with recentRGs, so that a freeze costs about the rglookups noted since the
+// last, not a sort of all of them. They are sorted by key, but a key's are in
+// no order: sortedLookupKeys orders those.
+func (b *histFooterBuilder) mergedInv(lookups map[string][]logKey) ([]histLookupKey, []string) {
+	names := slices.Sorted(maps.Keys(lookups))
+	idx := make(map[string]uint32, len(names))
+
+	for i, name := range names {
+		idx[name] = uint32(i)
+	}
+
+	remap := make([]uint32, len(b.frozenInvNames))
+	for i, name := range b.frozenInvNames {
+		remap[i] = idx[name]
+	}
+
+	recent := b.recentInv(idx)
+	inv := make([]histLookupKey, 0, len(b.frozenInv)+len(recent))
+	old := b.frozenInv
+
+	for len(old) > 0 || len(recent) > 0 {
+		k := histNextLookupKey(old, recent)
+		from := len(inv)
+
+		inv, old = b.appendFrozenInv(inv, old, k, remap)
+		inv, recent = appendRecentInv(inv, recent, k, from)
+	}
+
+	return inv, names
+}
+
+// histNextLookupKey returns the lower of the first keys of a and b, sorted by
+// key, of which at least one has any.
+func histNextLookupKey(a, b []histLookupKey) logKey {
+	switch {
+	case len(a) == 0:
+		return b[0].key
+	case len(b) == 0 || compareLogKeys(a[0].key, b[0].key) <= 0:
+		return a[0].key
+	default:
+		return b[0].key
+	}
+}
+
+// appendRecentInv appends to inv recent's rglookups of k, its first, but those
+// inv holds from index from, and returns inv and the rest of recent.
+func appendRecentInv(inv, recent []histLookupKey, k logKey, from int) ([]histLookupKey, []histLookupKey) {
+	for ; len(recent) > 0 && recent[0].key == k; recent = recent[1:] {
+		if !slices.Contains(inv[from:], recent[0]) {
+			inv = append(inv, recent[0])
+		}
+	}
+
+	return inv, recent
+}
+
+// recentInv returns recentRGs as rglookups by key, sorted by key, naming each
+// rep group by idx.
+func (b *histFooterBuilder) recentInv(idx map[string]uint32) []histLookupKey {
+	recent := make([]histLookupKey, 0, b.recentLookups)
+
+	for k, rgs := range b.recentRGs {
+		for _, rg := range rgs {
+			recent = append(recent, histLookupKey{key: k, rg: idx[rg]})
+		}
+	}
+
+	sortByLogKey(recent, func(l histLookupKey) logKey { return l.key })
+
+	return recent
+}
+
+// appendFrozenInv appends to inv old's rglookups of k, its first, naming
+// their rep groups by remap, unless a drop since the last freeze dropped
+// them, and returns inv and the rest of old.
+func (b *histFooterBuilder) appendFrozenInv(inv, old []histLookupKey, k logKey, remap []uint32) ([]histLookupKey,
+	[]histLookupKey,
+) {
+	_, dropped := b.frozenDropped[k]
+
+	for ; len(old) > 0 && old[0].key == k; old = old[1:] {
+		if !dropped {
+			inv = append(inv, histLookupKey{key: k, rg: remap[old[0].rg]})
+		}
+	}
+
+	return inv, old
+}
+
 // install makes f, frozen from the builder, its frozen slices, emptying its
 // maps of keys and rglookups.
 func (b *histFooterBuilder) install(f histFrozen) {
 	b.frozenJobs, b.frozenLookups, b.frozenLookupCount = f.jobs, f.lookups, f.count
 	b.frozenInv, b.frozenInvNames = f.inv, f.invNames
 	b.jobs, b.lookups, b.recentLookups = make(map[logKey]histBuiltJob), make(map[string]map[logKey]struct{}), 0
+	b.recentRGs, b.lookupNames = make(map[logKey][]string), make(map[string][]string)
 	b.frozenDropped = make(map[logKey]struct{})
 }
 
@@ -398,7 +503,7 @@ func (b *histFooterBuilder) noteRepGroup(repGroup string) {
 	}
 
 	if _, ok := b.frozenLookups[repGroup]; !ok {
-		b.lookups[strings.Clone(repGroup)] = make(map[logKey]struct{})
+		b.lookupsOf(repGroup)
 	}
 }
 
@@ -486,16 +591,37 @@ func (b *histFooterBuilder) complete(j *histFoldJob) {
 
 // lookup notes an rglookup of k under repGroup.
 func (b *histFooterBuilder) lookup(repGroup string, k logKey) {
-	keys := b.lookups[repGroup]
-	if keys == nil {
-		keys = make(map[logKey]struct{})
-		b.lookups[strings.Clone(repGroup)] = keys
-	}
+	keys := b.lookupsOf(repGroup)
 
 	if _, held := keys[k]; !held {
 		keys[k] = struct{}{}
 		b.recentLookups++
+		b.noteRecentRG(k, b.lookupNames[repGroup])
 	}
+}
+
+// noteRecentRG notes in recentRGs that k is looked up under the rep group
+// lone holds alone. A key's lone rep group, as most are, is lone, whose room
+// is for it alone, so that an append to it makes a slice of the key's own.
+func (b *histFooterBuilder) noteRecentRG(k logKey, lone []string) {
+	if rgs := b.recentRGs[k]; rgs == nil {
+		b.recentRGs[k] = lone
+	} else {
+		b.recentRGs[k] = append(rgs, lone[0])
+	}
+}
+
+// lookupsOf returns the keys of repGroup's rglookups noted since the last
+// freeze, adding repGroup, its string its own, if it has none.
+func (b *histFooterBuilder) lookupsOf(repGroup string) map[logKey]struct{} {
+	keys := b.lookups[repGroup]
+	if keys == nil {
+		name := strings.Clone(repGroup)
+		keys = make(map[logKey]struct{})
+		b.lookups[name], b.lookupNames[name] = keys, []string{name}
+	}
+
+	return keys
 }
 
 // drop notes a modify, of seq, dropping every rglookup and reverse dep group
@@ -503,18 +629,15 @@ func (b *histFooterBuilder) lookup(repGroup string, k logKey) {
 // completions of k of a lower seq, and its key is in the footer's drops, so
 // that queries skip those of earlier segments. A rep group keeps its posting
 // though it is left empty, as the bbolt store's repgroups bucket kept every rep
-// group ever added. It visits every rep group with rglookups noted since the
-// last freeze, a cost per modify a reverse map of each rglookup's key would
-// remove at the price of memory per rglookup; modifies are far fewer than
-// rglookups.
+// group ever added.
 func (b *histFooterBuilder) drop(k logKey, seq uint64) {
-	for _, keys := range b.lookups {
-		if _, held := keys[k]; held {
-			delete(keys, k)
+	for _, rg := range b.recentRGs[k] {
+		delete(b.lookups[rg], k)
 
-			b.recentLookups--
-		}
+		b.recentLookups--
 	}
+
+	delete(b.recentRGs, k)
 
 	b.frozenDropped[k] = struct{}{}
 	b.drops[k] = max(b.drops[k], seq)

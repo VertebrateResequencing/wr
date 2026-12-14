@@ -1681,7 +1681,7 @@ type logStore struct {
 	// the last fold that reached its target began (see foldNow).
 	//
 	// No count of a rep group's archived jobs takes foldMu, so none waits
-	// for a fold, only for the commit in hand (see histLiveCounts.gate).
+	// for a fold, only for the commit in hand (see histPending.gate).
 	//
 	// foldMu also guards the folder's open history segment, open, nil until
 	// it folds a record into one, and foldTo, how far it has read the log:
@@ -1710,6 +1710,11 @@ type logStore struct {
 	// (see historyRead.job). It is inert observability that only tests read,
 	// to prove a control or status path decodes no history.
 	archivedDecodes atomic.Uint64
+
+	// countKeyReads counts the keys counts of rep groups' archived jobs read
+	// (see countingKeys): inert observability, as archivedDecodes, to prove a
+	// count reads its own rep group's pending keys alone.
+	countKeyReads atomic.Int64
 
 	// ckptMu makes checkpoints one at a time, and guards ckptFrom, the newest
 	// checkpoint's walFrom (0 if there is none), which a checkpoint sets

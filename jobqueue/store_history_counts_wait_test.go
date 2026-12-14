@@ -155,7 +155,7 @@ func TestHistoryCountDuringAHeldFold(t *testing.T) {
 
 		_, err := s.storeNewJobsGuarded(ctx, again, false, nil)
 		So(err, ShouldBeNil)
-		So(s.state.liveCounts.unresolvedCount(), ShouldBeGreaterThanOrEqualTo, histCountResolveMin)
+		So(s.state.pending.unresolvedCount(), ShouldBeGreaterThanOrEqualTo, histCountResolveMin)
 
 		for name, count := range map[string]func(*logStore, string) (int, error){
 			"a status count": histStatusCount, "a limit 1 query": histLimitOneCount,
@@ -264,7 +264,7 @@ func TestHistoryCountDuringABacklogFold(t *testing.T) {
 
 		go func() { folded <- s.foldNow() }()
 
-		live := s.state.liveCounts
+		live := s.state.pending
 		ver := func() uint64 { return live.verOf(histRaceRepGroup) }
 
 		// writerWaiting reports whether a commit waits for the gate a count
@@ -289,6 +289,7 @@ func TestHistoryCountDuringABacklogFold(t *testing.T) {
 					tries, wantAtLast  int
 					overtaken, heldOff bool
 					walkErr            error
+					atLast             uint64
 				)
 
 				hook := func() {
@@ -302,13 +303,12 @@ func TestHistoryCountDuringABacklogFold(t *testing.T) {
 					case tries == histCountTries+1:
 						heldOff = stepper.step(func() bool { return writerWaiting() || ver() > v }) && ver() == v
 						wantAtLast, walkErr = walkCompleteCount(s, histRaceRepGroup)
+						atLast = v
 					}
 				}
 
 				logHistCountHook.Store(&hook)
 				Reset(func() { logHistCountHook.Store(nil) })
-
-				v0 := ver()
 
 				got, finished := histCountBeforeRelease(stepper.finish, func() (int, error) {
 					return count(s, histRaceRepGroup)
@@ -324,7 +324,8 @@ func TestHistoryCountDuringABacklogFold(t *testing.T) {
 				So(walkErr, ShouldBeNil)
 				So(got.n, ShouldEqual, wantAtLast)
 
-				So(pollUntilFor(logSyncHoldWait, func() bool { return ver() == v0+histCountTries+1 }), ShouldBeTrue)
+				// the commit the last try held off goes on once the count returns
+				So(pollUntilFor(logSyncHoldWait, func() bool { return ver() > atLast }), ShouldBeTrue)
 
 				select {
 				case err := <-folded:
@@ -412,12 +413,14 @@ func TestHistoryCountRacingCloseFailsClosed(t *testing.T) {
 
 	ctx := context.Background()
 
-	Convey(fmt.Sprintf("Given a reopened store whose rep group %s has %d of its completions in 2 sealed segments "+
-		"added again", histGrowRepGroup, histCountResolveMin), t, func() {
+	Convey(fmt.Sprintf("Given a store whose rep group %s has %d of its completions in 2 sealed segments added "+
+		"again, which the folder has yet to resolve", histGrowRepGroup, histCountResolveMin), t, func() {
 		pauseLogFolder()
 
 		dir := t.TempDir()
 		s := histLiveCostStoreIn(ctx, dir, 2*histCountResolveMin/histLiveCostPerSeg, 0, histGrowRepGroup)
+
+		Reset(func() { So(s.close(ctx), ShouldBeNil) })
 
 		again := make([]*Job, 0, histCountResolveMin)
 		for i := range histCountResolveMin {
@@ -427,14 +430,8 @@ func TestHistoryCountRacingCloseFailsClosed(t *testing.T) {
 
 		_, err := s.storeNewJobsGuarded(ctx, again, false, nil)
 		So(err, ShouldBeNil)
-		So(s.foldNow(), ShouldBeNil)
-		So(s.close(ctx), ShouldBeNil)
 
-		s = openLogStoreIn(ctx, dir)
-
-		Reset(func() { So(s.close(ctx), ShouldBeNil) })
-
-		So(s.state.liveCounts.unresolvedCount(), ShouldEqual, histCountResolveMin)
+		So(s.state.pending.unresolvedCount(), ShouldEqual, histCountResolveMin)
 
 		Convey("a count that resolves them while the store closes, its history then unreadable, fails with "+
 			"errDBClosed", func() {
@@ -452,7 +449,7 @@ func TestHistoryCountRacingCloseFailsClosed(t *testing.T) {
 					}
 				}
 
-				_, readErr = s.segs().foldedOf(s.state.liveCounts.unresolvedKeys())
+				_, readErr = s.segs().foldedOf(s.state.pending.unresolvedKeys())
 			}
 
 			logHistResolveHook.Store(&hook)

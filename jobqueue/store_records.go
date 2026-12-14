@@ -35,6 +35,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"iter"
 	"maps"
 	"slices"
 	"strings"
@@ -246,13 +247,14 @@ type logState struct {
 	dropped historyPos
 
 	// liveHist is the live keys with a history entry, whose entries history
-	// queries skip (see historyRead.skips), and liveCounts what history has
-	// folded of them, so that a count of a rep group's archived jobs takes
-	// them out (see historyRead.classCounts). The reducer keeps both once
-	// liveHistReady, which recovery sets once it has found them (see
-	// findLiveHist).
+	// queries skip (see historyRead.skips), and pending what history has
+	// folded of them and of the keys with a record it has yet to fold (see
+	// histPending), so that a count of a rep group's archived jobs, and a
+	// fold's commit, need not search the segments for them. The reducer
+	// keeps both once liveHistReady, which recovery sets once it has found
+	// them (see findLiveHist).
 	liveHist      map[logKey]struct{}
-	liveCounts    *histLiveCounts
+	pending       *histPending
 	liveHistReady bool
 }
 
@@ -425,18 +427,39 @@ func (r *logRecord) parseRGLookup(body []byte) error {
 	return nil
 }
 
-// isLive reports whether k is live.
-func (st *logState) isLive(k logKey) bool {
-	_, live := st.live[k]
+// notePendingDropped is notePending of k, of which a fold has dropped what it
+// folded. A key pending tracks no longer was not pending before the drop, so
+// is not now; and the reducer notes each change to liveHist at once, so
+// pending holds whether k is in it.
+func (st *logState) notePendingDropped(k logKey) {
+	if !st.liveHistReady {
+		return
+	}
 
-	return live
+	st.pending.noteDropped(k, func() bool {
+		if _, overlaid := st.overlay[k]; overlaid {
+			return true
+		}
+
+		if _, looked := st.keyRepGroups[k]; looked {
+			return true
+		}
+
+		if len(st.unlooked) == 0 {
+			return false
+		}
+
+		_, unlooked := st.unlooked[k]
+
+		return unlooked
+	})
 }
 
 // forgetLiveHist forgets k, no longer live, as having a history entry.
 func (st *logState) forgetLiveHist(k logKey) {
 	if _, ok := st.liveHist[k]; ok {
 		delete(st.liveHist, k)
-		st.liveCounts.leave(k)
+		st.notePending(k)
 	}
 }
 
@@ -495,6 +518,7 @@ func (st *logState) lookUp(repGroup string, key logKey, seq uint64, ref wal.Ref)
 
 	keys[key] = max(keys[key], seq)
 	addToKeyIndex(st.keyRepGroups, key, repGroup)
+	st.notePending(key)
 
 	if latest, ok := st.lookedUpRGs[repGroup]; !ok || refAfter(ref, latest) {
 		st.lookedUpRGs[repGroup] = ref
@@ -547,6 +571,7 @@ func (st *logState) dropLookups(key logKey) {
 	}
 
 	delete(st.keyRepGroups, key)
+	st.notePending(key)
 }
 
 // dropLookup removes key from repGroup's rglookups, counting it in
@@ -572,6 +597,7 @@ func (st *logState) unindexAll(key logKey) {
 func (st *logState) unlook(key logKey, seq uint64) {
 	st.unlooked[key] = max(st.unlooked[key], seq)
 	st.unlookedChanges++
+	st.notePending(key)
 }
 
 // stdRefs returns the Refs of a key's std streams, and which it has.
@@ -594,6 +620,7 @@ func (st *logState) putOverlay(k logKey, h *logHistory) {
 
 	st.overlay[k] = h
 	noteLatest(st.overlayEnds, h.repGroup, h.endTime.Unix())
+	st.notePending(k)
 }
 
 // noteLatest sets latest[rg] to end if it has none or an earlier one.
@@ -641,8 +668,10 @@ func (st *logState) index(key logKey, index logSpecIndex) {
 // findLiveHist sets liveHist to the live keys with a history entry, in the
 // overlay or the segments, searching each segment's key index once for all of
 // them (see histIndex.newestRefs), and sets liveHistReady, so that the reducer
-// keeps it from here on. Recovery calls it once it has applied the log.
-func (st *logState) findLiveHist() {
+// keeps it from here on, and pending's keys, which it returns, sorted, for
+// recovery to resolve (see resetPending). Recovery calls it once it has
+// applied the log.
+func (st *logState) findLiveHist() []logKey {
 	st.liveHist = make(map[logKey]struct{})
 
 	var keys []logKey
@@ -656,8 +685,9 @@ func (st *logState) findLiveHist() {
 	}
 
 	st.findSegmentsHist(keys)
-	st.liveCounts.reset(st.liveHist)
 	st.liveHistReady = true
+
+	return st.resetPending()
 }
 
 // findSegmentsHist adds to liveHist each of keys the segments hold an entry
@@ -677,10 +707,44 @@ func (st *logState) findSegmentsHist(keys []logKey) {
 	}
 }
 
+// resetPending makes pending track every pending key, each with an overlay
+// entry, an unfolded rglookup or modify, or live with a history entry, and
+// returns them, sorted, for recovery to resolve (see
+// logStore.resolveRecovered).
+func (st *logState) resetPending() []logKey {
+	unfolded := []iter.Seq[logKey]{maps.Keys(st.overlay), maps.Keys(st.unlooked), maps.Keys(st.keyRepGroups)}
+
+	return st.pending.reset(maps.Keys(st.liveHist), unfolded)
+}
+
 // noteLiveHist notes k, live, as having a history entry.
 func (st *logState) noteLiveHist(k logKey) {
 	st.liveHist[k] = struct{}{}
-	st.liveCounts.enter(k)
+	st.notePending(k)
+}
+
+// notePending notes in pending, once liveHistReady, why k is pending, if it
+// is (see histPending): the reducer calls it whenever it changes k's overlay
+// entry, unfolded rglookups, unfolded modify or liveHist, but for a fold's
+// drops of what it folded, which note each key it dropped once it has dropped
+// them all (see logStore.dropFolded). Until then pending holds such a key as
+// it was, pending for an unfolded record it no longer has: a count then
+// corrects for it, as it would have, for an answer it reads from the store's
+// state, which is history's (see histPending.view).
+func (st *logState) notePending(k logKey) {
+	if st.liveHistReady {
+		st.pending.note(k, st.pendingWhy(k))
+	}
+}
+
+// pendingWhy returns why k is pending.
+func (st *logState) pendingWhy(k logKey) histPendingWhy {
+	_, overlaid := st.overlay[k]
+	_, unlooked := st.unlooked[k]
+	_, looked := st.keyRepGroups[k]
+	_, liveHist := st.liveHist[k]
+
+	return histPendingWhy{unfolded: overlaid || unlooked || looked, liveHist: liveHist}
 }
 
 // historyOutranks reports whether k's last applied complete record is of seq
@@ -1118,7 +1182,7 @@ func newLogState() logState {
 		reverseDeps:   make(map[string]map[logKey]struct{}),
 		keyDeps:       make(map[logKey][]string),
 		liveHist:      make(map[logKey]struct{}),
-		liveCounts:    newHistLiveCounts(),
+		pending:       newHistPending(),
 	}
 }
 

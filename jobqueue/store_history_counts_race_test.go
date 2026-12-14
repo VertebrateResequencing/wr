@@ -114,7 +114,7 @@ func TestHistoryCountOvertakenByCommits(t *testing.T) {
 // histRaceStore returns a log store, its folder paused, whose rep group
 // histRaceRepGroup has completions in histRaceSegments sealed segments,
 // histRaceLive live keys with a history entry, some resolved (see
-// histLiveCounts) and some not, and completions history has yet to fold.
+// histPending) and some not, and completions history has yet to fold.
 func histRaceStore(ctx context.Context, t *testing.T) *logStore {
 	t.Helper()
 
@@ -143,7 +143,7 @@ func histRaceStore(ctx context.Context, t *testing.T) *logStore {
 // histRaceHook returns a hook for logHistCountHook that, on each try of a
 // count, has a commit to history come during it, by archiving a job of
 // histRaceRepGroup and folding it, unless the count holds the gate commits
-// wait on (see histLiveCounts), so it cannot; and
+// wait on (see histPending), so it cannot; and
 // that stops once the count has had histCountTries+2 tries, so that one that
 // would take itself again forever stops. It counts the tries and commits.
 func histRaceHook(ctx context.Context, s *logStore, tries, commits *int) func() {
@@ -152,7 +152,7 @@ func histRaceHook(ctx context.Context, s *logStore, tries, commits *int) func() 
 	return func() {
 		*tries++
 
-		gate := &s.state.liveCounts.gate
+		gate := &s.state.pending.gate
 		if *tries > histCountTries+2 || !gate.TryLock() {
 			return
 		}
@@ -352,11 +352,9 @@ func TestHistoryCountBetweenChunksOfAFold(t *testing.T) {
 			var lookedUpOnly bool
 
 			diffs, err := histCountsDisagreeDuringFold(s, func() []string {
-				s.state.liveCounts.mu.RLock()
-				f, resolved := s.state.liveCounts.folded[key]
-				s.state.liveCounts.mu.RUnlock()
+				folded, resolved := s.state.pending.foldedOf([]logKey{key})
 
-				lookedUpOnly = resolved && !f.has && len(f.rgs) > 0
+				lookedUpOnly = resolved[0] && !folded[0].has && len(folded[0].rgs) > 0
 
 				return histCountsDisagree(s, "between the chunks")
 			})

@@ -33,6 +33,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"iter"
 	"maps"
 	"math"
 	"os"
@@ -566,6 +567,43 @@ func pauseLogFolder() func() {
 // delayChange is the change of D1 acceptance test 3's delay change.
 func delayChange(job *Job) {
 	job.State = JobStateDelayed
+}
+
+// pendingDisagreements returns how what st's histPending tracks, resolved or
+// not, differs from st's pending keys: each with an overlay entry, an unfolded
+// rglookup or modify, or live with a history entry, with why it is pending.
+// The caller holds st's store's lock.
+func pendingDisagreements(st *logState) []string {
+	p := st.pending
+
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+
+	want := make(map[logKey]bool)
+
+	for _, set := range []iter.Seq[logKey]{maps.Keys(st.overlay), maps.Keys(st.unlooked), maps.Keys(st.keyRepGroups),
+		maps.Keys(st.liveHist)} {
+		for k := range set {
+			want[k] = true
+		}
+	}
+
+	var diffs []string
+
+	for k := range want {
+		e, ok := p.keys[k]
+		if why := st.pendingWhy(k); !ok || e.unfolded != why.unfolded || e.liveHist != why.liveHist {
+			diffs = append(diffs, fmt.Sprintf("%x: tracked %v as %+v, pending as %+v", k, ok, e, why))
+		}
+	}
+
+	for k := range p.keys {
+		if !want[k] {
+			diffs = append(diffs, fmt.Sprintf("%x: tracked, not pending", k))
+		}
+	}
+
+	return diffs
 }
 
 func TestStoreFoldSpecPrecedence(t *testing.T) {
@@ -1571,10 +1609,10 @@ func soStateLikeReplay(ctx context.Context, s *logStore, dir, crashed string) *l
 	s.mu.RUnlock()
 
 	So(comparableLogState(&reopened.state), ShouldResemble, memory)
-	So(liveCountsKeys(&reopened.state), ShouldResemble, keysOfSet(reopened.state.liveHist))
+	So(pendingDisagreements(&reopened.state), ShouldBeEmpty)
 
 	s.mu.RLock()
-	So(liveCountsKeys(&s.state), ShouldResemble, keysOfSet(s.state.liveHist))
+	So(pendingDisagreements(&s.state), ShouldBeEmpty)
 	s.mu.RUnlock()
 	So(overlayEndAnswers(reopened), ShouldResemble, overlayEndAnswers(s))
 
@@ -3915,20 +3953,4 @@ func foldCrashAnswers(ctx context.Context, s *logStore, jobs []*Job) string {
 	fmt.Fprintf(&b, "inspect complete=%d\n", inspectedCount(s, kindComplete))
 
 	return b.String()
-}
-
-// liveCountsKeys returns, sorted, the keys st's liveCounts holds, resolved or
-// not, which are liveHist's.
-func liveCountsKeys(st *logState) []logKey {
-	l := st.liveCounts
-
-	l.mu.RLock()
-	defer l.mu.RUnlock()
-
-	keys := maps.Clone(l.unresolved)
-	for k := range l.folded {
-		keys[k] = struct{}{}
-	}
-
-	return keysOfSet(keys)
 }

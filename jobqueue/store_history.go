@@ -71,10 +71,25 @@ var (
 	// searches the segments for the keys it corrects them for.
 	logHistCountHook atomic.Pointer[func()] //nolint:gochecknoglobals // a test seam
 
-	// logHistResolveHook is called by each resolve of the live keys with a
-	// history entry (see logStore.resolveLive) once it has taken the keys,
-	// before it searches the segments for them.
-	logHistResolveHook atomic.Pointer[func()] //nolint:gochecknoglobals // a test seam
+	// logHistResolveHook is called by each resolve of the pending keys (see
+	// logStore.resolvePending) once it has taken the keys, before it searches
+	// the segments for them, and logHistResolveReadHook once it has searched
+	// them, before it installs what it found.
+	logHistResolveHook     atomic.Pointer[func()] //nolint:gochecknoglobals // a test seam
+	logHistResolveReadHook atomic.Pointer[func()] //nolint:gochecknoglobals // a test seam
+
+	// logHistOpenBatchHook is called by each search of the open segment for
+	// the rep groups of keys after each batch of them (see
+	// histOpen.lookupRGsOf), with the segment's lock released, and
+	// logHistCountBatchHook by each count after each batch of the keys it
+	// reads (see logStore.countingKeys), with the store's lock released.
+	logHistOpenBatchHook  atomic.Pointer[func()] //nolint:gochecknoglobals // a test seam
+	logHistCountBatchHook atomic.Pointer[func()] //nolint:gochecknoglobals // a test seam
+
+	// logHistCommitHook is called by each commit to the store's open segment
+	// once it has changed the segment, before it changes the store's
+	// histPending (see histOpen.applyFold).
+	logHistCommitHook atomic.Pointer[func()] //nolint:gochecknoglobals // a test seam
 
 	// logSamplesPublishedHook is called by addSegment once it has published
 	// the new segment index, and by each fold once it has published the open
@@ -548,11 +563,14 @@ type histIndex struct {
 	footers *histFooterCache
 	blocks  *histBlockCache
 
-	// blockReads counts the record blocks read, from blocks or from disk,
-	// and keySearches the searches of a segment for a key that newestRefs
-	// makes: inert observability, as footers.reads.
+	// blockReads counts the record blocks read, from blocks or from disk;
+	// keySearches the searches of a segment for a key, and keyWalks the
+	// entries of a segment walked, that newestRefs and lookupRGsOf make, an
+	// entry being a key, an rglookup or, of the open segment, a rep group of
+	// a key's rglookups: inert observability, as footers.reads.
 	blockReads  *atomic.Int64
 	keySearches *atomic.Int64
+	keyWalks    *atomic.Int64
 }
 
 // loadHistIndex returns the index of the sealed segments in dir, reading each
@@ -593,6 +611,7 @@ func newHistIndex(dir string) *histIndex {
 		blocks:      newHistLRU[histBlockKey, []byte](histBlockCacheBytes),
 		blockReads:  new(atomic.Int64),
 		keySearches: new(atomic.Int64),
+		keyWalks:    new(atomic.Int64),
 	}
 }
 

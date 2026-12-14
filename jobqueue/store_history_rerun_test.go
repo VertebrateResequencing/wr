@@ -479,7 +479,7 @@ func TestHistoryQueryRerunDuringQuery(t *testing.T) {
 			"leaves it out", func() {
 			page := &completeJobsPage{fetched: make(map[string]int), counted: make(map[string]int)}
 
-			err := s.viewHistoryOf(rerunTestRepGroup, true, func(r *historyRead) error {
+			err := s.viewCounting(rerunTestRepGroup, func(r *historyRead) error {
 				selected, err := r.selectOldest(completeJobsQuery{
 					group: func(*archivedJobFacets) (string, bool) { return "", true },
 					limit: func(string) int { return 10 },

@@ -38,6 +38,7 @@ package jobqueue
 import (
 	"context"
 	"fmt"
+	"iter"
 	"maps"
 	"slices"
 	"sync"
@@ -64,38 +65,60 @@ const (
 	histLiveCostCounters = 8
 )
 
-func TestHistoryLiveCountsForgetRepGroupsNoKeyNames(t *testing.T) {
-	Convey("Given the counts of live keys with a history entry, two resolved, under rep groups a and b, and b", t,
+func TestHistoryPendingForgetsRepGroupsNoKeyHas(t *testing.T) {
+	Convey("Given pending keys, two resolved, under rep groups a and b, and b, one live with a history entry", t,
 		func() {
-			l := newHistLiveCounts()
+			p := newHistPending()
 			k1, k2 := logKey{1}, logKey{2}
 			complete := histClass{state: JobStateComplete}
+			failed := histClass{state: JobStateBuried, exitcode: 1}
 
-			l.reset(map[logKey]struct{}{k1: {}, k2: {}})
-			l.install([]logKey{k1, k2}, []histFolded{{rgs: []string{"a", "b"}, class: complete, has: true},
-				{rgs: []string{"b"}, class: complete, has: true}})
+			keys := p.reset(slices.Values([]logKey{k2}), []iter.Seq[logKey]{slices.Values([]logKey{k1})})
+			So(keys, ShouldResemble, []logKey{k1, k2})
+			p.resolveAll(keys, []histFolded{
+				{rgs: []string{"a", "b"}, histEntryFacts: histEntryFacts{class: complete}, has: true},
+				{rgs: []string{"b"}, histEntryFacts: histEntryFacts{class: failed}, has: true}})
 
-			names := func() []string {
-				l.mu.RLock()
-				defer l.mu.RUnlock()
+			held := func() ([]string, int) {
+				p.mu.RLock()
+				defer p.mu.RUnlock()
 
-				return slices.Sorted(maps.Keys(l.names))
+				return slices.Sorted(maps.Keys(p.setIdx)), len(p.classIdx)
 			}
 
-			So(names(), ShouldResemble, []string{"a", "b"})
+			sets, classes := held()
+			So(sets, ShouldResemble, []string{"1:a1:b", "b"})
+			So(classes, ShouldEqual, 2)
+			So(slices.Sorted(maps.Keys(p.byRG)), ShouldResemble, []string{"a", "b"})
+			So(p.adj, ShouldResemble, map[string]map[histClass]int64{"b": {failed: 1}})
 
-			Convey("they hold the name of no rep group once a commit leaves no key in it, nor once its keys stop "+
-				"being live", func() {
-				l.applyCommit([]histKeyFolded{{key: k1, histFolded: histFolded{rgs: []string{"c"}, class: complete,
-					has: true}}}, histRGMask([]string{"a", "c"}))
-				So(names(), ShouldResemble, []string{"b", "c"})
+			Convey("they hold no rep group set or class once a commit leaves no key with it, nor once its keys "+
+				"stop being pending", func() {
+				rgs := []string{"a", "b", "c"}
+				p.beginCommit(rgs)
+				p.endCommit([]histKeyFolded{{key: k1, histFolded: histFolded{rgs: []string{"c"},
+					histEntryFacts: histEntryFacts{class: failed}, has: true}}}, rgs)
+				So(p.committing, ShouldBeEmpty)
 
-				l.leave(k2)
-				So(names(), ShouldResemble, []string{"c"})
+				sets, classes = held()
+				So(sets, ShouldResemble, []string{"b", "c"})
+				So(classes, ShouldEqual, 1)
+				So(slices.Sorted(maps.Keys(p.byRG)), ShouldResemble, []string{"c"})
 
-				l.leave(k1)
-				So(names(), ShouldBeEmpty)
-				So(l.byRG, ShouldBeEmpty)
+				p.note(k2, histPendingWhy{})
+
+				sets, _ = held()
+				So(sets, ShouldResemble, []string{"c"})
+				So(p.adj, ShouldBeEmpty)
+
+				p.note(k1, histPendingWhy{})
+
+				sets, classes = held()
+				So(sets, ShouldBeEmpty)
+				So(classes, ShouldEqual, 0)
+				So(p.byRG, ShouldBeEmpty)
+				So(p.keys, ShouldBeEmpty)
+				So(p.done, ShouldBeEmpty)
 			})
 		})
 }
@@ -293,23 +316,21 @@ func TestHistoryCountsSearchForUnnotedLiveKeysOnce(t *testing.T) {
 
 		want := segments*histLiveCostPerSeg - histCountResolveMin
 
-		// oneSearch returns how many times the segments are searched for the
-		// live keys the folder has yet to note, searching for each once.
+		// oneSearch returns how much one search of the segments for the live
+		// keys the folder has yet to note, resolving them, costs.
 		oneSearch := func() int64 {
-			keys := s.state.liveCounts.unresolvedKeys()
+			keys := s.state.pending.unresolvedKeys()
 			So(keys, ShouldHaveLength, histCountResolveMin)
 
-			return keySearchesBy(s, func() { s.segs().newestRefs(keys) })
+			return keySearchesBy(s, func() {
+				_, err := s.segs().foldedOf(keys)
+				So(err, ShouldBeNil)
+			})
 		}
 
-		// soSearchedOnce checks that the first count searches the segments for
-		// each of the keys once, and later counts and limit 1 queries for none,
-		// all counting the rest.
-		soSearchedOnce := func() {
-			once := oneSearch()
-			So(once, ShouldBeGreaterThanOrEqualTo, histCountResolveMin)
-
-			So(keySearchesBy(s, func() { So(histLiveCount(s), ShouldEqual, want) }), ShouldEqual, once)
+		// soSearchedNoMore checks that counts and limit 1 queries search the
+		// segments for no key, all counting the rest.
+		soSearchedNoMore := func() {
 			So(keySearchesBy(s, func() { So(histLiveCount(s), ShouldEqual, want) }), ShouldEqual, 0)
 			So(keySearchesBy(s, func() { So(histLimitQuery(s, 1, false).counted[""], ShouldEqual, want) }),
 				ShouldEqual, 0)
@@ -317,7 +338,11 @@ func TestHistoryCountsSearchForUnnotedLiveKeysOnce(t *testing.T) {
 
 		Convey("the first count searches the segments for each of them once, and later counts and limit 1 "+
 			"queries for none, all counting the rest", func() {
-			soSearchedOnce()
+			once := oneSearch()
+			So(once, ShouldBeGreaterThanOrEqualTo, histCountResolveMin)
+
+			So(keySearchesBy(s, func() { So(histLiveCount(s), ShouldEqual, want) }), ShouldEqual, once)
+			soSearchedNoMore()
 		})
 
 		Convey(fmt.Sprintf("%d counts made at once search the segments for each of them once between them, all "+
@@ -352,14 +377,15 @@ func TestHistoryCountsSearchForUnnotedLiveKeysOnce(t *testing.T) {
 			}
 		})
 
-		Convey("once the store is reopened, the first count searches the segments for each of them once, and "+
-			"later counts and limit 1 queries for none, all counting the rest", func() {
+		Convey("once the store is reopened, which resolves them, counts and limit 1 queries search the segments "+
+			"for none, from the first, all counting the rest", func() {
 			So(s.foldNow(), ShouldBeNil)
 			So(s.close(ctx), ShouldBeNil)
 
 			s = openLogStoreIn(ctx, dir)
 
-			soSearchedOnce()
+			So(s.state.pending.unresolvedCount(), ShouldEqual, 0)
+			soSearchedNoMore()
 		})
 	})
 }
@@ -398,24 +424,26 @@ func TestHistoryCountsSearchOpenSegmentForUnnotedLiveKeys(t *testing.T) {
 			_, err = s.storeNewJobsGuarded(ctx, again, false, nil)
 			So(err, ShouldBeNil)
 
-			Convey("the first count searches the open segment for each of them once, and the next for none, "+
-				"both counting the rest", func() {
+			Convey("the first count searches the open segment for each of them once, for its entry and its rep "+
+				"groups, examining its one rglookup there, and the next for none, both counting the rest", func() {
 				So(keySearchesBy(s, func() { So(histLiveCount(s), ShouldEqual, histLiveCostPerSeg) }),
-					ShouldEqual, histCountResolveMin)
+					ShouldEqual, 3*histCountResolveMin)
 				So(keySearchesBy(s, func() { So(histLiveCount(s), ShouldEqual, histLiveCostPerSeg) }),
 					ShouldEqual, 0)
 			})
 		})
 }
 
-// keySearchesBy returns how many times s's segments are searched for a key
-// while fn runs (see histIndex.keySearches).
+// keySearchesBy returns how many times s's segments are searched for a key,
+// and how many of their entries are walked, while fn runs (see
+// histIndex.keySearches).
 func keySearchesBy(s *logStore, fn func()) int64 {
-	before := s.segs().keySearches.Load()
+	x := s.segs()
+	before := x.keySearches.Load() + x.keyWalks.Load()
 
 	fn()
 
-	return s.segs().keySearches.Load() - before
+	return x.keySearches.Load() + x.keyWalks.Load() - before
 }
 
 // histLiveCount returns the status count of s's histGrowRepGroup.
