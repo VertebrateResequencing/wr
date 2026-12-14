@@ -106,6 +106,12 @@ var (
 	// holding no lock, before it views the store's pending keys.
 	logHistWatchHook atomic.Pointer[func()] //nolint:gochecknoglobals // a test seam
 
+	// logHistSumsHook is called by each count of a rep group's archived jobs
+	// once it has taken the segments' sums of the rep group, before it starts
+	// its watch, holding the store's histPending's applyMu shared (see
+	// logStore.watchCounts).
+	logHistSumsHook atomic.Pointer[func()] //nolint:gochecknoglobals // a test seam
+
 	// logSamplesPublishedHook is called by addSegment once it has published
 	// the new segment index, and by each fold once it has published the open
 	// segment's samples, before either makes stale the learned requirements

@@ -1498,15 +1498,18 @@ func (g *histGather) inKeys(k logKey) bool {
 // watchCounts starts a count of repGroup: it returns a watch of the commits
 // that come after now (see histWatch) and, by class, the sums of the
 // segments' count deltas of repGroup now, holding the store's histPending's
-// gate shared, so that no commit is in hand and history and what the
-// histPending holds agree. It waits for the commit or resolve in hand, if one
-// is, and holds off the next only while it takes the sums, which cost about
-// repGroup's classes.
+// applyMu shared, so that the sums hold each commit logged before the watch
+// (see histPending). It takes out of the sums, holding no lock, what the
+// commit in hand, if one is, has yet to apply to the histPending (see
+// histWatch.unset), so that they agree with what the histPending holds as of
+// the watch. It waits for no more than the change of the open segment of the
+// commit in hand, and holds off the next commit only while it takes the sums,
+// which cost about repGroup's classes.
 func (s *logStore) watchCounts(repGroup string) (*histWatch, map[histClass]int64) {
 	p := s.state.pending
 
-	p.gate.RLock()
-	defer p.gate.RUnlock()
+	p.applyMu.RLock()
+	defer p.applyMu.RUnlock()
 
 	sums := make(map[histClass]int64)
 
@@ -1518,7 +1521,16 @@ func (s *logStore) watchCounts(repGroup string) (*histWatch, map[histClass]int64
 		}
 	}
 
-	return p.watch(), sums
+	callHook(&logHistSumsHook)
+
+	w := p.watch()
+
+	for i := range w.unset {
+		w.unset[i].contribute(sums, repGroup, -1)
+		w.unset[i].before.contribute(sums, repGroup, 1)
+	}
+
+	return w, sums
 }
 
 // closedOr returns errDBClosed in place of err, a history or live read's

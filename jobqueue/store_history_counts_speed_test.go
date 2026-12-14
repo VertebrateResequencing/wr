@@ -287,61 +287,94 @@ func TestHistoryCountDuringAHalfAppliedCommit(t *testing.T) {
 
 	ctx := context.Background()
 
-	for _, n := range []int{10, 2*histPendingBatch + 1} {
-		Convey(fmt.Sprintf("Given %d jobs of rep group %s whose rglookups history has folded, then archived, "+
-			"their completions folded by a commit", n, histRaceRepGroup), t, func() {
+	for _, c := range []struct {
+		n     int
+		again bool
+	}{{10, false}, {2*histPendingBatch + 1, false}, {10, true}, {2*histPendingBatch + 1, true}} {
+		n := c.n
+
+		given := fmt.Sprintf("Given %d jobs of rep group %s whose rglookups history has folded, then archived, "+
+			"their completions folded by a commit", n, histRaceRepGroup)
+		if c.again {
+			given = fmt.Sprintf("Given %d jobs of rep group %s whose completions history has folded, then added "+
+				"again and archived again, their new completions folded by a commit", n, histRaceRepGroup)
+		}
+
+		Convey(given, t, func() {
 			pauseLogFolder()
 
 			s := openLogStoreIn(ctx, t.TempDir())
 
 			Reset(func() { So(s.close(ctx), ShouldBeNil) })
 
-			jobs := histLiveCostJobs("echo half", histRaceRepGroup, n, time.Date(2026, 12, 15, 0, 0, 0, 0, time.UTC))
+			start := time.Date(2026, 12, 15, 0, 0, 0, 0, time.UTC)
+			jobs := histLiveCostJobs("echo half", histRaceRepGroup, n, start)
 			_, err := s.storeNewJobsGuarded(ctx, jobs, false, nil)
 			So(err, ShouldBeNil)
 			So(s.foldNow(), ShouldBeNil)
 			So(archiveJobsInStore(s, histLiveCostCompleted(jobs)), ShouldBeNil)
+
+			if c.again {
+				So(s.foldNow(), ShouldBeNil)
+				So(histRaceArchiveIn(ctx, s, histRaceRepGroup, "echo half", n, false, start), ShouldBeNil)
+			}
 
 			seams := map[string]*atomic.Pointer[func()]{
 				"once the commit has changed the open segment, before the store's pending keys": &logHistCommitHook,
 				"once the commit has changed the first batch of the store's pending keys":       &logHistCommitBatchHook,
 			}
 
-			Convey("a count started once the commit has changed the open segment, before the store's pending "+
-				"keys, waits for the commit and answers as the walk does after it", func() {
-				counted := make(chan histSeamCount, 1)
+			for at, seam := range seams {
+				if n <= histPendingBatch && seam == &logHistCommitBatchHook {
+					continue
+				}
 
-				var once sync.Once
+				Convey("a count started "+at+" finishes while the commit holds the gate, waiting for none of "+
+					"its change of the store's pending keys, and answers as the walk does after it", func() {
+					counted := make(chan histSeamCount, 1)
 
-				hook := func() {
-					once.Do(func() {
+					var (
+						started  bool
+						finished bool
+					)
+
+					hook := func() {
+						if started {
+							return
+						}
+
+						started = true
+
 						go func() {
 							c, errc := histStatusCount(s, histRaceRepGroup)
 							counted <- histSeamCount{n: c, err: errc}
 						}()
 
-						// long enough for a count that did not wait to finish
 						select {
 						case c := <-counted:
+							finished = true
+
 							counted <- c
-						case <-time.After(100 * time.Millisecond):
+						case <-time.After(5 * time.Second):
 						}
-					})
-				}
+					}
 
-				logHistCommitHook.Store(&hook)
-				Reset(func() { logHistCommitHook.Store(nil) })
+					seam.Store(&hook)
+					Reset(func() { seam.Store(nil) })
 
-				So(s.foldNow(), ShouldBeNil)
+					So(s.foldNow(), ShouldBeNil)
 
-				got := <-counted
-				So(got.err, ShouldBeNil)
+					got := <-counted
 
-				want, err := walkCompleteCount(s, histRaceRepGroup)
-				So(err, ShouldBeNil)
-				So(want, ShouldEqual, n)
-				So(got.n, ShouldEqual, want)
-			})
+					So(finished, ShouldBeTrue)
+					So(got.err, ShouldBeNil)
+
+					want, err := walkCompleteCount(s, histRaceRepGroup)
+					So(err, ShouldBeNil)
+					So(want, ShouldEqual, n)
+					So(got.n, ShouldEqual, want)
+				})
+			}
 
 			for at, seam := range seams {
 				if n <= histPendingBatch && seam == &logHistCommitBatchHook {
@@ -365,6 +398,91 @@ func TestHistoryCountDuringAHalfAppliedCommit(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestHistoryCountSumsAndWatchAgree(t *testing.T) {
+	if runnermode || servermode {
+		return
+	}
+
+	ctx := context.Background()
+
+	Convey(fmt.Sprintf("Given 10 jobs of rep group %s whose rglookups history has folded, then archived",
+		histRaceRepGroup), t, func() {
+		pauseLogFolder()
+
+		s := openLogStoreIn(ctx, t.TempDir())
+
+		Reset(func() { So(s.close(ctx), ShouldBeNil) })
+
+		jobs := histLiveCostJobs("echo sums", histRaceRepGroup, 10, time.Date(2026, 12, 15, 0, 0, 0, 0, time.UTC))
+		_, err := s.storeNewJobsGuarded(ctx, jobs, false, nil)
+		So(err, ShouldBeNil)
+		So(s.foldNow(), ShouldBeNil)
+		So(archiveJobsInStore(s, histLiveCostCompleted(jobs)), ShouldBeNil)
+
+		Convey("a fold that begins once a count has taken its sums changes neither the open segment nor the "+
+			"store's pending keys before the count starts its watch, and the count answers as the walk does",
+			func() {
+				reached, counted := make(chan struct{}), make(chan struct{})
+				folded := make(chan error, 1)
+
+				var started, commitFirst, committed bool
+
+				commitHook := func() {
+					if committed {
+						return
+					}
+
+					committed = true
+
+					close(reached)
+
+					select {
+					case <-counted:
+					case <-time.After(5 * time.Second):
+					}
+				}
+
+				sumsHook := func() {
+					if started {
+						return
+					}
+
+					started = true
+
+					go func() { folded <- s.foldNow() }()
+
+					// long enough for a commit that need not wait to change
+					// the open segment
+					select {
+					case <-reached:
+						commitFirst = true
+					case <-time.After(300 * time.Millisecond):
+					}
+				}
+
+				logHistCommitHook.Store(&commitHook)
+				logHistSumsHook.Store(&sumsHook)
+				Reset(func() {
+					logHistCommitHook.Store(nil)
+					logHistSumsHook.Store(nil)
+				})
+
+				got, errc := histStatusCount(s, histRaceRepGroup)
+
+				close(counted)
+
+				So(<-folded, ShouldBeNil)
+				So(errc, ShouldBeNil)
+
+				want, err := walkCompleteCount(s, histRaceRepGroup)
+				So(err, ShouldBeNil)
+				So(want, ShouldEqual, 10)
+				So(got, ShouldEqual, want)
+				So(commitFirst, ShouldBeFalse)
+			})
+	})
 }
 
 func TestHistoryCountSearchesForFewKeysAndWalksForMany(t *testing.T) {

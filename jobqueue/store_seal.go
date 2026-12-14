@@ -394,27 +394,34 @@ func (o *histOpen) compactAttrs() {
 }
 
 // applyFold is apply without the freeze, holding the gate of o's
-// histPending, if it has one, so that no count starts while history and what
-// the histPending holds disagree (see histPending), and changing the
-// histPending once it has let go of o's lock, so that adds, which wait for
-// that lock, never wait for the histPending's change.
+// histPending, if it has one, so that commits and resolves are one at a time,
+// and its applyMu only while it changes o, so that a count's start waits for
+// no more (see histPending); it changes the histPending once it has let go of
+// o's lock, so that adds, which wait for that lock, never wait for the
+// histPending's change.
 func (o *histOpen) applyFold(blocks []uint64, d *histFoldDelta, mark histOpenMark) {
-	if o.live != nil {
-		o.live.gate.Lock()
-		defer o.live.gate.Unlock()
+	change := func() {
+		o.mu.Lock()
+		o.commits.Add(1)
+		o.blocks = append(o.blocks, blocks...)
+		d.applyTo(&o.foot)
+		o.histOpenMark = mark
+		o.mu.Unlock()
 	}
 
-	o.mu.Lock()
-	o.commits.Add(1)
-	o.blocks = append(o.blocks, blocks...)
-	d.applyTo(&o.foot)
-	o.histOpenMark = mark
-	o.mu.Unlock()
+	if o.live == nil {
+		change()
 
-	if o.live != nil {
-		callHook(&logHistCommitHook)
-		o.live.endCommit(d.folded)
+		return
 	}
+
+	o.live.gate.Lock()
+	defer o.live.gate.Unlock()
+
+	rec := o.live.applyCommit(change, d.folded)
+
+	callHook(&logHistCommitHook)
+	o.live.endCommit(rec)
 }
 
 // freeze freezes o's keys and rglookups (see apply).
