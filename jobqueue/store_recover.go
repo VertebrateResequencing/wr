@@ -128,6 +128,10 @@ func (r *logReplayer) runState(op *logOp, body []byte) error {
 	op.handedOut = runStateHandedOut(r.rs.State, r.rs.Attempts, r.rs.StartTime)
 	op.endTime = r.rs.EndTime
 
+	if op.typ == logRecComplete {
+		op.start, op.class = histTimeOf(r.rs.StartTime), internedHistClass(runStateClass(&r.rs.jobRunState))
+	}
+
 	return nil
 }
 

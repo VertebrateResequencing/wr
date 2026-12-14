@@ -745,10 +745,15 @@ func (s *logStore) readFrameRecords(frame wal.Ref, idxs map[uint32]bool,
 // inFoldBatches calls fn with each index below n, foldApplyBatch at a time
 // under the store's lock.
 func (s *logStore) inFoldBatches(n int, fn func(i int)) {
-	for start := 0; start < n; start += foldApplyBatch {
+	s.inBatchesOf(n, foldApplyBatch, fn)
+}
+
+// inBatchesOf is inFoldBatches, batch at a time.
+func (s *logStore) inBatchesOf(n, batch int, fn func(i int)) {
+	for start := 0; start < n; start += batch {
 		s.mu.Lock()
 
-		for i := start; i < min(start+foldApplyBatch, n); i++ {
+		for i := start; i < min(start+batch, n); i++ {
 			fn(i)
 		}
 

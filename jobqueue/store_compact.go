@@ -393,12 +393,18 @@ func (m *histMerge) noteAttrs(b *histFooterBuilder, i int) error {
 			return err
 		}
 
+		var run []histBuiltAttr
+
 		for _, a := range attrs {
 			if m.postingValid(a.key, i) {
-				b.addAttr(&histRGAttr{repGroup: d.name, histAttr: a, ev: math.MaxUint64})
+				run = append(run, b.builtAttr(&histRGAttr{repGroup: d.name, histAttr: a, ev: math.MaxUint64}))
 			}
 		}
+
+		b.addAttrRun(d.name, run)
 	}
+
+	b.compactAttrs()
 
 	return nil
 }

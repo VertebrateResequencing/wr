@@ -82,14 +82,29 @@ var (
 	// the rep groups of keys after each batch of them (see
 	// histOpen.lookupRGsOf), with the segment's lock released, and
 	// logHistCountBatchHook by each count after each batch of the keys it
-	// reads (see logStore.countingKeys), with the store's lock released.
+	// gathers (see logStore.countView), and once it has gathered them all,
+	// with the store's lock, and its histPending's, released.
 	logHistOpenBatchHook  atomic.Pointer[func()] //nolint:gochecknoglobals // a test seam
 	logHistCountBatchHook atomic.Pointer[func()] //nolint:gochecknoglobals // a test seam
 
 	// logHistCommitHook is called by each commit to the store's open segment
 	// once it has changed the segment, before it changes the store's
-	// histPending (see histOpen.applyFold).
-	logHistCommitHook atomic.Pointer[func()] //nolint:gochecknoglobals // a test seam
+	// histPending (see histOpen.applyFold), and logHistCommitBatchHook once
+	// it has changed the histPending for each batch of the keys it touched
+	// (see histPending.endCommit), holding the gate, with the histPending's
+	// lock released.
+	logHistCommitHook      atomic.Pointer[func()] //nolint:gochecknoglobals // a test seam
+	logHistCommitBatchHook atomic.Pointer[func()] //nolint:gochecknoglobals // a test seam
+
+	// logHistSelectHook is called by each selection of a rep group's
+	// oldest-started archived jobs before each step of its merge of
+	// attributions (see histSelection.step), holding no lock.
+	logHistSelectHook atomic.Pointer[func()] //nolint:gochecknoglobals // a test seam
+
+	// logHistWatchHook is called by each count of a rep group's archived jobs
+	// once it has started its watch of commits (see logStore.watchCounts),
+	// holding no lock, before it views the store's pending keys.
+	logHistWatchHook atomic.Pointer[func()] //nolint:gochecknoglobals // a test seam
 
 	// logSamplesPublishedHook is called by addSegment once it has published
 	// the new segment index, and by each fold once it has published the open

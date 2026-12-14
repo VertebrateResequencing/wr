@@ -137,12 +137,10 @@ type histFoldDelta struct {
 	counts   []histCountDelta
 	attrs    []histRGAttr
 
-	// folded is what history holds folded, once d is committed, of each key d
-	// touches, and rgs the rep groups whose counts d may change (see
-	// histPending.vers), which no fold frame holds, as recovery derives
-	// nothing.
+	// folded is what history holds folded, before and once d is committed,
+	// of each key d touches (see histPending.endCommit), which no fold frame
+	// holds, as recovery derives nothing.
 	folded []histKeyFolded
-	rgs    []string
 }
 
 // empty reports whether d adds nothing.
@@ -338,9 +336,13 @@ type histOpen struct {
 	// lookup of o knows o's key index is as that lookup read it.
 	commits atomic.Uint64
 
+	// attrReads counts the attributions selections have read of o's runs
+	// (see histSelection.run), as observability alone.
+	attrReads atomic.Int64
+
 	// live is the store's histPending, which each commit applied to o
-	// changes too (see histPending.vers), nil for an open
-	// segment no store queries, or until recovery has applied its commits.
+	// changes too (see histPending.endCommit), nil for an open segment no
+	// store queries, or until recovery has applied its commits.
 	live *histPending
 }
 
@@ -373,22 +375,33 @@ func readHistOpen(dir string, n uint32, path string) (*histOpen, time.Time, erro
 // changes o under, and installing the merge under it.
 func (o *histOpen) apply(blocks []uint64, d *histFoldDelta, mark histOpenMark) {
 	o.applyFold(blocks, d, mark)
+	o.compactAttrs()
 
 	if o.foot.freezeDue() {
 		o.freeze()
 	}
 }
 
+// compactAttrs compacts o's attribution runs (see histAttrRuns), merging
+// them outside o's lock, which only the folder, the one caller, changes o
+// under, and installing the merge under it.
+func (o *histOpen) compactAttrs() {
+	compacted := o.foot.compactedAttrs()
+
+	o.mu.Lock()
+	o.foot.installAttrs(compacted)
+	o.mu.Unlock()
+}
+
 // applyFold is apply without the freeze, holding the gate of o's
-// histPending, if it has one, so that it waits for a count holding it
-// shared, which no commit may overtake (see histPending), and changing the
-// histPending once it has let go of o's lock (see histPending.vers).
+// histPending, if it has one, so that no count starts while history and what
+// the histPending holds disagree (see histPending), and changing the
+// histPending once it has let go of o's lock, so that adds, which wait for
+// that lock, never wait for the histPending's change.
 func (o *histOpen) applyFold(blocks []uint64, d *histFoldDelta, mark histOpenMark) {
 	if o.live != nil {
 		o.live.gate.Lock()
 		defer o.live.gate.Unlock()
-
-		o.live.beginCommit(d.rgs)
 	}
 
 	o.mu.Lock()
@@ -400,7 +413,7 @@ func (o *histOpen) applyFold(blocks []uint64, d *histFoldDelta, mark histOpenMar
 
 	if o.live != nil {
 		callHook(&logHistCommitHook)
-		o.live.endCommit(d.folded, d.rgs)
+		o.live.endCommit(d.folded)
 	}
 }
 
@@ -583,6 +596,8 @@ func (o *histOpen) readFolds(f *os.File) (time.Time, error) {
 
 		frame.mark.end = off + wal.FrameHeader + int64(len(payload))
 		o.applyFold(blocks, &frame.delta, frame.mark)
+		o.foot.compactAttrs()
+
 		started, blocks = frame.started, nil
 
 		return nil
@@ -1030,7 +1045,7 @@ func (s *logStore) notePendingDropped(f *historyFold) {
 		keys = append(keys, f.complete[i].key)
 	}
 
-	s.inFoldBatches(len(keys), func(i int) { s.state.notePendingDropped(keys[i]) })
+	s.inBatchesOf(len(keys), histPendingBatch, func(i int) { s.state.notePendingDropped(keys[i]) })
 }
 
 // openSamplesWith returns the update that publishes the open segment's

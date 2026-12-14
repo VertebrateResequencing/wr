@@ -319,13 +319,18 @@ func TestHistoryCountsAgreeWithWalk(t *testing.T) {
 			h := newHistCountsHistory(ctx, t, seed)
 
 			Convey("every rep group's limited queries and status count agree with the per-key walk after "+
-				"every step, and in a crash copy of the store every 20 steps", func() {
+				"every step, and in a crash copy of the store every 20 steps, and what the store holds of its "+
+				"pending keys agrees with its segments and itself", func() {
 				var diffs []string
 
 				for i := range histCountsSteps {
 					So(h.step(), ShouldBeNil)
 
 					diffs = append(diffs, histCountsDisagree(h.s, fmt.Sprintf("step %d", i))...)
+
+					for _, d := range histPendingDisagree(h.s) {
+						diffs = append(diffs, fmt.Sprintf("step %d: %s", i, d))
+					}
 
 					if i%20 == 19 {
 						diffs = append(diffs, histCountsCrashCopyDisagree(ctx, t, h.s, i)...)

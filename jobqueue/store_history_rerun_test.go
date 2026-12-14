@@ -215,6 +215,7 @@ func TestHistoryQueryRerunDuringQuery(t *testing.T) {
 			"counts only the jobs it answers with", func() {
 			var readded atomic.Bool
 
+			// once the count has read the job as not live, before the selection
 			hook := func() {
 				if readded.CompareAndSwap(false, true) {
 					_, errs := s.storeNewJobsGuarded(ctx, []*Job{rerunJob()}, false, nil)
@@ -222,8 +223,8 @@ func TestHistoryQueryRerunDuringQuery(t *testing.T) {
 				}
 			}
 
-			logFrameReadHook.Store(&hook)
-			Reset(func() { logFrameReadHook.Store(nil) })
+			logHistCountHook.Store(&hook)
+			Reset(func() { logHistCountHook.Store(nil) })
 
 			page, err := s.retrieveOldestCompleteJobsByRepGroup(rerunTestRepGroup, completeJobsQuery{
 				group: func(*archivedJobFacets) (string, bool) { return "", true },

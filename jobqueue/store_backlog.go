@@ -534,7 +534,7 @@ func (st *logState) applyBacklogComplete(op, at *logOp) {
 	}
 
 	st.putOverlay(op.key, &logHistory{seq: op.seq, complete: op.ref, spec: op.backlog.spec,
-		repGroup: op.backlog.repGroup, endTime: op.endTime})
+		repGroup: op.backlog.repGroup, endTime: op.endTime, start: op.start, class: op.class})
 	st.history[op.key] = op.seq
 }
 

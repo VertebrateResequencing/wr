@@ -170,9 +170,11 @@ type histFooterBuilder struct {
 
 	// rgCounts are the segment's count deltas, by rep group and the index of
 	// their class in classes, and attrs its attributions, by rep group (see
-	// store_history_counts.go).
-	rgCounts map[string]map[uint32]int64
-	attrs    map[string]*[]histBuiltAttr
+	// store_history_counts.go), and attrsAdded the rep groups attributions
+	// were added to since the last compactAttrs.
+	rgCounts   map[string]map[uint32]int64
+	attrs      map[string]*histAttrRuns
+	attrsAdded []string
 
 	// mergedFrom is, of a merge's builder, the number of the first segment it
 	// merges (see histFooter).
@@ -193,7 +195,7 @@ func newHistFooterBuilder() histFooterBuilder {
 		groupEnds:     make(map[string]int64),
 		classIdx:      make(map[histClass]uint32),
 		rgCounts:      make(map[string]map[uint32]int64),
-		attrs:         make(map[string]*[]histBuiltAttr),
+		attrs:         make(map[string]*histAttrRuns),
 	}
 }
 

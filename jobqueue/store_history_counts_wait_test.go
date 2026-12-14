@@ -265,67 +265,76 @@ func TestHistoryCountDuringABacklogFold(t *testing.T) {
 		go func() { folded <- s.foldNow() }()
 
 		live := s.state.pending
-		ver := func() uint64 { return live.verOf(histRaceRepGroup) }
 
-		// writerWaiting reports whether a commit waits for the gate a count
-		// holds shared.
-		writerWaiting := func() bool {
-			if live.gate.TryRLock() {
-				live.gate.RUnlock()
+		var commits atomic.Int64
 
-				return false
-			}
-
-			return true
-		}
+		counted := func() { commits.Add(1) }
+		logHistCommitHook.Store(&counted)
+		Reset(func() { logHistCommitHook.Store(nil) })
 
 		for name, count := range map[string]func(*logStore, string) (int, error){
 			"a status count": histStatusCount, "a limit 1 query": histLimitOneCount,
 		} {
-			Convey(fmt.Sprintf("%s that each chunk's commit overtakes takes %d tries, holding the next commit "+
-				"off during the last, and counts as the walk does then, with the fold still going",
-				name, histCountTries+1), func() {
+			Convey(name+" during which chunks' commits of its own backlog come, between its batches of keys and "+
+				"after it has read them, is taken once, holding no commit off, counts as the walk does, and "+
+				"returns with the fold still going", func() {
 				var (
-					tries, wantAtLast  int
-					overtaken, heldOff bool
-					walkErr            error
-					atLast             uint64
+					tries, batches    int
+					stepped, gateFree bool
+					want              int
+					walkErr           error
 				)
 
-				hook := func() {
-					tries++
+				// step lets the fold commit one more chunk, and notes whether
+				// the gate, which commits wait on, was free meanwhile
+				step := func() bool {
+					c := commits.Load()
 
-					v := ver()
+					ok := stepper.step(func() bool { return commits.Load() > c })
 
-					switch {
-					case tries <= histCountTries:
-						overtaken = stepper.step(func() bool { return ver() > v })
-					case tries == histCountTries+1:
-						heldOff = stepper.step(func() bool { return writerWaiting() || ver() > v }) && ver() == v
-						wantAtLast, walkErr = walkCompleteCount(s, histRaceRepGroup)
-						atLast = v
+					if live.gate.TryLock() {
+						live.gate.Unlock()
+					} else {
+						ok = false
+					}
+
+					return ok
+				}
+
+				batch := func() {
+					if batches++; batches == 1 {
+						stepped = step()
 					}
 				}
 
+				hook := func() {
+					if tries++; tries == 1 {
+						gateFree = step()
+						want, walkErr = walkCompleteCount(s, histRaceRepGroup)
+					}
+				}
+
+				logHistCountBatchHook.Store(&batch)
 				logHistCountHook.Store(&hook)
-				Reset(func() { logHistCountHook.Store(nil) })
+				Reset(func() {
+					logHistCountBatchHook.Store(nil)
+					logHistCountHook.Store(nil)
+				})
 
 				got, finished := histCountBeforeRelease(stepper.finish, func() (int, error) {
 					return count(s, histRaceRepGroup)
 				})
 
+				logHistCountBatchHook.Store(nil)
 				logHistCountHook.Store(nil)
 
 				So(finished, ShouldBeTrue)
 				So(got.err, ShouldBeNil)
-				So(overtaken, ShouldBeTrue)
-				So(heldOff, ShouldBeTrue)
-				So(tries, ShouldEqual, histCountTries+1)
+				So(stepped, ShouldBeTrue)
+				So(gateFree, ShouldBeTrue)
+				So(tries, ShouldEqual, 1)
 				So(walkErr, ShouldBeNil)
-				So(got.n, ShouldEqual, wantAtLast)
-
-				// the commit the last try held off goes on once the count returns
-				So(pollUntilFor(logSyncHoldWait, func() bool { return ver() > atLast }), ShouldBeTrue)
+				So(got.n, ShouldEqual, want)
 
 				select {
 				case err := <-folded:

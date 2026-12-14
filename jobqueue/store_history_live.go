@@ -41,12 +41,14 @@ package jobqueue
 // folder resolves those that became pending since its last chunk, and a count
 // those it finds if many have; each commit replaces what it holds of each key
 // the commit touches with what the commit's derivation found, once it has
-// changed the open segment (see histPending.vers). A count of rep group R
-// corrects for the pending keys folded under R that are not live with a
-// history entry (byRG), R's unfolded rglookups and the unresolved keys, and
-// takes out of the sums, in one go, what history holds of the others folded
-// under R (adj), so that its cost is that of R's own pending keys, however
-// many other rep groups' there are, and of the live keys run again.
+// changed the open segment. A count of rep group R corrects for the pending
+// keys folded under R that are not live with a history entry (byRG), R's
+// unfolded rglookups and the unresolved keys, and takes out of the sums, in
+// one go, what history holds of the others folded under R (adj), so that its
+// cost is that of R's own pending keys, however many other rep groups' there
+// are, and of the live keys run again. Commits go on while it reads them:
+// histPending logs what each changes while a count watches (see histWatch),
+// so that the count corrects for them rather than being taken again.
 //
 // History of the problem: the 2g.3 fix's review (2026-12-11) found a count
 // that corrected for each live key with a history entry, store-wide,
@@ -60,27 +62,36 @@ package jobqueue
 // groups), held the open segment's lock across that search so that adds
 // stalled behind the folder waiting for it (8s), and that a commit's
 // derivation searched every segment for each key it folded, making a backlog's
-// fold 2.6 times as slow.
+// fold 2.6 times as slow; its fifth (2026-12-14), that a count of a rep group
+// whose own backlog the folder was folding was overtaken by every commit, so
+// its last try held off the folder for as long as a count of the backlog
+// took (seconds at 1M jobs), and a limit query filtered and sorted every
+// attribution of the open segment holding its lock, stalling the folder and
+// the adds behind it.
 
 import (
 	"iter"
-	"maps"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 )
 
 const (
-	// histPendingVersMax is how many rep groups' vers histPending keeps
-	// before it forgets them all (see verOf), so that they do not grow with
-	// every rep group ever committed.
-	histPendingVersMax = 1 << 16
-
 	// histPendingBatch is how many keys a reader or writer of histPending, or
 	// of the store's state with it, handles per hold of their locks, so that
-	// no other, such as the reducer on a job's path, waits long for one.
-	histPendingBatch = 1024
+	// no other, such as the reducer on a job's path, waits long for one: each
+	// key costs several lookups of maps as big as a backlog, and the reducer
+	// waits for histPending's lock holding the store's, which the adds and
+	// archives behind it wait for.
+	histPendingBatch = 256
+
+	// histShrinkRatio is how many times fewer keys than its peak a map of
+	// histPending's holds before it is made again, if it held at least
+	// histShrinkMin (see shrinkDue).
+	histShrinkRatio = 8
+	histShrinkMin   = 1024
 )
 
 // histFolded is what history has folded of a key: the rep groups its
@@ -102,20 +113,48 @@ func (f *histFolded) completion() *histEntryFacts {
 	return &f.histEntryFacts
 }
 
-// classIf returns f's class, or, without classes, the zero class.
-func (f *histFolded) classIf(classes bool) histClass {
-	if !classes {
-		return histClass{}
+// contribute adds delta to counts of the class of f's completion, if f
+// counts in repGroup: it has a completion and an rglookup under repGroup.
+func (f *histFolded) contribute(counts map[histClass]int64, repGroup string, delta int64) {
+	if f.has && slices.Contains(f.rgs, repGroup) {
+		counts[f.class] += delta
 	}
-
-	return f.class
 }
 
-// histKeyFolded is what a commit makes history hold folded of key (see
-// histFoldDelta.derive).
+// histKeyFolded is what a commit makes history hold folded of key, and what
+// history held folded of it before the commit (see histFoldDelta.derive).
 type histKeyFolded struct {
 	key logKey
 	histFolded
+	before histFolded
+}
+
+// histCommitted is a commit's record in histPending's log (see histWatch):
+// what it made history hold folded of each key it touched, of which endCommit
+// has applied the first set to histPending.
+type histCommitted struct {
+	folded []histKeyFolded
+	set    int
+}
+
+// histLogPos is a position in histPending's log: past the records before
+// rec, and the first off keys of record rec, both counted from the first
+// record histPending ever logged.
+type histLogPos struct {
+	rec, off int
+}
+
+// notBefore reports whether pos is at or after at.
+func (pos histLogPos) notBefore(at histLogPos) bool {
+	return pos.rec > at.rec || (pos.rec == at.rec && pos.off >= at.off)
+}
+
+// histWatch is a count's watch of the commits that come after it began (see
+// logStore.watchCounts): from at, histPending logs what each commit changes,
+// until the count stops watching.
+type histWatch struct {
+	at      histLogPos
+	movesAt int
 }
 
 // histPendingKey is what histPending holds of a pending key: why it is
@@ -149,16 +188,24 @@ type histRGSet struct {
 	refs  int
 }
 
-// histClassRef is a class histPending holds, and how many of its keys'
-// completions are of it.
+// histClassRef is a class histPending holds, the class's interned pointer
+// (see internedHistClass), and how many of its keys' completions are of it.
 type histClassRef struct {
-	class histClass
-	refs  int
+	class    histClass
+	interned *histClass
+	refs     int
 }
 
 // histPendingWhy is why a key is pending (see histPendingKey).
 type histPendingWhy struct {
 	unfolded, liveHist bool
+}
+
+// histCommitSpan is what a commit logged made history hold folded of the
+// keys it touched from at, as far as endCommit has applied them.
+type histCommitSpan struct {
+	at     histLogPos
+	folded []histKeyFolded
 }
 
 // histPending is what history has folded of the store's pending keys (see
@@ -170,27 +217,28 @@ type histPendingWhy struct {
 // history entry and has no record history has yet to fold, so that it is in
 // no count's corrections and in adj only. Its rep group sets and classes are
 // interned (sets, classes), each held until no key has it, so that a key's
-// entries hold no pointer the collector scans.
+// entries hold no pointer the collector scans. keys, done and byRG's maps are
+// made again once they hold far fewer keys than they once did (see shrink),
+// as a map keeps the room it once needed.
 //
-// vers count the commits applied to history by each rep group whose count
-// each may change: a commit sets the ver of each to a new number as it
-// begins, and again once it ends, noting each meanwhile in committing, so a
-// count of a rep group that reads its ver the same before and after, and
-// finds it not in committing before, read history unchanged between, as far
-// as its count goes, whatever commits of other rep groups came meanwhile. A
-// rep group with no ver has verFloor, the number after which vers were last
-// forgotten. A commit changes the open segment between, holding its lock, and
-// what p holds of its keys after, so that the segment's lock, which adds wait
-// for, is not held while p changes.
+// A commit changes the open segment, holding its lock, then what p holds of
+// the keys it touched, a batch at a time, so that the segment's lock, which
+// adds wait for, is not held while p changes. While a count watches (see
+// histWatch), it also logs, in the same batches, what history holds folded of
+// each key before and after it (log, whose first record is the logBase'th ever
+// logged), so that the log and what p holds agree at every hold of mu, and a
+// count reads what each commit since it began changed rather than being taken
+// again (see logStore.viewCounting). Each commit lets go of the records no
+// watch needs any more.
 //
-// gate is what makes a commit wait for a count, and a count wait for a
-// commit, never for a fold: each commit applies, and each resolve installs,
-// holding it, and a count that commits have overtaken too often (see
-// logStore.viewHistoryCounting) holds it shared, so that none can, and waits
-// only for the commit or resolve in hand.
+// gate is what keeps a count's start from a commit in hand: each commit
+// applies, and each resolve installs, holding it, and a count holds it shared
+// only to take the sums of the segments' count deltas and start its watch, so
+// that it waits for the commit or resolve in hand, if one is, and the folder
+// never waits for more than that.
 //
-// mu is a leaf: its holders take no other lock. gate is taken before the
-// store's lock, the open segment's lock and mu.
+// mu's holders take no other lock but watchMu, then movesMu, a leaf. gate is
+// taken before the store's lock, the open segment's lock and mu.
 type histPending struct {
 	mu         sync.RWMutex
 	keys       map[logKey]histPendingKey
@@ -207,19 +255,66 @@ type histPending struct {
 	freeClass []uint32
 	lastClass uint32
 
-	vers              map[string]uint64
-	commits, verFloor uint64
-	committing        map[string]struct{}
+	// peak is the most keys that keys has held since it was made, and rgPeak
+	// the most each of byRG's maps has (see shrinkDue).
+	peak   int
+	rgPeak map[string]int
+
+	log     []*histCommitted
+	logBase int
+
+	// moves are the keys whose standing in byRG or unresolved, or in the
+	// store's unfolded rglookups, changed while a count watched, the first
+	// the movesBase'th ever noted, so that a count gathers its keys a batch
+	// at a time and then takes again those that moved meanwhile (see
+	// logStore.countView); movesMu, a leaf, guards them, as the reducer notes
+	// moves holding the store's lock and a commit holding mu; watching is how
+	// many watch.
+	movesMu   sync.Mutex
+	moves     []logKey
+	movesBase int
+	watching  atomic.Int64
+
+	// watches are the counts' watches (see histWatch), which watchMu guards,
+	// so that a count's end takes no lock a count's batches or the reducer
+	// hold.
+	watchMu sync.Mutex
+	watches map[*histWatch]struct{}
 
 	gate sync.RWMutex
 }
 
 // newHistPending returns a histPending of no keys.
 func newHistPending() *histPending {
-	p := &histPending{vers: make(map[string]uint64), committing: make(map[string]struct{})}
+	p := &histPending{watches: make(map[*histWatch]struct{})}
 	p.clear()
 
 	return p
+}
+
+// moved notes k as a move (see histPending.moves), if a count watches. The
+// reducer calls it as it changes the store's unfolded rglookups of k, holding
+// the store's lock, and p as it changes byRG or unresolved, holding mu. A move
+// that a watch begun meanwhile does not see changed the maps before the count
+// gathers from them.
+func (p *histPending) moved(k logKey) {
+	if p.watching.Load() == 0 {
+		return
+	}
+
+	p.movesMu.Lock()
+	p.moves = append(p.moves, k)
+	p.movesMu.Unlock()
+}
+
+// movesSince returns the moves noted since at, and where the moves are now.
+// The caller holds the store's lock and mu, so that none is noted meanwhile,
+// and watches from at or before.
+func (p *histPending) movesSince(at int) ([]logKey, int) {
+	p.movesMu.Lock()
+	defer p.movesMu.Unlock()
+
+	return p.moves[at-p.movesBase:], p.movesBase + len(p.moves)
 }
 
 // clear forgets every key and interned set and class.
@@ -227,6 +322,7 @@ func (p *histPending) clear() {
 	p.keys, p.done, p.unresolved = make(map[logKey]histPendingKey), make(map[logKey]histDone),
 		make(map[logKey]struct{})
 	p.byRG, p.adj = make(map[string]map[logKey]struct{}), make(map[string]map[histClass]int64)
+	p.peak, p.rgPeak = 0, make(map[string]int)
 	p.sets, p.setIdx, p.freeSets = []histRGSet{{}}, make(map[string]uint32), nil
 	p.classes, p.classIdx, p.freeClass = nil, make(map[histClass]uint32), nil
 }
@@ -254,6 +350,8 @@ func (p *histPending) reset(liveHist iter.Seq[logKey], unfolded []iter.Seq[logKe
 		}
 	}
 
+	p.peak = len(p.keys)
+
 	return keysOfSet(p.keys)
 }
 
@@ -269,24 +367,117 @@ func keysOfSet[V any](set map[logKey]V) []logKey {
 	return keys
 }
 
-// histCountView is what a count of a rep group takes, at one moment, of the
-// store's pending keys (see historyRead.classCounts): adj's counts of the rep
-// group, its ver (see verOf), and the keys whose answer the count corrects
-// for (cands): those in byRG under it, its unfolded rglookups and the
-// unresolved keys. A key in adj then is in none of cands, so whatever it does
-// later, a count either takes it out by adj or corrects for it, never both.
+// committedSpans returns what each commit logged since at made history hold
+// folded of the keys it touched, as far as endCommit has applied them. The
+// caller watches from at or before.
+func (p *histPending) committedSpans(at histLogPos) []histCommitSpan {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+
+	var spans []histCommitSpan
+
+	for i := at.rec - p.logBase; i < len(p.log); i++ {
+		rec, from := p.log[i], 0
+		if p.logBase+i == at.rec {
+			from = at.off
+		}
+
+		if rec.set > from {
+			spans = append(spans, histCommitSpan{at: histLogPos{rec: p.logBase + i, off: from},
+				folded: rec.folded[from:rec.set]})
+		}
+	}
+
+	return spans
+}
+
+// renote is noteLocked of k, which p tracks as e, for why, which differs,
+// noting a move (see moved) if that changes whether it is counted.
+func (p *histPending) renote(k logKey, e histPendingKey, why histPendingWhy) {
+	counted := e.counted()
+
+	p.index(k, &e, -1)
+	e.unfolded, e.liveHist = why.unfolded, why.liveHist
+	p.index(k, &e, 1)
+	p.keys[k] = e
+
+	if e.counted() != counted {
+		p.moved(k)
+	}
+}
+
+// histCountView is what a count of a rep group takes, as of one moment, of
+// the store's pending keys (see historyRead.classCounts): adj's counts of the
+// rep group, the sums of the segments' count deltas of it as history held
+// them then (sums), and the keys whose answer the count corrects for: those
+// in byRG under it, its unfolded rglookups and the unresolved keys (see
+// logStore.countView), each by the index in keys of what the count read of it,
+// or -1 if it was not pending when the count read it (cset). A key in adj
+// then is not in cset, so whatever it does later, a count either takes it out
+// by adj or corrects for it, never both. from is where histPending's log was
+// when the count began, and at where it was then (see histWatch).
 type histCountView struct {
-	adj   map[histClass]int64
-	ver   uint64
-	cands []logKey
+	adj      map[histClass]int64
+	sums     map[histClass]int64
+	cset     map[logKey]int32
+	from, at histLogPos
 
-	// dirty is whether a commit that may change the count was in hand, so
-	// that history and p may not agree (see histPending.vers).
-	dirty bool
-
-	// keys is what the count read of each of cands that was pending when it
-	// read it (see logStore.countingKeys).
+	// keys is what the count read of each of its keys that was pending when
+	// it read it, those that left its keys since marked gone.
 	keys []histCountKey
+}
+
+// isDelta reports whether k is a delta key of v's count: one of its keys,
+// pending when the count read it, with an overlay entry, or looked up under
+// the count's rep group by an rglookup or dropped by a modify history had
+// yet to fold, so that a selection takes its answer from the count, not from
+// its attributions (see historyRead.isDeltaKey).
+func (v *histCountView) isDelta(k logKey) bool {
+	i, ok := v.cset[k]
+
+	return ok && i >= 0 && v.keys[i].delta()
+}
+
+// foldedSince returns, of each of v's keys a commit logged since from
+// touched, what history holds folded after the last such commit, and adds to
+// counts, of repGroup, for each that a commit logged since v was taken (at)
+// touched, what history holds folded after the last of those, less what it
+// held before the first, all from one look at p's log, so that what it adds
+// and what it returns agree.
+func (v *histCountView) foldedSince(p *histPending, repGroup string,
+	counts map[histClass]int64,
+) map[logKey]*histFolded {
+	last := make(map[logKey]*histFolded)
+
+	for _, span := range p.committedSpans(v.from) {
+		for i := range span.folded {
+			if t := &span.folded[i]; v.holds(t.key) {
+				last[t.key] = &t.histFolded
+				v.addCommitted(counts, repGroup, span.at, i, t)
+			}
+		}
+	}
+
+	return last
+}
+
+// addCommitted adds to counts, of repGroup, what t, the ith key of a span of
+// a commit logged at at, made history hold folded of its key, less what it
+// held before, if it comes at or after v.at, when v was taken.
+func (v *histCountView) addCommitted(counts map[histClass]int64, repGroup string, at histLogPos, i int,
+	t *histKeyFolded,
+) {
+	if (histLogPos{rec: at.rec, off: at.off + i}).notBefore(v.at) {
+		t.contribute(counts, repGroup, 1)
+		t.before.contribute(counts, repGroup, -1)
+	}
+}
+
+// holds reports whether k is one of v's keys.
+func (v *histCountView) holds(k logKey) bool {
+	_, ok := v.cset[k]
+
+	return ok
 }
 
 // foldedOf returns what x holds folded of each of keys, which are sorted,
@@ -348,11 +539,10 @@ func (p *histPending) noteLocked(k logKey, e histPendingKey, ok bool, why histPe
 	case !ok:
 		p.keys[k] = histPendingKey{unfolded: why.unfolded, liveHist: why.liveHist}
 		p.unresolved[k] = struct{}{}
+		p.moved(k)
+		p.peak = max(p.peak, len(p.keys))
 	case e.unfolded != why.unfolded || e.liveHist != why.liveHist:
-		p.index(k, &e, -1)
-		e.unfolded, e.liveHist = why.unfolded, why.liveHist
-		p.index(k, &e, 1)
-		p.keys[k] = e
+		p.renote(k, e, why)
 	}
 }
 
@@ -371,12 +561,40 @@ func (p *histPending) noteDropped(k logKey, unfolded func() bool) {
 	p.noteLocked(k, e, ok, histPendingWhy{unfolded: unfolded(), liveHist: e.liveHist})
 }
 
-// forget forgets k, whose entry is e.
+// forget forgets k, whose entry is e, making keys and done again once they
+// hold far fewer keys than they once did (see shrinkDue).
 func (p *histPending) forget(k logKey, e *histPendingKey) {
+	if e.resolved && !e.counted() {
+		p.moved(k)
+	}
+
 	p.index(k, e, -1)
 	p.release(k, e)
 	delete(p.keys, k)
 	p.resolved(k)
+
+	if shrinkDue(len(p.keys), p.peak) {
+		p.keys, p.done, p.peak = remade(p.keys), remade(p.done), len(p.keys)
+	}
+}
+
+// shrinkDue reports whether a map of n keys that once held peak is to be
+// made again, as a map keeps the room it once needed: it holds an eighth of
+// its peak or fewer, which costs a copy of those, once each time it shrinks
+// eightfold, and its peak was at least histShrinkMin keys.
+func shrinkDue(n, peak int) bool {
+	return peak >= histShrinkMin && n*histShrinkRatio <= peak
+}
+
+// remade returns a map of m's entries with room for them alone: maps.Clone
+// keeps whatever room m has.
+func remade[K comparable, V any](m map[K]V) map[K]V {
+	r := make(map[K]V, len(m))
+	for k, v := range m {
+		r[k] = v
+	}
+
+	return r
 }
 
 // index adds delta, 1 or -1, of resolved key k, whose entry is e, to byRG or
@@ -397,27 +615,41 @@ func (p *histPending) index(k logKey, e *histPendingKey, delta int64) {
 }
 
 // indexByRG adds k to byRG under each of rgs, if delta is 1, or takes it out
-// of them, if -1.
+// of them, if -1, making a rep group's map again once it holds far fewer keys
+// than it once did (see shrunk).
 func (p *histPending) indexByRG(rgs []string, k logKey, delta int64) {
 	for _, rg := range rgs {
-		keys := p.byRG[rg]
-
 		if delta < 0 {
-			delete(keys, k)
-
-			if len(keys) == 0 {
-				delete(p.byRG, rg)
-			}
-
-			continue
+			p.unindexByRG(rg, k)
+		} else {
+			p.indexInRG(rg, k)
 		}
+	}
+}
 
-		if keys == nil {
-			keys = make(map[logKey]struct{})
-			p.byRG[rg] = keys
-		}
+// indexInRG adds k to byRG under rg.
+func (p *histPending) indexInRG(rg string, k logKey) {
+	keys := p.byRG[rg]
+	if keys == nil {
+		keys = make(map[logKey]struct{})
+		p.byRG[rg] = keys
+	}
 
-		keys[k] = struct{}{}
+	keys[k] = struct{}{}
+	p.rgPeak[rg] = max(p.rgPeak[rg], len(keys))
+}
+
+// unindexByRG takes k out of byRG under rg.
+func (p *histPending) unindexByRG(rg string, k logKey) {
+	keys := p.byRG[rg]
+	delete(keys, k)
+
+	switch {
+	case len(keys) == 0:
+		delete(p.byRG, rg)
+		delete(p.rgPeak, rg)
+	case shrinkDue(len(keys), p.rgPeak[rg]):
+		p.byRG[rg], p.rgPeak[rg] = remade(keys), len(keys)
 	}
 }
 
@@ -491,6 +723,8 @@ func histRGSetKey(rgs []string) string {
 
 // set makes f what k, whose entry is e, resolved, holds folded, indexing it.
 func (p *histPending) set(k logKey, e *histPendingKey, f *histFolded) {
+	wasResolved, rgsBefore := e.resolved, p.sets[e.rgs].names
+
 	p.index(k, e, -1)
 	p.release(k, e)
 
@@ -503,6 +737,10 @@ func (p *histPending) set(k logKey, e *histPendingKey, f *histFolded) {
 	p.index(k, e, 1)
 	p.keys[k] = *e
 	p.resolved(k)
+
+	if wasResolved && !e.counted() && !slices.Equal(rgsBefore, p.sets[e.rgs].names) {
+		p.moved(k)
+	}
 }
 
 // resolved takes k out of unresolved, which it replaces once empty, as a map
@@ -513,6 +751,7 @@ func (p *histPending) resolved(k logKey) {
 	}
 
 	delete(p.unresolved, k)
+	p.moved(k)
 
 	if len(p.unresolved) == 0 {
 		p.unresolved = make(map[logKey]struct{})
@@ -583,7 +822,7 @@ func (p *histPending) takeClass(cl histClass) uint32 {
 	}
 
 	cl = cl.owned()
-	ref := histClassRef{class: cl, refs: 1}
+	ref := histClassRef{class: cl, interned: internedHistClass(cl), refs: 1}
 
 	var i uint32
 
@@ -635,87 +874,127 @@ func (p *histPending) foldedOf(keys []logKey) ([]histFolded, []bool) {
 	return folded, known
 }
 
-// beginCommit counts a commit in the vers of rgs, the rep groups whose counts
-// it may change, and notes it as in hand until endCommit, so that a count of
-// one of them that reads history while the commit changes it, a part at a
-// time, is taken again (see histCountView.dirty). The caller holds the gate.
-func (p *histPending) beginCommit(rgs []string) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-
-	p.bumpVers(rgs)
-
-	for _, rg := range rgs {
-		if _, ok := p.committing[rg]; !ok {
-			p.committing[strings.Clone(rg)] = struct{}{}
-		}
-	}
-}
-
 // endCommit makes what p holds of each pending key a commit touched what
 // history now holds folded of it, as touched says, resolving it if it was
-// not, a batch of keys at a time, then counts the commit in the vers of rgs
-// again, and notes it as no longer in hand. The caller holds the gate, and
-// has applied the commit to the open segment since beginCommit.
-func (p *histPending) endCommit(touched []histKeyFolded, rgs []string) {
+// not, a batch of keys at a time, and, while a count watches, logs touched in
+// the same batches (see histPending). The caller holds the gate, and has
+// applied the commit to the open segment.
+func (p *histPending) endCommit(touched []histKeyFolded) {
+	var rec *histCommitted
+
 	for start := 0; start < len(touched); start += histPendingBatch {
+		end := min(start+histPendingBatch, len(touched))
+
 		p.mu.Lock()
 
-		for i := start; i < min(start+histPendingBatch, len(touched)); i++ {
-			t := &touched[i]
+		if start == 0 && p.trimLog() {
+			rec = &histCommitted{folded: touched}
+			p.log = append(p.log, rec)
+		}
 
-			if e, ok := p.keys[t.key]; ok {
-				p.set(t.key, &e, &t.histFolded)
-			}
+		p.setTouched(touched[start:end])
+
+		if rec != nil {
+			rec.set = end
 		}
 
 		p.mu.Unlock()
-	}
-
-	p.mu.Lock()
-	defer p.mu.Unlock()
-
-	p.bumpVers(rgs)
-
-	for _, rg := range rgs {
-		delete(p.committing, rg)
+		callHook(&logHistCommitBatchHook)
 	}
 }
 
-// bumpVers sets the vers of rgs to a new commit number, forgetting every ver
-// once there are too many. The caller holds mu.
-func (p *histPending) bumpVers(rgs []string) {
-	p.commits++
+// setTouched makes what p holds of each of touched it tracks what history
+// holds folded of it. The caller holds mu.
+func (p *histPending) setTouched(touched []histKeyFolded) {
+	for i := range touched {
+		t := &touched[i]
 
-	for _, rg := range rgs {
-		if _, ok := p.vers[rg]; !ok {
-			rg = strings.Clone(rg)
+		if e, ok := p.keys[t.key]; ok {
+			p.set(t.key, &e, &t.histFolded)
 		}
-
-		p.vers[rg] = p.commits
-	}
-
-	if len(p.vers) > histPendingVersMax {
-		p.vers, p.verFloor = make(map[string]uint64), p.commits
 	}
 }
 
-// verOf returns the number of the last commit that may have changed the
-// count of repGroup, or one after which none has.
-func (p *histPending) verOf(repGroup string) uint64 {
+// watch starts a watch of the commits that come after now. The caller holds
+// the gate shared, so that no commit is in hand, nor changes the log, which
+// only commits do.
+func (p *histPending) watch() *histWatch {
 	p.mu.RLock()
 	defer p.mu.RUnlock()
 
-	return p.verOfLocked(repGroup)
+	p.watchMu.Lock()
+	defer p.watchMu.Unlock()
+
+	p.movesMu.Lock()
+	defer p.movesMu.Unlock()
+
+	w := &histWatch{at: histLogPos{rec: p.logBase + len(p.log)}, movesAt: p.movesBase + len(p.moves)}
+	p.watches[w] = struct{}{}
+	p.watching.Add(1)
+
+	return w
 }
 
-// verOfLocked is verOf, the caller holding mu.
-func (p *histPending) verOfLocked(repGroup string) uint64 {
-	if v, ok := p.vers[repGroup]; ok {
-		return v
+// unwatch stops w. The next commit lets go of the log's records and the moves
+// no other watch needs (see trimLog).
+func (p *histPending) unwatch(w *histWatch) {
+	p.watchMu.Lock()
+	defer p.watchMu.Unlock()
+
+	delete(p.watches, w)
+	p.watching.Add(-1)
+}
+
+// trimLog lets go of the log's records, and the moves, that no watch needs,
+// and reports whether any count watches. The caller holds the gate and mu.
+func (p *histPending) trimLog() bool {
+	p.watchMu.Lock()
+	p.movesMu.Lock()
+
+	oldest, oldestMove := p.logBase+len(p.log), p.movesBase+len(p.moves)
+	for w := range p.watches {
+		oldest, oldestMove = min(oldest, w.at.rec), min(oldestMove, w.movesAt)
 	}
 
-	return p.verFloor
+	if drop := oldestMove - p.movesBase; drop > 0 {
+		p.moves, p.movesBase = slices.Clone(p.moves[drop:]), oldestMove
+	}
+
+	watched := len(p.watches) > 0
+
+	p.movesMu.Unlock()
+	p.watchMu.Unlock()
+
+	if drop := oldest - p.logBase; drop > 0 {
+		clear(p.log[:drop])
+		p.log, p.logBase = p.log[drop:], oldest
+	}
+
+	if len(p.log) == 0 {
+		p.log = nil
+	}
+
+	return watched
+}
+
+// committedSinceLocked is committedSince, the caller holding mu.
+func (p *histPending) committedSinceLocked(at histLogPos) ([][]histKeyFolded, histLogPos) {
+	var since [][]histKeyFolded
+
+	for i := at.rec - p.logBase; i < len(p.log); i++ {
+		rec, from := p.log[i], 0
+		if p.logBase+i == at.rec {
+			from = at.off
+		}
+
+		if rec.set > from {
+			since = append(since, rec.folded[from:rec.set])
+		}
+
+		at = histLogPos{rec: p.logBase + i, off: rec.set}
+	}
+
+	return since, at
 }
 
 // unresolvedKeys returns p's unresolved keys, sorted.
@@ -749,33 +1028,6 @@ func (p *histPending) install(keys []logKey, folded []histFolded) {
 
 		p.mu.Unlock()
 	}
-}
-
-// view returns p's histCountView of repGroup, whose unfolded rglookups are
-// lookups. The caller holds the store's lock, which the reducer changes p and
-// lookups under, so that they agree. It copies maps, which is fast, and
-// reads none of their keys' entries, which a count does later in batches (see
-// logStore.countKeys).
-func (p *histPending) view(repGroup string, lookups map[logKey]uint64) (*histCountView, map[logKey]uint64,
-	map[logKey]struct{}, map[logKey]struct{},
-) {
-	p.mu.RLock()
-	defer p.mu.RUnlock()
-
-	_, dirty := p.committing[repGroup]
-	v := &histCountView{adj: maps.Clone(p.adj[repGroup]), ver: p.verOfLocked(repGroup), dirty: dirty}
-
-	return v, clonedUnlessEmpty(lookups), clonedUnlessEmpty(p.byRG[repGroup]), clonedUnlessEmpty(p.unresolved)
-}
-
-// clonedUnlessEmpty returns a clone of m, or nil if m is empty, whose clone
-// would hold as much room as m, however much it once needed.
-func clonedUnlessEmpty[V any](m map[logKey]V) map[logKey]V {
-	if len(m) == 0 {
-		return nil
-	}
-
-	return maps.Clone(m)
 }
 
 // resolvePendingForCount resolves the pending keys the store's histPending

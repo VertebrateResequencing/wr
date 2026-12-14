@@ -94,11 +94,8 @@ func TestHistoryPendingForgetsRepGroupsNoKeyHas(t *testing.T) {
 
 			Convey("they hold no rep group set or class once a commit leaves no key with it, nor once its keys "+
 				"stop being pending", func() {
-				rgs := []string{"a", "b", "c"}
-				p.beginCommit(rgs)
 				p.endCommit([]histKeyFolded{{key: k1, histFolded: histFolded{rgs: []string{"c"},
-					histEntryFacts: histEntryFacts{class: failed}, has: true}}}, rgs)
-				So(p.committing, ShouldBeEmpty)
+					histEntryFacts: histEntryFacts{class: failed}, has: true}}})
 
 				sets, classes = held()
 				So(sets, ShouldResemble, []string{"b", "c"})

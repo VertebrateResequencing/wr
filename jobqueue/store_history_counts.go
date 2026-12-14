@@ -63,6 +63,7 @@ package jobqueue
 // frames and footers is in store_history_counts_encoding.go.
 
 import (
+	"cmp"
 	"encoding/binary"
 	"fmt"
 	"maps"
@@ -147,13 +148,6 @@ func histLoneRG(lone map[string][]string, rg string) []string {
 	}
 
 	return s
-}
-
-// histLoneRGs adds to lone a slice of each of rgs alone, if it has none.
-func histLoneRGs(lone map[string][]string, rgs []string) {
-	for _, rg := range rgs {
-		histLoneRG(lone, rg)
-	}
 }
 
 // attribute attributes now, the newest completion of key k, of which d holds
@@ -275,28 +269,6 @@ func (x *histIndex) attrList(seg *histSegment, repGroup string, d *histAttrDir) 
 	return footer.attrLists[0].attrs, nil
 }
 
-// standingAttrs returns the builder's attributions of repGroup that stand
-// (see attrStands), sorted oldest-started first.
-func (b *histFooterBuilder) standingAttrs(repGroup string) []histAttr {
-	built := b.attrs[repGroup]
-	if built == nil {
-		return nil
-	}
-
-	var attrs []histAttr
-
-	for i := range *built {
-		a := &(*built)[i]
-		if b.attrStands(a) {
-			attrs = append(attrs, histAttr{key: a.key, seq: a.seq, start: a.start, end: a.end, class: b.classes[a.class]})
-		}
-	}
-
-	sortHistAttrs(attrs)
-
-	return attrs
-}
-
 // sortHistAttrs sorts attrs oldest-started first (see compareHistAttrs).
 func sortHistAttrs(attrs []histAttr) {
 	slices.SortFunc(attrs, func(a, b histAttr) int { return compareHistAttrs(&a, &b) })
@@ -312,31 +284,28 @@ type histRGAttr struct {
 }
 
 // deriveKey is derive of key k, of which d holds t, and of which history held
-// folded before d what before says, adding to counts, and to rgs, each rep
-// group whose count d may change, as a slice of it alone, which a key looked
-// up under it alone shares as its rep groups after d.
+// folded before d what before says, adding to counts, and to lone, of each rep
+// group a key is looked up under alone after d, a slice of it alone, which
+// each such key shares.
 func (d *histFoldDelta) deriveKey(k logKey, t *histTouch, before *histFolded, counts map[histRGClass]int64,
-	rgs map[string][]string,
+	lone map[string][]string,
 ) {
 	prior := before.completion()
 	from := before.rgs
-	after, dropped := lookedUpAfter(from, t.lookups, rgs)
+	after, dropped := lookedUpAfter(from, t.lookups, lone)
 	now, fresh := t.newest(prior)
 
 	countIn(counts, from, prior, -1)
 	countIn(counts, after, now, 1)
 
-	histLoneRGs(rgs, from)
-	histLoneRGs(rgs, after)
-
 	if now == nil {
-		d.folded = append(d.folded, histKeyFolded{key: k, histFolded: histFolded{rgs: after}})
+		d.folded = append(d.folded, histKeyFolded{key: k, histFolded: histFolded{rgs: after}, before: *before})
 
 		return
 	}
 
 	d.folded = append(d.folded, histKeyFolded{key: k, histFolded: histFolded{rgs: after, histEntryFacts: *now,
-		has: true}})
+		has: true}, before: *before})
 
 	if fresh || dropped {
 		from = nil
@@ -399,15 +368,6 @@ func (f *histFooter) countsMemSize() int {
 	return size
 }
 
-// standingAttrs returns o's attributions of repGroup that stand (see
-// histFooterBuilder.attrStands), sorted oldest-started first.
-func (o *histOpen) standingAttrs(repGroup string) []histAttr {
-	o.mu.RLock()
-	defer o.mu.RUnlock()
-
-	return o.foot.standingAttrs(repGroup)
-}
-
 // histRGClass names a rep group's count of a class.
 type histRGClass struct {
 	repGroup string
@@ -431,15 +391,14 @@ type histRGClass struct {
 // which holds what history holds folded of each pending key, every key d
 // touches among them but those whose records the reducer has yet to apply: it
 // takes what x holds of a key from p if p has resolved it, else searches x for
-// it. It notes in d.folded what history holds folded of each key once d is
-// committed, which p takes in its place (see histPending.endCommit), and in
-// d.rgs the rep groups of each key before and after d, whose counts d may
-// change, so that a count of any other rep group need not be taken again for
-// d. A merge's or conversion's commit has no p, so searches x for each key,
-// and of a key with no completion, before d or in it, searches no rep groups,
-// as history counts it in none and no count reads what d notes.
+// it. It notes in d.folded what history holds folded of each key before d
+// and once d is committed, which p takes in its place, and logs for the counts
+// that watch (see histPending.endCommit). A merge's or conversion's commit has
+// no p, so searches x for each key, and of a key with no completion, before d
+// or in it, searches no rep groups, as history counts it in none and nothing
+// reads what d notes of it.
 func (d *histFoldDelta) derive(x *histIndex, p *histPending) error {
-	d.counts, d.attrs, d.folded, d.rgs = nil, nil, nil, nil
+	d.counts, d.attrs, d.folded = nil, nil, nil
 
 	touched, keys := d.touched()
 	if len(keys) == 0 {
@@ -452,15 +411,15 @@ func (d *histFoldDelta) derive(x *histIndex, p *histPending) error {
 	}
 
 	counts := make(map[histRGClass]int64)
-	rgs := make(map[string][]string)
+	lone := make(map[string][]string)
 	d.folded, d.attrs = make([]histKeyFolded, 0, len(keys)), make([]histRGAttr, 0, len(d.complete))
 
 	for i, k := range keys {
-		d.deriveKey(k, &touched[i], &before[i], counts, rgs)
+		d.deriveKey(k, &touched[i], &before[i], counts, lone)
 	}
 
 	d.counts = sortedCountDeltas(counts)
-	d.rgs = slices.Collect(maps.Keys(rgs))
+	d.sortAttrs()
 
 	return nil
 }
@@ -957,19 +916,9 @@ type histBuiltAttr struct {
 	class      uint32
 }
 
-// addAttr adds a to the builder's attributions.
-func (b *histFooterBuilder) addAttr(a *histRGAttr) {
-	built := histBuiltAttr{key: a.key, seq: a.seq, ev: a.ev, start: a.start, end: a.end, class: b.class(a.class)}
-
-	// held by pointer, as a map assignment to a key the map holds stores the
-	// key it is given, and a.repGroup can alias a record
-	attrs := b.attrs[a.repGroup]
-	if attrs == nil {
-		attrs = new([]histBuiltAttr)
-		b.attrs[strings.Clone(a.repGroup)] = attrs
-	}
-
-	*attrs = append(*attrs, built)
+// builtAttr returns a as a histBuiltAttr of the builder.
+func (b *histFooterBuilder) builtAttr(a *histRGAttr) histBuiltAttr {
+	return histBuiltAttr{key: a.key, seq: a.seq, ev: a.ev, start: a.start, end: a.end, class: b.class(a.class)}
 }
 
 // attrStands reports whether builder attribution a stands: no modify of its
@@ -998,15 +947,37 @@ func (x *histIndex) withOpen(dir string, o *histOpen) *histIndex {
 	return &c
 }
 
-// applyCountsTo adds d's count deltas and attributions to b.
+// applyCountsTo adds d's count deltas to b, and its attributions as a run of
+// each rep group's (see histAttrRuns), which derive sorts, so that a commit
+// applied under the open segment's lock sorts none of them there.
 func (d *histFoldDelta) applyCountsTo(b *histFooterBuilder) {
 	for _, c := range d.counts {
 		b.addCount(c.repGroup, c.class, c.delta)
 	}
 
-	for i := range d.attrs {
-		b.addAttr(&d.attrs[i])
+	for start := 0; start < len(d.attrs); {
+		rg, end := d.attrs[start].repGroup, start+1
+		for end < len(d.attrs) && d.attrs[end].repGroup == rg {
+			end++
+		}
+
+		run := make([]histBuiltAttr, end-start)
+		for i := range run {
+			run[i] = b.builtAttr(&d.attrs[start+i])
+		}
+
+		b.addAttrRun(rg, run)
+
+		start = end
 	}
+}
+
+// sortAttrs sorts d's attributions by rep group, then oldest-started first,
+// as applyCountsTo adds them.
+func (d *histFoldDelta) sortAttrs() {
+	slices.SortFunc(d.attrs, func(x, y histRGAttr) int {
+		return cmp.Or(strings.Compare(x.repGroup, y.repGroup), compareHistAttrs(&x.histAttr, &y.histAttr))
+	})
 }
 
 // addCountSections adds to x what footer, of its segment seg, numbered n,

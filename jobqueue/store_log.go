@@ -1317,9 +1317,14 @@ func (s *logStore) takeSeqs(n uint64) uint64 {
 
 // addStateAt is addState with seq, taken already.
 func (s *logStore) addStateAt(f *logFrames, typ logRecordType, seq uint64, k logKey, rs *logRunState) {
-	f.add(appendKeyedRecord(f.rec, typ, seq, k, appendFlatRunState(nil, rs)),
-		logOp{typ: typ, seq: seq, key: k, handedOut: runStateHandedOut(rs.State, rs.Attempts, rs.StartTime),
-			endTime: rs.EndTime})
+	op := logOp{typ: typ, seq: seq, key: k, handedOut: runStateHandedOut(rs.State, rs.Attempts, rs.StartTime),
+		endTime: rs.EndTime}
+
+	if typ == logRecComplete {
+		op.start, op.class = histTimeOf(rs.StartTime), internedHistClass(runStateClass(&rs.jobRunState))
+	}
+
+	f.add(appendKeyedRecord(f.rec, typ, seq, k, appendFlatRunState(nil, rs)), op)
 }
 
 // addStdAt is addStd with seq, taken already.
@@ -1712,7 +1717,7 @@ type logStore struct {
 	archivedDecodes atomic.Uint64
 
 	// countKeyReads counts the keys counts of rep groups' archived jobs read
-	// (see countingKeys): inert observability, as archivedDecodes, to prove a
+	// (see countView): inert observability, as archivedDecodes, to prove a
 	// count reads its own rep group's pending keys alone.
 	countKeyReads atomic.Int64
 

@@ -45,6 +45,7 @@ import (
 	"math"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 	"unsafe"
 )
@@ -81,6 +82,16 @@ const (
 // errHistFacetsMalformed is the error of parsing bytes that are not a facets
 // frame a segment writer writes.
 var errHistFacetsMalformed = errors.New("malformed history segment facets frame")
+
+// histClassesInterned holds each histClass internedHistClass has given, by
+// value, so that an overlay entry holds its class as a pointer every entry
+// of the class shares (see logHistory). Classes are few, and the same for
+// every store.
+var histClassesInterned = struct { //nolint:gochecknoglobals // see above
+	sync.RWMutex
+
+	byValue map[histClass]*histClass
+}{byValue: make(map[histClass]*histClass)}
 
 // histFacetTimes returns start and end as facets times, their UnixNano, but
 // histZeroNano for a zero start, and whether both are exact: those before
@@ -121,6 +132,34 @@ type histClass struct {
 	exitcode   int
 	failReason string
 	lost       bool
+}
+
+// runStateClass returns the histClass of a job of run state rs.
+func runStateClass(rs *jobRunState) histClass {
+	return histClass{state: rs.State, exitcode: rs.Exitcode, failReason: rs.FailReason, lost: rs.Lost}
+}
+
+// internedHistClass returns the one *histClass of cl's value, its strings its
+// own.
+func internedHistClass(cl histClass) *histClass {
+	histClassesInterned.RLock()
+	held, ok := histClassesInterned.byValue[cl]
+	histClassesInterned.RUnlock()
+
+	if ok {
+		return held
+	}
+
+	histClassesInterned.Lock()
+	defer histClassesInterned.Unlock()
+
+	if held, ok = histClassesInterned.byValue[cl]; !ok {
+		owned := cl.owned()
+		held = &owned
+		histClassesInterned.byValue[owned] = held
+	}
+
+	return held
 }
 
 // histClassOf returns job's histClass.

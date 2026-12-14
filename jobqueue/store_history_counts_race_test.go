@@ -25,13 +25,14 @@
 
 package jobqueue
 
-// This file checks that a count of a rep group's archived jobs that history's
-// commits keep overtaking still finishes, in a bounded number of tries, with
-// the count of one state of the store: the 2g.3 fix's review (2026-12-11)
-// found one that took itself again until no commit came during it, which,
-// with a commit a second, never finished. It also checks counts made while a
-// fold is part done, at states its second review (2026-12-13) found no test
-// reached.
+// This file checks that a count of a rep group's archived jobs during which
+// history's commits come finishes once, with the count of one state of the
+// store: the 2g.3 fix's review (2026-12-11) found one that took itself again
+// until no commit came during it, which, with a commit a second, never
+// finished, and its fifth (2026-12-14) one taken again for each commit of its
+// rep group, whose last try held the folder off. It also checks counts made
+// while a fold is part done, at states its second review (2026-12-13) found
+// no test reached.
 
 import (
 	"context"
@@ -51,6 +52,10 @@ const (
 	histRaceRepGroup = "race"
 	histRaceSegments = 3
 	histRaceLive     = 20
+
+	// histRaceCommits is how many commits of histRaceRepGroup histRaceHook
+	// makes during a count.
+	histRaceCommits = 3
 )
 
 // errFoldMadeNoBatch is histCountsDisagreeDuringFold's error for a fold that
@@ -74,39 +79,41 @@ func TestHistoryCountOvertakenByCommits(t *testing.T) {
 		logHistCountHook.Store(&hook)
 		Reset(func() { logHistCountHook.Store(nil) })
 
-		Convey(fmt.Sprintf("a status count each of whose tries a commit overtakes takes %d tries, the last "+
-			"holding the folder off, and counts as the walk does once the commits stop", histCountTries+1),
-			func() {
-				status, err := s.retrieveCompleteJobStatusByRepGroup(histRaceRepGroup, false)
-				So(err, ShouldBeNil)
+		wantBefore, err := walkCompleteCount(s, histRaceRepGroup)
+		So(err, ShouldBeNil)
 
-				logHistCountHook.Store(nil)
+		query := histCountsQueries()[1]
 
-				So(tries, ShouldEqual, histCountTries+1)
-				So(commits, ShouldEqual, histCountTries)
+		pageBefore, err := walkRetrieveOldest(s, histRaceRepGroup, query)
+		So(err, ShouldBeNil)
 
-				want, err := walkCompleteCount(s, histRaceRepGroup)
-				So(err, ShouldBeNil)
-				So(status.Counts[JobStateComplete], ShouldEqual, want)
-			})
+		Convey("a status count during which commits of its own rep group come, after it has read its keys, is "+
+			"taken once, holding no commit off, and counts as the walk did before them", func() {
+			status, err := s.retrieveCompleteJobStatusByRepGroup(histRaceRepGroup, false)
+			So(err, ShouldBeNil)
 
-		Convey(fmt.Sprintf("a limit 1 query each of whose tries a commit overtakes takes %d tries, and answers as "+
-			"the walk does once the commits stop", histCountTries+1), func() {
-			query := histCountsQueries()[1]
+			logHistCountHook.Store(nil)
 
+			So(tries, ShouldEqual, 1)
+			So(commits, ShouldEqual, histRaceCommits)
+			So(status.Counts[JobStateComplete], ShouldEqual, wantBefore)
+
+			wantAfter, err := walkCompleteCount(s, histRaceRepGroup)
+			So(err, ShouldBeNil)
+			So(wantAfter, ShouldEqual, wantBefore+histRaceCommits)
+		})
+
+		Convey("a limit 1 query during which commits of its own rep group come is taken once, and counts as the "+
+			"walk did before them", func() {
 			got, err := s.retrieveOldestCompleteJobsByRepGroup(histRaceRepGroup, query)
 			So(err, ShouldBeNil)
 
 			logHistCountHook.Store(nil)
 
-			So(tries, ShouldEqual, histCountTries+1)
-			So(commits, ShouldEqual, histCountTries)
-
-			want, err := walkRetrieveOldest(s, histRaceRepGroup, query)
-			So(err, ShouldBeNil)
-			So(got.counted, ShouldResemble, want.counted)
-			So(got.fetched, ShouldResemble, want.fetched)
-			So(jobKeys(got.jobs), ShouldResemble, jobKeys(want.jobs))
+			So(tries, ShouldEqual, 1)
+			So(commits, ShouldEqual, histRaceCommits)
+			So(got.counted, ShouldResemble, pageBefore.counted)
+			So(jobKeys(got.jobs), ShouldResemble, jobKeys(pageBefore.jobs))
 		})
 	})
 }
@@ -140,12 +147,12 @@ func histRaceStore(ctx context.Context, t *testing.T) *logStore {
 	return s
 }
 
-// histRaceHook returns a hook for logHistCountHook that, on each try of a
-// count, has a commit to history come during it, by archiving a job of
-// histRaceRepGroup and folding it, unless the count holds the gate commits
-// wait on (see histPending), so it cannot; and
-// that stops once the count has had histCountTries+2 tries, so that one that
-// would take itself again forever stops. It counts the tries and commits.
+// histRaceHook returns a hook for logHistCountHook that, on the first try of
+// a count, has histRaceCommits commits to history come during it, each by
+// archiving a job of histRaceRepGroup and folding it, if the count holds no
+// gate commits wait on (see histPending); on later tries it does nothing, so
+// that one that would take itself again forever stops. It counts the tries
+// and commits.
 func histRaceHook(ctx context.Context, s *logStore, tries, commits *int) func() {
 	start := time.Date(2026, 12, 12, 0, 0, 0, 0, time.UTC)
 
@@ -153,16 +160,18 @@ func histRaceHook(ctx context.Context, s *logStore, tries, commits *int) func() 
 		*tries++
 
 		gate := &s.state.pending.gate
-		if *tries > histCountTries+2 || !gate.TryLock() {
+		if *tries > 1 || !gate.TryLock() {
 			return
 		}
 
 		gate.Unlock()
 
-		So(histRaceArchive(ctx, s, fmt.Sprintf("echo race during %d", *tries), 1, false, start), ShouldBeNil)
-		So(s.foldNow(), ShouldBeNil)
+		for i := range histRaceCommits {
+			So(histRaceArchive(ctx, s, fmt.Sprintf("echo race during %d", i), 1, false, start), ShouldBeNil)
+			So(s.foldNow(), ShouldBeNil)
 
-		*commits++
+			*commits++
+		}
 	}
 }
 
@@ -195,7 +204,7 @@ func TestHistoryCountOvertakenByAModify(t *testing.T) {
 		moved := testDBJob("echo modified elsewhere", "other")
 		So(s.modifyLiveJobs(ctx, []string{again.Key()}, []*Job{moved}), ShouldBeNil)
 
-		Convey("a status count whose first try the commit of the modify overtakes, which takes the completion "+
+		Convey("a status count during which the commit of the modify comes, which takes the completion "+
 			"out of the rep group alone, counts as the walk does", func() {
 			var tries, commits int
 
@@ -225,7 +234,7 @@ func TestHistoryCountOvertakenByAModify(t *testing.T) {
 			So(got, ShouldEqual, want)
 
 			So(commits, ShouldEqual, 1)
-			So(tries, ShouldEqual, 2)
+			So(tries, ShouldEqual, 1)
 		})
 	})
 }

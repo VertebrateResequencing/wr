@@ -161,6 +161,8 @@ type logOp struct {
 	limit     int64        // limit
 	removed   bool         // limit
 	endTime   time.Time    // complete: the job's EndTime
+	start     histTime     // complete: the job's StartTime
+	class     *histClass   // complete: the job's class, interned (see internedHistClass)
 
 	// backlog is the header of a record of a checkpoint's fold backlog, which
 	// applies as applyBacklog says, not as the reducer applies a record.
@@ -518,6 +520,7 @@ func (st *logState) lookUp(repGroup string, key logKey, seq uint64, ref wal.Ref)
 
 	keys[key] = max(keys[key], seq)
 	addToKeyIndex(st.keyRepGroups, key, repGroup)
+	st.pending.moved(key)
 	st.notePending(key)
 
 	if latest, ok := st.lookedUpRGs[repGroup]; !ok || refAfter(ref, latest) {
@@ -578,6 +581,7 @@ func (st *logState) dropLookups(key logKey) {
 // lookupDrops.
 func (st *logState) dropLookup(repGroup string, key logKey) {
 	removeFromIndex(st.repGroupKeys, repGroup, key)
+	st.pending.moved(key)
 
 	st.lookupDrops[repGroup]++
 }
@@ -1059,7 +1063,7 @@ func (st *logState) applyComplete(op *logOp) {
 	switch {
 	case e != nil:
 		st.putOverlay(op.key, &logHistory{seq: op.seq, complete: op.ref, spec: e.spec,
-			repGroup: e.index.repGroup, endTime: op.endTime})
+			repGroup: e.index.repGroup, endTime: op.endTime, start: op.start, class: op.class})
 		e.clearStd(op.seq)
 
 		if st.liveHistReady {
@@ -1067,7 +1071,7 @@ func (st *logState) applyComplete(op *logOp) {
 		}
 	case h != nil:
 		st.putOverlay(op.key, &logHistory{seq: op.seq, complete: op.ref, spec: h.spec,
-			repGroup: h.repGroup, endTime: op.endTime})
+			repGroup: h.repGroup, endTime: op.endTime, start: op.start, class: op.class})
 	default:
 		return
 	}
@@ -1156,12 +1160,17 @@ func (e *logLive) latestSeq() uint64 {
 
 // logHistory is a key's overlay entry: its last applied complete record and
 // the spec record current when it applied, the rep group of that spec and the
-// EndTime of that complete record.
+// EndTime of that complete record. start and class are the StartTime and
+// class, interned (see internedHistClass), of the complete record's job, so
+// that a count of its rep group's classes, and a selection of its
+// oldest-started, decode no job (see historyRead.overlayAttrOf).
 type logHistory struct {
 	seq            uint64
 	complete, spec wal.Ref
 	repGroup       string
 	endTime        time.Time
+	start          histTime
+	class          *histClass
 }
 
 func newLogState() logState {
