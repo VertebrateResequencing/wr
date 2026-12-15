@@ -13404,6 +13404,7 @@ killed; the survivors are equivalent).
     after reopen. awaitInFlight waits for x's archive to be in flight. M27
     in a scratch copy fails it at the put-back assertion (Expected true,
     Actual false, store_log_guard_test.go:234); it passes as the code is.
+  - Accepted on the orchestrator's check (c7809e14).
 
 Batched with the 2g.3 gate failure fix.
 
@@ -15043,6 +15044,15 @@ Evidence: .docs/customdb/results/phase2-gate-2g3.md, Run 1 (soak of
   - Open: the fold with the count loop at 1M own backlog is 1.34 times the
     fold without (ruling about 1.3; 5a 1.27), as at e783e7b0 in the runs
     made alongside it, so not this round's change.
+  - Review round 9 (2026-12-15): PASS. No counting error found; storms,
+    put-back and remade-map soaks 0 wrong at batch 256 and 1, also with the
+    shrink seam removed; gates remote and green; Reliable2 x100 ok. Ratio
+    1.35 vs 5a1a9404's 1.28 on the same host, a 2.8% difference that is not
+    significant (t about 1); accepted as within the ~1.3 ruling's noise.
+    Non-blocking test notes kept as follow-ups: alternate generator seeds
+    with and without the shrink seam; histClassesBetween checks classes
+    separately, so a double take-out could hide in the put-back band.
+  - Accepted on the orchestrator's check (5a1a9404..461fb10e).
 
 ## Startup time with many segments, from the 2g.3 fix review, 2026-12-11
 
