@@ -592,15 +592,18 @@ type histCountKey struct {
 // It never mixes two states of one key: the view read each key's state and
 // what history held folded of it in one hold of the store's lock and
 // histPending's, and read again each key a commit touched before the view
-// settled (see histWatch), so the sums, which hold history as it was when the
-// view settled, hold each key as the count read it; and of a key the store
-// had yet to resolve, it takes what history held when the view settled, not
-// what a commit since changed (see searchUnresolved). The keys the view does
-// not hold answer as history held them when it settled, as the sums do. So
-// each key answers as at one moment, but not each at the same one: a count
-// during one write of many keys, such as a delete of several jobs, may answer
-// for some of them as before the write and for others as after it, a value
-// between the two. Its count's watch ends once it is done.
+// settled, and each that entered adj under the rep group, whether the view
+// had read it yet or would read it from a map made again since the view
+// began ranging over it (see histWatch), so the sums, which hold history as
+// it was when the view settled, hold each key as the count read it, and adj
+// holds none of them; and of a key the store had yet to resolve, it takes
+// what history held when the view settled, not what a commit since changed
+// (see searchUnresolved). The keys the view does not hold answer as history
+// held them when it settled, as the sums less adj do. So each key answers as
+// at one moment, but not each at the same one: a count during one write of
+// many keys, such as a delete of several jobs, may answer for some of them as
+// before the write and for others as after it, a value between the two. Its
+// count's watch ends once it is done.
 //
 // With classes, it also returns, as attributions, each delta key's entry that
 // it puts in, which a selection takes in place of its attributions in the

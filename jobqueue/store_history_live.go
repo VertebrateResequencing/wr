@@ -99,6 +99,15 @@ const (
 // interleavings a hold's end allows far more likely.
 var histPendingBatchOverride atomic.Int64 //nolint:gochecknoglobals // a test seam
 
+// histShrinkMinOverride and histShrinkRatioOverride, if above 0, are used in
+// place of histShrinkMin and histShrinkRatio (see shrinkDue), so that tests
+// of histories of a few keys a rep group make histPending's maps again as
+// they shrink, as a backlog of thousands would, while counts range over them.
+var (
+	histShrinkMinOverride   atomic.Int64 //nolint:gochecknoglobals // a test seam
+	histShrinkRatioOverride atomic.Int64 //nolint:gochecknoglobals // a test seam
+)
+
 // histFolded is what history has folded of a key: the rep groups its
 // rglookups that no modify has dropped are under, and its newest completion,
 // if it has one (has).
@@ -438,7 +447,17 @@ func (p *histPending) forget(k logKey, e *histPendingKey) {
 // its peak or fewer, which costs a copy of those, once each time it shrinks
 // eightfold, and its peak was at least histShrinkMin keys.
 func shrinkDue(n, peak int) bool {
-	return peak >= histShrinkMin && n*histShrinkRatio <= peak
+	least, ratio := histShrinkMin, histShrinkRatio
+
+	if m := histShrinkMinOverride.Load(); m > 0 {
+		least = int(m)
+	}
+
+	if r := histShrinkRatioOverride.Load(); r > 0 {
+		ratio = int(r)
+	}
+
+	return peak >= least && n*ratio <= peak
 }
 
 // remade returns a map of m's entries with room for them alone: maps.Clone
@@ -577,11 +596,14 @@ func histRGSetKey(rgs []string) string {
 }
 
 // set makes f what k, whose entry is e, resolved, holds folded, indexing it,
-// and noting a move (see histWatch) if it enters byRG under rep groups it was
-// not under (see movedIn), or, resolved now, enters adj (see resolvedToAdj).
-// A key that stays in byRG under the same rep groups is not taken out and put
-// back, as a count ranging over a map of byRG between holds of p's lock may
-// skip a key put back meanwhile (see histGather.gather), and no move notes it.
+// and noting a move (see movedIn) under the rep groups it is now folded
+// under, whether it enters byRG or adj: every count of them yet to settle
+// reads it again, whether or not it has read it yet, as a count may yet read
+// it from a map of byRG made again since the count began ranging over it,
+// which still holds it (see histGather.gather). A key that stays in byRG
+// under the same rep groups is not taken out and put back, as a count
+// ranging over a map of byRG between holds of p's lock may skip a key put
+// back meanwhile, and no move notes it.
 func (p *histPending) set(k logKey, e *histPendingKey, f *histFolded) {
 	if e.resolved && !e.counted() && slices.Equal(p.sets[e.rgs].names, histSortedRGs(f.rgs)) {
 		p.refold(k, e, f)
@@ -589,18 +611,11 @@ func (p *histPending) set(k logKey, e *histPendingKey, f *histFolded) {
 		return
 	}
 
-	wasResolved := e.resolved
-
 	p.index(k, e, -1)
 	p.refold(k, e, f)
 	p.index(k, e, 1)
 
-	switch {
-	case !e.counted():
-		p.movedIn(k, p.sets[e.rgs].names...)
-	case !wasResolved:
-		p.resolvedToAdj(k)
-	}
+	p.movedIn(k, p.sets[e.rgs].names...)
 }
 
 // histSortedRGs returns rgs, sorted, sorting a copy if they are not.

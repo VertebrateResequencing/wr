@@ -68,6 +68,16 @@ const (
 	// the drops of frozen ones, are read as a store with thousands of
 	// completions a segment reads them.
 	histCountsFreezeMin = 4
+
+	// histCountsShrinkMin and histCountsShrinkRatio are the fewest keys a
+	// map of the store's pending keys must once have held, and how many times
+	// fewer it must hold now, for the count tests to make it again (see
+	// shrinkDue): each key that leaves a map of 4 or more makes it again, so
+	// that, in histories of a few keys a rep group, a count's range goes on
+	// over an old map whenever a key leaves the one it ranges over, as one
+	// over a backlog of thousands does once an eighth is left.
+	histCountsShrinkMin   = 4
+	histCountsShrinkRatio = 1
 )
 
 // histCountsRepGroups are the rep groups generated histories add jobs under.
@@ -106,6 +116,13 @@ func newHistCountsHistory(ctx context.Context, t *testing.T, seed uint64) *histC
 
 	histFreezeMinOverride.Store(histCountsFreezeMin)
 	Reset(func() { histFreezeMinOverride.Store(0) })
+
+	histShrinkMinOverride.Store(histCountsShrinkMin)
+	histShrinkRatioOverride.Store(histCountsShrinkRatio)
+	Reset(func() {
+		histShrinkMinOverride.Store(0)
+		histShrinkRatioOverride.Store(0)
+	})
 
 	h := &histCountsHistory{ctx: ctx, rng: rand.New(rand.NewPCG(seed, seed^0x9e3779b97f4a7c15)), //nolint:gosec // a test's
 		s: openLogStoreIn(ctx, t.TempDir()), jobs: make(map[string]*Job), live: make(map[string]bool),
