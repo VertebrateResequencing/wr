@@ -14389,7 +14389,9 @@ Evidence: .docs/customdb/results/phase2-gate-2g3.md, Run 1 (soak of
     the watch's delta and puts each of the count's keys it touched in
     retake; histPending puts in retake a key that enters byRG under the
     rep group by a resolve or a commit (set), or that enters or leaves adj
-    (renote). No other change needs a note: a key that leaves the count's
+    (renote), and each of the count's keys that a resolve puts in adj (set;
+    missing here until review round 7 found it, see below). No other change
+    needs a note: a key that leaves the count's
     maps otherwise is still answered as the count read it, one moment of
     it, which the sums hold unless a commit touched it; a key that enters
     unresolved or the store's unfolded rglookups of the rep group once the
@@ -14650,6 +14652,207 @@ Evidence: .docs/customdb/results/phase2-gate-2g3.md, Run 1 (soak of
     but for the lint refactors that followed (decodeSelected's uncount,
     set's refold, installSearched's and searchUnresolved's helpers, no change
     of behaviour), which the gates below ran on.
+  - Review round 7 (2026-12-15, FAIL), fixed 2026-12-15. Findings: (F1) a
+    key a resolve put in adj while a count read it was taken out of the
+    count twice: by adj and by the count's own correction. I2 said a key
+    enters adj only by a commit or a renote, which each note it; but
+    histPending.set puts a key in adj when a resolve resolves it (the
+    folder's resolve at a chunk's start, resolvePendingForCount, and
+    installSearched at the end of another count), and noted a move only for
+    a key it put in byRG. Round 7 had taken out 5a1a9404's note of a key
+    leaving unresolved (MOVERESOLVED) as redundant, as no test made a key
+    unresolved and counted (live with a history entry, no record history
+    has yet to fold). An add of a member of a dep group makes such keys: it
+    puts back the group's archived dependents with spec and state records
+    but no rglookup. The count, its sums less adj, then searched for the
+    key's folded completion and took it out again: short by one a key
+    (Expected: 20, Actual: 10 in the review's reds; status counts clamp at
+    0). (F2, cost) the worst limit 1 query at 1M own backlog measured
+    2.31/2.11s at af460b83 against 1.76/1.95s at 5a1a9404. (Test gap) the
+    storm generators made no put-backs, so no storm could kill MOVERESOLVED.
+    Non-blocking note, ruled on: counts are exact per key, not atomic
+    across one write of many keys (below).
+  - Fixed, F1 (store_history_live.go, store_history_view.go): set notes,
+    for each watch yet to settle whose count read the key (its cset holds
+    it), a key a resolve puts in adj (histPending.resolvedToAdj): resolved
+    now, counted, and unresolved before. The count reads it again in its
+    settle, finds it in none of its maps, and drops it, so only adj takes
+    it out. movedIn's and histWatch's comments now list every way a key
+    enters adj. I2 as round 7 stated it is corrected: a key enters adj by a
+    commit (which puts each of the count's keys it touched in retake), by a
+    renote from byRG under the rep groups it notes, or by a resolve of a
+    counted key, which resolvedToAdj notes for each count that read it.
+  - Path audit (every change of a key's membership in byRG, adj or
+    unresolved, against "the watch hears of each change that could make a
+    read key disagree with the sums"):
+    - noteLocked of a key not tracked (an add, a re-add, a put-back, an
+      archive's overlay entry): enters unresolved, no note. A count that
+      has passed unresolved answers for it as history holds it folded, as
+      the sums do; a count that read it before it was forgotten keeps that
+      read (take skips a key cset holds) until a resolve or commit notes it.
+    - renote that changes whether a key is counted: byRG to adj or back,
+      movedIn under its folded rep groups; retake drops it (now in adj) or
+      reads it (now in byRG). An unresolved key's renote changes no map (its
+      rep group set is 0), and its resolve notes it.
+    - renote that does not: the key stays in place (I3).
+    - set by a resolve (install: the folder's chunk start and
+      resolvePendingForCount; installSearched; resolveAll at recovery, with
+      no count): unresolved to byRG, movedIn; unresolved to adj, this
+      round's resolvedToAdj; unresolved to neither (no folded rep groups,
+      or counted with no completion): the count's search finds the same
+      folded state the sums hold, no note needed (a note would drop it,
+      also exact).
+    - set by a commit (setTouched): every key of the count's it touched is
+      put in retake (committed), whatever map it moves to; a resolved key
+      under unchanged rep groups stays in place (I3); one that enters byRG
+      under new rep groups is also noted by movedIn.
+    - forget (a delete, a fold's drop, a key no longer pending): leaves
+      byRG, adj or unresolved, no note: the count's read is of one moment
+      and the sums hold its folded state unless a commit touched it
+      (noted); a key forgotten from adj was in no count's keys, as no count
+      holds a resolved counted key (gather takes none; a read of one in
+      retake drops it).
+    - delete of a live re-added or put-back job: renote (liveHist to not)
+      or forget, above.
+    - shrink (remade byRG maps and unresolved): a count's range goes on
+      over the old map, unchanged since; keys that enter the new one are
+      noted as above; ones that left are read as they are now.
+    - commit batches: endCommit's setTouched and committed in one hold of
+      mu (I2, I4).
+  - Ruling (the owner's): counts are exact per key, not atomic across one
+    user write of many keys: a count during a delete of 5 jobs may answer
+    a value between before and after. A status read concurrent with a bulk
+    change may show part of it. classCounts' comment now says so.
+  - Red at af460b83 (farm22-hgi01):
+    TestHistoryCountOfAPutBackKeyResolvedMeanwhile, the review's zz_rev7_adj_test.go made behavioural, failed its three
+    cases (a status count and a limit 1 query during whose gathering the
+    folder's resolve resolves the put-back keys; a status count during
+    whose gathering another count searches for and installs them), each
+    "Expected: 20, Actual: 10". Green after. The review's hookless test
+    (zz_rev7_adjfolder_test.go, folded with its sibling
+    zz_rev7_adjloop_test.go) is TestHistoryCountsWhilePutBacksResolveAreExact
+    (store_history_putback_test.go): status counts looping in 4 goroutines
+    while the real folder resolves 1,000 put-back keys, and 8 concurrent
+    status counts that each may search for and install 600, at 256 keys a
+    batch and at 1; WR_HIST_STORM_PUTBACK soaks it (10 rounds by default).
+    At af460b83 with this round's test file, 400 rounds at 256: 2 wrong in
+    4,973,070 folder-loop counts and 9 wrong in 3,200 concurrent counts.
+  - Tests, generators (store_history_counts_test.go,
+    store_history_pending_test.go, store_history_view_test.go): one in
+    three of the generated commands is a dependent, of one of two shared
+    dep groups and of a dep group of its own (ownDepGroup). step gains an
+    operation, addMember of a shared dep group, which puts back every
+    archived dependent of it in one write; histSeamOne gains a seventh
+    kind (histSeamKinds), histSeamPutBack, which puts back one archived
+    dependent by an add of a member of its own dep group. Both note the
+    jobs they put back live, so later operations archive, delete and re-add
+    them. So TestHistoryCountsAgreeWithWalk, TestHistoryCountsSurviveCrashes,
+    TestHistoryIndexSearchesAgreeKeyByKey, the seam storm, the fold storm
+    (histStormBacklog) and the step storm (its backlog and its operation
+    during a count) all make put-backs and deletes of put-back and re-added
+    jobs; the storms report how many jobs were put back
+    (histCountsPutBacks). A first version made the shared, many-key
+    put-back an operation of histSeamOne too: the step storm at 256 then
+    failed 13 of 54,000 counts, each with that put-back during the count,
+    each answering between the walk before and after (e.g. a status count
+    of 10, before 11, after 9): the multi-key write the ruling above
+    accepts, not a counting error. The operations during a count stay
+    single-key, so the storms' "before or after" check stays exact.
+  - Storms and loops on the final code (farm22-hgi01 at 256 keys a batch,
+    farm22-ibackup01 at 1; 240 seeds of 60 steps for the fold storm, 300
+    of 60 for the step storm, WR_HIST_STORM_LOOP=5500, 400 put-back
+    rounds): fold storm 1,204,405 and 1,160,599 counts, 0 wrong (15,433
+    jobs put back each); step storm 54,000 and 54,000 counts, 0 wrong
+    (339,964 and 350,625 commits and 18,018 and 17,999 operations during
+    counts; 27,772 and 27,693 put back); loop 44,000 and 44,000, 0 wrong;
+    put-back loops 6,997,952 and 6,274,159 folder-loop counts and 3,200 and
+    3,200 concurrent counts, 0 wrong. Before the in-count put-back was made
+    single-key, the same runs at 256 gave the fold storm 1,224,595 counts
+    and the put-back loops 6,669,671 and 3,200, 0 wrong (the step storm's
+    13 multi-key answers are above), so the put-back loops ran 13.7M
+    counts at 256 and 6.3M at 1 with none wrong, against af460b83's 2 in
+    5.0M and 9 in 3,200. TestReliable2HoldingRunnerArchiveAccepted passed
+    -count=100 (farm22-hgi01, 467s).
+  - Mutants (scratch copies on the farm hosts' local disk; targeted: the
+    history, count, limit, rerun, fold, recover, crash, checkpoint and
+    compact tests at default sizes, no -failfast; storm: the two storms,
+    the loop and the put-back loops, 20 seeds of 40 steps and 40 rounds, at
+    1 key a batch). Killed at default sizes: MOVERESOLVED (this round's
+    note taken out: TestHistoryCountOfAPutBackKeyResolvedMeanwhile,
+    TestHistoryCountsAtSeamsAgreeWithWalk and the fold storm, 1-5 wrong in
+    10-17k counts; in storm mode the fold storm, 21 wrong in 64,569, and
+    the concurrent put-back loop, 2 in 320), SETREINSERT (the fold storm,
+    1 wrong in 11-14k: killed at default sizes now, only in storm mode in
+    round 7), MOVESETRGS, MOVERENOTE, INSTALLOFF (also the new put-back
+    test, which checks the inner count installs), INSTALLNOCHECK,
+    INSTALLALL, REWINDNONE, REWINDLAST, UNSETREWINDOFF, NOTEAFTERAPPLY
+    (step storm), SETTLERELOCKLAST, COMMITNORETAKE, COMMITNODELTA.
+    Survived: RENOTEREINSERT, in a longer storm too (100 seeds of 60 steps
+    at 1 key a batch on farm22-hgi01: 523,854 fold storm and 18,000 step
+    storm counts, 1.8M put-back loop counts, 0 wrong): a renote that keeps
+    a resolved key counted or not, while a count ranges over the very map
+    of byRG, and Go's range then skipping the key put back; the code leaves
+    the key in place (I3), so no change rests on it. INSTALLRESOLVED and
+    TELLBEFORESET, equivalent: an install over a key resolved since by a
+    resolve with no commit installs the same folded state (round 7), and
+    endCommit's setTouched and its note to the watches are in one hold of
+    mu, and the note reads only the commit's record and the count's keys,
+    neither of which setTouched changes.
+  - F2, cost: the brief's suggestion, each count taking the commits'
+    batches from a queue in its watch between its own holds (at most 1,024
+    keys queued, past which the commit adds them itself), was built,
+    passed the count tests and -race, and was measured: fold with the count
+    loop 36.6 and 34.1s against 27.1s without (1.35, 1.26), worst limit 1
+    query 2.08 and 1.97s: no better than without it, so it was taken out.
+    Numbers (farm22-hgi01, back to back, 2026-12-15, the host's 1 minute
+    load 1.2-2.4 from its other users; new = this round's code, 5a =
+    5a1a9404, af = af460b83, cc = cc369808):
+
+    | Own-backlog, 1M (zz_rev5_own_test.go) | new                    | 5a                     | af         | cc    |
+    |---------------------------------------|------------------------|------------------------|------------|-------|
+    | fold with the count loop              | 33.2, 37.1, 34.6, 35.6s | 32.0, 33.1, 32.0, 36.1s | 33.0, 35.0s | 21.1s |
+    | fold without counts                   | 27.6, 28.1s            | 26.0, 28.6s            | -          | -     |
+    | ratio (means)                         | 1.26                   | 1.22                   | -          | -     |
+    | worst count                           | 1.53, 1.80, 1.56, 1.81s | 1.77, 1.90, 1.55, 1.80s | 1.60, 2.03s | 51.4s |
+    | worst limit 1 query                   | 1.87, 2.02, 1.89, 2.12s | 2.04, 2.17, 1.88, 2.17s | 1.89, 2.28s | 65.8s |
+    | worst probe                           | 225, 312, 322, 276ms   | 275, 402, 225, 323ms   | 220, 218ms | 142ms |
+
+    | Steady, 25k/min (zz_rev5_steady_test.go) | new (hgi01; ibackup01) | 5a (hgi01; ibackup01) |
+    |------------------------------------------|------------------------|-----------------------|
+    | seeds                                    | 259,192, 261,617; 232,887, 272,201 | 34,377, 36,119; 36,022, 36,942 |
+    | worst count                              | 13.6, 17.8; 49.2, 44.4ms | 21.4, 19.2; 83.7, 31.2ms |
+    | worst seed                               | 14.4, 21.3; 67.9, 45.1ms | 1.46, 1.03; 1.19, 1.02s |
+    | worst add+archive batch                  | 54.6, 377.6; 120.5, 87.0ms | 56.8, 53.6; 121.2, 36.7ms |
+
+    | Seed, 1M (zz_rev4_seed_test.go) | new          | 5a         | cc     |
+    |---------------------------------|--------------|------------|--------|
+    | seeds during the fold           | 3,012; 3,174 | 779; 854   | 2      |
+    | backlog folded at               | 34.5, 34.2s  | 33.1, 32.1s | 20.0s |
+    | worst seed                      | 1.45, 1.43s  | 2.21, 2.40s | 18.8s |
+    | worst count                     | 128, 113ms   | 119, 108ms | 9.68s  |
+    | worst probe                     | 134, 111ms   | 141, 103ms | 119ms  |
+
+    So the worst limit 1 query at 1M own backlog is 1.87-2.12s (mean
+    1.98s) against 5a's 1.88-2.17s (2.07s) and af's 1.89-2.28s: the
+    review's af 2.31/2.11 against 5a 1.76/1.95 is within the spread of
+    four runs each, and this round adds nothing measurable to it. The
+    fold's ratio, 1.26, is within the ruling's 1.3 (5a 1.22). Steady: about
+    7 times 5a's seeds, worst seed tens of ms; one add+archive batch of
+    377ms in one of four runs (the others 55-121ms, 5a's 37-121ms) on hosts
+    shared with other users. The ibackup01 steady runs shared the host
+    with others' load (about 3).
+  - Gates: farmgate on the final tree, every gate remote (test and lint
+    farm22-hgi01, race, speed and vet farm22-ibackup01; no fallback to the
+    local host): test 1532 passed, 27 skipped; race 1532 passed, 26
+    skipped; speed PASS against the bbolt base; vet clean on the 5 tag
+    sets; lint 0 issues, and 0 again in two more runs with fresh caches on
+    the final tree (a first lint run, on the tree before the single-key
+    put-back, also 0).
+  - Disk: nothing written to /nfs/hgi (benches' sources were read from
+    it); trees, mutant copies, benches and storms ran under /tmp/sb10-g3fix8
+    on farm22-hgi01 and farm22-ibackup01, deleted after; farmgate logs
+    under an NFS home directory.
+  - Open: RENOTEREINSERT survives (above).
 
 ## Startup time with many segments, from the 2g.3 fix review, 2026-12-11
 

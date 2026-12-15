@@ -596,8 +596,11 @@ type histCountKey struct {
 // view settled, hold each key as the count read it; and of a key the store
 // had yet to resolve, it takes what history held when the view settled, not
 // what a commit since changed (see searchUnresolved). The keys the view does
-// not hold answer as history held them when it settled, as the sums do. Its
-// count's watch ends once it is done.
+// not hold answer as history held them when it settled, as the sums do. So
+// each key answers as at one moment, but not each at the same one: a count
+// during one write of many keys, such as a delete of several jobs, may answer
+// for some of them as before the write and for others as after it, a value
+// between the two. Its count's watch ends once it is done.
 //
 // With classes, it also returns, as attributions, each delta key's entry that
 // it puts in, which a selection takes in place of its attributions in the

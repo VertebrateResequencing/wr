@@ -244,10 +244,11 @@ func (p *histPending) watch(repGroup string, v *histCountView) (*histWatch, []hi
 //     adds to delta, as histPending takes it, what it changes of the sums of
 //     the segments' count deltas of repGroup, and puts in retake each of the
 //     count's keys it touched; the reducer and histPending put in retake each
-//     key that enters the maps that hold the count's keys (a move; see
-//     movedIn). The count reads each again, so that each of its keys answers
-//     with what history holds folded of it once the count settles, as the sums
-//     do, and holds each key the maps hold then.
+//     key that enters the maps that hold the count's keys, and each of the
+//     count's keys that a resolve puts in adj (a move; see movedIn). The count
+//     reads each again, so that each of its keys answers with what history
+//     holds folded of it once the count settles, as the sums do, holds each
+//     key the maps hold then, and holds none that adj holds.
 //   - once it has settled, each commit notes in rewound, of each of the
 //     count's keys the store had yet to resolve when the count read them
 //     (unresolved), what history held folded of it before the first commit
@@ -605,19 +606,22 @@ func (s *logStore) countView(r *historyRead, gens *[]uint64) {
 // mu, so that no count is reading its keys meanwhile. A watch begun
 // meanwhile, whose count gathers its keys only after, does not need it.
 //
-// No other move needs a note. A key in adj and in a count's keys would be
-// taken out of the count twice, but a key enters adj only by a commit, which
-// tells the watch of each of the count's keys it touched, or by a renote,
-// when it was in byRG under the rep groups the renote notes. A key that leaves
-// a count's keys other than for adj: what the count read of it is still of
-// one moment, its state and what history then held folded of it, and the sums
-// hold the latter unless a commit since touched the key. A key that enters
-// them otherwise (unresolved, or the store's unfolded rglookups of the count's
-// rep group) once the count has taken them: the count answers for it as
-// history holds it folded, as the sums do, which, until a resolve or commit
-// changes that (which notes it if it then enters byRG under the count's rep
-// group), is its answer from before it entered them, its state then being
-// history's or one the count's rep group did not see.
+// A key enters adj by a commit, which tells the watch of each of the count's
+// keys it touched (see histWatch.committed); by a renote, from byRG under the
+// rep groups the renote notes; or by a resolve of a key live with a history
+// entry and no record history has yet to fold (set), which notes it for each
+// count that read it unresolved (see resolvedToAdj). So no key is in adj and
+// in a count's keys once it settles, and none is taken out of the count
+// twice. No other move needs a note. A key that leaves a count's keys other
+// than for adj: what the count read of it is still of one moment, its state
+// and what history then held folded of it, and the sums hold the latter
+// unless a commit since touched the key. A key that enters them otherwise
+// (unresolved, or the store's unfolded rglookups of the count's rep group)
+// once the count has taken them: the count answers for it as history holds
+// it folded, as the sums do, which, until a resolve or commit changes that
+// (which notes it if it then enters byRG under the count's rep group or adj),
+// is its answer from before it entered them, its state then being history's
+// or one the count's rep group did not see.
 func (p *histPending) movedIn(k logKey, rgs ...string) {
 	if p.watching.Load() == 0 {
 		return
@@ -628,6 +632,28 @@ func (p *histPending) movedIn(k logKey, rgs ...string) {
 
 	for w := range p.watches {
 		if !w.settled && slices.Contains(rgs, w.repGroup) {
+			w.retake[k] = struct{}{}
+		}
+	}
+}
+
+// resolvedToAdj notes a move of k (see histWatch), which a resolve has just
+// put in adj, for each watch that has yet to settle whose count read it, then
+// unresolved: such a count would otherwise both take adj, which holds k's
+// folded completion, out of its sums, and, once it searched the segments for
+// k, take that completion out again for k itself. Read again, k is in none of
+// the maps that hold the count's keys, so the count drops it. The caller
+// holds mu, so that no count is reading its keys meanwhile.
+func (p *histPending) resolvedToAdj(k logKey) {
+	if p.watching.Load() == 0 {
+		return
+	}
+
+	p.watchMu.Lock()
+	defer p.watchMu.Unlock()
+
+	for w := range p.watches {
+		if _, ok := w.view.cset[k]; ok && !w.settled {
 			w.retake[k] = struct{}{}
 		}
 	}

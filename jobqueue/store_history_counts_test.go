@@ -32,6 +32,7 @@ import (
 	"math/rand/v2"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -45,6 +46,15 @@ const (
 	histCountsSeeds = 24
 	histCountsSteps = 160
 	histCountsCmds  = 36
+
+	// histCountsDependentEvery is how often, by command, a generated job is a
+	// dependent of one of histCountsDepGroups, so that an add of a member of
+	// it puts back those archived (see histCountsHistory.addMember).
+	histCountsDependentEvery = 3
+
+	// histSeamKinds is how many kinds of single-key operation histSeamOne
+	// makes.
+	histSeamKinds = 7
 
 	// histCountsCrashSeeds is how many generated histories the crash test
 	// takes a copy of at each crash point, and histCountsCrashTail how many
@@ -63,20 +73,30 @@ const (
 // histCountsRepGroups are the rep groups generated histories add jobs under.
 var histCountsRepGroups = []string{"rga", "rgb", "rgc"} //nolint:gochecknoglobals // a constant table
 
+// histCountsDepGroups are the dep groups generated histories' dependents
+// depend on.
+var histCountsDepGroups = []string{"dga", "dgb"} //nolint:gochecknoglobals // a constant table
+
+// histCountsPutBacks is how many jobs generated histories' adds of members of
+// dep groups have put back live, which the storms report.
+var histCountsPutBacks atomic.Int64 //nolint:gochecknoglobals // a test's tally
+
 // histCountsHistory generates a history in a log store: adds of jobs, some
 // again under other rep groups while queued, re-adds of complete jobs to run
 // again, archives of live and deleted jobs with varied classes and start
 // times, some keeping their jobs live to run again, deletes, modifies that
-// move a job to a new key, folds, seals, reopens and compactions, which
-// merge the sealed segments, from a seeded generator.
+// move a job to a new key, adds of members of dep groups that put back the
+// archived jobs depending on them, folds, seals, reopens and compactions,
+// which merge the sealed segments, from a seeded generator.
 type histCountsHistory struct {
-	ctx   context.Context //nolint:containedctx // a test's
-	rng   *rand.Rand
-	s     *logStore
-	jobs  map[string]*Job // by cmd, as last added or modified
-	live  map[string]bool // by cmd
-	moved int
-	start time.Time
+	ctx     context.Context //nolint:containedctx // a test's
+	rng     *rand.Rand
+	s       *logStore
+	jobs    map[string]*Job // by cmd, as last added or modified
+	live    map[string]bool // by cmd
+	moved   int
+	members int
+	start   time.Time
 }
 
 // newHistCountsHistory returns a generator of seed's history in a new store,
@@ -112,6 +132,56 @@ func (h *histCountsHistory) cmds(n int, live bool) []string {
 	return pool[:min(n, len(pool))]
 }
 
+// job returns a new job running cmd under rg, if cmd is a dependent (see
+// ownDepGroup), depending on one of histCountsDepGroups and on its own dep
+// group.
+func (h *histCountsHistory) job(cmd, rg string) *Job {
+	job := testDBJob(cmd, rg)
+
+	if own, i, ok := ownDepGroup(cmd); ok {
+		dg := histCountsDepGroups[(i/histCountsDependentEvery)%len(histCountsDepGroups)]
+		job.Dependencies = Dependencies{NewDepGroupDependency(dg), NewDepGroupDependency(own)}
+	}
+
+	return job
+}
+
+// ownDepGroup returns, if cmd is the i-th of histCountsCmds and i one of every
+// histCountsDependentEvery, so a dependent, the dep group it alone depends on,
+// and i.
+func ownDepGroup(cmd string) (string, int, bool) {
+	var i int
+	if _, err := fmt.Sscanf(cmd, "echo counts %d", &i); err != nil || i%histCountsDependentEvery != 0 {
+		return "", 0, false
+	}
+
+	return fmt.Sprintf("dg%d", i), i, true
+}
+
+// addMember adds a job of a command not drawn from otherwise under a rep
+// group, a member of dg, which puts back live each archived job that depends
+// on it, in one write, noting those it put back live.
+func (h *histCountsHistory) addMember(dg string) error {
+	h.members++
+	job := testDBJob(fmt.Sprintf("echo counts member %d", h.members), h.repGroup())
+	job.DepGroups = []string{dg}
+
+	stored, err := h.s.storeNewJobsGuarded(h.ctx, []*Job{job}, false, nil)
+	if err != nil {
+		return err
+	}
+
+	for _, put := range stored.jobsToQueue {
+		if _, ok := h.jobs[put.Cmd]; ok && put.Cmd != job.Cmd {
+			h.jobs[put.Cmd], h.live[put.Cmd] = h.job(put.Cmd, put.RepGroup), true
+
+			histCountsPutBacks.Add(1)
+		}
+	}
+
+	return nil
+}
+
 // repGroup returns one of histCountsRepGroups.
 func (h *histCountsHistory) repGroup() string {
 	return histCountsRepGroups[h.rng.IntN(len(histCountsRepGroups))]
@@ -119,7 +189,7 @@ func (h *histCountsHistory) repGroup() string {
 
 // step makes one operation of the history.
 func (h *histCountsHistory) step() error {
-	switch op := h.rng.IntN(14); {
+	switch op := h.rng.IntN(15); {
 	case op < 3:
 		return h.add()
 	case op == 3:
@@ -140,8 +210,10 @@ func (h *histCountsHistory) step() error {
 		return h.s.sealNow()
 	case op == 12:
 		return h.reopen()
-	default:
+	case op == 13:
 		return h.compact()
+	default:
+		return h.addMember(histCountsDepGroups[h.rng.IntN(len(histCountsDepGroups))])
 	}
 }
 
@@ -157,7 +229,7 @@ func (h *histCountsHistory) add() error {
 			continue
 		}
 
-		job := testDBJob(cmd, rg)
+		job := h.job(cmd, rg)
 		jobs = append(jobs, job)
 		h.jobs[cmd] = job
 		h.live[cmd] = true
@@ -224,7 +296,7 @@ func (h *histCountsHistory) archive() error {
 	// a job's archive is written once (see Job.completionArchived), so one
 	// kept live archives again as a job of its own
 	for _, job := range kept {
-		h.jobs[job.Cmd] = testDBJob(job.Cmd, job.RepGroup)
+		h.jobs[job.Cmd] = h.job(job.Cmd, job.RepGroup)
 	}
 
 	return nil

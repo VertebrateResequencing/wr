@@ -577,11 +577,11 @@ func histRGSetKey(rgs []string) string {
 }
 
 // set makes f what k, whose entry is e, resolved, holds folded, indexing it,
-// and noting a move (see movedIn) if it enters byRG under rep groups it was
-// not under. A key that stays in byRG under the same rep groups is not taken
-// out and put back, as a count ranging over a map of byRG between holds of
-// p's lock may skip a key put back meanwhile (see histGather.gather), and no
-// move notes it.
+// and noting a move (see histWatch) if it enters byRG under rep groups it was
+// not under (see movedIn), or, resolved now, enters adj (see resolvedToAdj).
+// A key that stays in byRG under the same rep groups is not taken out and put
+// back, as a count ranging over a map of byRG between holds of p's lock may
+// skip a key put back meanwhile (see histGather.gather), and no move notes it.
 func (p *histPending) set(k logKey, e *histPendingKey, f *histFolded) {
 	if e.resolved && !e.counted() && slices.Equal(p.sets[e.rgs].names, histSortedRGs(f.rgs)) {
 		p.refold(k, e, f)
@@ -589,12 +589,17 @@ func (p *histPending) set(k logKey, e *histPendingKey, f *histFolded) {
 		return
 	}
 
+	wasResolved := e.resolved
+
 	p.index(k, e, -1)
 	p.refold(k, e, f)
 	p.index(k, e, 1)
 
-	if !e.counted() {
+	switch {
+	case !e.counted():
 		p.movedIn(k, p.sets[e.rgs].names...)
+	case !wasResolved:
+		p.resolvedToAdj(k)
 	}
 }
 

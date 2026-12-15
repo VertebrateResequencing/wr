@@ -1052,7 +1052,7 @@ func (st *histStepStorm) count(h *histCountsHistory, rg, at string, commits *ato
 
 			st.opsDuring.Add(1)
 
-			did, opErr = h.histSeamOne(h.rng.IntN(6))
+			did, opErr = h.histSeamOne(h.rng.IntN(histSeamKinds))
 			inOp = false
 		}
 	}
@@ -1164,7 +1164,8 @@ func TestHistoryCountsDuringAFoldStormAreExact(t *testing.T) {
 		})
 	}
 
-	t.Logf("HISTSTORM FOLD counts %d wrong %d folds %d", counts.Load(), wrong.Load(), folds.Load())
+	t.Logf("HISTSTORM FOLD counts %d wrong %d folds %d put backs %d", counts.Load(), wrong.Load(), folds.Load(),
+		histCountsPutBacks.Load())
 }
 
 // histStormSize returns the size env names, else def.
@@ -1214,10 +1215,10 @@ func histStormBacklog(h *histCountsHistory, n int) error {
 	for range n {
 		var err error
 
-		switch k := h.rng.IntN(10); {
-		case k < 6:
+		switch k := h.rng.IntN(histSeamKinds + 4); {
+		case k < histSeamKinds:
 			_, err = h.histSeamOne(k)
-		case k < 8:
+		case k < histSeamKinds+2:
 			_, err = h.histSeamArchive()
 		default:
 			err = h.add()
@@ -1339,8 +1340,8 @@ func TestHistoryCountsDuringAStepStormAgreeWithWalk(t *testing.T) {
 		})
 	}
 
-	t.Logf("HISTSTORM STEP counts %d wrong %d commits during counts %d ops during counts %d", st.counts.Load(),
-		st.wrong.Load(), st.commitsDuring.Load(), st.opsDuring.Load())
+	t.Logf("HISTSTORM STEP counts %d wrong %d commits during counts %d ops during counts %d put backs %d",
+		st.counts.Load(), st.wrong.Load(), st.commitsDuring.Load(), st.opsDuring.Load(), histCountsPutBacks.Load())
 }
 
 func TestHistoryCountGathersKeysResolvedMeanwhile(t *testing.T) {

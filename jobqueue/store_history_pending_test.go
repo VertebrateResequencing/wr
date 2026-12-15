@@ -358,7 +358,7 @@ func TestHistoryCountsAtSeamsAgreeWithWalk(t *testing.T) {
 				seam := histFoldSeams[i%len(histFoldSeams)]
 				rg := histCountsRepGroups[i%len(histCountsRepGroups)]
 
-				if did, err := h.histSeamOne(h.rng.IntN(6)); err != nil {
+				if did, err := h.histSeamOne(h.rng.IntN(histSeamKinds)); err != nil {
 					diffs = append(diffs, fmt.Sprintf("%s %s: %v", at, did, err))
 				}
 
@@ -567,7 +567,7 @@ func (h *histCountsHistory) histSeamCountStep(at, rg string, seam *atomic.Pointe
 
 	armed.Store(true)
 
-	kind := h.rng.IntN(8)
+	kind := h.rng.IntN(histSeamKinds + 2)
 	hook := func() {
 		if !armed.CompareAndSwap(true, false) {
 			return
@@ -575,7 +575,7 @@ func (h *histCountsHistory) histSeamCountStep(at, rg string, seam *atomic.Pointe
 
 		ops.fired.Add(1)
 
-		if kind < 6 {
+		if kind < histSeamKinds {
 			did, opErr = h.histSeamOne(kind)
 
 			return
@@ -963,9 +963,13 @@ func TestHistoryCountGathersKeysThatMoveMeanwhile(t *testing.T) {
 	})
 }
 
-// histSeamOne makes one single-key operation of kind 0-5 of h's history,
-// reporting what it did: an add of a job not live, a relookup, an archive, a
-// delete or a modify.
+// histSeamOne makes one single-key operation of kind 0 to histSeamKinds-1 of
+// h's history, reporting what it did: an add of a job not live, a relookup,
+// an archive, a delete, a modify or a put-back of one archived job, by an
+// add of a member of the dep group it alone depends on (see ownDepGroup). A
+// count during one write of many keys may answer for some as before it and
+// others as after (see historyRead.classCounts), so each is of one key that
+// counts can see.
 func (h *histCountsHistory) histSeamOne(kind int) (string, error) {
 	switch kind {
 	case 0, 1:
@@ -974,7 +978,7 @@ func (h *histCountsHistory) histSeamOne(kind int) (string, error) {
 				continue
 			}
 
-			job := testDBJob(cmd, h.repGroup())
+			job := h.job(cmd, h.repGroup())
 			h.jobs[cmd], h.live[cmd] = job, true
 
 			if _, err := h.s.storeNewJobsGuarded(h.ctx, []*Job{job}, kind == 0, nil); err != nil {
@@ -1007,9 +1011,24 @@ func (h *histCountsHistory) histSeamOne(kind int) (string, error) {
 		h.live[cmds[0]] = false
 
 		return "delete", h.s.deleteLiveJobs(h.ctx, []string{h.jobs[cmds[0]].Key()})
-	default:
+	case 5:
 		return "modify", h.modify()
+	default:
+		return h.histSeamPutBack()
 	}
+}
+
+// histSeamPutBack puts back one archived job of h's history that depends on
+// a dep group of its own, if one is not live, by an add of a member of that
+// dep group.
+func (h *histCountsHistory) histSeamPutBack() (string, error) {
+	for _, cmd := range h.cmds(histCountsCmds, false) {
+		if dg, _, ok := ownDepGroup(cmd); ok && !h.live[cmd] {
+			return "put back " + cmd, h.addMember(dg)
+		}
+	}
+
+	return "put back none", nil
 }
 
 // histSeamArchive archives one job of h's history, live or not, with a
@@ -1040,7 +1059,7 @@ func (h *histCountsHistory) histSeamArchive() (string, error) {
 	}
 
 	if job.RerunAfterRun {
-		h.jobs[job.Cmd] = testDBJob(job.Cmd, job.RepGroup)
+		h.jobs[job.Cmd] = h.job(job.Cmd, job.RepGroup)
 	}
 
 	return "archive " + job.Cmd, nil
