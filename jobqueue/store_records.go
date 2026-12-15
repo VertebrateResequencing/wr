@@ -520,7 +520,6 @@ func (st *logState) lookUp(repGroup string, key logKey, seq uint64, ref wal.Ref)
 
 	keys[key] = max(keys[key], seq)
 	addToKeyIndex(st.keyRepGroups, key, repGroup)
-	st.pending.moved(key)
 	st.notePending(key)
 
 	if latest, ok := st.lookedUpRGs[repGroup]; !ok || refAfter(ref, latest) {
@@ -581,7 +580,6 @@ func (st *logState) dropLookups(key logKey) {
 // lookupDrops.
 func (st *logState) dropLookup(repGroup string, key logKey) {
 	removeFromIndex(st.repGroupKeys, repGroup, key)
-	st.pending.moved(key)
 
 	st.lookupDrops[repGroup]++
 }
@@ -734,7 +732,7 @@ func (st *logState) noteLiveHist(k logKey) {
 // them all (see logStore.dropFolded). Until then pending holds such a key as
 // it was, pending for an unfolded record it no longer has: a count then
 // corrects for it, as it would have, for an answer it reads from the store's
-// state, which is history's (see histPending.view).
+// state, which is history's (see logStore.countView).
 func (st *logState) notePending(k logKey) {
 	if st.liveHistReady {
 		st.pending.note(k, st.pendingWhy(k))
@@ -1163,7 +1161,7 @@ func (e *logLive) latestSeq() uint64 {
 // EndTime of that complete record. start and class are the StartTime and
 // class, interned (see internedHistClass), of the complete record's job, so
 // that a count of its rep group's classes, and a selection of its
-// oldest-started, decode no job (see historyRead.overlayAttrOf).
+// oldest-started, decode no job (see currentOf).
 type logHistory struct {
 	seq            uint64
 	complete, spec wal.Ref

@@ -106,6 +106,19 @@ var (
 	// holding no lock, before it views the store's pending keys.
 	logHistWatchHook atomic.Pointer[func()] //nolint:gochecknoglobals // a test seam
 
+	// logHistApplyHook is called by each commit to the store's open segment
+	// once it has changed the segment, holding the store's histPending's gate
+	// and applyMu, before it changes the histPending (see
+	// histPending.applyCommit).
+	logHistApplyHook atomic.Pointer[func()] //nolint:gochecknoglobals // a test seam
+
+	// logHistSearchHook is called by each count of a rep group's archived
+	// jobs before it searches the segments for the keys the store had yet to
+	// resolve, and logHistSearchedHook once it has, before it resolves them
+	// (see histPending.installSearched), holding no lock.
+	logHistSearchHook   atomic.Pointer[func()] //nolint:gochecknoglobals // a test seam
+	logHistSearchedHook atomic.Pointer[func()] //nolint:gochecknoglobals // a test seam
+
 	// logHistSumsHook is called by each count of a rep group's archived jobs
 	// once it has taken the segments' sums of the rep group, before it starts
 	// its watch, holding the store's histPending's applyMu shared (see

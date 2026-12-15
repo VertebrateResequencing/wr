@@ -158,7 +158,7 @@ func TestHistoryCountDuringAHeldFold(t *testing.T) {
 		So(s.state.pending.unresolvedCount(), ShouldBeGreaterThanOrEqualTo, histCountResolveMin)
 
 		for name, count := range map[string]func(*logStore, string) (int, error){
-			"a status count": histStatusCount, "a limit 1 query": histLimitOneCount,
+			histStatusKind: histStatusCount, histLimitOneKind: histLimitOneCount,
 		} {
 			Convey(name+" finishes while the fold is held, counting the completions not added again", func() {
 				got, finished := histCountBeforeRelease(release, func() (int, error) {
@@ -273,7 +273,7 @@ func TestHistoryCountDuringABacklogFold(t *testing.T) {
 		Reset(func() { logHistCommitHook.Store(nil) })
 
 		for name, count := range map[string]func(*logStore, string) (int, error){
-			"a status count": histStatusCount, "a limit 1 query": histLimitOneCount,
+			histStatusKind: histStatusCount, histLimitOneKind: histLimitOneCount,
 		} {
 			Convey(name+" during which chunks' commits of its own backlog come, between its batches of keys and "+
 				"after it has read them, is taken once, holding no commit off, counts as the walk does, and "+

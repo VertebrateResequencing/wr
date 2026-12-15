@@ -538,31 +538,6 @@ func (c *histCountKey) classIf(classes bool) histClass {
 	return *c.class
 }
 
-// searchedFolded returns what history holds folded of a key a search found
-// under rgs, with its newest completion at ref, if found, reading the
-// completion's facets only with classes, as a count without reads only its
-// seq.
-func searchedFolded(facets *histFacetReader, ref histRef, found bool, rgs []string, classes bool) (histFolded,
-	error,
-) {
-	f := histFolded{rgs: rgs, has: found}
-
-	switch {
-	case !found:
-	case classes:
-		facts, err := factsAt(facets, ref, true)
-		if err != nil {
-			return f, err
-		}
-
-		f.histEntryFacts = *facts
-	default:
-		f.seq = ref.entry.seq
-	}
-
-	return f, nil
-}
-
 // isDeltaKey reports whether k is a key whose answer for r's rep group can
 // differ from what r's segments have folded, other than for being live: one
 // r's overlay copy holds an entry of, or looked up under r's rep group or
@@ -599,7 +574,7 @@ type histCountKey struct {
 	has, lookedUp, resolved, live, looked, unlooked bool
 
 	// gone is whether the key left the count's keys after the count read
-	// it, before its view was taken (see histGather.retake).
+	// it, before its view settled (see histGather.drop).
 	gone bool
 }
 
@@ -608,19 +583,21 @@ type histCountKey struct {
 // reading each one's entry (archivedJob) would count them: the sum of r's
 // segments' count deltas of the rep group, less what history has folded of
 // the pending keys r's count view takes out in one go (adj; see
-// histPending), corrected for each of the keys its count view holds, as each
-// was when the view read it: it takes out the class of its folded completion
-// if history counts it in the rep group, and puts in that of the entry it
-// answers with now, if it has one and is not live. So it reads the segments
-// for none of them but those the store had yet to resolve, which it searches
-// the segments for once, together.
+// histPending), corrected for each of the keys its count view holds: it takes
+// out the class of its folded completion if history counts it in the rep
+// group, and puts in that of the entry it answers with, if it has one and is
+// not live. So it reads the segments for none of them but those the store had
+// yet to resolve, which it searches the segments for once, together.
 //
-// Commits that came since r's count view change, of each key they touch,
-// what history holds folded and the segments' sums alike: the count takes
-// them into account for the keys the view holds (see correctForCommits), and
-// answers for the others as history held them when the view was taken, so
-// that it never mixes two states of history for one key, and is never taken
-// again.
+// It never mixes two states of one key: the view read each key's state and
+// what history held folded of it in one hold of the store's lock and
+// histPending's, and read again each key a commit touched before the view
+// settled (see histWatch), so the sums, which hold history as it was when the
+// view settled, hold each key as the count read it; and of a key the store
+// had yet to resolve, it takes what history held when the view settled, not
+// what a commit since changed (see searchUnresolved). The keys the view does
+// not hold answer as history held them when it settled, as the sums do. Its
+// count's watch ends once it is done.
 //
 // With classes, it also returns, as attributions, each delta key's entry that
 // it puts in, which a selection takes in place of its attributions in the
@@ -633,11 +610,9 @@ func (r *historyRead) classCounts(facets *histFacetReader, classes bool) (map[hi
 
 	callHook(&logHistCountHook)
 
-	if err := r.searchUnresolved(facets, classes); err != nil {
+	if err := r.searchUnresolved(facets); err != nil {
 		return nil, nil, err
 	}
-
-	r.correctForCommits(counts)
 
 	current := r.correctCounts(classes, counts)
 
@@ -667,44 +642,79 @@ func (r *historyRead) correctCounts(classes bool, counts map[histClass]int64) []
 	return current
 }
 
-// searchUnresolved sets what history holds folded of each of r's count
-// view's keys that the store had yet to resolve, searching r's segments once
-// for all of them; with classes, it reads the facets of their completions.
-func (r *historyRead) searchUnresolved(facets *histFacetReader, classes bool) error {
-	var (
-		keys []logKey
-		idx  []int
-	)
-
-	for i := range r.counting.keys {
-		if c := &r.counting.keys[i]; !c.resolved && !c.gone {
-			keys, idx = append(keys, c.key), append(idx, i)
-		}
-	}
-
-	if len(keys) == 0 {
+// searchUnresolved sets what history held folded, when r's count view
+// settled, of each of its keys that the store had yet to resolve, searching
+// r's segments once for all of them and reading the facets of their
+// completions. A commit since may have changed the open segment the search
+// reads, so of a key such a commit touched, it takes what history held before
+// the first of them, as the view's watch noted (see histWatch), which it reads
+// once the search is done. It then resolves in the store's histPending each
+// key it searched for that no commit has touched (see installSearched), so
+// that the counts after it need not search for it again, and ends the watch.
+func (r *historyRead) searchUnresolved(facets *histFacetReader) error {
+	v := r.counting
+	if v.w == nil {
 		return nil
 	}
 
-	sortByLogKeyWith(keys, idx)
+	defer v.endWatch()
+
+	if len(v.w.unresolved) == 0 {
+		return nil
+	}
+
+	return r.searchAndInstall(facets)
+}
+
+// searchedFolded returns what history holds folded of a key a search found
+// under rgs, with its newest completion at ref, if found.
+func searchedFolded(facets *histFacetReader, ref histRef, found bool, rgs []string) (histFolded, error) {
+	f := histFolded{rgs: rgs, has: found}
+
+	facts, err := factsAt(facets, ref, found)
+	if facts != nil {
+		f.histEntryFacts = *facts
+	}
+
+	return f, err
+}
+
+// searchAndInstall is searchUnresolved of a count view with unresolved keys,
+// whose watch has yet to end.
+func (r *historyRead) searchAndInstall(facets *histFacetReader) error {
+	v := r.counting
+	keys, idx := v.unresolvedKeys()
+
+	callHook(&logHistSearchHook)
 
 	refs, found := r.segs.newestRefs(keys)
 	rgs := r.segs.lookupRGsOf(keys, nil)
+	rewound := v.rewound()
+	folded, searched := make([]histFolded, len(keys)), make([]bool, len(keys))
 
 	for j, i := range idx {
-		f, err := searchedFolded(facets, refs[j], found[j], rgs[j], classes)
-		if err != nil {
-			return err
+		f, touched := rewound[keys[j]]
+		if searched[j] = !touched; searched[j] {
+			var err error
+
+			if f, err = searchedFolded(facets, refs[j], found[j], rgs[j]); err != nil {
+				return err
+			}
 		}
 
-		r.counting.keys[i].setFolded(&f, r.repGroup)
+		folded[j] = f
+		v.keys[i].setFolded(&f, r.repGroup)
 	}
+
+	callHook(&logHistSearchedHook)
+
+	v.p.installSearched(v.w, keys, folded, searched)
 
 	return nil
 }
 
 // foldedCounts returns, by class, the sum of the segments' count deltas of
-// r's rep group as history held them when r's count view was taken, less adj,
+// r's rep group as history held them when r's count view settled, less adj,
 // what history then held folded of the pending keys the view takes out in one
 // go.
 func (r *historyRead) foldedCounts() map[histClass]int64 {
@@ -744,26 +754,6 @@ func (r *historyRead) correctCount(c *histCountKey, classes bool, counts map[his
 	}
 
 	counts[a.classOf()]++
-}
-
-// correctForCommits makes what r's count read of each of its view's keys,
-// and counts, take the commits since the count began into account (see
-// histCountView.foldedSince): each key the view holds that one of them
-// touched answers with what history holds folded of it after the last such
-// commit, so that the count reads history, for that key, at least as late as
-// it read the store's state of it, as a fold that has dropped the key's
-// records needs; and counts, which hold the sums as of the view, take in what
-// the commits since it changed of those keys. The others answer as history
-// held them when the view was taken, as the count's sums do.
-func (r *historyRead) correctForCommits(counts map[histClass]int64) {
-	last := r.counting.foldedSince(r.s.state.pending, r.repGroup, counts)
-
-	for k, f := range last {
-		if i := r.counting.cset[k]; i >= 0 {
-			r.counting.keys[i].setFolded(f, r.repGroup)
-			r.counting.keys[i].resolved = true
-		}
-	}
 }
 
 // liveNow reports whether k is live now.

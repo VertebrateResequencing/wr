@@ -114,6 +114,14 @@ type completeJobsPage struct {
 	counted map[string]int
 }
 
+// uncount takes one job of group out of p's counted, leaving out a group it
+// takes the last out of, as a group of none is not counted.
+func (p *completeJobsPage) uncount(group string) {
+	if p.counted[group]--; p.counted[group] == 0 {
+		delete(p.counted, group)
+	}
+}
+
 // archivedJobCandidate is an archived job a bounded page might contain: its key,
 // its group, and the times it is ordered by.
 type archivedJobCandidate struct {

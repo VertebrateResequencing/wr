@@ -416,125 +416,40 @@ func (r *historyRead) overlayOfSelected(keys []logKey) {
 	}
 }
 
-// viewHistoryCounting is viewHistory for a count of repGroup's archived jobs
-// (see classCounts), whose historyRead takes, in place of a copy of the
-// overlay, what the count needs of the store's pending keys (see
-// viewCounting), having first resolved those the folder has yet to, if there
-// are many (see resolvePendingForCount). A count costs about repGroup's own
-// pending keys, which, while the folder folds a backlog of repGroup's jobs, is
-// about that backlog, plus a search of the segments for those still
-// unresolved. It is never taken again, and neither waits for a fold nor holds
-// one off: it waits only for the commit or resolve in hand, if one is, as it
-// starts (see watchCounts), and corrects for the commits that come while it
-// reads, from histPending's log (see historyRead.correctForCommits).
-func (s *logStore) viewHistoryCounting(repGroup string, fn func(r *historyRead) error) error {
-	if err := s.resolvePendingForCount(); err != nil {
-		return err
-	}
+// selectedJobs returns, by key, the job of each of keys, candidates a
+// selection chose, that is not live now: of its entry in r's overlay copy,
+// which a count's is of the entries the count put in, else of its newest
+// entry in r's segments, reading each segment block once. A selection's
+// counts are of one moment: one whose job completed again since, or whose
+// completion a fold moved to the segments since, is still archived, so it is
+// not left out, as archivedJob's checks against the store now would.
+func (r *historyRead) selectedJobs(keys []logKey) (map[logKey]*Job, error) {
+	jobs := make(map[logKey]*Job, len(keys))
 
-	return s.viewCounting(repGroup, fn)
-}
+	var refs []histRef
 
-// viewCounting is viewHistoryCounting's view: a historyRead of repGroup whose
-// counting holds the histCountView of repGroup (see histPending.view), with
-// what the count needs of each of its keys (see countView), and that
-// copies no overlay entry of any other key (see overlayOfSelected).
-func (s *logStore) viewCounting(repGroup string, fn func(r *historyRead) error) error {
-	if s.isClosed() {
-		return errDBClosed
-	}
+	for _, k := range keys {
+		h, inOverlay := r.overlay[k]
 
-	r := &historyRead{s: s, repGroup: repGroup}
-	p := s.state.pending
+		switch {
+		case r.liveNow(k):
+		case inOverlay:
+			r.s.archivedDecodes.Add(1)
 
-	w, sums := s.watchCounts(repGroup)
-	defer p.unwatch(w)
+			job, err := r.overlayJob(h)
+			if err != nil {
+				return nil, err
+			}
 
-	callHook(&logHistWatchHook)
-
-	var gens []uint64
-
-	defer func() {
-		for _, gen := range gens {
-			s.releaseRefs(gen)
-		}
-	}()
-
-	s.countView(r, w, sums, &gens)
-
-	callHook(&logViewHistoryHook)
-
-	r.takeSegs()
-
-	return s.closedOr(fn(r))
-}
-
-// countView sets r's count view (see histCountView) of a count of r's rep
-// group that w watches, which began when the sums of the segments' count
-// deltas of the rep group were sums (see watchCounts), noting each hold of
-// Refs it takes in gens. It gathers the count's keys from the maps that hold
-// them (byRG under the rep group, its unfolded rglookups, the unresolved
-// keys), reading what the count needs of each as it takes it (see
-// countingKey), holding the store's lock, and its histPending's, a batch of
-// keys at a time, so that no job's path, nor the folder, waits for all of
-// them; then takes again, the same way, each key whose standing in those maps
-// changed meanwhile (see histPending.moves), until none is left, the last in
-// the same hold as it takes adj and the commits logged since w began, so that
-// the view's keys and adj are of that moment. It then puts in the sums what
-// those commits changed. A key answers by its own state alone (see
-// classCounts), so that it may be read at another moment than the rest.
-func (s *logStore) countView(r *historyRead, w *histWatch, sums map[histClass]int64, gens *[]uint64) {
-	r.counting = &histCountView{sums: sums}
-	g := &histGather{s: s, r: r, gens: gens}
-
-	g.lock()
-	g.gather()
-
-	since := g.settle(w)
-
-	g.unlock()
-
-	addCommitted(sums, r.repGroup, since)
-}
-
-// countingKey returns what a count of r's rep group needs now of k, and
-// whether k is pending now: if not, it has no record history has yet to fold
-// and is not live with a history entry, so it answers as history holds it
-// folded, live or not, and the count needs nothing of it. The caller holds the
-// store's lock and p's.
-func (s *logStore) countingKey(r *historyRead, p *histPending, k logKey) (histCountKey, bool) {
-	e, ok := p.keys[k]
-	if !ok {
-		return histCountKey{}, false
-	}
-
-	st := &s.state
-	c := histCountKey{key: k, h: st.overlay[k], resolved: e.resolved}
-	_, c.live = st.live[k]
-	_, c.looked = st.repGroupKeys[r.repGroup][k]
-	_, c.unlooked = st.unlooked[k]
-
-	if c.resolved {
-		c.lookedUp = slices.Contains(p.sets[e.rgs].names, r.repGroup)
-
-		if e.has {
-			d := p.done[k]
-			c.has, c.seq, c.start, c.end, c.class = true, d.seq, d.start, d.end, p.classes[d.class].interned
+			jobs[k] = job
+		default:
+			if ref, ok := r.segs.lookup(k); ok {
+				refs = append(refs, ref)
+			}
 		}
 	}
 
-	return c, true
-}
-
-// addCommitted puts in sums, of repGroup, what history holds folded after
-// since, what commits changed, and takes out what it held before them.
-func addCommitted(sums map[histClass]int64, repGroup string, since [][]histKeyFolded) {
-	for _, folded := range since {
-		for i := range folded {
-			folded[i].contribute(sums, repGroup, 1)
-			folded[i].before.contribute(sums, repGroup, -1)
-		}
-	}
+	return jobs, r.segJobs(refs, jobs)
 }
 
 // viewHistory calls fn with a historyRead of the whole overlay, whose lookups
@@ -787,9 +702,11 @@ func (r *historyRead) archivedJob(k logKey) (*Job, error) {
 }
 
 // decodeSelected decodes the selected candidates into page.jobs, counting how
-// many fell in each group, checking each entry it decodes as the selection
-// did (see archivedJob), so leaving out one r skips by now, and taking that
-// one out of page.counted too.
+// many fell in each group, leaving out one that is live now (see
+// selectedJobs), and taking that one out of page.counted too, as develop's
+// decodeArchivedJobs did, or the difference between them would add a phantom
+// to its group's Similar; a group it takes the last out of is left out, as
+// selectOldest leaves out a group with none.
 func (r *historyRead) decodeSelected(selected []archivedJobCandidate, page *completeJobsPage) error {
 	keys := make([]logKey, len(selected))
 
@@ -801,7 +718,7 @@ func (r *historyRead) decodeSelected(selected []archivedJobCandidate, page *comp
 		r.overlayOfSelected(keys)
 	}
 
-	jobs, err := r.archivedJobsByKey(keys)
+	jobs, err := r.selectedJobs(keys)
 	if err != nil {
 		return err
 	}
@@ -811,10 +728,7 @@ func (r *historyRead) decodeSelected(selected []archivedJobCandidate, page *comp
 	for i, k := range keys {
 		job := jobs[k]
 		if job == nil {
-			// a candidate that became live since selectOldest counted it must
-			// leave counted as well as fetched, or the difference between
-			// them would add a phantom to its group's Similar.
-			page.counted[selected[i].group]--
+			page.uncount(selected[i].group)
 
 			continue
 		}
@@ -1336,201 +1250,6 @@ func (c *keyCursor) next(r *historyRead) bool {
 	}
 
 	return false
-}
-
-// histGather is a gathering, by a count of rep group r's archived jobs, of
-// its keys (see logStore.countView), which holds the store's lock, and its
-// histPending's, for histPendingBatch keys at a time.
-type histGather struct {
-	s    *logStore
-	r    *historyRead
-	held int
-	gens *[]uint64
-}
-
-// lock takes the store's lock, then its histPending's, shared.
-func (g *histGather) lock() {
-	g.s.mu.RLock()
-	g.s.state.pending.mu.RLock()
-}
-
-// unlock lets go of what lock took, noting a hold of the Refs the keys it
-// read copied.
-func (g *histGather) unlock() {
-	*g.gens = append(*g.gens, g.s.holdRefs())
-
-	g.s.state.pending.mu.RUnlock()
-	g.s.mu.RUnlock()
-}
-
-// gather takes every key the maps that hold the count's keys hold (see
-// logStore.countView), then lets go of the locks and takes them again. The
-// caller holds the locks.
-func (g *histGather) gather() {
-	st, p, rg := &g.s.state, g.s.state.pending, g.r.repGroup
-	v := g.r.counting
-
-	n := len(p.byRG[rg]) + len(st.repGroupKeys[rg]) + len(p.unresolved)
-	v.cset, v.keys = make(map[logKey]int32, n), make([]histCountKey, 0, n)
-
-	for k := range p.byRG[rg] {
-		g.take(k)
-	}
-
-	for k := range st.repGroupKeys[rg] {
-		g.take(k)
-	}
-
-	for k := range p.unresolved {
-		g.take(k)
-	}
-
-	g.relock()
-}
-
-// take makes k one of the count's keys, reading what it needs of it now (see
-// countingKey), unless it is one already, letting go of the locks after each
-// batch of keys.
-func (g *histGather) take(k logKey) {
-	if _, ok := g.r.counting.cset[k]; !ok {
-		g.read(k)
-	}
-
-	if g.held++; g.held >= histPendingBatch {
-		g.relock()
-	}
-}
-
-// read reads what the count needs now of k, one of its keys. The caller holds
-// the locks.
-func (g *histGather) read(k logKey) {
-	v := g.r.counting
-
-	c, pending := g.s.countingKey(g.r, g.s.state.pending, k)
-	if !pending {
-		v.cset[k] = -1
-
-		return
-	}
-
-	v.cset[k] = int32(len(v.keys)) //nolint:gosec // far fewer keys than that
-	v.keys = append(v.keys, c)
-
-	g.s.countKeyReads.Add(1)
-}
-
-// relock lets go of the locks and takes them again.
-func (g *histGather) relock() {
-	g.held = 0
-
-	g.unlock()
-	callHook(&logHistCountBatchHook)
-	g.lock()
-}
-
-// settle takes again each key that moved since w began (see
-// histPending.moves), a batch at a time, until none is left, the last batch
-// in the same hold as it takes adj and the commits logged since w began,
-// returning those, and setting the view's from and at. The caller holds the
-// locks.
-func (g *histGather) settle(w *histWatch) [][]histKeyFolded {
-	p := g.s.state.pending
-
-	for at := w.movesAt; ; {
-		moved, now := p.movesSince(at)
-		if len(moved) > histPendingBatch {
-			moved, now = moved[:histPendingBatch], at+histPendingBatch
-		}
-
-		for _, k := range moved {
-			g.retake(k)
-		}
-
-		if at = now; at == p.movesBase+len(p.moves) {
-			break
-		}
-
-		g.relock()
-	}
-
-	v := g.r.counting
-	v.adj = maps.Clone(p.adj[g.r.repGroup])
-
-	var since [][]histKeyFolded
-
-	since, v.at = p.committedSinceLocked(w.at)
-	v.from = w.at
-
-	return since
-}
-
-// retake makes k one of the count's keys, reading it if it is not, if one of
-// the maps that hold them holds it now, else not. The caller holds the
-// locks.
-func (g *histGather) retake(k logKey) {
-	v := g.r.counting
-	i, held := v.cset[k]
-
-	switch inKeys := g.inKeys(k); {
-	case inKeys && !held:
-		g.read(k)
-	case !inKeys && held:
-		if i >= 0 {
-			v.keys[i].gone = true
-		}
-
-		delete(v.cset, k)
-	}
-}
-
-// inKeys reports whether one of the maps that hold the count's keys (see
-// logStore.countView) holds k now. The caller holds the locks.
-func (g *histGather) inKeys(k logKey) bool {
-	p, rg := g.s.state.pending, g.r.repGroup
-
-	_, inByRG := p.byRG[rg][k]
-	_, looked := g.s.state.repGroupKeys[rg][k]
-	_, unresolved := p.unresolved[k]
-
-	return inByRG || looked || unresolved
-}
-
-// watchCounts starts a count of repGroup: it returns a watch of the commits
-// that come after now (see histWatch) and, by class, the sums of the
-// segments' count deltas of repGroup now, holding the store's histPending's
-// applyMu shared, so that the sums hold each commit logged before the watch
-// (see histPending). It takes out of the sums, holding no lock, what the
-// commit in hand, if one is, has yet to apply to the histPending (see
-// histWatch.unset), so that they agree with what the histPending holds as of
-// the watch. It waits for no more than the change of the open segment of the
-// commit in hand, and holds off the next commit only while it takes the sums,
-// which cost about repGroup's classes.
-func (s *logStore) watchCounts(repGroup string) (*histWatch, map[histClass]int64) {
-	p := s.state.pending
-
-	p.applyMu.RLock()
-	defer p.applyMu.RUnlock()
-
-	sums := make(map[histClass]int64)
-
-	if segs := s.segs(); segs != nil {
-		maps.Copy(sums, segs.counts[repGroup])
-
-		if o := segs.open; o != nil {
-			o.addCounts(repGroup, sums)
-		}
-	}
-
-	callHook(&logHistSumsHook)
-
-	w := p.watch()
-
-	for i := range w.unset {
-		w.unset[i].contribute(sums, repGroup, -1)
-		w.unset[i].before.contribute(sums, repGroup, 1)
-	}
-
-	return w, sums
 }
 
 // closedOr returns errDBClosed in place of err, a history or live read's

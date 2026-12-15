@@ -1052,7 +1052,7 @@ func (s *logStore) notePendingDropped(f *historyFold) {
 		keys = append(keys, f.complete[i].key)
 	}
 
-	s.inBatchesOf(len(keys), histPendingBatch, func(i int) { s.state.notePendingDropped(keys[i]) })
+	s.inBatchesOf(len(keys), histBatch(), func(i int) { s.state.notePendingDropped(keys[i]) })
 }
 
 // openSamplesWith returns the update that publishes the open segment's

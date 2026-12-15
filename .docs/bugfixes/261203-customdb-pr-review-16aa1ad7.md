@@ -14096,9 +14096,12 @@ Evidence: .docs/customdb/results/phase2-gate-2g3.md, Run 1 (soak of
     equivalent; (F3) histPending.keys kept the room of a backlog's keys
     (about 62MB after 1M) until a restart; (F4) viewHistoryCounting's
     comment.
-  - Fixed, counts: no count is taken again, and none holds the gate. A
-    count holds histPending.applyMu shared only while it takes the segments'
-    sums of its rep group and starts a watch of commits (watchCounts,
+  - Fixed, counts: no count is taken again, and none holds the gate but
+    one that first resolves 1,024 or more unresolved keys (round 3's
+    resolvePendingForCount, which holds it across its search; corrected in
+    round 7). A count holds histPending.applyMu shared only while it takes
+    the segments' sums of its rep group and starts a watch of commits
+    (watchCounts,
     histWatch). Each commit, holding applyMu, changes the open segment and
     logs a record of what it makes history hold folded of each key it
     touched and what it held before (histKeyFolded.before, from the
@@ -14355,6 +14358,298 @@ Evidence: .docs/customdb/results/phase2-gate-2g3.md, Run 1 (soak of
     accept.
   - Open: the probe at 300k is 96-137ms against cc369808's 58ms (1.7-2.4
     times, under 500ms); at 1M 205-214ms against 233ms.
+  - Review round 6 (2026-12-15, FAIL), fixed 2026-12-15. Findings: (F1) a
+    count searched the open segment for a key it had yet to resolve after a
+    commit had changed the segment but not histPending, while its sums and
+    its read of the log were of before the commit: off by one either way
+    (the review's two mid-commit reds, 0 against 1; 1-2 wrong in 4,000
+    counts of a loop without hooks; why
+    TestReliable2HoldingRunnerArchiveAccepted could fail); (F2) a count that
+    had read a job's overlay entry took, once a commit folded a newer
+    completion of it, what history held after that commit, so the key
+    counted as overtaken and in neither (0 against 1); (F4) under folds alone
+    a limit query's counted fell one short (5 in 227,340 with F1 patched);
+    (F5) a watch spanned the selection and decode, and its log and moves were
+    let go only at the next commit (121MB held across a 200k fold); (F6)
+    stale references, "none holds the gate" false, classCounts' "never mixes
+    two states" false, store_history_read.go at 1,661 lines. The review's
+    generators gave 4 wrong of 195,882 (FoldStorm) and 6 of 7,200
+    (StepStorm) at 5a1a9404.
+  - Fixed, design (store_history_view.go, new: the count's view, its watch
+    and its gathering, out of store_history_read.go, now 1,385 lines, and
+    store_history_live.go). Invariants:
+    (I1) a count reads each of its keys, its state and what histPending holds
+    folded of it, in one hold of the store's lock and histPending's (both
+    shared), so the two are of one moment;
+    (I2) the watch hears, in the hold in which it happens, of every change
+    that could make a read key's folded state differ from the sums, or put a
+    key the sums would answer for wrongly in the count's maps unread: each
+    batch of a commit, in the same hold of histPending.mu in which it changes
+    histPending (endCommit), adds what it changes of the rep group's sums to
+    the watch's delta and puts each of the count's keys it touched in
+    retake; histPending puts in retake a key that enters byRG under the
+    rep group by a resolve or a commit (set), or that enters or leaves adj
+    (renote). No other change needs a note: a key that leaves the count's
+    maps otherwise is still answered as the count read it, one moment of
+    it, which the sums hold unless a commit touched it; a key that enters
+    unresolved or the store's unfolded rglookups of the rep group once the
+    count has passed them answers as history holds it folded, its answer
+    from before, until a resolve or commit changes that, which notes it;
+    (I3) histPending never takes a key out of a map of byRG and puts it back
+    unless its standing changes, which notes it: a count ranges over those
+    maps between holds, and Go may skip a key taken out and put back
+    meanwhile (found by the storms at 1 key a batch: a commit touching a
+    resolved key under unchanged rep groups, and a change of why a key is
+    pending that left it counted or not, each did so, unnoted; set and
+    renote now leave such a key in place);
+    (I4) the count settles in one hold in which it has read again every key
+    in retake and none is left, and takes adj and adds delta to its sums: no
+    commit or note comes during a hold (each needs one of the two locks
+    exclusively), so the sums, adj and each key's folded state are of that
+    moment, F;
+    (I5) the sums start, under applyMu shared, as the segments' sums less
+    what the commit in hand has yet to apply to histPending, which the watch
+    hears of as it applies, so sums plus delta is history as histPending
+    holds it at F;
+    (I6) the keys the store had yet to resolve when read are searched in the
+    segments after F; from F each commit notes in the watch what history held
+    of each such key before it (the first commit's alone) before it changes
+    the open segment (applyCommit), and the commit in hand at F, whose unset
+    part the sums lack, comes first; the count reads those notes after its
+    search, so a key a commit touched answers as history held it at F, and
+    one none touched with the search, which then equals it.
+    So each key answers as at one moment and the sums hold it as the count
+    answers for it; the keys the view does not hold answer as history held
+    them at F, as the sums do (classCounts' comment now says so). The round
+    6 log, its positions, moves list, foldedSince and correctForCommits are
+    gone: what history holds after a commit never replaces what the count
+    read with a key's state (F2), and the search never sees a commit the
+    notes miss (F1).
+  - Fixed, decode (F4): decodeSelected checked each candidate with
+    archivedJob against the store now, skipping one whose newest completion
+    had a later seq than the entry the count put in, or that the index no
+    longer found where it looked: still complete at the count's moment, but
+    taken out of counted. selectedJobs decodes the entry the count put in
+    (the overlay copy's) or the segments' newest, leaving out (and taking
+    out of counted) only one live now, as develop's decodeArchivedJobs did;
+    a group that takes to zero is left out, as selectOldest leaves out a
+    group of none (the StepStorm found a "true:0" group where the walk after
+    had none).
+  - Fixed, steady throughput: after its search, a count resolves in
+    histPending each key it searched for that no commit has touched since it
+    settled (histPending.installSearched; I6's note before the segment change
+    makes the check exact), so the counts after it, and the folder's next
+    resolve, need not search for it again; before, every count searched the
+    segments for each unresolved key until the folder's next chunk (76% of a
+    steady count's CPU in the profiles of 5a1a9404 and of this round's first
+    version). A key the in-hand commit or a later one touched, then
+    forgotten and added again before the install, is not resolved with it.
+  - Fixed, memory (F5): a watch holds its count's keys that a commit or
+    note touched (a set: one entry a key however many commits touch it), the
+    delta of its rep group's classes and, once settled, what history held of
+    each of its unresolved keys; histPending keeps no record of commits but
+    the last (whose unset part a count starting mid-commit reads). The watch
+    ends once classCounts has searched for the count's unresolved keys, if
+    any, so a selection and decode hold none.
+  - Lock order: histPending.gate, then applyMu, then the store's lock, then
+    the open segment's lock, then histPending.mu, then watchMu, a leaf. A
+    commit holds the gate; holds applyMu while it records itself and tells
+    the settled watches (histPending.mu, watchMu), then changes the open
+    segment (its lock); then, under the gate alone, takes histPending.mu and
+    watchMu per batch. The reducer takes the store's lock, then
+    histPending.mu (note), and through it watchMu (renote). A count takes
+    applyMu shared, histPending.mu shared and watchMu in watchCounts
+    (O(classes)); the store's lock and histPending.mu shared, with watchMu
+    inside, per 256 keys while it gathers and settles; watchMu alone to read
+    its notes after its search; histPending.mu and watchMu per 256 keys to
+    install what it searched; no lock across its search. No count waits for
+    a commit's change of histPending, holds a lock across its backlog, or
+    holds off the folder but while it takes its sums; one that first
+    resolves 1,024 or more unresolved keys holds the gate across that search
+    (round 3's resolvePendingForCount), waiting for the commit in hand, then
+    holding off the next for one search; round 6's "none holds the gate" is
+    corrected above.
+  - Red at 5a1a9404 (the review's reds made behavioural, run there with this
+    round's test file; farm22-ibackup01): 6 failures of
+    TestHistoryCountOfAKeyResolvedMidCommit (its three cases, a status count
+    and a limit 1 query each) and 4 of
+    TestHistoryCountOfAJobArchivedAgainDuringIt (two cases, both kinds), each
+    "Expected: 1, Actual: 0". Green after, with the cases added since.
+  - Tests (store_history_view_test.go):
+    TestHistoryCountOfAKeyResolvedMidCommit (a key the count holds
+    unresolved, the count held once its counts begin or as it searches, let
+    go once a fold's commit has changed the open segment; the same with the
+    archive applied after the fold's resolve; a count made while that commit
+    is in hand); TestHistoryCountOfAJobArchivedAgainDuringIt (both
+    completions folded in one commit, and each in its own);
+    TestHistoryCountOfAKeyTwoCommitsTouch (the commit in hand at settle and a
+    later one both touch the key: the first's before stands);
+    TestHistoryCountSearchesAsACommitApplies (a count let go to search once
+    a commit has changed the open segment, before the commit goes on);
+    TestHistoryCountGathersKeysResolvedMeanwhile (300 resolved and 300
+    unresolved keys, resolved once the count has passed byRG: 600);
+    TestHistoryCountSearchesEachUnresolvedKeyOnce (a count of rga searches
+    for 20 unresolved keys and resolves them; a count of rgb then searches
+    for none); TestHistoryCountResolvesNoKeyACommitTouched and
+    TestHistoryCountResolvesNoKeyOfTheCommitInHand (a key folded, forgotten
+    and added again between the count's search and its install, by a later
+    commit or by the commit in hand at settle, stays unresolved, and
+    histPending agrees with the segments); TestHistoryCommitLetsGoBetweenBatches
+    (a commit of 513 keys lets go of histPending's lock 3 times);
+    TestHistoryCountWatchHoldsNoCommits (a limit query held in its
+    selection, with and without unresolved keys of its own, watches nothing
+    while a 5,000-job backlog folds in 100-record chunks; a count held in its
+    gathering holds no more than its own 300 keys; neither leaves a watch
+    registered); the review's generators,
+    TestHistoryCountsDuringAFoldStormAreExact and
+    TestHistoryCountsDuringAStepStormAgreeWithWalk, and its loop without
+    hooks, TestHistoryArchiveThenCountLoopIsExact, each run at 256 keys a
+    batch and at 1 (histPendingBatchOverride, a test seam, read through
+    histBatch), 3 seeds of 20 and 12 steps and 300 jobs a goroutine by
+    default; WR_HIST_STORM_SEEDS, WR_HIST_STORM_STEPS, WR_HIST_STORM_LOOP and
+    WR_HIST_STORM_BATCH soak them. The two decode cases of
+    TestHistoryQueryRerunDuringQuery now also assert the group is left out of
+    counted. New seams: logHistApplyHook, logHistSearchHook,
+    logHistSearchedHook.
+  - Storms and loop on the final code (farm22-hgi01 at 256 keys a batch,
+    farm22-ibackup01 at 1, each with mutant runs alongside): FoldStorm
+    1,178,622 and 1,038,140 counts, 0 wrong (240 seeds of 60 steps);
+    StepStorm 54,000 and 54,000 counts, 0 wrong (300 seeds of 60 steps;
+    294,947 and 304,101 commits and 18,190 and 18,105 operations during
+    counts); loop 44,000 and 44,000 counts, 0 wrong. An earlier version of
+    this round passed at 256 (1,488,581 FoldStorm counts) but failed at 1
+    (233 wrong in 1,087,521): I3's defect, found by instrumenting a
+    failing count (a key in byRG it never took); fixed, 0 wrong.
+  - Mutants (scratch copies on the farm hosts' local disk, as /nfs/hgi was
+    full: /tmp/sb10-g3fix7 on farm22-hgi01 and farm22-ibackup01; targeted:
+    the history, count, limit, rerun, fold, recover, crash, checkpoint,
+    compact and status-summary tests with -failfast; storm: the two storms
+    and the loop, 20 seeds of 40 steps, at 1 key a batch; the unmutated
+    tree passes targeted). Killed, by: the review's set, adapted —
+    MOVESETRGS (FoldStorm), MOVERENOTE (seams), SETTLEONCE, RETAKENOREAD,
+    RETAKENODROP, GONEIGNORED (backlog-fold exact), SETTLERELOCKLAST
+    (FoldStorm, 30 wrong), INKEYSNOUNRES (survives, below), COUNTNOLIVE
+    (TestStoreFoldReplay), UNSETSIGN, UNSETNOBEFORE, UNSETALL, WATCHATEND,
+    ENDFIRST (half-applied), APPLYOUTSIDE (FoldStorm), UNWATCHKEEP and
+    WATCHINGNODEC (watch test), NOREMADEDONE and RGNOSHRINK (peak test),
+    ENDCOMMITHOLD (commit batches); round 6's four, never confirmed on the
+    full package — OPENSTANDSOFF (seams), ENDFIRST, SELECTLOCK
+    (TestHistoryLimitQueryLetsGoOfTheOpenSegment), UNSETNOBEFORE; this
+    round's — SETTLENODELTA, COMMITNODELTA, COMMITNOBEFORE, READAPPEND
+    (half-applied), COMMITNORETAKE, RETAKENEWONLY, DROPNOGONE (backlog-fold
+    exact), READNOUNRES (few keys), GATHERHOLD (let go between batches),
+    TELLBEFORESET (the runtime's concurrent map check), REWINDNONE,
+    REWINDAFTER, REWINDIGNORED (overtaken by commits), REWINDLAST (archived
+    again), UNSETREWINDOFF, SETTLENOUNSET, REWINDBEFORESEARCH (mid-commit),
+    UNSETREWINDLAST, DECODEOLD (two commits touch), INSTALLOFF (searched
+    once), INSTALLNOCHECK (a commit touched), INSTALLALL (the commit in
+    hand), NOTEAFTERAPPLY (searches as a commit applies), APPLYNOLOCK
+    (TestHistoryCountsSearchForUnnotedLiveKeysOnce), SEARCHSEQONLY (agree
+    with walk), DECODENOLIVE and DECODEKEEPZERO (rerun during query),
+    WATCHNOEND (watch test), SETREINSERT (storm mode only: 14 wrong in
+    90,572 FoldStorm counts at 1 key a batch; the suite's default sizes
+    catch it only sometimes). Survived: INSTALLRESOLVED (install over a key
+    resolved since) is equivalent: a resolve or a commit's set of a key
+    with no commit since the count settled installs what the count's search
+    found, and a commit since, or one in hand at settle, the install
+    skips; INKEYSNOUNRES (a retaken key still unresolved counted as out of
+    the maps) is equivalent: a key the count retakes was resolved by the
+    commit or set that noted it, or renoted, which notes only a resolved
+    key; RENOTEREINSERT (a renote that keeps a key counted or not still
+    takes it out of byRG and puts it back) survived 90,398 FoldStorm counts
+    at 1 key a batch: such a renote needs a liveness change of a pending key
+    while a count ranges over byRG, which the storms rarely make; the code
+    leaves the key in place, as set does. Mutants of the notes this round
+    removed as redundant (MOVEFORGET, MOVERESOLVED, MOVENEW, MOVEDROPLOOKUP,
+    MOVELOOKUP, the held-key and adj notes, the early end of the watch)
+    each survived this round's mutant runs, as I2 says why they need no note,
+    so they were taken out.
+  - Numbers (farm22-hgi01, quiet, back to back, 2026-12-15; new = this
+    round's code before its last changes, which leave a key in place where
+    it was taken out and put back, drop redundant notes and a map lookup per
+    note, and read the batch size through histBatch; 5a = 5a1a9404, f4 =
+    f4f84b72, cc = cc369808; two runs each):
+
+    | Own-backlog, 1M (zz_rev5_own_test.go) | new          | 5a          | cc     |
+    |---------------------------------------|--------------|-------------|--------|
+    | fold with the count loop              | 37.1, 35.1s  | 35.1, 33.1s | 20.1s  |
+    | fold without counts                   | 29.1, 27.1s  | 27.1s       | 14.6s  |
+    | ratio                                 | about 1.29   | about 1.26  | -      |
+    | worst count                           | 1.80, 1.68s  | 1.78, 1.70s | 51.0s  |
+    | worst limit 1 query                   | 2.04, 1.97s  | 2.05, 1.99s | 65.5s  |
+    | worst probe                           | 206, 180ms   | 145, 201ms  | 174ms  |
+
+    | Steady, 25k/min (zz_rev5_steady_test.go) | new              | 5a             | f4             |
+    |------------------------------------------|------------------|----------------|----------------|
+    | seeds                                    | 269,422; 287,966 | 37,547; 37,970 | 47,924; 50,128 |
+    | worst count                              | 13.2, 13.7ms     | 17.7, 18.1ms   | 20.8, 17.0ms   |
+    | worst seed                               | 14.3, 19.1ms     | 1.02, 1.27s    | 1.03, 1.16s    |
+    | worst add+archive batch                  | 52.8, 58.1ms     | 95.0, 53.5ms   | 48.7, 72.5ms   |
+
+    | Seed, 1M (zz_rev4_seed_test.go) | new          | 5a          | cc     |
+    |---------------------------------|--------------|-------------|--------|
+    | seeds during the fold           | 4,543; 4,891 | 1,290; 795  | 2      |
+    | backlog folded at               | 32.5, 29.6s  | 31.1, 28.5s | 19.5s  |
+    | worst seed                      | 1.22, 1.08s  | 2.18, 1.78s | 17.5s  |
+    | worst count                     | 99, 87ms     | 98, 83ms    | 8.84s  |
+    | worst probe                     | 89, 84ms     | 124, 100ms  | 90ms   |
+
+    Profiles (farm22-ibackup01, under load): at 300k the own-backlog and
+    seed benches spend the same CPU on counts as 5a (6.92s against 6.94s);
+    at 1M a commit spends about 1.4s more telling the watches (endCommit,
+    3.41s against 2.03s: the count's key map looked up per key it folds).
+  - Memory (the review's logmem scenario, a 200,000-job backlog folded while
+    a limit query is held; farm22-ibackup01): held in its selection, no
+    watch and nothing held, heap 66MB (74MB before the fold; the review
+    measured 195MB held at 5a1a9404); held in its gathering, one watch
+    holding no keys, 66MB.
+  - Full package, mutants (-failfast, one run a host at a time; farm22-hgi01
+    and farm22-ibackup01): killed OPENSTANDSOFF
+    (TestHistoryCountsAtSeamsAgreeWithWalk), ENDFIRST and UNSETNOBEFORE
+    (TestHistoryCountDuringAHalfAppliedCommit), SELECTLOCK (deadlock:
+    TestHistoryCountsDuringABacklogFoldAreExact ran to the 42m timeout),
+    INSTALLOFF (TestHistoryCountSearchesEachUnresolvedKeyOnce),
+    INSTALLNOCHECK (TestHistoryCountResolvesNoKeyACommitTouched),
+    REWINDBEFORESEARCH (TestHistoryCountOfAKeyResolvedMidCommit). A first
+    INSTALLNOCHECK run stopped at TestAddWarnings, "the server's publication
+    gave up" (a known flake), and first UNSETNOBEFORE and REWINDBEFORESEARCH
+    runs lost their temp HOME when their queue was stopped; all three were
+    rerun alone. The full package on the final code without mutants failed
+    only TestOwnMemoryMB, twice, each with mutant runs alongside on
+    farm22-ibackup01 (the known flake under load, round 6's A/B);
+    TestReliable2HoldingRunnerArchiveAccepted passed in both.
+  - Gates: farmgate, every gate remote, logs under an NFS home directory as
+    /nfs/hgi was full (no fallback to the local host in the runs counted):
+    test 1530 passed, 27 skipped (farm22-hgi01, on the final tree); race
+    1530 passed (farm22-ibackup01, on the final tree); speed PASS against
+    the bbolt base (farm22-ibackup01; accepted only RepGroupFullDetails
+    cold, item 15's existing limits; on the tree before the last, test-only,
+    change); lint 0 issues in 4 runs with fresh caches (farm22-hgi01, the
+    last on the final tree); vet clean on the 5 tag sets. The first combined
+    run's lint found 17 issues (function lengths and complexity of this
+    round's code, and test style), fixed by the refactors above; the next
+    run's race gate found a data race in the step storm's hook, which read a
+    variable before checking it ran on the count's goroutine (test only),
+    fixed; test and race were then run again. Gates stopped midway were
+    stopped by their exact PIDs.
+  - Disk: /nfs/hgi had 2-7GB free throughout (production shares it), so no
+    tree, mutant copy, bench or soak of this round wrote to it: all ran on
+    the farm hosts' local disk; the scratch trees of g3fix5, g3fix6 and
+    g3rev6 (about 13GB, logs and tests kept) were deleted, and the farmgate
+    logs went to an NFS home directory.
+  - Open: the fold with the count loop at 1M is about 1.29 times the fold
+    without (ruling about 1.3; 5a about 1.26), and the worst limit 1 query
+    1.97-2.04s (ruling about 2s; 5a 1.99-2.05s): each commit now tells the
+    counts that watch which of their keys it touched, looking each folded
+    key up in each watching count's key map, about 1.4s of folder CPU over a
+    1M fold with a count of that rep group always watching; what would lift
+    it: the count reading the commits' records at its own holds, with a
+    bound on what a lagging watch pins. RENOTEREINSERT survives (above). The
+    benches ran on this round's code before its last changes (listed above);
+    the storms, loop, mutants and full-package runs ran on the final code
+    but for the lint refactors that followed (decodeSelected's uncount,
+    set's refold, installSearched's and searchUnresolved's helpers, no change
+    of behaviour), which the gates below ran on.
 
 ## Startup time with many segments, from the 2g.3 fix review, 2026-12-11
 

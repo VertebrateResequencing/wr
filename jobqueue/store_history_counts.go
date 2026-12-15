@@ -392,7 +392,7 @@ type histRGClass struct {
 // touches among them but those whose records the reducer has yet to apply: it
 // takes what x holds of a key from p if p has resolved it, else searches x for
 // it. It notes in d.folded what history holds folded of each key before d
-// and once d is committed, which p takes in its place, and logs for the counts
+// and once d is committed, which p takes in its place, and tells the counts
 // that watch (see histPending.endCommit). A merge's or conversion's commit has
 // no p, so searches x for each key, and of a key with no completion, before d
 // or in it, searches no rep groups, as history counts it in none and nothing
@@ -853,10 +853,12 @@ func (x *histIndex) addSegRGs(seg *histSegment, keys []logKey, want []bool, rgs 
 func (o *histOpen) lookupRGsOf(keys []logKey, want []bool, rgs [][]string) int {
 	examined := 0
 
-	for start := 0; start < len(keys); start += histPendingBatch {
+	batch := histBatch()
+
+	for start := 0; start < len(keys); start += batch {
 		o.mu.RLock()
 
-		for i := start; i < min(start+histPendingBatch, len(keys)); i++ {
+		for i := start; i < min(start+batch, len(keys)); i++ {
 			if want[i] {
 				examined += o.foot.lookupRGs(keys[i], func(rg string) { rgs[i] = append(rgs[i], rg) })
 			}

@@ -235,6 +235,7 @@ func TestHistoryQueryRerunDuringQuery(t *testing.T) {
 			So(s.liveKey(rerunKey()), ShouldBeTrue)
 			So(page.jobs, ShouldBeEmpty)
 			So(page.counted[""], ShouldEqual, page.fetched[""])
+			So(page.counted, ShouldBeEmpty)
 		})
 
 		Convey("with its completion in the overlay, a query during which it folds answers with it", func() {
@@ -500,6 +501,7 @@ func TestHistoryQueryRerunDuringQuery(t *testing.T) {
 			So(err, ShouldBeNil)
 			So(page.jobs, ShouldBeEmpty)
 			So(page.counted[""], ShouldEqual, page.fetched[""])
+			So(page.counted, ShouldBeEmpty)
 		})
 	})
 
