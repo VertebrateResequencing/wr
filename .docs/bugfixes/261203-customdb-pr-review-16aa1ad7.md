@@ -15155,3 +15155,13 @@ Evidence: .docs/customdb/results/phase2-gate-2g3.md, Run 1 (soak of
     farm22-ibackup01, vet PASS for the 5 tag sets, lint 0 issues 3 times
     with fresh caches (after one wsl_v5 blank-line fix in the new test
     file); soakgate run.sh 39 of 39 cases.
+  - Review: PASS (independent reviewer, dc92989c): red tests pass, 30/30
+    stress runs at load ~6, revert exact (`git diff 1c5e280e^ dc92989c --
+    developers/soak/` empty), gates test/race/lint rc=0 on farm hosts
+    (evidence /nfs/users/nfs_s/sb10/n1408rev/run1). Accepted on the
+    orchestrator's check (dc92989c).
+  - Reviewer's non-blocking Note 1: on cgroup v1, a command that exits
+    before the monitor set-up reads /proc/<pid>/cgroup makes the monitor
+    watch the root memory cgroup (the zombie lists `/`), so an unrelated
+    node OOM kill could be blamed on a SIGKILLed job. The background set-up
+    widens that window slightly. Routed as delivery-queue row 31.
