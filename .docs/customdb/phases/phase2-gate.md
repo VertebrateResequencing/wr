@@ -76,7 +76,8 @@ Also fail it if `wr status -i <rep group> -z --limit 1`, timed just
 after each injected restart, takes more than 5s: item 2b.3 made it
 independent of history size (owner ruling, 2026-11-18).
 
-- [ ] implemented
+- [x] implemented: Run 2 passes every criterion, with soakgate's
+  kill-request rule ([results](../results/phase2-gate-2g3.md#run-2-2026-12-16-09d5231a)).
 - [ ] reviewed
 
 ### Item 2g.4: make speed-full

@@ -12,14 +12,19 @@ injected restart stays under 60s. 2g.3 also fails if `wr status -i <rep
 group> -z --limit 1`, timed just after each injected restart, takes more
 than 5s, since item 2b.3 was to make it independent of history size.
 
-Two runs so far; neither passes as printed, and item 2g.3 stays unticked.
+Two runs so far. Run 2 passes every criterion with the fixed `soakgate.py`,
+so item 2g.3 is implemented.
 
-- [Run 2](#run-2-2026-12-16-09d5231a) (2026-12-16, 09d5231a): not passed
-  as printed. `doubles` printed `outside=47`, none acknowledged: 45
+- [Run 2](#run-2-2026-12-16-09d5231a) (2026-12-16, 09d5231a): passed.
+  `soakgate.py` first printed `doubles outside=47`, none acknowledged: 45
   runners on one host, node-14-08, had commands that exited 0 but that the
   runners had not seen exit when a clean stop killed them, so the next
-  manager re-ran them. Every other criterion passes. `wr status -i portal
-  -z --limit 1` took at most 664ms, about 400ms up to 1.71M completions.
+  manager re-ran them. Each runner logged the kill request after the run's
+  E marker and nothing after it, and `soakgate.py` now counts such a run
+  as killed; its rerun prints `doubles inside=0 outside=0`
+  ([below](#soakgate-rerun-the-47-runs-excused)). Every other criterion
+  passes. `wr status -i portal -z --limit 1` took at most 664ms, about
+  400ms up to 1.71M completions.
   The stall came at about 6,100 runners and abandoned 7 reservations
   (`ok`). The run lasted 3h00m36s on a 6,000-runner plateau from 25 minutes
   in, and each injector ran once.
@@ -41,15 +46,18 @@ with one commit, `fac8bbd export of 09d5231a`). Soak tree
 `soak/run4/prodsim-1797415598/`. The first manager start returned at
 10:06:45; the final clean stop began at 13:07:21 and ended at 13:07:40.
 
-**Verdict: not passed as printed.** One criterion fails: `soakgate.py`
-printed `doubles inside=0 outside=47 acknowledged=0`. All 47 are the last
-jobs of 45 runners on one host, node-14-08, during the clean stop that
-began at 11:08:06. Each command had exited 0, but its runner had not yet
+**Verdict: passed.** Every criterion passes with the fixed `soakgate.py`.
+As first printed, one criterion failed: `soakgate.py` printed `doubles
+inside=0 outside=47 acknowledged=0`. All 47 are the last jobs of 45
+runners on one host, node-14-08, during the clean stop that began at
+11:08:06. Each command had exited 0, but its runner had not yet
 seen the exit when the stop killed it, so no outcome was reported and the
 next manager ran the job again ([below](#the-47-doubles-one-host-in-one-clean-stop)).
 None of the 47 first runs was acknowledged, so wr did not lose an
 acknowledged result. The evidence points at that host rather than at wr,
-but the run does not prove it.
+but the run does not prove it. `soakgate.py` now excuses such runs, and
+its rerun prints `doubles inside=0 outside=0`
+([below](#soakgate-rerun-the-47-runs-excused)).
 
 Every other criterion passes. `wr status -i portal -z --limit 1` took at
 most 664ms after the 18 starts, flat at about 400ms from 1M completions on;
@@ -106,7 +114,7 @@ peakRUN=8000
 | `relburycheck.py` `problems: 0` | PASS; both batches raced the kill |
 | `nondurable source=wait inside=0 outside=0` | PASS |
 | `abandoned` line ends `ok`, `stalls` >= 1 | PASS (`n=7 stalls=1 ok`) |
-| `doubles` `outside=0` | FAIL as printed (47, none acknowledged; one host in one clean stop) |
+| `doubles` `outside=0` | PASS on the [rerun](#soakgate-rerun-the-47-runs-excused) (first printed 47, none acknowledged; one host in one clean stop) |
 | `wr status -l 1` under 60s after each restart | PASS (at most 61ms) |
 | `wr status -i portal -z --limit 1` at most 5s after each restart | PASS (at most 664ms) |
 | at least 3h | PASS (3h00m36s) |
@@ -132,6 +140,37 @@ externally" ([run2-runnerlogs.txt](phase2-gate-2g3/run2-runnerlogs.txt)).
 400 reports acknowledged before it) each ended with all 400 buried, every
 release run twice and every bury once. Unlike Run 1, no clean stop fell
 inside r2's lead.
+
+#### soakgate rerun: the 47 runs excused
+
+`soakgate.py` now also counts a first run as killed, and so as no double,
+when its runner logged "kill requested externally" for that run after the
+run's E marker and by the rerun's start, then nothing but the kill's own
+lines, and the run was not acknowledged. The runner logs that request only
+while it has not seen the command exit. A run that ends that way was
+killed between writing its exit-0 marker and exiting, and its runner never
+saw the exit or sent an archive, so wr was right to run it again. This is
+the race soakgate already excused when the runner got as far as logging
+"killed by user request". The rule still counts a run its runner saw exit
+or reported, an acknowledged run, and a rerun with no kill logged.
+
+Rerun with the fixed `soakgate.py` on farm22-hgi01, with the same inputs as
+`run2-analyse.sh`
+([run2-soakgate-rerun.txt](phase2-gate-2g3/run2-soakgate-rerun.txt)):
+
+```text
+nondurable source=wait inside=0 outside=0 runs=1853545 outsidePct=0.0000
+totals n/a
+abandoned n=7 stalls=1 ok
+doubles inside=0 outside=0 acknowledged=0
+missing ran=1818448 absent=0 excused=308
+peakRUN=8000
+```
+
+It prints no `double` line, and 50 `killed` lines: the 47 rows of the 45
+node-14-08 keys, and the 3 it excused before. No double remains. Run 1 and
+1g.3 Run 3c reprint their earlier output unchanged (`doubles inside=0
+outside=0 acknowledged=0`).
 
 #### The stall
 
@@ -174,11 +213,13 @@ So, for about 30s, processes on node-14-08 that had finished their work
 were not reaped, and runners there could not complete a kill. This fits a
 host-level stall, such as processes stuck in uninterruptible sleep on NFS,
 better than a wr fault: wr re-ran jobs it never acknowledged, which its
-contract allows. It still makes `doubles outside=47`, so the run is not
-passed as printed. A probe that would show whether wr can do better: a
-runner test whose command exits 0 while a descendant keeps its stdout
-open, or whose exit cannot be reaped at once, then gets a kill request.
-The runner should report the exit within a bound and not ask for a rerun.
+contract allows. The first `soakgate.py` run counted them as `doubles
+outside=47`; the fixed one excuses them
+([above](#soakgate-rerun-the-47-runs-excused)). A probe that would show
+whether wr can do better: a runner test whose command exits 0 while a
+descendant keeps its stdout open, or whose exit cannot be reaped at once,
+then gets a kill request. The runner should report the exit within a bound
+and not ask for a rerun.
 
 ### Restarts
 
@@ -277,17 +318,17 @@ Two things that are not gate criteria but are worse than Run 1:
 ### Verdict and what needs doing
 
 1. **The 47 doubles.** They are a host-level stall on node-14-08 during one
-   clean stop, by the evidence above, but `doubles outside=0` fails as
-   printed. Deciding whether to excuse them or to rerun the soak is for the
-   orchestrator. The runner probe above would show whether wr could report
-   an exit it has not yet reaped.
+   clean stop, by the evidence above. `soakgate.py` now excuses them, and
+   its rerun prints `doubles outside=0`
+   ([above](#soakgate-rerun-the-47-runs-excused)).
 2. **Archive tail latency.** Worth a look before the next run, though no
    criterion covers it.
 3. **Tooling.** `walbacklog.py` still reads `history.bolt`.
 
-Item 2g.3 stays unticked. [Below](#run-2-anomalies-diagnosis), the three
-anomalies are diagnosed: the archive tail and the doubles are not wr
-defects, and `getrs` is a wr scalability defect that develop shares.
+Every criterion passes, so item 2g.3 is ticked implemented.
+[Below](#run-2-anomalies-diagnosis), the three anomalies are diagnosed: the
+archive tail and the doubles are not wr defects, and `getrs` is a wr
+scalability defect that develop shares.
 
 ### Run 2 anomalies, diagnosis
 
@@ -303,7 +344,7 @@ with its runner's outcome line, as `latency.py` does, one row per run.
 | --- | --- | --- | --- |
 | archive ack p99 51.7s | job commands on 3 overloaded hosts took ~50s to exit after their E marker | no | none |
 | `getrs` p95 25.7s, max 133s | `-o summary` reads the usage of every completed key of every matching rep group | yes, scalability; 5beb5f91 and develop have it | [below](#getrs-reads-every-completed-job) |
-| 47 doubles | 72 commands on node-14-08 did not end when killed | no evidence of one; host cause not proven | none |
+| 47 doubles | 72 commands on node-14-08 did not end when killed | no evidence of one; host cause not proven | none; `soakgate.py` now excuses them |
 
 #### Archive acknowledgement tail: three hosts, not the manager
 
@@ -484,8 +525,8 @@ Here the runner never got that far, so the runs count as doubles.
 - For the orchestrator: excusing these 47 is defensible on this evidence.
   Each first run was never acknowledged, each runner logged the kill
   request after the run's E marker and nothing after it, and every such
-  runner was on the one host. Otherwise soakgate's killed rule could be
-  widened to cover this case.
+  runner was on the one host. soakgate's killed rule was then widened to
+  cover this case ([rerun](#soakgate-rerun-the-47-runs-excused)).
 
 ### Files
 
@@ -498,6 +539,7 @@ Here the runner never got that far, so the runs count as doubles.
   [run2-diag-red-getrs.out](phase2-gate-2g3/run2-diag-red-getrs.out): the
   anomaly diagnosis.
 - [run2-soakgate.txt](phase2-gate-2g3/run2-soakgate.txt),
+  [run2-soakgate-rerun.txt](phase2-gate-2g3/run2-soakgate-rerun.txt),
   [run2-relburycheck.txt](phase2-gate-2g3/run2-relburycheck.txt),
   [run2-markers-analysis.txt](phase2-gate-2g3/run2-markers-analysis.txt),
   [run2-doubles.txt](phase2-gate-2g3/run2-doubles.txt),

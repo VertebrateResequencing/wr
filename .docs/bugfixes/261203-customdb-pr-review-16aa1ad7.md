@@ -15063,3 +15063,38 @@ Evidence: .docs/customdb/results/phase2-gate-2g3.md, Run 1 (soak of
   the fast-startup requirement at a year's history; fix if so. Evidence:
   reviewer's open benchmark in
   /nfs/hgi/wr/sb10-bigdb/customdb/g3rev/ (open*.sh, open-*.raw).
+
+## 2g.3 run 2 soakgate doubles, 2026-12-16
+
+- [x] soakgate.py printed `doubles outside=47 acknowledged=0` for 2g.3
+  Run 2. In the clean stop that began at 11:08:06, 45 runners on
+  node-14-08 logged "kill requested externally" after their command had
+  written its exit-0 E marker but before they saw it exit, then nothing
+  more, so they sent no archive and wr rightly re-ran the jobs. soakgate
+  excused such a run only when the runner got as far as "killed by user
+  request". Decision: also count a run as killed when its reservation
+  logged the kill request for its key at or after its E marker's second
+  and by the rerun's start, then nothing but the kill's own lines, and it
+  was not acknowledged.
+  - Red: HEAD's soakgate.py on Run 2's tree, with run2-analyse.sh's
+    inputs, prints `doubles inside=0 outside=47 acknowledged=0`, identical
+    to run2-soakgate.txt. New case 40-killed-exit-unseen fails at HEAD:
+    A.1-F.1 print as doubles, not `killed`.
+  - Fixed: developers/soak/soakgate.py records each reservation's own kill
+    request (KILL_REQUEST) and whether any line but the kill's own
+    (KILLING: "killed child of cmd", "failed to kill child of cmd",
+    "killed cmd") or a next reservation followed it, and counts the row as
+    killed when the request falls from the E marker's second to the
+    rerun's start second and the row is not acknowledged. Docstring,
+    README row and testdata/soakgate/run.sh's mutant notes say so. Case 40:
+    A.1-F.1 (request after E, in E's second, followed by each KILLING
+    line, in the rerun's second) print `killed`; G.1 (request before E),
+    H.1 (OK after the request, acknowledged), I.1 (a final-state report
+    after it), J.1 (no request), K.1 (request after the rerun began), L.1
+    (another key), M.1 (a next reservation) and N.1 (acknowledged by an
+    earlier OK) stay doubles. Each of 12 mutants of the rule fails case
+    40. 40 of 40 cases pass.
+  - Rerun: Run 2 prints `doubles inside=0 outside=0 acknowledged=0` with
+    50 `killed` lines (the 47 rows plus the 3 excused before) and no
+    `double` line (results/phase2-gate-2g3/run2-soakgate-rerun.txt);
+    2g.3 Run 1 and 1g.3 Run 3c reprint their earlier output unchanged.

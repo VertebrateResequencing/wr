@@ -28,8 +28,11 @@
 # - runner logs without the host, target or name-length filters, or globbed
 #   recursively: cmd/runner.go names them <dir>/<yy.mm.dd>/<time>.<host>.<pid>,
 #   and segments are looked up by (host, pid) anyway.
-# - the "command ran OK" and "killed by user request" substring pre-checks:
-#   OK's and KILLED's regexes require them.
+# - the "command ran OK", "killed by user request" and "kill requested
+#   externally" substring pre-checks: OK's, KILLED's and KILL_REQUEST's
+#   regexes require them.
+# - KILL_REQUEST without the space after the key: clog always follows the
+#   jobkey with caller=.
 # - pid_of keeping runs with no S: their None start never equals an s1.
 # - dbstart rows needing 5 fields: dbstart writes 11.
 # - WAIT_COUNTS without the leading space, or the exit for a "reservation wait"
@@ -46,6 +49,10 @@
 # two with M.1 (a signal error leads the kill reason, as "sigErr; myerr") and
 # H.1 (text after it); case 39 pins each PROBLEMS phrase (P.1 and S.1 to V.1),
 # a value with escaped quotes (U.1), and retry text after a problem (R.1, W.1).
+# Case 40 pins the kill-request rule: each KILLING line (C.1-E.1), the bounds
+# (B.1 and G.1 the E second, F.1 and K.1 the second run's start), the key
+# (L.1), a line after the request (H.1, I.1), a next reservation (M.1) and an
+# acknowledged row (N.1).
 # wr also wraps the reason when a kill lands before the command started, but
 # that run has no S marker, so it is never a doubles row's first run.
 set -u

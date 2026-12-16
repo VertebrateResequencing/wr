@@ -1,0 +1,14 @@
+portal_compress	A.1	no-outage	node-1	7000000	7005000	node-99	7100000	7105000	0
+portal_dedupe	B.1	no-outage	node-2	7200000	7205400	node-99	7300000	7305000	0
+portal_split	C.1	no-outage	node-3	7400000	7405000	node-99	7500000	7505000	0
+portal_merge	D.1	no-outage	node-4	7600000	7605000	node-99	7700000	7705000	0
+portal_qc	E.1	no-outage	node-5	7800000	7805000	node-99	7900000	7905000	0
+portal_index	F.1	no-outage	node-6	8000000	8005000	node-99	8100000	8105000	0
+portal_sort	G.1	no-outage	node-7	8200000	8205000	node-99	8300000	8305000	0
+portal_stats	H.1	no-outage	node-8	8400000	8405000	node-99	8500000	8505000	0
+portal_bam	I.1	no-outage	node-9	8600000	8605000	node-99	8700000	8705000	0
+portal_trim	J.1	no-outage	node-10	8800000	8805000	node-99	8900000	8905000	0
+portal_call	K.1	no-outage	node-11	9000000	9005000	node-99	9100000	9105000	0
+portal_fix	L.1	no-outage	node-12	9200000	9205000	node-99	9300000	9305000	0
+portal_lint	M.1	no-outage	node-13	9400000	9405000	node-99	9500000	9505000	0
+portal_mark	N.1	no-outage	node-14	9600000	9605000	node-99	9700000	9705000	0
