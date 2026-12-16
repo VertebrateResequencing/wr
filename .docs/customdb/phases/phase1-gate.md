@@ -108,7 +108,8 @@ of `5404c706` prepared under `/nfs/hgi/wr/sb10-bigdb/customdb/1g3run3/`, so
 the soak tests the Phase 1 code. Phase 2a starts meanwhile on this branch;
 a defect the soak finds is routed through the `bugfix` skill as usual.
 
-- [ ] implemented
+- [x] implemented
+  - Run 3c (5404c706, phase1-gate-1g3.md) meets every criterion.
 - [ ] reviewed
 
 ### Item 1g.4: make speed-full
