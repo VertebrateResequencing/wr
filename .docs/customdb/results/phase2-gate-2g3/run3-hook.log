@@ -1,0 +1,11 @@
+1797442285 restart 1 (crash): db /nfs/hgi/wr/sb10-bigdb/customdb/2g3/soak/run5/dbdir/db
+1797443214 restart 2 (clean): db /nfs/hgi/wr/sb10-bigdb/customdb/2g3/soak/run5/dbdir/db
+1797444138 restart 3 (crash): db /nfs/hgi/wr/sb10-bigdb/customdb/2g3/soak/run5/dbdir/db
+1797445084 restart 4 (clean): db /nfs/hgi/wr/sb10-bigdb/customdb/2g3/soak/run5/dbdir/db
+1797446007 restart 5 (crash): db now via fusestall: /tmp/wr-soak-fuse-sb10-53332/db
+1797446937 restart 6 (crash): db direct again: /nfs/hgi/wr/sb10-bigdb/customdb/2g3/soak/run5/dbdir/db
+1797447891 restart 7 (clean): db /nfs/hgi/wr/sb10-bigdb/customdb/2g3/soak/run5/dbdir/db
+1797448817 restart 8 (crash): db /nfs/hgi/wr/sb10-bigdb/customdb/2g3/soak/run5/dbdir/db
+1797449764 restart 9 (clean): db /nfs/hgi/wr/sb10-bigdb/customdb/2g3/soak/run5/dbdir/db
+1797450683 restart 10 (crash): db /nfs/hgi/wr/sb10-bigdb/customdb/2g3/soak/run5/dbdir/db
+1797451635 restart 11 (clean): db /nfs/hgi/wr/sb10-bigdb/customdb/2g3/soak/run5/dbdir/db

@@ -1,0 +1,36 @@
+1797441384	start	rc=0	pid=111071	ms=573	db_mb=0	load=1.18	db=/nfs/hgi/wr/sb10-bigdb/customdb/2g3/soak/run5/dbdir/db
+1797442285	stop	rc=crash	pid=111071	ms=603	kind=crash	db_mb=203	load=2.86
+1797442293	start	rc=0	pid=230352	ms=7531	db_mb=205	load=3.69	db=/nfs/hgi/wr/sb10-bigdb/customdb/2g3/soak/run5/dbdir/db
+1797442686	stop	rc=crash	pid=230352	ms=104	kind=crash	manual=relbury-r1	killms=1797442686591	load=4.78
+1797442705	start	rc=0	pid=286204	ms=15417	manual=relbury-r1	load=4.18
+1797443214	stop	rc=killed	pid=286204	ms=19055	kind=clean	db_mb=552	load=3.30	aliveAtReturn=y	token=deleted	bkMtime=1797443184->1797443214
+1797443234	start	rc=0	pid=342328	ms=20151	db_mb=552	load=3.72	db=/nfs/hgi/wr/sb10-bigdb/customdb/2g3/soak/run5/dbdir/db
+1797444138	stop	rc=crash	pid=342328	ms=1323	kind=crash	db_mb=726	load=5.22
+1797444162	start	rc=0	pid=456590	ms=23857	db_mb=731	load=5.15	db=/nfs/hgi/wr/sb10-bigdb/customdb/2g3/soak/run5/dbdir/db
+1797445084	stop	rc=killed	pid=456590	ms=19913	kind=clean	db_mb=965	load=5.21	aliveAtReturn=y	token=deleted	bkMtime=1797445061->1797445084
+1797445104	start	rc=0	pid=561723	ms=19397	db_mb=965	load=5.52	db=/nfs/hgi/wr/sb10-bigdb/customdb/2g3/soak/run5/dbdir/db
+1797445697	stop	rc=crash	pid=561723	ms=5	kind=crash	manual=crashon-burst	lsfRUN=6108	load=5.49
+1797445732	start	rc=0	pid=635498	ms=29963	manual=crashon-burst	load=4.92
+1797446007	stop	rc=crash	pid=635498	ms=1031	kind=crash	db_mb=1339	load=4.36
+1797446033	start	rc=0	pid=676527	ms=25931	db_mb=1340	load=4.63	db=/tmp/wr-soak-fuse-sb10-53332/db
+1797446128	stop	rc=crash	pid=676527	ms=249	kind=crash	manual=relbury-r2	killms=1797446128091	load=4.61
+1797446158	start	rc=0	pid=693045	ms=27609	manual=relbury-r2	load=4.52
+1797446338	stop	rc=crash	pid=693045	ms=5	kind=crash	manual=crashafter	load=6.11
+1797446374	start	rc=0	pid=714796	ms=31590	manual=crashafter	load=4.46
+1797446521	stop	rc=crash	pid=714796	ms=4	kind=crash	manual=crashon-stall	lsfRUN=6100	load=7.48
+1797446666	start	rc=0	pid=730430	ms=24499	manual=crashon-stall	load=6.75
+1797446937	stop	rc=crash	pid=730430	ms=1021	kind=crash	db_mb=1682	load=6.13
+1797446968	start	rc=0	pid=761693	ms=30682	db_mb=1684	load=7.64	db=/nfs/hgi/wr/sb10-bigdb/customdb/2g3/soak/run5/dbdir/db
+1797447254	stop	rc=crash	pid=761693	ms=4	kind=crash	manual=crashon-burst	lsfRUN=6076	load=4.60
+1797447292	start	rc=0	pid=799368	ms=34317	manual=crashon-burst	load=5.95
+1797447891	stop	rc=killed	pid=799368	ms=20583	kind=clean	db_mb=1608	load=5.37	aliveAtReturn=y	token=deleted	bkMtime=1797447864->1797447890
+1797447913	start	rc=0	pid=856091	ms=22406	db_mb=1608	load=5.15	db=/nfs/hgi/wr/sb10-bigdb/customdb/2g3/soak/run5/dbdir/db
+1797448817	stop	rc=crash	pid=856091	ms=1270	kind=crash	db_mb=1957	load=6.04
+1797448844	start	rc=0	pid=941240	ms=26419	db_mb=1959	load=6.57	db=/nfs/hgi/wr/sb10-bigdb/customdb/2g3/soak/run5/dbdir/db
+1797449764	stop	rc=killed	pid=941240	ms=18813	kind=clean	db_mb=2070	load=4.18	aliveAtReturn=y	token=deleted	bkMtime=1797449740->1797449764
+1797449779	start	rc=0	pid=1035137	ms=14627	db_mb=2070	load=3.62	db=/nfs/hgi/wr/sb10-bigdb/customdb/2g3/soak/run5/dbdir/db
+1797450683	stop	rc=crash	pid=1035137	ms=1238	kind=crash	db_mb=2524	load=6.05
+1797450711	start	rc=0	pid=1138687	ms=28349	db_mb=2436	load=5.12	db=/nfs/hgi/wr/sb10-bigdb/customdb/2g3/soak/run5/dbdir/db
+1797451635	stop	rc=killed	pid=1138687	ms=22040	kind=clean	db_mb=2556	load=5.37	aliveAtReturn=y	token=deleted	bkMtime=1797451610->1797451635
+1797451654	start	rc=0	pid=1226187	ms=18650	db_mb=2556	load=4.96	db=/nfs/hgi/wr/sb10-bigdb/customdb/2g3/soak/run5/dbdir/db
+1797452240	stop	rc=0	pid=1226187	ms=19000	kind=clean	db_mb=2754	load=4.23	aliveAtReturn=n	token=deleted	bkMtime=1797452197->1797452239

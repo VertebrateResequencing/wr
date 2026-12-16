@@ -1,0 +1,4 @@
+# the manager's "reservation wait" lines from 18:38 to 18:42 (manager.log.1797446521); fusestall held fsyncs 18:40:31-18:43:57, crashon-stall killed the manager at 18:42:01
+t=2026-12-16T18:38:40+0000 lvl=warn msg="reservation wait" n=12945 p50=2.556ms p99=40.894ms max=83.479ms notDurable=0 abandoned=0 caller=clog.go:338
+t=2026-12-16T18:40:13+0000 lvl=warn msg="reservation wait" n=11338 p50=3.998ms p99=444.596ms max=587.729ms notDurable=0 abandoned=0 caller=clog.go:338
+t=2026-12-16T18:41:13+0000 lvl=warn msg="reservation wait" n=4090 p50=2.163ms p99=22.544ms max=10.001308s notDurable=0 abandoned=15 caller=clog.go:338

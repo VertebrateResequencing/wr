@@ -1,0 +1,24 @@
+1797442386400 r1 add rel (-r 1): Added 200 new commands (0 were duplicates) to the queue using default identifier 'relb.r1.rel'
+1797442386508 r1 add bur (-r 0): Added 200 new commands (0 were duplicates) to the queue using default identifier 'relb.r1.bur'
+1797442386512 r1 deadline D=1797442686000; kill at D+500ms
+1797442686690 r1 killed pid 230352 at 1797442686591 (D+591ms); marks so far S=400 E=400
+1797442705784 r1 snapshot up rel rc=0 at 1797442705766:     199 "State":"buried"       1 "State":"running" 
+1797442705861 r1 snapshot up bur rc=0 at 1797442705843:     200 "State":"buried" 
+1797442886706 r1 snapshot +180 rel rc=0 at 1797442886686:     200 "State":"buried" 
+1797442886803 r1 snapshot +180 bur rc=0 at 1797442886786:     200 "State":"buried" 
+1797443308713 r1 snapshot +600 rel rc=0 at 1797443308693:     200 "State":"buried" 
+1797443308797 r1 snapshot +600 bur rc=0 at 1797443308779:     200 "State":"buried" 
+1797444207969 r1 snapshot +1500 rel rc=0 at 1797444207953:     200 "State":"buried" 
+1797444208049 r1 snapshot +1500 bur rc=0 at 1797444208032:     200 "State":"buried" 
+1797445826936 r2 add rel (-r 1): Added 200 new commands (0 were duplicates) to the queue using default identifier 'relb.r2.rel'
+1797445827054 r2 add bur (-r 0): Added 200 new commands (0 were duplicates) to the queue using default identifier 'relb.r2.bur'
+1797445827058 r2 deadline D=1797446126000; kill at D+2000ms
+1797446128335 r2 killed pid 676527 at 1797446128091 (D+2091ms); marks so far S=600 E=600
+1797446160889 r2 snapshot up rel rc=0 at 1797446160861:     200 "State":"buried" 
+1797446161112 r2 snapshot up bur rc=0 at 1797446161072:     200 "State":"buried" 
+1797446342029 r2 snapshot +180 rel rc=1 at 1797446342019: 
+1797446342091 r2 snapshot +180 bur rc=1 at 1797446342085: 
+1797446764021 r2 snapshot +600 rel rc=0 at 1797446764001:     200 "State":"buried" 
+1797446764127 r2 snapshot +600 bur rc=0 at 1797446764103:     200 "State":"buried" 
+1797447663313 r2 snapshot +1500 rel rc=0 at 1797447663296:     200 "State":"buried" 
+1797447663394 r2 snapshot +1500 bur rc=0 at 1797447663377:     200 "State":"buried" 

@@ -76,16 +76,21 @@ Also fail it if `wr status -i <rep group> -z --limit 1`, timed just
 after each injected restart, takes more than 5s: item 2b.3 made it
 independent of history size (owner ruling, 2026-11-18).
 
-- [ ] implemented: Run 2 passes every criterion except doubles
+- [x] implemented: Run 3 (2026-12-16, 0bc21e7b, with the runner fix)
+  passes every criterion with the strict `soakgate.py`: `doubles inside=0
+  outside=0`, `abandoned n=15 stalls=1 ok`, `wr status -i portal -z
+  --limit 1` at most 1,649ms and `wr status -l 1` at most 69ms after each
+  of the 18 starts, 3h00m56s at a median 6,110 runners
+  ([results](../results/phase2-gate-2g3.md#run-3-2026-12-16-0bc21e7b)).
+  Before it, Run 2 passed every criterion except doubles
   (outside=47 on node-14-08). Review (2026-12-16) found the 47 runs split
   by start time at 11:07:36, which fits a runner stuck between starting its
   command and waiting for it, a possible wr cause that soakgate's
   kill-request rule (1c5e280e) would hide. The second diagnosis confirmed
   a wr cause (the OOM monitor set-up blocking before `cmd.Wait()`); the
   runner is fixed and the rule reverted
-  ([results](../results/phase2-gate-2g3.md#the-runner-fix)). Needs a soak
-  rerun on the fixed code
-  ([results](../results/phase2-gate-2g3.md#run-2-2026-12-16-09d5231a)).
+  ([results](../results/phase2-gate-2g3.md#the-runner-fix)), and Run 3
+  is that rerun.
 - [ ] reviewed
 
 ### Item 2g.4: make speed-full
