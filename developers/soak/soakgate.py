@@ -74,15 +74,6 @@ that logged "command ran OK" was archived and never has the kill line, but a kil
 acknowledged when an earlier reservation's OK line falls in its first run's start second; it is
 then counted nowhere.
 
-A row is also printed "killed", and is no double, if its first run's own reservation logged
-msg="kill requested externally" jobkey=<key> for its key no earlier than the run's E marker and
-no later than the second run's start (in whole seconds, the E marker's truncated), then nothing
-in that reservation but the kill's own "killed child of cmd", "failed to kill child of cmd" or
-"killed cmd" lines, no next reservation, and the row is not acknowledged. The runner logs that
-request only while it has not seen the command exit, so a request after E with no "command ran
-OK", outcome or report after it is a run killed between writing its exit-0 marker and exiting,
-whose exit the runner never saw or reported.
-
 Every psimjob (kind, id) with an S marker must be in dbstart.tsv, except a put or fofnput whose
 last run's E status is not 0 or which has no E marker (prodsim may have removed it).
 
@@ -139,12 +130,6 @@ STOP_RESERVING = '; recovered on a new server; you should stop reserving'  # a b
 KILLED = re.compile(r'msg="jobqueue Execute\(([0-9a-f]{32})\): killed by user request'
                     r'(?:; (?:' + '|'.join(re.escape(p) for p in PROBLEMS) + r'): '
                     r'(?:(?!' + re.escape(STOP_RESERVING) + r')(?:[^"\\]|\\.))*)?"')
-# the touch loop logs this only while the command has not been waited for (Execute in
-# jobqueue/client.go)
-KILL_REQUEST = re.compile(r'msg="kill requested externally" jobkey=([0-9a-f]{32}) ')
-# what the kill that request starts logs about the command's children, or the command, as it
-# kills them; none says the runner has seen the command exit
-KILLING = ('msg="killed child of cmd"', 'msg="failed to kill child of cmd"', 'msg="killed cmd"')
 RUN = re.compile(r'\bRUN=(\d+)')
 
 Window = tuple[int, int]
@@ -313,10 +298,8 @@ def runner_segments(rl: str, targets: set[tuple[str, str]]) -> dict[tuple[str, s
 
 
 def scan_runner_log(path: str) -> tuple[list[Run], list[tuple[str, int]]]:
-    """Return a runner log's reservations (each with its job's pid, the times of its own kill
-    lines, up to the next reservation, the time of its own kill request and whether the runner
-    logged anything after that request but the kill's own lines) and the log's "command ran OK"
-    lines."""
+    """Return a runner log's reservations (each with its job's pid and the times of its own kill
+    lines, up to the next reservation) and the log's "command ran OK" lines."""
     segs: list[Run] = []
     oks: list[tuple[str, int]] = []
     seg: Run | None = None
@@ -325,18 +308,12 @@ def scan_runner_log(path: str) -> tuple[list[Run], list[tuple[str, int]]]:
             m = T.match(line)
             if not m:
                 continue
-            if seg is not None and seg['req'] is not None and not any(k in line for k in KILLING):
-                seg['seen'] = True
             if 'msg="reserved a job"' in line:
                 r = RES.search(line)
                 seg = {'key': r.group(1), 'job': (r.group(2), r.group(3)), 'res': epoch(m.group(1)),
-                       'pid': None, 'kills': [], 'req': None, 'seen': False} if r else None
+                       'pid': None, 'kills': []} if r else None
                 if seg is not None:
                     segs.append(seg)
-            elif seg is not None and seg['req'] is None and 'msg="kill requested externally"' in line:
-                q = KILL_REQUEST.search(line)
-                if q and q.group(1) == seg['key']:
-                    seg['req'] = epoch(m.group(1))
             elif seg is not None and seg['pid'] is None and 'msg="started executing"' in line:
                 p = PID.search(line)
                 seg['pid'] = p.group(1) if p else None
@@ -357,11 +334,11 @@ def classify_doubles(doubles_tsv: str, runs: dict[tuple[str, str, str, str], Run
     with open(doubles_tsv) as f:
         rows = [line.rstrip('\n').split('\t') for line in f if line.strip()]
     pid_of = {(k[2], k[3], k[0], r['s']): k[1] for k, r in runs.items() if r['s'] is not None}
-    firsts = [(f[0], f[1], f[3], int(f[4]), int(f[5]), int(f[7])) for f in rows]
-    targets = {(h, pid_of[(k, i, h, s1)]) for k, i, h, s1, _, _ in firsts if (k, i, h, s1) in pid_of}
+    firsts = [(f[0], f[1], f[3], int(f[4]), int(f[7])) for f in rows]
+    targets = {(h, pid_of[(k, i, h, s1)]) for k, i, h, s1, _ in firsts if (k, i, h, s1) in pid_of}
     segs = runner_segments(rl, targets)
     out = []
-    for kind, jid, host, s1, e1, s2 in firsts:
+    for kind, jid, host, s1, s2 in firsts:
         pid = pid_of.get((kind, jid, host, s1))
         cands = [s for s in segs.get((host, pid), ()) if s['job'] == (kind, jid)]
         if not cands:
@@ -369,8 +346,7 @@ def classify_doubles(doubles_tsv: str, runs: dict[tuple[str, str, str, str], Run
             continue
         seg = min(cands, key=lambda s: abs(s['res'] * 1000 - s1))
         acked = any(key == seg['key'] and s1 // 1000 <= t <= s2 // 1000 for key, t in seg['oks'])
-        killed = any(t <= s2 // 1000 for t in seg['kills']) or (
-            not acked and not seg['seen'] and seg['req'] is not None and e1 // 1000 <= seg['req'] <= s2 // 1000)
+        killed = any(t <= s2 // 1000 for t in seg['kills'])
         where = 'inside' if inside(seg['res'], windows) else 'outside'
         out.append((kind, jid, where, seg['res'], acked, killed))
     return out

@@ -2164,6 +2164,12 @@ type Client struct {
 	// from a later process given the same pid.
 	processStartHook func(pid int32) (int64, error)
 
+	// cgroupOOMMonitorHook, if set, is used by in-package tests in place of
+	// newCgroupOOMMonitor when Execute sets up a command's OOM monitor, so a
+	// test can make that set-up as slow as a /proc/<pid>/cgroup read blocked in
+	// the kernel, or point it at fabricated cgroup files.
+	cgroupOOMMonitorHook func(pid int) (*cgroupOOMMonitor, error)
+
 	// reserveSchedulerID is the scheduler element id (e.g. an LSF "jobid[index]")
 	// of the runner using this client, set by the runner via
 	// SetReserveSchedulerID and sent on reserve requests so the server can tell
@@ -3981,12 +3987,10 @@ func (c *Client) Execute(ctx context.Context, job *Job, shell string) error {
 
 	clog.Info(ctx, "started executing", "cmd", job.loggableCmd(), "pid", cmd.Process.Pid)
 
-	var oomMonitor *cgroupOOMMonitor
-
-	monitor, errm := newCgroupOOMMonitor(cmd.Process.Pid, procRoot, cgroupRoot)
-	if errm == nil {
-		oomMonitor = monitor
-	}
+	// set up OOM monitoring in the background: its /proc and cgroupfs reads
+	// can wait in the kernel without bound, and nothing may stop us waiting
+	// for and reporting the command.
+	pendingOOMMonitor := c.startOOMMonitor(cmd.Process.Pid)
 
 	// report to the server that we've started the job (its pid, our host). A
 	// definitive rejection (the job is not, or is no longer, ours to run) still
@@ -4211,6 +4215,11 @@ func (c *Client) Execute(ctx context.Context, job *Job, shell string) error {
 	// wait for the command to exit
 	errsew := <-stderrWait
 	errsow := <-stdoutWait
+
+	// the command can only be looked up in /proc until we wait for it, so give a
+	// monitor still being set up a short time to be ready, then go without.
+	oomMonitor := pendingOOMMonitor.await(oomMonitorReadWait)
+
 	err = cmd.Wait()
 
 	killMu.Lock()
@@ -4768,7 +4777,9 @@ func (c *Client) signalledOutcome(job *Job, ranoutTime bool) (string, error) {
 // memoryDeath reports whether the command's death is attributable to running out
 // of memory.
 func (c *Client) memoryDeath(in execOutcomeInput, waitStatus syscall.WaitStatus) bool {
-	return attributedMemoryDeath(in.flags.killedForMem, in.oomMonitor.oomKillIncreased(), waitStatus,
+	cgroupOOM := in.oomMonitor.oomKillIncreasedWithin(oomMonitorReadWait)
+
+	return attributedMemoryDeath(in.flags.killedForMem, cgroupOOM, waitStatus,
 		in.peakmem, in.job.Requirements.RAM, c.schedulerName(), in.serverContact.schedulerMemoryFallbackAllowed())
 }
 

@@ -1,5 +1,0 @@
-t=1969-12-31T21:23:20-0500 lvl=info msg="reserved a job" key=9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c cmd="/soak/prodsim-1/psimjob.sh portal_bam I.1 1.0 100 2" attempts=0
-t=1969-12-31T21:23:20-0500 lvl=info msg="will start executing" key=9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c cmd="/soak/prodsim-1/psimjob.sh portal_bam I.1 1.0 100 2"
-t=1969-12-31T21:23:20-0500 lvl=info msg="started executing" jobkey=9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c cmd="/soak/prodsim-1/psimjob.sh portal_bam I.1 1.0 100 2" pid=901
-t=1969-12-31T21:23:26-0500 lvl=warn msg="kill requested externally" jobkey=9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c caller=clog.go:338 caller=clog.go:338
-t=1969-12-31T21:23:29-0500 lvl=error msg="failed to update server with cmd's final state" err="connection refused" caller=clog.go:338 caller=clog.go:338

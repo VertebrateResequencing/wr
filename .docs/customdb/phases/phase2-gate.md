@@ -80,7 +80,11 @@ independent of history size (owner ruling, 2026-11-18).
   (outside=47 on node-14-08). Review (2026-12-16) found the 47 runs split
   by start time at 11:07:36, which fits a runner stuck between starting its
   command and waiting for it, a possible wr cause that soakgate's
-  kill-request rule (1c5e280e) would hide; under investigation
+  kill-request rule (1c5e280e) would hide. The second diagnosis confirmed
+  a wr cause (the OOM monitor set-up blocking before `cmd.Wait()`); the
+  runner is fixed and the rule reverted
+  ([results](../results/phase2-gate-2g3.md#the-runner-fix)). Needs a soak
+  rerun on the fixed code
   ([results](../results/phase2-gate-2g3.md#run-2-2026-12-16-09d5231a)).
 - [ ] reviewed
 

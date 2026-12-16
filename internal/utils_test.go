@@ -34,6 +34,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/VertebrateResequencing/wr/clog"
 	. "github.com/smartystreets/goconvey/convey"
@@ -74,6 +75,31 @@ func TestSplitCommaList(t *testing.T) {
 			So(SplitCommaList(""), ShouldBeEmpty)
 			So(SplitCommaList(", ,"), ShouldBeEmpty)
 		})
+	})
+}
+
+func TestBoundedShellOutput(t *testing.T) {
+	ctx := context.Background()
+
+	Convey("boundedShellOutput returns a script's stdout", t, func() {
+		out, err := boundedShellOutput(ctx, "echo hi", time.Second)
+		So(err, ShouldBeNil)
+		So(string(out), ShouldEqual, "hi\n")
+	})
+
+	Convey("boundedShellOutput returns by its deadline from a script that hangs "+
+		"with a descendant holding its stdout", t, func() {
+		const bound = 200 * time.Millisecond
+
+		// the sleep outlives the bound by far less than a test's timeout, so
+		// the processes left behind are soon gone; the timeout plus WaitDelay
+		// let it take at most twice the bound
+		start := time.Now()
+		_, err := boundedShellOutput(ctx, "sleep 3 | cat", bound)
+		elapsed := time.Since(start)
+
+		So(err, ShouldNotBeNil)
+		So(elapsed, ShouldBeLessThan, 2*time.Second)
 	})
 }
 

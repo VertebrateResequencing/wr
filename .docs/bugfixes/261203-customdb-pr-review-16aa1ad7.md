@@ -15098,3 +15098,60 @@ Evidence: .docs/customdb/results/phase2-gate-2g3.md, Run 1 (soak of
     50 `killed` lines (the 47 rows plus the 3 excused before) and no
     `double` line (results/phase2-gate-2g3/run2-soakgate-rerun.txt);
     2g.3 Run 1 and 1g.3 Run 3c reprint their earlier output unchanged.
+  - Reverted (2026-12-16): the second diagnosis found a wr cause for
+    these runs (the runner's OOM monitor set-up blocked before
+    `cmd.Wait()`; item below), so the rule hid a wr defect. The rule, its
+    README text, run.sh's notes and case 40 are taken out of soakgate.py
+    and its testdata, back to their state before 1c5e280e; 39 of 39 cases
+    pass. Run 2 counts `doubles outside=47` again, and 2g.3 stays unticked
+    until a soak rerun on the fixed code.
+- [x] A runner whose post-start step blocked never waited for or reported
+  its command. In 2g.3 Run 2, 72 runners on node-14-08 (cgroup v1, kernel
+  5.15) logged "started executing" and then blocked before sending jstart,
+  most likely in `newCgroupOOMMonitor`'s read of `/proc/<pid>/cgroup`,
+  which takes `cgroup_mutex` in an uninterruptible wait. Their commands
+  exited 0, a kill request could not complete, and the next manager ran
+  45 of the jobs (47 runs) again. Came with af0fc57e (#526); develop has
+  it. Diagnosis: results/phase2-gate-2g3.md, "Run 2 node-14-08 runners,
+  second diagnosis".
+  - Red: the diagnosis's TestRedN1408BlockedPostStartStepExitZeroIsReported
+    and TestRedN1408BlockedPostStartStepStopKill, with its test-only seam,
+    fail at 720e7b74 with `Execute did not return` (20.4s and 80.1s). With
+    the fix both pass (5.2s each).
+  - Fixed: jobqueue/client.go and jobqueue/memory_attribution.go. Execute
+    sets up the OOM monitor in a goroutine started right after the
+    command starts (`startOOMMonitor`), so the start report, the touch
+    loop and the wait no longer depend on it. Just before `cmd.Wait()`,
+    while the command is still in /proc, it takes the monitor if it is
+    ready within `oomMonitorReadWait` (5s), else goes without. The
+    after-exit OOM count read is bounded the same way
+    (`oomKillIncreasedWithin`) and answers "no OOM kill" on timeout. OOM
+    attribution is unchanged when the reads are not stuck. internal/utils.go:
+    CurrentIP's `ip route` fallback runs through `boundedShellOutput`, a 5s
+    deadline plus a `WaitDelay`. The start/jstart/archive order is
+    unchanged. Test seam: `Client.cgroupOOMMonitorHook`.
+  - Tests: jobqueue/runner_oom_monitor_block_test.go:
+    TestExecuteReportsCommandWhileOOMMonitorSetUpBlocks and
+    TestExecuteReportsStopKilledCommandWhileOOMMonitorSetUpBlocks (the two
+    reds, renamed), TestExecuteReportsCommandWhileOOMKillCountReadBlocks
+    (a FIFO as the cgroup counter: a SIGKILLed command is reported, without
+    OOM attribution) and TestExecuteAttributesCgroupOOMKill (a fabricated
+    cgroup's counted OOM kill still fails the job for RAM; an uncounted
+    SIGKILL does not). internal/utils_test.go: TestBoundedShellOutput.
+  - Mutants, in scratch copies on farm22-ibackup01: the set-up back on the
+    critical path fails both set-up tests (`Execute did not return`); the
+    unbounded after-exit read fails the FIFO test; a dropped monitor fails
+    the attribution test; no `WaitDelay` or no deadline fails
+    TestBoundedShellOutput. Moving the wait for the monitor after
+    `cmd.Wait()` survives: a zombie's cgroup is not a reliable read either
+    way, so the placement is a precaution, not tested behaviour.
+  - Speed: farmgate speed PASS (no benchmark or scenario worse; report-storm
+    3236 -> 3328 jobs/s). No speed benchmark runs `Execute`, so an
+    uncommitted A/B of Add+Reserve+Execute of `true` (300 jobs x 8 rounds,
+    farm22-ibackup01) measured the per-job cost: 8.29ms median before,
+    8.22ms after, within noise.
+  - Gates, all remote (no fallback): test PASS on farm22-hgi01 (1540
+    passed), race PASS on farm22-ibackup01 (1540 passed), speed PASS on
+    farm22-ibackup01, vet PASS for the 5 tag sets, lint 0 issues 3 times
+    with fresh caches (after one wsl_v5 blank-line fix in the new test
+    file); soakgate run.sh 39 of 39 cases.

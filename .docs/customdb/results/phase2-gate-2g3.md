@@ -54,13 +54,16 @@ runners on one host, node-14-08, during the clean stop that began at
 seen the exit when the stop killed it, so no outcome was reported and the
 next manager ran the job again ([below](#the-47-doubles-one-host-in-one-clean-stop)).
 None of the 47 first runs was acknowledged, so wr did not lose an
-acknowledged result. `soakgate.py` now excuses such runs, and its rerun
-prints `doubles inside=0 outside=0`
+acknowledged result. `soakgate.py` was changed to excuse such runs, and
+its rerun printed `doubles inside=0 outside=0`
 ([below](#soakgate-rerun-the-47-runs-excused)). The first diagnosis put
 the doubles down to the host. A
 [second diagnosis](#run-2-node-14-08-runners-second-diagnosis)
 found a wr defect: the runners
 blocked in their post-start step and never waited for their commands.
+That defect is now [fixed](#the-runner-fix), and the soakgate rule is
+reverted, so Run 2 again counts `doubles outside=47` and 2g.3 waits on a
+soak rerun on the fixed code.
 
 Every other criterion passes. `wr status -i portal -z --limit 1` took at
 most 664ms after the 18 starts, flat at about 400ms from 1M completions on;
@@ -146,6 +149,12 @@ inside r2's lead.
 
 #### soakgate rerun: the 47 runs excused
 
+**Reverted.** The rule below was taken out of `soakgate.py`, with its
+test case 40, once the
+[second diagnosis](#run-2-node-14-08-runners-second-diagnosis) found a wr
+cause for these runs ([the runner fix](#the-runner-fix)). Such runs count
+as doubles again. The rerun below is kept as a record.
+
 `soakgate.py` now also counts a first run as killed, and so as no double,
 when its runner logged "kill requested externally" for that run after the
 run's E marker and by the rerun's start, then nothing but the kill's own
@@ -220,8 +229,8 @@ contract allows. (Overturned by the
 [second diagnosis](#run-2-node-14-08-runners-second-diagnosis):
 the runners never reached
 `cmd.Wait()`.) The first `soakgate.py` run counted them as `doubles
-outside=47`; the fixed one excuses them
-([above](#soakgate-rerun-the-47-runs-excused)). A probe that would show
+outside=47`; the changed one excused them
+([above](#soakgate-rerun-the-47-runs-excused)), a rule since reverted. A probe that would show
 whether wr can do better: a runner test whose command exits 0 while a
 descendant keeps its stdout open, or whose exit cannot be reaped at once,
 then gets a kill request. The runner should report the exit within a bound
@@ -324,18 +333,22 @@ Two things that are not gate criteria but are worse than Run 1:
 ### Verdict and what needs doing
 
 1. **The 47 doubles.** First put down to a host-level stall on node-14-08
-   during one clean stop. `soakgate.py` now excuses them, and its rerun
-   prints `doubles outside=0`
+   during one clean stop. `soakgate.py` was changed to excuse them, and
+   its rerun printed `doubles outside=0`
    ([above](#soakgate-rerun-the-47-runs-excused)). The
    [second diagnosis](#run-2-node-14-08-runners-second-diagnosis)
    found a wr defect instead: the runner's post-start OOM
    monitor setup can block, without bound, before `cmd.Wait()`. Develop
-   has it too.
+   has it too. It is now [fixed](#the-runner-fix) and the soakgate rule
+   reverted.
 2. **Archive tail latency.** Worth a look before the next run, though no
    criterion covers it.
 3. **Tooling.** `walbacklog.py` still reads `history.bolt`.
 
-Every criterion passes, so item 2g.3 is ticked implemented.
+Every criterion passed with the soakgate rule, so item 2g.3 was ticked
+implemented. With the rule reverted, doubles fail again
+(`outside=47`), and the item is unticked until a soak rerun on the fixed
+code.
 [Below](#run-2-anomalies-diagnosis), the three anomalies are diagnosed: the
 archive tail is not a wr defect, and `getrs` is a wr scalability defect
 that develop shares. The doubles were first judged not a wr defect; the
@@ -749,6 +762,29 @@ the more robust one. `soakgate.py`'s excusal from 1c5e280e
 ([above](#soakgate-rerun-the-47-runs-excused)) now hides a wr defect.
 Once the fix lands, narrow or revert it so that such runs count as
 doubles again.
+
+#### The runner fix
+
+Option 1, with the bounds of option 3 where they apply; option 2 stays
+out of scope. In `Execute` (`jobqueue/client.go`):
+
+- The OOM monitor is set up in a goroutine started right after the
+  command starts, so the start report, the touch loop and the wait for the
+  command no longer depend on it. Just before `cmd.Wait()`, while the
+  command can still be looked up in `/proc`, `Execute` takes the monitor
+  if it is ready within `oomMonitorReadWait` (5s), and goes without OOM
+  attribution if it is not. The reads take microseconds, so OOM attribution
+  is unchanged unless they are stuck.
+- The after-exit OOM kill count read is bounded by the same 5s, and
+  answers "not an OOM kill" if it does not finish in time.
+- `internal.CurrentIP`'s `sh -c "ip -4 route get ..."` fallback runs with
+  a 5s deadline, and a `WaitDelay`, so a descendant holding its stdout
+  cannot hold it up either.
+
+`soakgate.py`'s kill-request rule and its case 40 are reverted, so runs
+like these count as doubles again. The regression tests are in
+`jobqueue/runner_oom_monitor_block_test.go`; the checklist entry is in
+[.docs/bugfixes/261203-customdb-pr-review-16aa1ad7.md](../../bugfixes/261203-customdb-pr-review-16aa1ad7.md#2g3-run-2-soakgate-doubles-2026-12-16).
 
 ### Files
 

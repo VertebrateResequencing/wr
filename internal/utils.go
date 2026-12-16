@@ -83,6 +83,10 @@ var (
 	userid         int
 )
 
+// currentIPRouteWait bounds currentIPViaRoute's `ip route` lookup, which runs
+// on a runner's path to reporting its command's start.
+const currentIPRouteWait = 5 * time.Second
+
 // SortMapKeysByIntValue sorts the keys of a map[string]int by its values,
 // reversed if you supply true as the second arg.
 func SortMapKeysByIntValue(imap map[string]int, reverse bool) []string {
@@ -669,7 +673,7 @@ func currentIPViaRoute(ctx context.Context, ipNet *net.IPNet) string {
 	// cross-linux&MacOS solution that works reliably...
 	const routeCmd = "ip -4 route get 8.8.8.8 | head -1 | cut -d' ' -f8 | tr -d '\\n'"
 
-	out, err := exec.CommandContext(ctx, "sh", "-c", routeCmd).Output() // #nosec
+	out, err := boundedShellOutput(ctx, routeCmd, currentIPRouteWait)
 
 	var ip string
 	if err != nil {
@@ -684,6 +688,18 @@ func currentIPViaRoute(ctx context.Context, ipNet *net.IPNet) string {
 	}
 
 	return ip
+}
+
+// boundedShellOutput returns the stdout of `sh -c script`, killing it once d
+// has passed and returning soon after even if a descendant holds its stdout.
+func boundedShellOutput(ctx context.Context, script string, d time.Duration) ([]byte, error) {
+	ctx, cancel := context.WithTimeout(ctx, d)
+	defer cancel()
+
+	cmd := exec.CommandContext(ctx, "sh", "-c", script) // #nosec
+	cmd.WaitDelay = d
+
+	return cmd.Output()
 }
 
 // ipInCIDR returns ip unchanged if it is empty, if ipNet is nil, or if ip is

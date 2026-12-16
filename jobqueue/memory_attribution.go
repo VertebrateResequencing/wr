@@ -33,6 +33,7 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
+	"time"
 )
 
 const (
@@ -49,6 +50,14 @@ const (
 )
 
 const shellSignalExitCodeOffset = 128
+
+// oomMonitorReadWait bounds how long Execute waits for a command's OOM monitor
+// to be set up, and for its after-exit OOM kill count read. Those reads take
+// microseconds, but on a cgroup v1 host a read of /proc/<pid>/cgroup waits
+// uninterruptibly for cgroup_mutex, so one can block for as long as another
+// task holds it. Past this bound the command is reported without OOM
+// attribution, which is best effort already.
+const oomMonitorReadWait = 5 * time.Second
 
 type cgroupOOMCounter struct {
 	path    string
@@ -164,6 +173,73 @@ func readCgroupOOMKillCount(path, key string) (uint64, error) {
 	}
 
 	return 0, cgroupOOMKillCountMissingError{key: key, path: path}
+}
+
+// oomKillIncreasedWithin is oomKillIncreased, except that it answers false if
+// the counts cannot be read within d.
+func (m *cgroupOOMMonitor) oomKillIncreasedWithin(d time.Duration) bool {
+	if m == nil {
+		return false
+	}
+
+	increased := make(chan bool, 1)
+
+	go func() { increased <- m.oomKillIncreased() }()
+
+	return valueWithin(increased, d)
+}
+
+// valueWithin returns the value received from ch within d, or T's zero value
+// if none arrives in time.
+func valueWithin[T any](ch <-chan T, d time.Duration) T {
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+
+	select {
+	case v := <-ch:
+		return v
+	case <-timer.C:
+		var zero T
+
+		return zero
+	}
+}
+
+// startOOMMonitor sets up, in the background, a monitor of the OOM kill counts
+// of the cgroups of the command with the given pid.
+func (c *Client) startOOMMonitor(pid int) pendingOOMMonitor {
+	ch := make(chan *cgroupOOMMonitor, 1)
+
+	go func() {
+		monitor, err := c.cgroupOOMMonitorFor(pid)
+		if err != nil {
+			monitor = nil
+		}
+
+		ch <- monitor
+	}()
+
+	return ch
+}
+
+// cgroupOOMMonitorFor is newCgroupOOMMonitor on the real /proc and cgroupfs, or
+// the test hook in its place.
+func (c *Client) cgroupOOMMonitorFor(pid int) (*cgroupOOMMonitor, error) {
+	if c.cgroupOOMMonitorHook != nil {
+		return c.cgroupOOMMonitorHook(pid)
+	}
+
+	return newCgroupOOMMonitor(pid, procRoot, cgroupRoot)
+}
+
+// pendingOOMMonitor delivers a cgroupOOMMonitor being set up in the background,
+// or nil if one could not be set up.
+type pendingOOMMonitor <-chan *cgroupOOMMonitor
+
+// await returns the monitor once it is set up, or nil if it is not set up
+// within d.
+func (p pendingOOMMonitor) await(d time.Duration) *cgroupOOMMonitor {
+	return valueWithin(p, d)
 }
 
 func appendHighMemoryNote(err error, peakRAM, requiredRAM int) error {

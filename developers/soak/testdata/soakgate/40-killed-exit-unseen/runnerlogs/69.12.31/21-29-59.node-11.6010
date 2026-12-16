@@ -1,4 +1,0 @@
-t=1969-12-31T21:30:00-0500 lvl=info msg="reserved a job" key=bebebebebebebebebebebebebebebebe cmd="/soak/prodsim-1/psimjob.sh portal_call K.1 1.0 100 2" attempts=0
-t=1969-12-31T21:30:00-0500 lvl=info msg="will start executing" key=bebebebebebebebebebebebebebebebe cmd="/soak/prodsim-1/psimjob.sh portal_call K.1 1.0 100 2"
-t=1969-12-31T21:30:00-0500 lvl=info msg="started executing" jobkey=bebebebebebebebebebebebebebebebe cmd="/soak/prodsim-1/psimjob.sh portal_call K.1 1.0 100 2" pid=1101
-t=1969-12-31T21:31:41-0500 lvl=warn msg="kill requested externally" jobkey=bebebebebebebebebebebebebebebebe caller=clog.go:338 caller=clog.go:338
