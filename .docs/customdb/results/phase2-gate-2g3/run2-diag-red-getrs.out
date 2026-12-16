@@ -1,0 +1,17 @@
+    red_2g3_getrs_summary_test.go:67: small: complete=4000 summary=2.943426ms count-only=10.879µs
+    red_2g3_getrs_summary_test.go:68: 10x:   complete=40000 summary=75.523588ms count-only=11.036µs
+    red_2g3_getrs_summary_test.go:69: 10x/small: summary 25.7x, count-only 1.0x
+    both summaries count every completion
+    red_2g3_getrs_summary_test.go:67: small: complete=4000 summary=2.99512ms count-only=16.452µs
+    red_2g3_getrs_summary_test.go:68: 10x:   complete=40000 summary=76.865117ms count-only=24.538µs
+    red_2g3_getrs_summary_test.go:69: 10x/small: summary 25.7x, count-only 1.5x
+    a warm count-only status takes under twice as long at 10x the history (control)
+    red_2g3_getrs_summary_test.go:67: small: complete=4000 summary=2.836578ms count-only=25.387µs
+    red_2g3_getrs_summary_test.go:68: 10x:   complete=40000 summary=75.304749ms count-only=25.772µs
+    red_2g3_getrs_summary_test.go:69: 10x/small: summary 26.5x, count-only 1.0x
+    a warm status summary with usage takes under twice as long at 10x the history  FAIL
+  Expected '75.304749ms' to be less than '5.673156ms' (but it wasn't)!
+--- FAIL: TestRed2g3RepGroupStatusSummaryAcrossHistory (15.98s)
+FAIL
+FAIL	github.com/VertebrateResequencing/wr/jobqueue	16.000s
+FAIL

@@ -1,0 +1,85 @@
+package jobqueue
+
+// Red test for 2g.3 Run 2 anomaly 2 (2026-12-16): `wr status -i portal -z -o
+// summary` (prodsim's status_portal_summary, method getrs) took 12.3s at about
+// 800,000 completions and 29.1s at 1.71M. With details (-o summary),
+// logStore.retrieveCompleteJobStatusByRepGroup calls
+// historyRead.addRepGroupStatus, which takes every key of the rep group
+// (repGroupKeys) and reads each one's usage (addStatus, segUsages), so its
+// cost is linear in the rep group's history. The count-only path
+// (classCounts) is not, and is measured beside it as the control.
+//
+// Copy to jobqueue/red_2g3_getrs_summary_test.go in a `git archive` tree. It
+// needs red_2g3_histlimit_segments_test.go.txt (copied beside it as
+// red_2g3_histlimit_segments_test.go) for red2g3Store and its constants.
+
+import (
+	"context"
+	"fmt"
+	"testing"
+	"time"
+
+	. "github.com/smartystreets/goconvey/convey"
+)
+
+const red2g3rsRepeats = 5
+
+// red2g3rsWarm returns the fastest of red2g3rsRepeats status summaries of
+// histGrowRepGroup, after one untimed call, and that summary's complete count.
+func red2g3rsWarm(s *logStore, details bool) (time.Duration, int) {
+	summary, err := s.retrieveCompleteJobStatusByRepGroup(histGrowRepGroup, details)
+	So(err, ShouldBeNil)
+
+	var best time.Duration
+
+	for range red2g3rsRepeats {
+		t0 := time.Now()
+		_, err = s.retrieveCompleteJobStatusByRepGroup(histGrowRepGroup, details)
+		So(err, ShouldBeNil)
+
+		if d := time.Since(t0); best == 0 || d < best {
+			best = d
+		}
+	}
+
+	return best, summary.Counts[JobStateComplete]
+}
+
+func TestRed2g3RepGroupStatusSummaryAcrossHistory(t *testing.T) {
+	if runnermode || servermode {
+		return
+	}
+
+	ctx := context.Background()
+	big := red2g3SmallSegs * red2g3Factor
+
+	Convey(fmt.Sprintf("Given rep group %s with %d completions in %d sealed segments, then %d in %d",
+		histGrowRepGroup, red2g3SmallSegs*red2g3PerSegment, red2g3SmallSegs,
+		big*red2g3PerSegment, big), t, func() {
+		small := red2g3Store(ctx, t, red2g3SmallSegs, red2g3PerSegment)
+		smallDetails, smallN := red2g3rsWarm(small, true)
+		smallCount, _ := red2g3rsWarm(small, false)
+
+		large := red2g3Store(ctx, t, big, red2g3PerSegment)
+		largeDetails, largeN := red2g3rsWarm(large, true)
+		largeCount, _ := red2g3rsWarm(large, false)
+
+		t.Logf("small: complete=%d summary=%v count-only=%v", smallN, smallDetails, smallCount)
+		t.Logf("10x:   complete=%d summary=%v count-only=%v", largeN, largeDetails, largeCount)
+		t.Logf("10x/small: summary %.1fx, count-only %.1fx",
+			float64(largeDetails)/float64(smallDetails), float64(largeCount)/float64(smallCount))
+
+		Convey("both summaries count every completion", func() {
+			So(smallN, ShouldEqual, red2g3SmallSegs*red2g3PerSegment)
+			So(largeN, ShouldEqual, big*red2g3PerSegment)
+		})
+
+		Convey("a warm count-only status takes under twice as long at 10x the history (control)", func() {
+			So(largeCount, ShouldBeLessThan, 2*smallCount)
+		})
+
+		Convey("a warm status summary with usage takes under twice as long at 10x the history", func() {
+			So(largeDetails, ShouldBeLessThan, 2*smallDetails)
+		})
+	})
+}

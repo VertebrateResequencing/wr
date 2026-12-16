@@ -1,0 +1,149 @@
+# 2g.3 Run 2 anomaly 3: the 72 runners on node-14-08 that did not finish during the 11:08:06 clean stop
+
+## 1. Outcome of every runner log with a 'kill requested externally' at 11:07-11:09, by host
+# finished = the log goes on to 'killed by user request' or 'wr runner exiting'; stuck = nothing after the kill line(s)
+     86 node-13-07 finished
+    295 node-13-09 finished
+    526 node-13-10 finished
+     11 node-13-11 finished
+     52 node-13-14 finished
+    154 node-13-16 finished
+    560 node-13-19 finished
+     10 node-13-20 finished
+    490 node-13-22 finished
+    369 node-13-24 finished
+     10 node-13-27 finished
+     10 node-14-08 finished
+     72 node-14-08 stuck
+    215 node-14-10 finished
+    663 node-14-12 finished
+    211 node-14-13 finished
+     16 node-14-17 finished
+     13 node-14-20 finished
+    175 node-14-22 finished
+     40 node-14-24 finished
+     10 node-14-26 finished
+
+## 2. node-14-08 runs whose E marker is 11:07:50-11:08:19: E time, rc, the runner's outcome line, the runner log's last line
+# out=NONE: no outcome line. Acknowledged and stuck runs interleave second by second on the same host.
+NODE E=11:07:50.080 rc=0 out=11:07:50 archive log=11-06-54.node-14-08.815783 last=11:07:50 command ran OK
+NODE E=11:07:50.151 rc=0 out=11:07:50 archive log=10-37-53.node-14-08.4115346 last=11:07:50 command ran OK
+NODE E=11:07:50.402 rc=0 out=NONE log=10-37-53.node-14-08.4115476 last=11:08:13 kill requested externally
+NODE E=11:07:50.798 rc=0 out=11:07:50 archive log=10-37-53.node-14-08.4115372 last=11:07:50 command ran OK
+NODE E=11:07:50.878 rc=0 out=11:07:50 archive log=11-07-01.node-14-08.817150 last=11:07:50 command ran OK
+NODE E=11:07:51.026 rc=0 out=11:07:51 archive log=11-06-30.node-14-08.812282 last=11:07:51 command ran OK
+NODE E=11:07:51.073 rc=0 out=11:07:51 archive log=11-06-28.node-14-08.811368 last=11:07:51 command ran OK
+NODE E=11:07:51.135 rc=0 out=NONE log=11-06-36.node-14-08.813271 last=11:08:21 kill requested externally
+NODE E=11:07:51.252 rc=0 out=11:07:51 archive log=11-06-28.node-14-08.811331 last=11:07:51 command ran OK
+NODE E=11:07:51.456 rc=0 out=11:07:51 archive log=11-07-21.node-14-08.820124 last=11:07:51 command ran OK
+NODE E=11:07:51.938 rc=0 out=11:07:51 archive log=11-06-54.node-14-08.815777 last=11:07:51 command ran OK
+NODE E=11:07:52.559 rc=0 out=11:07:52 archive log=11-06-36.node-14-08.813293 last=11:07:52 command ran OK
+NODE E=11:07:52.679 rc=0 out=NONE log=10-37-53.node-14-08.4115245 last=11:08:10 kill requested externally
+NODE E=11:07:52.966 rc=0 out=11:07:52 archive log=11-06-54.node-14-08.815788 last=11:07:52 command ran OK
+NODE E=11:07:52.997 rc=0 out=11:07:53 archive log=11-06-28.node-14-08.811347 last=11:07:53 command ran OK
+NODE E=11:07:53.153 rc=0 out=NONE log=10-37-53.node-14-08.4115534 last=11:08:09 kill requested externally
+NODE E=11:07:53.246 rc=0 out=11:07:53 archive log=10-37-53.node-14-08.4115246 last=11:07:53 command ran OK
+NODE E=11:07:53.510 rc=0 out=11:07:53 archive log=11-06-54.node-14-08.815782 last=11:07:53 command ran OK
+NODE E=11:07:53.618 rc=0 out=NONE log=11-06-37.node-14-08.813643 last=11:08:13 kill requested externally
+NODE E=11:07:53.673 rc=3 out=11:07:53 other log=11-06-30.node-14-08.812270 last=11:07:53 command [...
+NODE E=11:07:53.773 rc=0 out=11:07:53 archive log=11-06-30.node-14-08.812246 last=11:07:53 command ran OK
+NODE E=11:07:53.840 rc=0 out=NONE log=11-06-28.node-14-08.811339 last=11:08:15 kill requested externally
+NODE E=11:07:54.178 rc=0 out=11:07:54 archive log=11-06-55.node-14-08.816032 last=11:07:54 command ran OK
+NODE E=11:07:55.090 rc=0 out=NONE log=11-06-36.node-14-08.813250 last=11:08:13 kill requested externally
+NODE E=11:07:55.231 rc=0 out=NONE log=10-37-53.node-14-08.4115702 last=11:08:10 kill requested externally
+NODE E=11:07:56.149 rc=0 out=11:07:56 archive log=10-37-53.node-14-08.4115215 last=11:07:56 command ran OK
+NODE E=11:07:56.493 rc=0 out=NONE log=11-06-37.node-14-08.813619 last=11:08:08 kill requested externally
+NODE E=11:07:56.585 rc=0 out=11:07:56 archive log=10-37-53.node-14-08.4115473 last=11:07:56 command ran OK
+NODE E=11:07:57.121 rc=0 out=NONE log=11-06-30.node-14-08.812272 last=11:08:11 kill requested externally
+NODE E=11:07:57.423 rc=0 out=NONE log=10-37-53.node-14-08.4115493 last=11:08:16 kill requested externally
+NODE E=11:07:57.829 rc=0 out=NONE log=11-06-54.node-14-08.815783 last=11:08:20 kill requested externally
+NODE E=11:07:57.874 rc=0 out=11:07:57 archive log=11-06-36.node-14-08.813255 last=11:07:57 command ran OK
+NODE E=11:07:57.924 rc=0 out=11:07:57 archive log=10-37-53.node-14-08.4115678 last=11:07:57 command ran OK
+NODE E=11:07:58.452 rc=0 out=NONE log=10-37-53.node-14-08.4115346 last=11:08:20 kill requested externally
+NODE E=11:07:58.766 rc=0 out=11:07:58 archive log=10-37-53.node-14-08.4115619 last=11:07:58 command ran OK
+NODE E=11:07:58.797 rc=0 out=11:07:58 archive log=11-06-28.node-14-08.811329 last=11:07:58 command ran OK
+NODE E=11:07:59.167 rc=0 out=11:07:59 archive log=11-06-40.node-14-08.814113 last=11:07:59 command ran OK
+NODE E=11:07:59.945 rc=0 out=NONE log=11-06-36.node-14-08.813256 last=11:08:17 kill requested externally
+NODE E=11:08:00.186 rc=0 out=NONE log=11-06-35.node-14-08.812959 last=11:08:15 kill requested externally
+NODE E=11:08:00.305 rc=0 out=NONE log=11-06-54.node-14-08.815776 last=11:08:18 kill requested externally
+NODE E=11:08:01.684 rc=0 out=11:08:01 archive log=10-37-53.node-14-08.4115217 last=11:08:01 command ran OK
+NODE E=11:08:01.847 rc=0 out=NONE log=10-37-53.node-14-08.4115484 last=11:08:17 kill requested externally
+NODE E=11:08:02.230 rc=0 out=11:08:02 archive log=10-37-53.node-14-08.4115523 last=11:08:02 command ran OK
+NODE E=11:08:02.302 rc=0 out=11:08:02 archive log=10-37-53.node-14-08.4115439 last=11:08:02 command ran OK
+NODE E=11:08:02.421 rc=0 out=11:08:02 archive log=10-37-53.node-14-08.4115695 last=11:08:02 command ran OK
+NODE E=11:08:02.925 rc=0 out=NONE log=10-37-53.node-14-08.4115266 last=11:08:09 kill requested externally
+NODE E=11:08:03.313 rc=0 out=NONE log=10-37-53.node-14-08.4115640 last=11:08:11 kill requested externally
+NODE E=11:08:03.460 rc=0 out=NONE log=11-06-54.node-14-08.815808 last=11:08:19 kill requested externally
+NODE E=11:08:03.836 rc=0 out=NONE log=11-06-55.node-14-08.816030 last=11:08:09 kill requested externally
+NODE E=11:08:04.046 rc=0 out=11:08:04 archive log=10-37-53.node-14-08.4115486 last=11:08:04 command ran OK
+NODE E=11:08:04.175 rc=0 out=NONE log=11-07-21.node-14-08.820122 last=11:08:10 kill requested externally
+NODE E=11:08:04.400 rc=0 out=11:08:04 archive log=10-37-53.node-14-08.4115628 last=11:08:04 command ran OK
+NODE E=11:08:04.913 rc=0 out=NONE log=10-37-53.node-14-08.4115215 last=11:08:11 kill requested externally
+NODE E=11:08:05.003 rc=0 out=NONE log=11-07-01.node-14-08.817151 last=11:08:18 kill requested externally
+NODE E=11:08:05.816 rc=0 out=11:08:05 archive log=11-06-35.node-14-08.812953 last=11:08:05 command ran OK
+NODE E=11:08:06.313 rc=0 out=NONE log=10-37-53.node-14-08.4115478 last=11:08:16 kill requested externally
+NODE E=11:08:06.869 rc=0 out=NONE log=11-06-36.node-14-08.813293 last=11:08:08 kill requested externally
+NODE E=11:08:07.026 rc=0 out=NONE log=10-37-53.node-14-08.4115375 last=11:08:18 kill requested externally
+NODE E=11:08:07.359 rc=0 out=11:08:08 archive log=11-06-28.node-14-08.811364 last=11:08:08 command ran OK
+NODE E=11:08:07.492 rc=0 out=11:08:08 archive log=11-06-36.node-14-08.813281 last=11:08:08 command ran OK
+NODE E=11:08:07.889 rc=0 out=NONE log=11-06-30.node-14-08.812252 last=11:08:19 kill requested externally
+NODE E=11:08:08.035 rc=0 out=NONE log=11-06-34.node-14-08.812952 last=11:08:17 kill requested externally
+NODE E=11:08:08.151 rc=0 out=NONE log=11-06-30.node-14-08.812270 last=11:08:08 kill requested externally
+NODE E=11:08:08.331 rc=0 out=11:08:08 archive log=11-06-37.node-14-08.813622 last=11:08:08 command ran OK
+NODE E=11:08:08.406 rc=0 out=NONE log=11-06-30.node-14-08.812246 last=11:08:08 kill requested externally
+NODE E=11:08:08.683 rc=0 out=11:08:08 archive log=10-37-53.node-14-08.4115255 last=11:08:08 command ran OK
+NODE E=11:08:09.015 rc=0 out=NONE log=11-06-36.node-14-08.813255 last=11:08:12 kill requested externally
+NODE E=11:08:09.063 rc=0 out=NONE log=10-37-53.node-14-08.4115485 last=11:08:21 kill requested externally
+NODE E=11:08:09.236 rc=0 out=NONE log=11-06-28.node-14-08.811331 last=11:08:21 kill requested externally
+NODE E=11:08:09.757 rc=0 out=NONE log=10-37-53.node-14-08.4115410 last=11:08:18 kill requested externally
+NODE E=11:08:09.843 rc=0 out=NONE log=10-37-53.node-14-08.4115257 last=11:08:12 kill requested externally
+NODE E=11:08:09.902 rc=0 out=11:08:09 archive log=10-37-53.node-14-08.4115318 last=11:08:09 command ran OK
+NODE E=11:08:10.380 rc=0 out=11:08:10 archive log=10-37-53.node-14-08.4115244 last=11:08:10 command ran OK
+NODE E=11:08:10.447 rc=0 out=11:08:10 archive log=11-06-54.node-14-08.815803 last=11:08:10 command ran OK
+NODE E=11:08:10.550 rc=0 out=NONE log=11-06-28.node-14-08.811379 last=11:08:13 kill requested externally
+NODE E=11:08:11.677 rc=0 out=11:08:11 archive log=11-06-36.node-14-08.813267 last=11:08:11 command ran OK
+NODE E=11:08:11.764 rc=0 out=NONE log=10-37-53.node-14-08.4115217 last=11:08:16 kill requested externally
+NODE E=11:08:12.193 rc=0 out=11:08:12 archive log=11-06-55.node-14-08.816048 last=11:08:12 command ran OK
+NODE E=11:08:12.248 rc=0 out=NONE log=11-07-21.node-14-08.820123 last=11:08:13 kill requested externally
+NODE E=11:08:12.408 rc=0 out=NONE log=10-37-53.node-14-08.4115678 last=11:08:12 kill requested externally
+NODE E=11:08:13.296 rc=0 out=11:08:13 archive log=11-06-55.node-14-08.816028 last=11:08:13 command ran OK
+NODE E=11:08:14.464 rc=0 out=11:08:14 archive log=10-37-53.node-14-08.4115637 last=11:08:14 command ran OK
+NODE E=11:08:14.613 rc=0 out=11:08:14 archive log=11-06-40.node-14-08.814114 last=11:08:14 command ran OK
+NODE E=11:08:15.574 rc=0 out=NONE log=10-37-53.node-14-08.4115628 last=11:08:19 kill requested externally
+NODE E=11:08:16.011 rc=0 out=NONE log=11-07-21.node-14-08.820124 last=11:08:21 kill requested externally
+NODE E=11:08:17.354 rc=0 out=NONE log=11-06-28.node-14-08.811368 last=11:08:21 kill requested externally
+NODE E=11:08:17.433 rc=0 out=NONE log=10-37-53.node-14-08.4115486 last=11:08:19 kill requested externally
+NODE E=11:08:17.804 rc=0 out=11:08:17 archive log=11-06-54.node-14-08.815775 last=11:08:17 command ran OK
+NODE E=11:08:18.912 rc=0 out=NONE log=11-07-01.node-14-08.817150 last=11:08:20 kill requested externally
+
+## 3. node-14-08 runner log lines per second, 11:08:00-11:09:59 (all logs); the stuck runners log nothing after 11:08:21,
+##    new runners start 11:09:26 after the next manager start
+11:08:01=4 11:08:02=12 11:08:04=8 11:08:05=4 11:08:08=32 11:08:09=17 11:08:10=9 11:08:11=11 11:08:12=9 11:08:13=13 11:08:14=16 11:08:15=2 11:08:16=5 11:08:17=15 11:08:18=10 11:08:19=8 11:08:20=9 11:08:21=9 11:09:26=4 11:09:27=311 11:09:28=69 11:09:38=8 11:09:39=4 11:09:40=4 11:09:41=8 11:09:44=12 11:09:45=4 11:09:46=4 11:09:47=9 11:09:48=9 11:09:49=9 11:09:50=1 11:09:51=9 11:09:52=18 11:09:53=14 11:09:54=6 11:09:55=17 11:09:57=12 11:09:58=12 11:09:59=8 
+
+## 4. The manager while it waited (stop.* goroutine dumps, debug=2): state counts and Server handler frames
+# 11:08:18: the releases of ~3,900 killed runs elsewhere landing (2 handleRelease, 3 handleTouch, 4 briefly in RLock);
+# 11:08:48: one handler frame and 85 idle connections (IO wait) while the 72 runners on node-14-08 sent nothing
+== stop.1797419298.goroutine2.txt (11:08:18) total=2496
+   1251 [select
+   1201 [IO wait
+     34 [runnable
+      4 [sync.RWMutex.RLock
+      2 [chan receive
+      1 [syscall
+  jobqueue.(*Server) handler frames: 15
+== stop.1797419328.goroutine2.txt (11:08:48) total=195
+    102 [select
+     85 [IO wait
+      2 [runnable
+      2 [chan receive
+      1 [syscall
+      1 [sync.WaitGroup.Wait
+  jobqueue.(*Server) handler frames: 1
+== stop.1797419348.goroutine2.txt (11:09:08) total=0
+  jobqueue.(*Server) handler frames: 0
+# stopwatch: lsfRUN 72 from 11:08:28; manager gave up at 11:09:08 (runningJobs=72); orphans.tsv: stillRun=0 30s after the stop
+1797419349	clean	+30s	atStop=72	stillRun=0
+
+## 5. Kernel log: node-14-08's dmesg ring buffer, read 2026-12-16 13:4x, starts at:
+[Wed Dec 16 12:09:41 2026] overlayfs: "xino" feature enabled using 3 upper inode bits.   (30,191 lines, nothing from 11:0x)
+# lshosts: node-14-08 EPYC7713, 256 cpus, 1.9T maxmem; its 6 bsubpack packs peaked at 5.9-11.9GB of 16GB each

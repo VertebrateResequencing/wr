@@ -1,0 +1,197 @@
+# 2g.3 Run 2 anomaly 1: where the archive acknowledgement tail came from
+# Pairs: run2-diag-pairs.py over run4's markers and runner logs (E marker -> the runner's "command ran OK").
+
+## 1. Archives acknowledged more than 30s after their E marker, per minute of E, by host (minutes with any)
+# minutes listing many hosts at once (11:13, 11:24, 11:26, 11:42) are injected crash outages
+10:31  node-13-16=108
+10:38  node-13-10=651 node-13-19=116 node-14-12=879
+10:39  node-13-10=346 node-13-19=51 node-14-12=205
+10:40  node-13-10=560 node-14-12=401
+10:41  node-13-10=462 node-14-08=16 node-14-12=659
+10:42  node-13-10=10 node-14-08=9 node-14-12=461
+10:43  node-14-08=28 node-14-12=569
+10:44  node-14-12=469
+10:45  node-14-12=581
+10:46  node-14-12=594
+10:47  node-14-12=560
+10:48  node-14-12=547
+10:49  node-14-12=183
+11:10  node-13-19=251 node-14-12=495
+11:11  node-13-19=586 node-14-12=551
+11:12  node-13-19=217 node-14-12=226
+11:13  node-13-10=10 node-13-11=5 node-13-13=33 node-13-14=14 node-13-19=506 node-13-22=85 node-13-24=15 node-13-25=6 node-13-26=3 node-14-08=3 node-14-12=183 node-14-15=9 node-14-17=15 node-14-20=3 node-14-24=12 node-14-25=5 node-14-26=15
+11:14  node-13-19=416 node-14-12=607
+11:15  node-13-19=127 node-14-12=425
+11:24  node-11-1-2=1 node-13-10=4 node-13-13=13 node-13-14=4 node-13-19=25 node-13-21=4 node-13-22=8 node-13-24=5 node-13-25=2 node-14-08=2 node-14-12=20 node-14-17=4 node-14-20=5 node-14-24=5 node-14-25=1 node-14-26=3
+11:26  node-11-1-2=2 node-13-10=11 node-13-13=35 node-13-14=10 node-13-19=49 node-13-21=1 node-13-22=46 node-13-24=16 node-13-25=9 node-13-26=1 node-14-12=61 node-14-15=10 node-14-17=14 node-14-20=6 node-14-24=9 node-14-25=4 node-14-26=13
+11:34  node-13-22=1 node-14-08=3
+11:36  node-13-19=671
+11:37  node-13-19=380 node-14-12=289
+11:38  node-13-19=596 node-14-12=375
+11:39  node-13-19=478 node-14-12=484
+11:40  node-13-19=37 node-14-12=7
+11:41  node-13-19=544 node-14-12=528
+11:42  node-11-1-2=3 node-13-10=32 node-13-13=16 node-13-14=11 node-13-19=172 node-13-21=1 node-13-22=22 node-13-24=2 node-13-25=5 node-13-26=4 node-14-07=11 node-14-08=3 node-14-12=204 node-14-15=6 node-14-17=13 node-14-20=12 node-14-24=8 node-14-25=3 node-14-26=8
+11:43  node-14-12=497
+11:44  node-14-12=472
+11:45  node-14-12=616
+11:46  node-14-12=250
+11:57  node-13-19=549 node-14-12=584
+11:58  node-13-19=606 node-14-12=367
+11:59  node-13-19=517 node-14-12=117
+12:00  node-13-19=133 node-14-12=392
+12:01  node-14-12=548
+12:02  node-13-19=71 node-14-12=471
+12:03  node-13-19=192 node-14-12=481
+12:04  node-13-19=229 node-14-12=456
+12:05  node-13-19=56 node-14-12=380
+12:06  node-13-19=549 node-14-12=552
+12:07  node-13-19=305 node-14-12=403
+12:08  node-14-12=443
+12:09  node-14-12=565
+12:10  node-13-19=138 node-14-12=489
+12:11  node-13-19=109 node-14-12=538
+12:12  node-14-12=442
+12:13  node-14-12=153
+12:15  node-13-19=125 node-14-12=828
+12:16  node-13-19=122 node-14-12=183
+12:17  node-13-19=124 node-14-12=300
+12:18  node-13-19=19 node-14-12=553
+12:19  node-13-19=17 node-14-12=302
+12:20  node-14-12=427
+12:21  node-14-12=540
+12:22  node-14-12=200
+12:23  node-14-12=164
+12:24  node-14-12=191
+12:25  node-14-12=30
+12:26  node-14-12=5
+12:29  node-13-19=482
+12:30  node-13-19=243
+12:32  node-14-12=606
+12:33  node-14-12=213
+12:34  node-14-12=74
+12:35  node-14-12=114
+12:36  node-14-12=208
+12:37  node-14-12=548
+12:38  node-14-12=66
+12:42  node-13-19=166
+13:01  node-13-19=268
+13:05  node-14-12=366
+13:06  node-14-12=60
+
+## 2. node-14-12 archive latency (s) per minute across the 10:37:36 restart's burst: narrow, FIFO-like
+10:36 n=2765 p10=-0.9 p50=-0.5 p90=-0.1 max=0.6
+10:37 n=338 p10=-0.9 p50=-0.5 p90=-0.1 max=0.0
+10:38 n=1523 p10=-0.4 p50=38.7 p90=77.2 max=82.8
+10:39 n=205 p10=66.5 p50=76.7 p90=81.8 max=82.6
+10:40 n=401 p10=45.3 p50=47.1 p90=58.3 max=63.1
+10:41 n=659 p10=43.2 p50=46.6 p90=56.5 max=57.7
+10:42 n=461 p10=51.3 p50=52.5 p90=57.1 max=57.9
+10:43 n=570 p10=51.2 p50=53.6 p90=55.2 max=56.1
+10:44 n=470 p10=49.1 p50=51.0 p90=53.3 max=54.3
+10:45 n=581 p10=45.7 p50=46.5 p90=48.3 max=49.2
+10:46 n=596 p10=46.4 p50=47.2 p90=48.1 max=48.9
+10:47 n=560 p10=47.9 p50=48.4 p90=49.0 max=49.3
+10:48 n=549 p10=45.6 p50=46.4 p90=47.2 max=47.9
+10:49 n=682 p10=-0.6 p50=18.7 p90=40.1 max=45.6
+10:50 n=2536 p10=-0.9 p50=-0.5 p90=-0.1 max=0.8
+10:51 n=2539 p10=-0.9 p50=-0.5 p90=-0.1 max=0.7
+
+## 3. The same hosts' jobs also ran ~50s longer between their own S and E markers (S->E, s), burst 10:41-10:48 vs calm 10:51-10:58
+# psimjob.sh's run between its S and E timestamps is: the S append, awk, sleep/perl, head|tr, echo. wr only waits on it.
+node-13-10 portal_dedupe burst n=13653 p10=11.4 p50=25.7 p90=59.1
+node-13-10 portal_dedupe calm n=16282 p10=10.9 p50=23.1 p90=49.1
+node-13-19 portal_dedupe burst n=10989 p10=11.0 p50=23.7 p90=49.6
+node-13-19 portal_dedupe calm n=10719 p10=10.8 p50=23.4 p90=48.7
+node-13-22 portal_dedupe calm n=898 p10=10.7 p50=22.3 p90=46.5
+node-14-12 portal_dedupe burst n=4413 p10=61.2 p50=76.5 p90=105.7
+node-14-12 portal_dedupe calm n=19314 p10=10.8 p50=23.4 p90=49.2
+node-14-13 portal_dedupe burst n=13562 p10=10.9 p50=23.5 p90=48.8
+node-14-13 portal_dedupe calm n=13606 p10=10.9 p50=23.5 p90=48.6
+
+## 4. A node-14-12 command still not exited 76s after its exit-0 E marker (burst 12:15-12:26), runner 12-13-45.node-14-12.3803340
+S 12:22:56.860 portal_compress 20261216T111158.26985 pid=3922056 rc=
+E 12:25:39.166 portal_compress 20261216T111158.26985 pid=3922056 rc=0
+t=2026-12-16T12:22:55+0000 lvl=info msg="started executing" jobkey=32da61456579b9e2f638a22d3340a376 cmd="/nfs/hgi/wr/sb10-bigdb/customdb/2g3/soak/run4/prodsim-179741 ...file\":\"/lustre/scratch/projec
+t=2026-12-16T12:26:55+0000 lvl=warn msg="kill requested externally" jobkey=32da61456579b9e2f638a22d3340a376 caller=clog.go:338 caller=clog.go:338
+t=2026-12-16T12:26:55+0000 lvl=warn msg="jobqueue Execute(32da61456579b9e2f638a22d3340a376): killed by user request" caller=clog.go:338 caller=clog.go:338
+t=2026-12-16T12:26:55+0000 lvl=info msg="wr runner exiting, having run 6 commands, because there are no more commands in scheduler group '1024:30:1:0:3c28c5333c62e6d47f52c673c060cbb8~results_portal'"
+# 'kill requested externally' is logged only while cmd.Wait() has not returned (jobqueue/client.go touch loop, cmdWaited),
+# and 'killed by user request' only when the killed command's wait status was not 0: the command was alive at 12:26:55.
+
+## 5. Concentration: per-host E markers per minute, top 5 hosts, and the top 3 hosts' share of all E markers
+2g3/soak/run4/prodsim-1797415598 hosts=59 total=1827903 top3=39.7%
+  node-14-12 ends=260808 maxPerMin=2939 meanPerMin=1482
+  node-13-19 ends=229267 maxPerMin=2537 meanPerMin=1267
+  node-13-10 ends=236443 maxPerMin=2483 meanPerMin=1314
+  node-14-13 ends=83258 maxPerMin=2478 meanPerMin=925
+  node-13-24 ends=123324 maxPerMin=1569 meanPerMin=701
+2g3/soak/run3/prodsim-1797004319 hosts=82 total=1559748 top3=9.8%
+  node-14-22 ends=51740 maxPerMin=627 meanPerMin=292
+  node-13-28 ends=52440 maxPerMin=618 meanPerMin=362
+  node-13-11 ends=47988 maxPerMin=574 meanPerMin=273
+  node-13-13 ends=44288 maxPerMin=544 meanPerMin=264
+  node-13-08 ends=45878 maxPerMin=493 meanPerMin=259
+1g3run3c/soak/run3/prodsim-1797020303 hosts=59 total=1995624 top3=10.5%
+  node-13-15 ends=62584 maxPerMin=535 meanPerMin=350
+  node-14-23 ends=56328 maxPerMin=533 meanPerMin=315
+  node-13-19 ends=70849 maxPerMin=533 meanPerMin=396
+  node-14-08 ends=69713 maxPerMin=512 meanPerMin=389
+  node-13-24 ends=62099 maxPerMin=505 meanPerMin=349
+# bsubpack packs per host, Run 2 (soak-2g3r2 daemon.log 'agent exiting'), top 4 of 1166:
+    176 host=node-14-12
+    152 host=node-13-10
+    143 host=node-13-19
+     90 host=node-13-22
+
+## 6. The manager during bursts: jobqueue.(*Server) goroutines in the periodic goroutine profiles (debug=1)
+# 002184 = 10:43:09, 006925 = 12:02:10, 007856 = 12:17:41, all inside bursts; at most one archive handler in flight
+== profiles/002184.goroutine.txt goroutine profile: total 12291
+      1   6 github.com/VertebrateResequencing/wr/jobqueue.(*Server).incrementReserveLimit+0xe4
+      1   3 github.com/VertebrateResequencing/wr/jobqueue.(*Server).readStatusWSRequests+0x2c4
+      1   1 github.com/VertebrateResequencing/wr/jobqueue.(*Server).handleStart+0x98
+      1   1 github.com/VertebrateResequencing/wr/jobqueue.(*Server).handleSignals+0xd2
+== profiles/006925.goroutine.txt goroutine profile: total 12267
+      1   3 github.com/VertebrateResequencing/wr/jobqueue.(*Server).readStatusWSRequests+0x2c4
+      1   1 github.com/VertebrateResequencing/wr/jobqueue.(*Server).handleSignals+0xd2
+      1   1 github.com/VertebrateResequencing/wr/jobqueue.(*Server).archiveCompletedJob+0x6b
+== profiles/007856.goroutine.txt goroutine profile: total 12297
+      1   6 github.com/VertebrateResequencing/wr/jobqueue.(*Server).incrementReserveLimit+0xe4
+      1   3 github.com/VertebrateResequencing/wr/jobqueue.(*Server).readStatusWSRequests+0x2c4
+      1   1 github.com/VertebrateResequencing/wr/jobqueue.(*Server).reserveWithLimits+0x7e
+      1   1 github.com/VertebrateResequencing/wr/jobqueue.(*Server).handleSignals+0xd2
+
+## 7. getrs ran 22-26s with no archive tail (manager slow-request lines, then archive p99 for those minutes)
+2026-12-16T12:41:08 method=getrs duration=21.454482161s
+2026-12-16T12:44:54 method=getrs duration=22.167479204s
+2026-12-16T12:46:20 method=getrs duration=22.255386697s
+2026-12-16T12:47:52 method=getrs duration=26.12511971s
+2026-12-16T12:49:18 method=getrs duration=23.545984005s
+2026-12-16T12:50:43 method=getrs duration=24.376362208s
+2026-12-16T12:52:34 method=getrs duration=25.209122608s
+2026-12-16T12:54:22 method=getrs duration=24.222957413s
+2026-12-16T12:56:59 method=getrs duration=25.695441552s
+MIN 12:44 n=12779 p50=-0.5 p99=0.0 max=2 gt30=0
+MIN 12:45 n=13000 p50=-0.5 p99=0.0 max=1 gt30=0
+MIN 12:46 n=12947 p50=-0.5 p99=0.0 max=8 gt30=0
+MIN 12:47 n=12998 p50=-0.5 p99=0.0 max=6 gt30=0
+MIN 12:48 n=12984 p50=-0.5 p99=0.0 max=1 gt30=0
+MIN 12:49 n=12990 p50=-0.5 p99=-0.0 max=0 gt30=0
+MIN 12:50 n=12899 p50=-0.5 p99=0.0 max=2 gt30=0
+MIN 12:51 n=13001 p50=-0.5 p99=-0.0 max=1 gt30=0
+MIN 12:52 n=13208 p50=-0.5 p99=-0.0 max=1 gt30=0
+MIN 12:53 n=12935 p50=-0.5 p99=-0.0 max=1 gt30=0
+MIN 12:54 n=13111 p50=-0.5 p99=-0.0 max=0 gt30=0
+MIN 12:55 n=11289 p50=-0.5 p99=0.0 max=1 gt30=0
+MIN 12:56 n=10912 p50=-0.5 p99=0.6 max=2 gt30=0
+
+## 8. Jobs running at once (S at most 600s before t, E after t), from the markers
+node-14-12 10:36:00 running= 1253
+node-14-12 10:45:00 running= 773
+node-14-12 11:07:45 running= 649
+node-13-19 10:36:00 running= 749
+node-13-19 10:45:00 running= 902
+node-13-19 11:07:45 running= 569
+node-14-08 10:36:00 running= 30
+node-14-08 10:45:00 running= 68
+node-14-08 11:07:45 running= 76

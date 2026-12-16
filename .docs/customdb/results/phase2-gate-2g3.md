@@ -285,10 +285,218 @@ Two things that are not gate criteria but are worse than Run 1:
    criterion covers it.
 3. **Tooling.** `walbacklog.py` still reads `history.bolt`.
 
-Item 2g.3 stays unticked.
+Item 2g.3 stays unticked. [Below](#run-2-anomalies-diagnosis), the three
+anomalies are diagnosed: the archive tail and the doubles are not wr
+defects, and `getrs` is a wr scalability defect that develop shares.
+
+### Run 2 anomalies, diagnosis
+
+Done on 2026-12-16 from run4's runner logs, markers, manager log, profiles
+and bsubpack state. No product code changed. Evidence:
+[run2-diag-archive.txt](phase2-gate-2g3/run2-diag-archive.txt),
+[run2-diag-getrs.txt](phase2-gate-2g3/run2-diag-getrs.txt) and
+[run2-diag-node1408.txt](phase2-gate-2g3/run2-diag-node1408.txt).
+[run2-diag-pairs.py](phase2-gate-2g3/run2-diag-pairs.py) pairs each E marker
+with its runner's outcome line, as `latency.py` does, one row per run.
+
+| anomaly | cause | wr defect | red command |
+| --- | --- | --- | --- |
+| archive ack p99 51.7s | job commands on 3 overloaded hosts took ~50s to exit after their E marker | no | none |
+| `getrs` p95 25.7s, max 133s | `-o summary` reads the usage of every completed key of every matching rep group | yes, scalability; 5beb5f91 and develop have it | [below](#getrs-reads-every-completed-job) |
+| 47 doubles | 72 commands on node-14-08 did not end when killed | no evidence of one; host cause not proven | none |
+
+#### Archive acknowledgement tail: three hosts, not the manager
+
+`latency.py` measures from psimjob.sh's E marker to the runner's "command
+ran OK". The E timestamp comes from `date` before the marker is appended
+to `markers/<host>.tsv` on `/nfs/hgi`, and bash exits only after that
+append. "command ran OK" is logged after the manager acknowledges the
+archive. So the figure covers the command's own append and exit, the
+runner's wait for the command, and the archive call.
+
+- **Three hosts.** Nearly every archive over 30s came from node-14-12,
+  node-13-19 or node-13-10 (section 1). From 10:40 to 10:48, 99.9% of
+  node-14-12's archives took over 30s, node-13-10's 8.6%, node-14-08's 5.1%,
+  and none on the other 17 hosts. A manager-side lock would delay every
+  host. Only the injected crash outages (11:13, 11:24, 11:26, 11:42) spread
+  over all hosts.
+- **A queue on the host.** Per minute, node-14-12's latencies sit within
+  a few seconds of each other, for example p10 47.9s and p90 49.0s at 10:47
+  (section 2).
+- **Inside the command.** In the same burst, node-14-12's portal_dedupe
+  jobs ran a median 76.5s between their own S and E markers, against 23.4s
+  calm and 23.5s on node-14-13 at the same time (section 3). Between those
+  markers the command appends S, sleeps or runs perl, and writes its output.
+  The runner only waits, and no manager lock can reach that interval.
+- **Before the exit.** A node-14-12 command wrote its exit-0 E marker at
+  12:25:39.166. When the 12:26:55 clean stop reached its runner, the runner
+  logged "kill requested externally" and then "killed by user request"
+  (section 4). The runner logs the first only before `cmd.Wait()` returns
+  (the touch loop checks `cmdWaited`), and the second only when the killed
+  command's wait status was not 0. So the command was still alive 76s after
+  its end marker, and no archive had been sent. node-13-10 shows the same at
+  11:08: E at 11:08:05.885, killed at 11:08:11.
+- **Concentration.** Run 2's top 3 hosts ran 39.7% of all jobs, with up to
+  2,939 ends a minute on node-14-12 (mean 1,482). Run 1's top 3 ran 9.8% (at
+  most 627 a minute), 1g.3 Run 3c's 10.5% (535). LSF put 176 of the 1,166
+  packs on node-14-12 (section 5). psimjob.sh is byte-identical in all three
+  runs. The bursts follow clean-stop restarts (10:37, 11:09, 11:56, 12:27,
+  12:58) and the post-stall start at 11:35. After a clean stop every runner
+  exits and new packs are placed; after a crash the runners stay.
+- **The manager was idle on archives.** The periodic goroutine profiles
+  inside bursts (10:43:09, 12:02:10, 12:17:41) hold at most one archive
+  handler among about 12,300 goroutines (section 6). Over the whole run the
+  fold writer's worst hold was 2.70s and its worst lag 3.73s (both 12:00:52),
+  the worst WAL sync 2.79s, and reservation p99 at most 478ms outside the
+  injected stall. `getrs` ran for 21-26s every 1-2 minutes from 12:41 to
+  12:57 while archive p99 was 0.0-0.6s (section 7). Run 1, at 5beb5f91, ran
+  `getrs` for 11-23s with archive p99 0.01s.
+
+So the count and limit-query changes between 5beb5f91 and 09d5231a
+(`histPending`, the gate RWMutex, `applyMu`, watches, counts holding the
+gate across 1,024 or more unresolved keys) did not cause the tail. Nor did
+the folder's commit, `getrs` or count calls. The evidence puts the stall
+inside the job's own process on three hosts, so no in-process bench was
+built.
+
+Still unknown: which kernel wait held those processes. The most likely
+candidate is the NFS client on each host. Each S and E marker is an append
+and close of one per-host file on `/nfs/hgi`, and node-14-12 ran 650 to
+1,250 jobs at once (section 8). The S-to-E inflation (~53s) and the
+E-to-acknowledgement inflation (~47s) are each about one such stall. This
+is not shown.
+
+- wr defect: no. The tail is host load measured through the job's own
+  marker writes. 5beb5f91 would show the same on the same hosts.
+- Red command: none for wr. For the soak: `latency.py` could print per-host
+  figures, the markers could go to node-local disk and be gathered
+  afterwards, or the launcher could cap packs per host so that host load
+  matches Run 1.
+
+#### `getrs` reads every completed job
+
+`wr status -i portal -z -o summary` sends `getrs` with `Search` and
+`IncludeStatusDetails`. `Server.getStatusByRepGroup` expands `portal` into
+every matching rep group (each `portal_<ts>_compress` and `_dedupe`) and adds
+the live queue's counts. For each group it then calls
+`logStore.retrieveCompleteJobStatusByRepGroup(rg, true)`, and so
+`historyRead.addRepGroupStatus` with details. That takes every key of the
+group (`repGroupKeys`), finds each key's segment (`segRef`) and reads its
+usage from the facets (`segUsages`), pushing memory, disk, wall time and CPU
+time into the summary. Without details the same call uses `classCounts`,
+which 2g.3's fix made independent of history.
+
+So each call costs time linear in the matching history, or worse. The
+manager logged `getrs` at 11.3-13.0s at 0.77-0.86M completions (11:25 to
+11:36), 13.8-19.4s at 1.07-1.36M, and 27.6-29.1s at 1.71M, about 17µs per
+completion ([run2-diag-getrs.txt](phase2-gate-2g3/run2-diag-getrs.txt)). Run
+1 (5beb5f91) took the same at the same history: 13.2-17.7s at 1.08-1.27M and
+22.9s at 1.45M. develop's bbolt store has the same shape:
+`addCompleteJobStatusByRepGroup` walks the rep group's `rtk` keys and
+decodes each record's `completeJobUsage`.
+
+The 25.7s p95 and 133s maximum are prodsim's client-side times. The 133s
+call was sent during the 11:33:04 crashon-stall outage and returned at
+11:36:03, after a 12.9s call on the manager that started at 11:35:20. The
+manager's own maximum was 29.1s, at 13:05:28. It is not the cause of the
+archive tail (see above).
+
+This is a wr defect, though not a gate criterion: by the soak's linear
+rate, a call would pass the 60s client minimum timeout at about 3.5M
+completions, and sooner if the superlinear growth below holds.
+`RepGroupStatus.Merge` already combines summaries, so a fix could keep
+per-rep-group usage totals per sealed segment and merge them with the
+overlay's, as the count path does.
+
+Red test
+[run2-diag-red-getrs-summary_test.go.txt](phase2-gate-2g3/run2-diag-red-getrs-summary_test.go.txt)
+(package `jobqueue`) uses Run 1's `red2g3Store` to build the `grow` rep
+group with 4,000 completions in 2 sealed segments, then 40,000 in 20. It
+requires a warm detailed status at 10x the history to take under twice as
+long. A count-only status is the control. Command, from a `git archive
+af59b915` tree on farm22-ibackup01:
+
+```bash
+D=.docs/customdb/results/phase2-gate-2g3
+cp $D/red_2g3_histlimit_segments_test.go.txt <tree>/jobqueue/red_2g3_histlimit_segments_test.go
+cp $D/run2-diag-red-getrs-summary_test.go.txt <tree>/jobqueue/red_2g3_getrs_summary_test.go
+$D/run2-diag-red-getrs.sh <tree>
+# go test -count=1 -timeout 8m -run TestRed2g3RepGroupStatusSummaryAcrossHistory -v .
+```
+
+It failed in all three measurements of each of two runs: 24.9x to 26.9x as
+long at 10x the history (2.8-3.0ms to 75-77ms), while the count-only
+control stayed at 0.8x to 1.7x
+([run2-diag-red-getrs.out](phase2-gate-2g3/run2-diag-red-getrs.out)):
+
+```text
+small: complete=4000 summary=2.836578ms count-only=25.387µs
+10x:   complete=40000 summary=75.304749ms count-only=25.772µs
+10x/small: summary 26.5x, count-only 1.0x
+a warm status summary with usage takes under twice as long at 10x the history  FAIL
+--- FAIL: TestRed2g3RepGroupStatusSummaryAcrossHistory (15.98s)
+```
+
+#### The 47 doubles: commands that did not die on node-14-08
+
+- **Not blocked in an archive.** Every one of the 45 runners logged "kill
+  requested externally", which the touch loop logs only while `cmd.Wait()`
+  has not returned. The archive call comes after `cmd.Wait()`, so none had
+  been sent. On the same host in the same seconds, other commands ended and
+  were acknowledged within a second: E at 11:08:17.804 was acknowledged at
+  11:08:17, while E at 11:08:17.354 never was (section 2). Archive p99 was
+  5.1s and 7.0s in the minutes 11:07 and 11:08. node-14-08 was not a burst
+  host: its worst archive latency from 11:04 to 11:08:30 was 0.6s.
+- **Not the manager.** Its dumps during the wait show the releases of the
+  runs killed elsewhere landing at 11:08:18. At 11:08:48 they show one
+  `Server` handler frame and 85 idle connections. No request from the 72
+  runners was pending (section 4).
+- **What the runners were doing.** Each of the 72 was waiting for its
+  command's stdout and stderr to close and for `cmd.Wait()`. The 45 had
+  written E. Their kill found no child processes, so it only SIGKILLed bash,
+  and bash did not end. The other 27 were mid-run with a perl child. The
+  kill SIGTERMed perl and SIGKILLed bash ("killed child of cmd"), and these
+  did not end either. The runners were still waiting when the manager gave
+  up at 11:09:08. They were gone by 11:09:39 (`orphans.tsv`).
+- **One host.** On the other 19 hosts, all 3,906 runners whose job got the
+  stop's kill request finished. On node-14-08, 10 of 82 finished, interleaved
+  in time with the 72 that did not (section 1). A SIGKILLed process that
+  does not end for 47-60s is in an uninterruptible kernel wait, which no
+  wr state can cause, and only this host showed it. The kernel log cannot
+  confirm it: node-14-08's dmesg ring buffer now starts at 12:09:41
+  (section 5). `bhist` shows no LSF suspension.
+- **Tie to the archive tail.** This is the same family, a command alive
+  after writing E, but it does not run through the manager's archive path.
+  The NFS client is again the likeliest wait, but not through load:
+  node-14-08 ran only about 70 jobs at once (`run2-diag-archive.txt`,
+  section 8). Unlike node-14-12's 12:26:55 kill, these processes did not
+  respond to SIGKILL.
+
+wr re-ran 45 jobs whose commands it never saw exit. Their commands had not
+exited when killed, because psimjob.sh writes E before it exits. soakgate
+already excuses that race when the runner logs "killed by user request".
+Here the runner never got that far, so the runs count as doubles.
+
+- wr defect: no evidence of one. The runner probe proposed
+  [above](#the-47-doubles-one-host-in-one-clean-stop), a descendant holding
+  stdout, does not fit: the 45 commands had no children when killed.
+- Red command: none.
+- For the orchestrator: excusing these 47 is defensible on this evidence.
+  Each first run was never acknowledged, each runner logged the kill
+  request after the run's E marker and nothing after it, and every such
+  runner was on the one host. Otherwise soakgate's killed rule could be
+  widened to cover this case.
 
 ### Files
 
+- [run2-diag-archive.txt](phase2-gate-2g3/run2-diag-archive.txt),
+  [run2-diag-getrs.txt](phase2-gate-2g3/run2-diag-getrs.txt),
+  [run2-diag-node1408.txt](phase2-gate-2g3/run2-diag-node1408.txt),
+  [run2-diag-pairs.py](phase2-gate-2g3/run2-diag-pairs.py),
+  [run2-diag-red-getrs-summary_test.go.txt](phase2-gate-2g3/run2-diag-red-getrs-summary_test.go.txt),
+  [run2-diag-red-getrs.sh](phase2-gate-2g3/run2-diag-red-getrs.sh),
+  [run2-diag-red-getrs.out](phase2-gate-2g3/run2-diag-red-getrs.out): the
+  anomaly diagnosis.
 - [run2-soakgate.txt](phase2-gate-2g3/run2-soakgate.txt),
   [run2-relburycheck.txt](phase2-gate-2g3/run2-relburycheck.txt),
   [run2-markers-analysis.txt](phase2-gate-2g3/run2-markers-analysis.txt),
