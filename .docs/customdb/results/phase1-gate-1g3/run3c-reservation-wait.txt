@@ -1,0 +1,4 @@
+# 1g.3 run 3c: the manager's "reservation wait" lines from 21:10 to 21:14 (manager.log.1797023593); the stall held fsyncs 21:11:43-21:15:09
+t=2026-12-11T21:10:51+0000 lvl=warn msg="reservation wait" n=13005 p50=2.949ms p99=49.283ms max=208.396ms notDurable=0 abandoned=0 caller=clog.go:338
+t=2026-12-11T21:11:51+0000 lvl=warn msg="reservation wait" n=11065 p50=1.868ms p99=27.787ms max=66.252ms notDurable=0 abandoned=0 caller=clog.go:338
+t=2026-12-11T21:12:51+0000 lvl=warn msg="reservation wait" n=8 p50=9.932112s p99=9.932112s max=10.002943s notDurable=0 abandoned=8 caller=clog.go:338

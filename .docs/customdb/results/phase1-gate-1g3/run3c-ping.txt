@@ -1,0 +1,18 @@
+# 1g.3 run 3c: prodsim samples.tsv rows whose ping took 1s or more, with the
+# manager start each one ended at (restarts.tsv). prodsim's clock starts at the
+# first start's return, 1797020310, so epoch = 1797020310 + t_s.
+# t_s epoch ping_ms pid secs_after_start_returned
+911.7 1797021221 7371 3875937 0.7
+1325.9 1797021635 19965 3965568 -0.1
+1865.4 1797022175 25073 4064694 0.4
+2804.1 1797023114 27810 57335 -0.9
+3759.9 1797024069 26595 235952 -0.1
+4167.0 1797024477 12257 316172 0.0
+4507.0 1797024817 36516 384567 0.0
+4698.0 1797025008 8893 419257 -1.0
+6600.2 1797026910 19091 759088 0.2
+# samples=329 max ping in samples more than 60s after a start: 31ms
+# the 36516ms ping, with restarts.tsv around it:
+1797024779	stop	rc=crash	pid=316172	ms=4	kind=crash	manual=crashafter
+1797024817	start	rc=0	pid=384567	ms=32546	manual=crashafter	load=9.93
+# watcher.log:

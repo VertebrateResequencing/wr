@@ -1,0 +1,16 @@
+1797021313873 r1 add rel (-r 1): Added 200 new commands (0 were duplicates) to the queue using default identifier 'relb.r1.rel'
+1797021313990 r1 add bur (-r 0): Added 200 new commands (0 were duplicates) to the queue using default identifier 'relb.r1.bur'
+1797021314001 r1 deadline D=1797021613000; kill at D+500ms
+1797021613917 r1 killed pid 3875937 at 1797021613618 (D+618ms); marks so far S=400 E=400
+1797021637335 r1 snapshot up rel rc=0 at 1797021637312:     200 "State":"buried" 
+1797021637737 r1 snapshot up bur rc=0 at 1797021637716:     200 "State":"buried" 
+1797021819076 r1 snapshot +180 rel rc=0 at 1797021819041:     200 "State":"buried" 
+1797021819219 r1 snapshot +180 bur rc=0 at 1797021819185:     200 "State":"buried" 
+1797022237178 r1 snapshot +600 rel rc=0 at 1797022237136:     200 "State":"buried" 
+1797022237493 r1 snapshot +600 bur rc=0 at 1797022237449:     200 "State":"buried" 
+1797023141450 r1 snapshot +1500 rel rc=0 at 1797023141416:     200 "State":"buried" 
+1797023143212 r1 snapshot +1500 bur rc=0 at 1797023143177:     200 "State":"buried" 
+1797024165385 r2 add rel (-r 1): Added 200 new commands (0 were duplicates) to the queue using default identifier 'relb.r2.rel'
+1797024165582 r2 add bur (-r 0): Added 200 new commands (0 were duplicates) to the queue using default identifier 'relb.r2.bur'
+1797024165595 r2 deadline D=1797024465000; kill at D+2000ms
+1797024467026 r2 another restart holds the restart lock at D+2000ms; no relbury crash

@@ -1,0 +1,14 @@
+# 1g.3 run 3c: bsubpack work dir soak-1g3r3c
+## bsubpack.conf
+BSUBPACK_SLOTS=16
+BSUBPACK_SLOT_MEM=1024
+BSUBPACK_PACK_CORES=2
+BSUBPACK_MAX_PACKS=500
+## daemon.log 'pack ended' lines by how
+    996 how="agent exiting"
+    996 how="agent idle"
+    300 how=surplus
+## LSF outcome of each pack (packlogs/*.log)
+    996 Successfully completed.
+## largest Max Memory of any pack (MB; reservation 16 x 1024 = 16384MB)
+11749 11795 11812 

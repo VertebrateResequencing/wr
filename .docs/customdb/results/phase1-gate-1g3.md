@@ -12,8 +12,17 @@ after each injected restart, and any time over 60s fails the gate. By the
 owner's ruling of 2026-11-18, `wr status -i <rep group> -z --limit 1` is
 timed and reported but does not gate; item 2b.3 owns it.
 
-Three runs so far; none passes, and item 1g.3 stays unticked.
+Four runs so far. Run 3c meets every criterion; ticking item 1g.3 is left
+to the orchestrator.
 
+- [Run 3c](#run-3c-2026-12-11-5404c706-16-runners-a-pack) (2026-12-11,
+  5404c706, 16 runners a pack): passes every criterion. It ran 3h00m42s
+  at about 6,100 runners (RUN 6,000 or more from 25 minutes in, median
+  6,111), with no double run, no overlap, no absent job, `problems: 0`, 8
+  reservations abandoned in the stall and none handed out undurably, and
+  `wr status -l 1` at most 176ms. prodsim's worst ping, 36.5s, was a ping
+  sent just after an injected `kill -9` and answered by the next manager,
+  38s later. No pack was killed.
 - [Run 3](#run-3-2026-12-11-5404c706-runners-packed-by-bsubpack)
   (2026-12-11, 5404c706, runners packed by bsubpack): not passed, on
   duration: a disk guard on shared `/nfs/hgi` stopped it at 2h15m. It held
@@ -34,6 +43,219 @@ Three runs so far; none passes, and item 1g.3 stays unticked.
 - [Run 1](#run-1-2026-11-0910-fe45846d) (2026-11-09/10, fe45846d): the
   five soak criteria pass and `wr status -l 1` peaked at 152ms; scale was
   4,110, capped by its ramp.
+
+## Run 3c: 2026-12-11, 5404c706 (16 runners a pack)
+
+Run on Friday 2026-12-11 from farm22-wrstat01 on LSF queue `normal`, with
+the wr binary built once from the same `git archive` export of `5404c706`
+as Run 3 (`src-5404c706/`, one commit, `83803b9 export of 5404c706`). Work
+directory `/nfs/hgi/wr/sb10-bigdb/customdb/1g3run3c/`, soak tree
+`soak/run3/prodsim-1797020303/`. The first manager start returned at
+20:18:30; the final clean stop began at 23:19:12 and ended at 23:20:13.
+
+**Verdict: passes every criterion.** The run lasted 3h00m42s, held about
+6,100 runners from 25 minutes in, and its stall abandoned 8 reservations,
+none handed out undurably. No job ran twice, no run overlapped another, no
+job that ran is missing, and every `relbury.sh` batch ended as it should.
+`wr status -l 1` took at most 176ms after any start.
+
+### Method
+
+- Launcher [run3c-soak-go.sh](phase1-gate-1g3/run3c-soak-go.sh) `main`: Run
+  3's launcher with its own work directory and ports (5332x),
+  `GUARD_GB=15`, `TMP_GUARD_GB=45`, `RESTART_MIN=15`, the ramp to 6,000 from
+  t+24m ([run3c-ramp.log](phase1-gate-1g3/run3c-ramp.log)),
+  `PORTAL_MAX_INCOMPLETE=300000`, `USE_FUSE=1` with `FUSE_ON_AT=3`,
+  `FUSE_OFF_AT=4`, `STALL_AFTER_MIN=7` and `STALL_SECS=180`, the same
+  injectors, `relbury.sh` r1 and r2, `rundep.sh`, no `FIXTURE`,
+  `WRDEV_PRODSIM_KEEP_DB=1`. Its header records the two changes from Run 3:
+  Run 3b stopped at 2h22m when `/nfs/hgi` free space fell from 77G to 32G
+  in 90s, so the guard was lowered from 40G to 15G. `/nfs/hgi` then had
+  129G free at the start and at least 64G (23:17:59) throughout, so the
+  guard never fired.
+- Runners were packed 16 to a real LSF job by bsubpack, with
+  `BSUBPACK_SLOTS=16`, `BSUBPACK_SLOT_MEM=1024`, `BSUBPACK_PACK_CORES=2`
+  and `BSUBPACK_MAX_PACKS=500`
+  ([run3c-packs.txt](phase1-gate-1g3/run3c-packs.txt)): 16GB a pack, so
+  1GB a runner, the memory `results_portal` runners ask for.
+- Analysis: [run3c-analyse.sh](phase1-gate-1g3/run3c-analyse.sh), Run 3's
+  chain with the soak tools of `09d5231a`, so `soakgate.py` has `8b1d3469`'s
+  kill matcher, and `dbstart` built from the soaked export, whose store
+  format it reads. It ran on farm22-ibackup01; `dbstart` ran on a copy of the
+  stopped store (37m25s, 25.3GB peak RSS;
+  [run3c-dbstart-err.txt](phase1-gate-1g3/run3c-dbstart-err.txt)).
+
+### Soak criteria
+
+```text
+nondurable source=wait inside=0 outside=0 runs=2021757 outsidePct=0.0000
+totals n/a
+abandoned n=8 stalls=1 ok
+doubles inside=0 outside=0 acknowledged=0
+missing ran=1989077 absent=0 excused=340
+peakRUN=6700
+```
+
+| criterion | result |
+| --- | --- |
+| `missing` `absent=0` | PASS (1,989,077 keys ran, 0 absent, 340 excused) |
+| `relburycheck.py` `problems: 0` | PASS |
+| `nondurable source=wait inside=0 outside=0` | PASS |
+| `abandoned` line ends `ok`, `stalls` >= 1 | PASS (`n=8 stalls=1 ok`) |
+| `doubles` `outside=0` | PASS (`inside=0 outside=0`) |
+| `wr status -l 1` under 60s after each restart | PASS (at most 176ms) |
+| at least 3h | PASS (3h00m42s) |
+| about 6,000 runners | PASS (RUN 6,000 or more in 141 of the 155 samples from 20:43:38 on, median 6,111) |
+
+`markers.py` found 2,021,757 runs of 1,989,077 keys, no double run and no
+overlap ([run3c-markers.txt](phase1-gate-1g3/run3c-markers.txt));
+`doubles.py` puts 0 doubles in every crash and clean-stop bucket
+([run3c-doubles.txt](phase1-gate-1g3/run3c-doubles.txt)). So, unlike Run 3,
+no first run killed by a clean stop had to be traced by hand.
+`rundepcheck.py`: 36 OK and 4 CHECK, each a dependency run killed by a clean
+stop (`B-noend-then-stop-clean` or `D-noend-then-stop-clean`), as in Runs 1
+to 3
+([run3c-rundepcheck-summary.txt](phase1-gate-1g3/run3c-rundepcheck-summary.txt)).
+`runnerlogs.py`: `problems: 0`; its 17,448 failed final-state reports are
+runners that reported while the manager was down or stopping
+([run3c-runnerlogs.txt](phase1-gate-1g3/run3c-runnerlogs.txt)).
+
+The stall ([run3c-stall.log](phase1-gate-1g3/run3c-stall.log)): `hook.sh`
+put the store behind `fusestall` at the 21:05:15 start, and `stall.sh` held
+every fsync from 21:11:43, with LSF RUN at 6,110, until 21:15:09.
+`crashon.sh` killed the manager at 21:13:13, 90s in, and the next start
+returned at 21:15:43. The manager's `"reservation wait"` line at 21:12:51
+counts 8 reservations, all abandoned after about 10s, with `notDurable=0`
+([run3c-reservation-wait.txt](phase1-gate-1g3/run3c-reservation-wait.txt)).
+Run 3 abandoned 517; this stall's single per-minute line before the kill
+holds 8.
+
+`relburycheck.py`
+([run3c-relburycheck.txt](phase1-gate-1g3/run3c-relburycheck.txt),
+[run3c-relbury-driver.log](phase1-gate-1g3/run3c-relbury-driver.log)): r1
+(kill at D+618ms, every report in flight) ended with all 400 buried, every
+release run twice and every bury once. r2's deadline D was 21:27:45, but
+the first `crashon-burst` had killed the manager at 21:27:16, and its
+restart, which returned at 21:27:57, held the restart lock at D+2000ms, so
+`relbury.sh` made no crash of its own. r2's reports at D therefore met a
+manager that was down, which `relburycheck.py` prints as `kill=None`; all
+400 ended buried, each release ran twice and each bury once.
+
+### Restarts
+
+17 stops: 6 scheduled crashes, 5 injected `kill -9` (relbury-r1,
+crashon-stall in the stall, crashon-burst twice, crashafter), 5 clean stops
+mid-run and the final clean stop; 17 starts, all `rc=0`
+([run3c-restarts.tsv](phase1-gate-1g3/run3c-restarts.tsv),
+[run3c-hook.log](phase1-gate-1g3/run3c-hook.log)). Every clean stop returned
+`rc=killed` with `aliveAtReturn=y`, the existing `wr manager stop`
+behaviour Run 2 describes. The mid-run clean stops took 23.4s to 28.0s and
+the final one 61.1s. Starts took 0.8s to 56.1s.
+
+### `wr status` just after each restart
+
+[statustime.sh](phase1-gate-1g3/statustime.sh), unchanged, ran B
+`wr status -i portal -z --limit 1`, A `wr status --limit 1`, C
+`wr status -l 1` and B2 one after another as each start line reached
+`restarts.tsv`. Times in ms; start is when `wr manager start` returned
+([run3c-statustime.tsv](phase1-gate-1g3/run3c-statustime.tsv)). The backlog
+column of Run 3 is missing: after the first start, `walbacklog.py` failed
+to read the live `history.bolt` (`not a leaf page`) at every start.
+
+| start | after | B | A | C | B2 |
+| --- | --- | --- | --- | --- | --- |
+| 20:18:30 | initial | 64 | 58 | 51 | 66 |
+| 20:33:41 | crash | 54,793 | 248 | 52 | 1,361 |
+| 20:40:36 | relbury-r1 | 36,070 | 337 | 48 | 2,948 |
+| 20:49:35 | clean | 69,362 | 285 | 49 | 3,104 |
+| 21:05:15 | crash | 98,132 | 334 | 61 | 7,292 |
+| 21:15:43 | crashon-stall | 16,560 | 438 | 68 | 10,315 |
+| 21:21:10 | clean | 120,055, rc=1 | 338 | 176 | 40,469 |
+| 21:27:57 | crashon-burst | 114,306 | 288 | 63 | 10,553 |
+| 21:33:37 | crashafter | 120,048, rc=1 | 259 | 53 | 11,255 |
+| 21:36:49 | crash | 120,040, rc=1 | rc=1 | rc=1 | rc=1 |
+| 21:39:30 | crashon-burst | 120,044, rc=1 | 506 | 161 | 105,092 |
+| 21:52:36 | crash | 120,069, rc=1 | 416 | 72 | 76,431 |
+| 22:08:30 | clean | 120,050, rc=1 | 499 | 138 | 120,150, rc=1 |
+| 22:24:30 | crash | 120,150, rc=1 | 377 | 117 | 120,077, rc=1 |
+| 22:40:33 | clean | 120,058, rc=1 | 382 | 139 | 120,109, rc=1 |
+| 22:56:22 | crash | 120,101, rc=1 | 465 | 90 | 120,115, rc=1 |
+| 23:12:28 | clean | 120,052, rc=1 | 351 | 175 | 120,111, rc=1 |
+
+- C, the gate's criterion: at most 176ms after the 16 starts that
+  answered, against 60s. PASS. At the 21:36:49 start, B was still waiting
+  when the second `crashon-burst` killed that manager at 21:38:45, so A, C
+  and B2 then failed at once against no manager.
+- A: at most 506ms.
+- B (reported, not gated): over 60s after 13 of the 17 starts, and the
+  client gave up at 120s after 10 of them, as in Run 3; item 2b.3 owns it,
+  and 2g.3 gates it on the final store.
+
+### Scale
+
+[run3c-lsf.tsv](phase1-gate-1g3/run3c-lsf.tsv): RUN first reached 6,000 at
+20:43:38, 25 minutes in, a minute after the ramp's last stage. From then to
+the last sample at 23:18:49, RUN was 6,000 or more in 141 of 155 samples
+(median 6,111, 10th percentile 6,050, 90th 6,288). The 14 others were
+during or just after restarts: a clean stop leaves no runners
+([run3c-orphans.tsv](phase1-gate-1g3/run3c-orphans.tsv)), and RUN read 0 to
+5,934 until the replacements started. Peak RUN was 6,700 at 23:17:49.
+300s after each scheduled crash, 99 to 5,216 of the 4,610 to 6,340 runners
+up at the crash were still running, while RUN stayed at about 6,000.
+
+Load: 2,021,757 runs of 1,989,077 keys in 3h; a median of 12,673 exit-0
+ends a minute and at most 13,136
+([run3c-latency.txt](phase1-gate-1g3/run3c-latency.txt)). Manager RSS
+peaked at 34.8GB.
+
+### prodsim's 36.5s ping
+
+prodsim's sampler pings the manager about every 33s over one client, and
+`prodsim.out` reports `ping_ms` peaking at 36,516. All nine pings of 1s or
+more ended within 1s of a `wr manager start` returning, and the slowest
+ping in any sample more than 60s after a start took 31ms
+([run3c-ping.txt](phase1-gate-1g3/run3c-ping.txt)). The 36.5s one ended at
+21:33:37, as the restart after `crashafter.sh`'s `kill -9` at 21:32:59
+returned (the start itself took 32.5s). So the ping went to the killed
+manager just after the kill, its client waited through the 38s with no
+manager, and the next manager answered it at once. The other eight are the
+same at other restarts: 7.4s to 27.8s, each the outage of that restart. The
+manager was never slow to answer a ping while it was up.
+
+### The packed runners
+
+No pack was killed ([run3c-packs.txt](phase1-gate-1g3/run3c-packs.txt)).
+LSF ran 996 packs, and every one ended `Successfully completed`; the
+largest used 11.8GB of its 16GB. The daemon bkilled 300 more as surplus
+before they ran. Run 3's seven TERM_MEMLIMIT kills, at 512MB a slot, did
+not recur.
+
+### Files
+
+- [run3c-soakgate.txt](phase1-gate-1g3/run3c-soakgate.txt),
+  [run3c-relburycheck.txt](phase1-gate-1g3/run3c-relburycheck.txt),
+  [run3c-markers.txt](phase1-gate-1g3/run3c-markers.txt),
+  [run3c-doubles.txt](phase1-gate-1g3/run3c-doubles.txt),
+  [run3c-runnerlogs.txt](phase1-gate-1g3/run3c-runnerlogs.txt),
+  [run3c-rundepcheck-summary.txt](phase1-gate-1g3/run3c-rundepcheck-summary.txt),
+  [run3c-latency.txt](phase1-gate-1g3/run3c-latency.txt),
+  [run3c-dbstart-err.txt](phase1-gate-1g3/run3c-dbstart-err.txt): analysis
+  outputs.
+- [run3c-ping.txt](phase1-gate-1g3/run3c-ping.txt),
+  [run3c-reservation-wait.txt](phase1-gate-1g3/run3c-reservation-wait.txt),
+  [run3c-packs.txt](phase1-gate-1g3/run3c-packs.txt): the ping, stall and
+  pack traces.
+- [run3c-restarts.tsv](phase1-gate-1g3/run3c-restarts.tsv),
+  [run3c-statustime.tsv](phase1-gate-1g3/run3c-statustime.tsv),
+  [run3c-hook.log](phase1-gate-1g3/run3c-hook.log),
+  [run3c-stall.log](phase1-gate-1g3/run3c-stall.log),
+  [run3c-ramp.log](phase1-gate-1g3/run3c-ramp.log),
+  [run3c-orphans.tsv](phase1-gate-1g3/run3c-orphans.tsv),
+  [run3c-relbury-driver.log](phase1-gate-1g3/run3c-relbury-driver.log),
+  [run3c-lsf.tsv](phase1-gate-1g3/run3c-lsf.tsv): the soak's own records.
+- [run3c-soak-go.sh](phase1-gate-1g3/run3c-soak-go.sh),
+  [run3c-analyse.sh](phase1-gate-1g3/run3c-analyse.sh): the launcher and
+  analysis scripts.
 
 ## Run 3: 2026-12-11, 5404c706 (runners packed by bsubpack)
 

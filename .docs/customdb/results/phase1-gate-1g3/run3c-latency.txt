@@ -1,0 +1,32 @@
+end-to-acknowledgement latency (s; outcome line's whole second minus E marker ms: up to 1s low)
+outcome    set            n    p50    p90    p99      max    >5s   >30s
+archive    all      1961432  -0.43  -0.02  24.26    204.1  37898  12152
+archive    steady   1710713  -0.44  -0.03   0.65    204.1    625    173
+bury       all          175  -0.42   0.03  44.33     44.9      7      4
+bury       steady       155  -0.43  -0.01   0.32      0.4      0      0
+release    all        19972  -0.42  -0.01  38.41    253.0    550    271
+release    steady     17354  -0.44  -0.03   1.00    253.0     66     59
+E markers without an outcome line: {'0': 14045}
+per 10 minutes from the first end (outcome: n p50 p99 max)
+  +  0m  archive n=4 p50=-0.7 p99=-0.1 max=-0   rel/bury n=0
+  + 10m  archive n=46529 p50=-0.5 p99=0.0 max=2   rel/bury n=481 p50=-0.5 p99=0.0 max=0
+  + 20m  archive n=95453 p50=-0.5 p99=3.4 max=11   rel/bury n=919 p50=-0.5 p99=4.4 max=9
+  + 30m  archive n=108192 p50=-0.5 p99=16.2 max=22   rel/bury n=1073 p50=-0.4 p99=16.7 max=20
+  + 40m  archive n=123807 p50=-0.5 p99=0.0 max=26   rel/bury n=1303 p50=-0.5 p99=0.0 max=15
+  + 50m  archive n=123273 p50=-0.5 p99=27.5 max=38   rel/bury n=1281 p50=-0.5 p99=29.1 max=45
+  + 60m  archive n=68926 p50=-0.5 p99=0.0 max=87   rel/bury n=736 p50=-0.4 p99=247.2 max=253
+  + 70m  archive n=101249 p50=-0.4 p99=30.2 max=42   rel/bury n=1031 p50=-0.4 p99=44.4 max=45
+  + 80m  archive n=108742 p50=-0.4 p99=36.3 max=46   rel/bury n=1141 p50=-0.4 p99=44.8 max=45
+  + 90m  archive n=127154 p50=-0.5 p99=0.2 max=11   rel/bury n=1285 p50=-0.5 p99=0.1 max=1
+  +100m  archive n=118278 p50=-0.4 p99=32.5 max=45   rel/bury n=1243 p50=-0.4 p99=42.7 max=45
+  +110m  archive n=112176 p50=-0.5 p99=0.1 max=11   rel/bury n=1217 p50=-0.5 p99=0.1 max=0
+  +120m  archive n=126778 p50=-0.4 p99=0.2 max=106   rel/bury n=1353 p50=-0.4 p99=0.1 max=1
+  +130m  archive n=115084 p50=-0.4 p99=46.6 max=204   rel/bury n=1116 p50=-0.4 p99=54.1 max=183
+  +140m  archive n=122913 p50=-0.4 p99=0.2 max=53   rel/bury n=1257 p50=-0.4 p99=0.2 max=34
+  +150m  archive n=114651 p50=-0.4 p99=1.0 max=10   rel/bury n=1216 p50=-0.3 p99=1.0 max=5
+  +160m  archive n=121254 p50=-0.4 p99=37.5 max=47   rel/bury n=1211 p50=-0.4 p99=44.3 max=46
+  +170m  archive n=128947 p50=-0.4 p99=1.8 max=4   rel/bury n=1335 p50=-0.4 p99=1.6 max=2
+  +180m  archive n=98022 p50=-0.3 p99=2.7 max=37   rel/bury n=949 p50=-0.3 p99=2.6 max=3
+rc0 ends per minute over 181 min: mean=10914.2 p50=12673 p90=12970 max=13136
+rc3 ends per minute over 181 min: mean=111.3 p50=122 p90=144 max=161
+folded records/min over 169 intervals with a fold: mean=22651 p50=15396 p90=56874 max=116196 (=1936.6/s peak)
