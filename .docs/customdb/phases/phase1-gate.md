@@ -110,7 +110,9 @@ a defect the soak finds is routed through the `bugfix` skill as usual.
 
 - [x] implemented
   - Run 3c (5404c706, phase1-gate-1g3.md) meets every criterion.
-- [ ] reviewed
+- [x] reviewed
+  - Independent re-derivation 2026-12-16: every criterion reproduces
+    byte-identically from the run tree; binary built from the stated export.
 
 ### Item 1g.4: make speed-full
 

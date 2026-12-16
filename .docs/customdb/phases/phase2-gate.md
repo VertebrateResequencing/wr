@@ -76,8 +76,12 @@ Also fail it if `wr status -i <rep group> -z --limit 1`, timed just
 after each injected restart, takes more than 5s: item 2b.3 made it
 independent of history size (owner ruling, 2026-11-18).
 
-- [x] implemented: Run 2 passes every criterion, with soakgate's
-  kill-request rule ([results](../results/phase2-gate-2g3.md#run-2-2026-12-16-09d5231a)).
+- [ ] implemented: Run 2 passes every criterion except doubles
+  (outside=47 on node-14-08). Review (2026-12-16) found the 47 runs split
+  by start time at 11:07:36, which fits a runner stuck between starting its
+  command and waiting for it, a possible wr cause that soakgate's
+  kill-request rule (1c5e280e) would hide; under investigation
+  ([results](../results/phase2-gate-2g3.md#run-2-2026-12-16-09d5231a)).
 - [ ] reviewed
 
 ### Item 2g.4: make speed-full
