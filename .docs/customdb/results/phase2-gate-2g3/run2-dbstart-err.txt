@@ -1,0 +1,9 @@
+# dbstart stderr, abridged: 0 "db writer" lines from dbstart's own recovery left out, then /usr/bin/time -v
+	Command being timed: "/nfs/hgi/wr/sb10-bigdb/customdb/2g3/analysis-r2/bin/dbstart /nfs/hgi/wr/sb10-bigdb/customdb/2g3/analysis-r2/store/db"
+	User time (seconds): 307.02
+	System time (seconds): 35.72
+	Percent of CPU this job got: 197%
+	Elapsed (wall clock) time (h:mm:ss or m:ss): 2:53.39
+	Maximum resident set size (kbytes): 8095256
+	Exit status: 0
+dbstart rc=0

@@ -1,0 +1,115 @@
+# 2g.3 run 2: the 47 doubles soakgate.py counts outside a stall (45 keys; two keys ran three times)
+# All 45 keys are the last jobs of the 45 runner logs on node-14-08 whose last line is "kill requested externally".
+
+## 1. The clean stop that began at 11:08:06 (restarts.tsv: stop rc=0 ms=62700 at 11:09:09)
+1797419287 stop in progress pid=3336360 alive=y lsfRUN=6007 dump=16125092 phase=
+1797419298 stop in progress pid=3336360 alive=y lsfRUN=1720 dump=3421658 phase=waitForRunnersToDie(:1,
+1797419308 stop in progress pid=3336360 alive=y lsfRUN=72 dump=257526 phase=waitForRunnersToDie(:1,
+1797419318 stop in progress pid=3336360 alive=y lsfRUN=72 dump=251036 phase=waitForRunnersToDie(:1,
+1797419328 stop in progress pid=3336360 alive=y lsfRUN=72 dump=251207 phase=waitForRunnersToDie(:1,
+1797419338 stop in progress pid=3336360 alive=y lsfRUN=72 dump=251012 phase=waitForRunnersToDie(:1,
+1797419348 stop in progress pid= alive=n lsfRUN=72 dump=0 phase=
+t=2026-12-16T11:09:08+0000 lvl=warn msg="gave up waiting for runners to exit; finishing the shutdown without them, so the scheduler will kill any that are left, and the next manager will recover their jobs" waited=1m0.027s runningJobs=72 caller=clog.go:338
+
+## 2. The 45 runner logs ending in "kill requested externally" (runnerlogs.py lists the same 45): time of that line, log file
+2026-12-16T11:08:08 11-06-30.node-14-08.812246
+2026-12-16T11:08:08 11-06-30.node-14-08.812270
+2026-12-16T11:08:08 11-06-36.node-14-08.813293
+2026-12-16T11:08:08 11-06-37.node-14-08.813619
+2026-12-16T11:08:09 10-37-53.node-14-08.4115266
+2026-12-16T11:08:09 10-37-53.node-14-08.4115534
+2026-12-16T11:08:09 11-06-55.node-14-08.816030
+2026-12-16T11:08:10 10-37-53.node-14-08.4115245
+2026-12-16T11:08:10 10-37-53.node-14-08.4115702
+2026-12-16T11:08:10 11-07-21.node-14-08.820122
+2026-12-16T11:08:11 10-37-53.node-14-08.4115215
+2026-12-16T11:08:11 10-37-53.node-14-08.4115640
+2026-12-16T11:08:11 11-06-30.node-14-08.812272
+2026-12-16T11:08:12 10-37-53.node-14-08.4115257
+2026-12-16T11:08:12 10-37-53.node-14-08.4115678
+2026-12-16T11:08:12 11-06-36.node-14-08.813255
+2026-12-16T11:08:13 10-37-53.node-14-08.4115476
+2026-12-16T11:08:13 11-06-28.node-14-08.811379
+2026-12-16T11:08:13 11-06-36.node-14-08.813250
+2026-12-16T11:08:13 11-06-37.node-14-08.813643
+2026-12-16T11:08:13 11-07-21.node-14-08.820123
+2026-12-16T11:08:15 11-06-28.node-14-08.811339
+2026-12-16T11:08:15 11-06-35.node-14-08.812959
+2026-12-16T11:08:16 10-37-53.node-14-08.4115217
+2026-12-16T11:08:16 10-37-53.node-14-08.4115478
+2026-12-16T11:08:16 10-37-53.node-14-08.4115493
+2026-12-16T11:08:17 10-37-53.node-14-08.4115484
+2026-12-16T11:08:17 11-06-34.node-14-08.812952
+2026-12-16T11:08:17 11-06-36.node-14-08.813256
+2026-12-16T11:08:18 10-37-53.node-14-08.4115375
+2026-12-16T11:08:18 10-37-53.node-14-08.4115410
+2026-12-16T11:08:18 11-06-54.node-14-08.815776
+2026-12-16T11:08:18 11-07-01.node-14-08.817151
+2026-12-16T11:08:19 10-37-53.node-14-08.4115486
+2026-12-16T11:08:19 10-37-53.node-14-08.4115628
+2026-12-16T11:08:19 11-06-30.node-14-08.812252
+2026-12-16T11:08:19 11-06-54.node-14-08.815808
+2026-12-16T11:08:20 10-37-53.node-14-08.4115346
+2026-12-16T11:08:20 11-06-54.node-14-08.815783
+2026-12-16T11:08:20 11-07-01.node-14-08.817150
+2026-12-16T11:08:21 10-37-53.node-14-08.4115485
+2026-12-16T11:08:21 11-06-28.node-14-08.811331
+2026-12-16T11:08:21 11-06-28.node-14-08.811368
+2026-12-16T11:08:21 11-06-36.node-14-08.813271
+2026-12-16T11:08:21 11-07-21.node-14-08.820124
+
+## 3. One of them in full (11-06-35.node-14-08.812959), cmd text cut at 150 chars
+t=2026-12-16T11:06:35+0000 lvl=info msg="wr runner started for scheduler group '1024:30:1:0:3c28c5333c62e6d47f52c673c060cbb8~results_portal'; pid: 812 ...
+t=2026-12-16T11:06:35+0000 lvl=info msg="reserved a job" key=12d9158b77d376fdeed3eff9e51f6abf cmd="/nfs/hgi/wr/sb10-bigdb/customdb/2g3/soak/run4/prods ...
+t=2026-12-16T11:06:35+0000 lvl=info msg="will start executing" key=12d9158b77d376fdeed3eff9e51f6abf cmd="/nfs/hgi/wr/sb10-bigdb/customdb/2g3/soak/run4 ...
+t=2026-12-16T11:06:35+0000 lvl=info msg="started executing" jobkey=12d9158b77d376fdeed3eff9e51f6abf cmd="/nfs/hgi/wr/sb10-bigdb/customdb/2g3/soak/run4 ...
+t=2026-12-16T11:07:25+0000 lvl=info msg="command ran OK" key=12d9158b77d376fdeed3eff9e51f6abf cmd="/nfs/hgi/wr/sb10-bigdb/customdb/2g3/soak/run4/prods ...
+t=2026-12-16T11:07:25+0000 lvl=info msg="reserved a job" key=1d03b7140970699750869b0df5ae77d5 cmd="/nfs/hgi/wr/sb10-bigdb/customdb/2g3/soak/run4/prods ...
+t=2026-12-16T11:07:25+0000 lvl=info msg="will start executing" key=1d03b7140970699750869b0df5ae77d5 cmd="/nfs/hgi/wr/sb10-bigdb/customdb/2g3/soak/run4 ...
+t=2026-12-16T11:07:25+0000 lvl=info msg="started executing" jobkey=1d03b7140970699750869b0df5ae77d5 cmd="/nfs/hgi/wr/sb10-bigdb/customdb/2g3/soak/run4 ...
+t=2026-12-16T11:07:45+0000 lvl=info msg="command ran OK" key=1d03b7140970699750869b0df5ae77d5 cmd="/nfs/hgi/wr/sb10-bigdb/customdb/2g3/soak/run4/prods ...
+t=2026-12-16T11:07:45+0000 lvl=info msg="reserved a job" key=211697c149fa1b59c3f01f7711252374 cmd="/nfs/hgi/wr/sb10-bigdb/customdb/2g3/soak/run4/prods ...
+t=2026-12-16T11:07:45+0000 lvl=info msg="will start executing" key=211697c149fa1b59c3f01f7711252374 cmd="/nfs/hgi/wr/sb10-bigdb/customdb/2g3/soak/run4 ...
+t=2026-12-16T11:07:45+0000 lvl=info msg="started executing" jobkey=211697c149fa1b59c3f01f7711252374 cmd="/nfs/hgi/wr/sb10-bigdb/customdb/2g3/soak/run4 ...
+t=2026-12-16T11:08:15+0000 lvl=warn msg="kill requested externally" jobkey=211697c149fa1b59c3f01f7711252374 caller=clog.go:338 caller=clog.go:338 ...
+# its end marker (markers/node-14-08.tsv): psimjob exited 0 at 11:08:00.186
+S	1797419265590	portal_compress	20261216T104749.39320	node-14-08	823204		
+E	1797419280186	portal_compress	20261216T104749.39320	node-14-08	823204		0
+# its second run:
+S	1797419434835	portal_compress	20261216T104749.39320	node-13-21	2638229		
+E	1797419452060	portal_compress	20261216T104749.39320	node-13-21	2638229		0
+S	1797418386331	portal_dedupe	20261216T104749.39320	node-14-13	2359237		
+E	1797418411763	portal_dedupe	20261216T104749.39320	node-14-13	2359237		0
+
+## 4. Markers written on node-14-08 and node-14-12 per 10s around the stop (S starts, E ends)
+node-14-08
+  11:07:00  E=27 S=28
+  11:07:10  E=32 S=29
+  11:07:20  E=28 S=32
+  11:07:30  E=38 S=37
+  11:07:40  E=28 S=28
+  11:07:50  E=38 S=25
+  11:08:00  E=34 S=7
+  11:08:10  E=17
+  11:09:20  S=95
+  11:09:30  E=3 S=3
+  11:09:40  E=16 S=14
+  11:09:50  E=26 S=22
+node-14-12
+  11:07:00  E=290 S=326
+  11:07:10  E=282 S=345
+  11:07:20  E=297 S=322
+  11:07:30  E=349 S=264
+  11:07:40  E=311 S=347
+  11:07:50  E=287 S=250
+  11:08:00  E=233 S=135
+  11:08:10  E=99
+  11:08:20  E=4
+  11:09:30  S=60
+  11:09:40  E=9 S=124
+  11:09:50  E=45 S=234
+
+## 5. soakgate.py's three first runs printed killed (each runner logged the kill line)
+killed portal_compress 20261216T111158.26985 outside reserved=1797423775
+killed portal_dedupe 20261216T112402.65129 outside reserved=1797422122
+killed portal_compress 20261216T103645.26047 outside reserved=1797419261

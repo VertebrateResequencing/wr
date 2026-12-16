@@ -1,0 +1,5 @@
+complete psimjob jobs with StartTime=0: 0; without a matching marker: 0
+markerS - DB StartTime (s), all complete jobs:       n=1809326 min=-0.008 p1=0.015 p50=0.028 p99=1.182 max=22.871
+  runs started <=10s before a crash:                 n=19083 min=0.009 p1=0.017 p50=0.027 p99=0.675 max=3.703
+  runs whose start report was unacked (retried):     n=0
+  |diff| > 2s: all=10980 unacked=0

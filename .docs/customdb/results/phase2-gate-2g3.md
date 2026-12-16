@@ -12,8 +12,17 @@ injected restart stays under 60s. 2g.3 also fails if `wr status -i <rep
 group> -z --limit 1`, timed just after each injected restart, takes more
 than 5s, since item 2b.3 was to make it independent of history size.
 
-One run so far; it does not pass, and item 2g.3 stays unticked.
+Two runs so far; neither passes as printed, and item 2g.3 stays unticked.
 
+- [Run 2](#run-2-2026-12-16-09d5231a) (2026-12-16, 09d5231a): not passed
+  as printed. `doubles` printed `outside=47`, none acknowledged: 45
+  runners on one host, node-14-08, had commands that exited 0 but that the
+  runners had not seen exit when a clean stop killed them, so the next
+  manager re-ran them. Every other criterion passes. `wr status -i portal
+  -z --limit 1` took at most 664ms, about 400ms up to 1.71M completions.
+  The stall came at about 6,100 runners and abandoned 7 reservations
+  (`ok`). The run lasted 3h00m36s on a 6,000-runner plateau from 25 minutes
+  in, and each injector ran once.
 - [Run 1](#run-1-2026-12-11-5beb5f91) (2026-12-11, 5beb5f91): not passed.
   `wr status -i portal -z --limit 1` grew with the history from 59ms to
   22.7s, over 5s after 7 starts: the query still visits every completed key
@@ -22,6 +31,293 @@ One run so far; it does not pass, and item 2g.3 stays unticked.
   `NONE`, as no runner reserved a job during the injected stall. The other
   criteria pass, with no double run, over 3h00m and a 6,000-runner plateau
   from 73 minutes in. Every injector ran twice (a leaked launcher subshell).
+
+## Run 2: 2026-12-16, 09d5231a
+
+Run on Wednesday 2026-12-16 from farm22-wrstat01 on LSF queue `normal`,
+with the wr binary built once from a `git archive` export of `09d5231a`
+(`/nfs/hgi/wr/sb10-bigdb/customdb/2g3/src-09d5231a/`, made a git repository
+with one commit, `fac8bbd export of 09d5231a`). Soak tree
+`soak/run4/prodsim-1797415598/`. The first manager start returned at
+10:06:45; the final clean stop began at 13:07:21 and ended at 13:07:40.
+
+**Verdict: not passed as printed.** One criterion fails: `soakgate.py`
+printed `doubles inside=0 outside=47 acknowledged=0`. All 47 are the last
+jobs of 45 runners on one host, node-14-08, during the clean stop that
+began at 11:08:06. Each command had exited 0, but its runner had not yet
+seen the exit when the stop killed it, so no outcome was reported and the
+next manager ran the job again ([below](#the-47-doubles-one-host-in-one-clean-stop)).
+None of the 47 first runs was acknowledged, so wr did not lose an
+acknowledged result. The evidence points at that host rather than at wr,
+but the run does not prove it.
+
+Every other criterion passes. `wr status -i portal -z --limit 1` took at
+most 664ms after the 18 starts, flat at about 400ms from 1M completions on;
+Run 1 reached 22.7s. The stall came at about 6,100 runners and abandoned 7
+reservations (`abandoned n=7 stalls=1 ok`). The run lasted 3h00m36s with RUN
+at or above 6,000 from 10:31:47.
+
+### Method
+
+- Launcher [run2-soak-go.sh](phase2-gate-2g3/run2-soak-go.sh) `main`: Run
+  1's launcher, with the same settings (`GUARD_GB=15`, ports 5333x,
+  `HOURS=3`, `RESTART_MIN=15`, the ramp to 6,000 from t+24m
+  ([run2-ramp.log](phase2-gate-2g3/run2-ramp.log)), `USE_FUSE=1`, the same
+  injectors, `relbury.sh` r1 and r2, `rundep.sh`,
+  `WRDEV_PRODSIM_KEEP_DB=1`), a fresh `SOAK_ROOT` (`soak/run4`) and a fresh
+  `HOME`. Two changes:
+  - The `fusestall` segment moved from scheduled restarts 3-4 to 5-6, so the
+    injected stall came about 85 minutes in, on the 6,000-runner plateau.
+  - The injector subshell exits if the launcher dies before writing
+    `current`, and a `flock` on `launch.lock` refuses a second launch. The
+    script also refuses an existing `SOAK_ROOT`.
+- It was launched once.
+  [run2-launch-guard.log](phase2-gate-2g3/run2-launch-guard.log) has one
+  line, a process listing showed one copy of each injector and of
+  `statustime.sh`, and each of the 6 injected kills has one stop and one
+  start in `restarts.tsv`. There are 18 B readings for 18 starts.
+- Runners were packed 16 to a real LSF job by bsubpack built from the
+  export (`BSUBPACK_SLOTS=16`, `BSUBPACK_SLOT_MEM=1024`,
+  `BSUBPACK_PACK_CORES=2`, `BSUBPACK_MAX_PACKS=500`, as 1g.3 Run 3c). All
+  1,166 packs ended "Successfully completed", the largest at 11.9GB of
+  16GB ([run2-packs.txt](phase2-gate-2g3/run2-packs.txt)).
+- Analysis: [run2-analyse.sh](phase2-gate-2g3/run2-analyse.sh), Run 1's
+  chain with the export's own `developers/soak/` tools, run on
+  farm22-ibackup01. `dbstart` ran on a copy of the stopped 1.6GB store in
+  2m53s with an 8.1GB peak RSS, `rc=0`
+  ([run2-dbstart-err.txt](phase2-gate-2g3/run2-dbstart-err.txt)).
+- `/nfs/hgi` had 2,658G free at the start and never less than 2,632G;
+  `/tmp` on farm22-wrstat01 stayed at 105G.
+
+### Soak criteria
+
+```text
+nondurable source=wait inside=0 outside=0 runs=1853545 outsidePct=0.0000
+totals n/a
+abandoned n=7 stalls=1 ok
+doubles inside=0 outside=47 acknowledged=0
+missing ran=1818448 absent=0 excused=308
+peakRUN=8000
+```
+
+| criterion | result |
+| --- | --- |
+| `missing` `absent=0` | PASS (1,818,448 keys ran, 0 absent, 308 excused) |
+| `relburycheck.py` `problems: 0` | PASS; both batches raced the kill |
+| `nondurable source=wait inside=0 outside=0` | PASS |
+| `abandoned` line ends `ok`, `stalls` >= 1 | PASS (`n=7 stalls=1 ok`) |
+| `doubles` `outside=0` | FAIL as printed (47, none acknowledged; one host in one clean stop) |
+| `wr status -l 1` under 60s after each restart | PASS (at most 61ms) |
+| `wr status -i portal -z --limit 1` at most 5s after each restart | PASS (at most 664ms) |
+| at least 3h | PASS (3h00m36s) |
+| about 6,000 runners | PASS from 10:31:47 (RUN >= 6,000 in 148 of 156 samples to the end) |
+
+`markers.py` found 1,853,545 runs of 1,818,448 keys, no overlap, and 50
+runs of a key after one that exited 0
+([run2-markers-analysis.txt](phase2-gate-2g3/run2-markers-analysis.txt)).
+`soakgate.py` counts 47 of them as doubles. It excuses the other 3, on
+node-13-10, node-14-12 and node-14-20, because each first run's runner
+logged the kill ([run2-soakgate.txt](phase2-gate-2g3/run2-soakgate.txt)).
+`doubles.py`'s buckets are in
+[run2-doubles.txt](phase2-gate-2g3/run2-doubles.txt). `rundepcheck.py`: 38
+OK and 2 CHECK, each a dependency run killed by a clean stop, as in Run 1
+([run2-rundepcheck-summary.txt](phase2-gate-2g3/run2-rundepcheck-summary.txt)).
+`runnerlogs.py` printed `problems: 0`; 45 logs end with "kill requested
+externally" ([run2-runnerlogs.txt](phase2-gate-2g3/run2-runnerlogs.txt)).
+
+`relburycheck.py`
+([run2-relburycheck.txt](phase2-gate-2g3/run2-relburycheck.txt),
+[run2-relbury-driver.log](phase2-gate-2g3/run2-relbury-driver.log)): r1
+(kill at D+572ms, all 400 reports in flight) and r2 (kill at D+2110ms, all
+400 reports acknowledged before it) each ended with all 400 buried, every
+release run twice and every bury once. Unlike Run 1, no clean stop fell
+inside r2's lead.
+
+#### The stall
+
+`fusestall` held the fsyncs of `00000016.wal` and `00000023.hist.tmp` from
+11:31:32 to 11:34:59 ([run2-fusestall.log](phase2-gate-2g3/run2-fusestall.log),
+[run2-stall.log](phase2-gate-2g3/run2-stall.log)). `STALL START` was at
+11:31:33 with 6,109 runners in LSF, and the crashon-stall kill came at
+11:33:04, 91s later, as in Run 1. The start after it returned at 11:35:20.
+The manager's "reservation wait" line for 11:32:12 has `n=4342`, `max=10.0s`,
+`notDurable=0` and `abandoned=7`
+([run2-reservation-wait.txt](phase2-gate-2g3/run2-reservation-wait.txt)).
+So runners were reserving during the stall, the 10s bound abandoned 7 of
+them, and none was handed out before it was durable.
+
+#### The 47 doubles: one host in one clean stop
+
+[run2-doubles-evidence.txt](phase2-gate-2g3/run2-doubles-evidence.txt) holds
+the evidence:
+
+- The clean stop began at 11:08:06. `stopwatch.log` shows lsfRUN falling
+  from 6,007 to 1,720 and then 72 by 11:08:28, where it stayed. At 11:09:08
+  the manager logged "gave up waiting for runners to exit ...
+  runningJobs=72" and finished the stop
+  ([run2-stopwatch.log](phase2-gate-2g3/run2-stopwatch.log)).
+- All 72 runners were on node-14-08. 45 logged "kill requested externally"
+  between 11:08:08 and 11:08:21 and nothing more. For each, the job it
+  was running is one of the 45 double-run keys (two keys ran three times,
+  hence 47). Each of those commands had written its exit-0 end marker
+  between 11:07:50 and 11:08:18, but the runner never logged "command ran
+  OK", so it had not seen the command exit. The other 27 logged "killed
+  child of cmd" and then nothing; their commands never wrote an end marker.
+- The manager that started at 11:09:26 found the 45 jobs unfinished and ran
+  them again from about 11:10:34, on other hosts. No first run was
+  acknowledged.
+- No other host was affected. node-14-08 ran jobs normally until 11:07:50,
+  and new runners on it started 95 jobs from 11:09:20 and finished them.
+  `bhist` shows no LSF suspension of its packs.
+
+So, for about 30s, processes on node-14-08 that had finished their work
+were not reaped, and runners there could not complete a kill. This fits a
+host-level stall, such as processes stuck in uninterruptible sleep on NFS,
+better than a wr fault: wr re-ran jobs it never acknowledged, which its
+contract allows. It still makes `doubles outside=47`, so the run is not
+passed as printed. A probe that would show whether wr can do better: a
+runner test whose command exits 0 while a descendant keeps its stdout
+open, or whose exit cannot be reaped at once, then gets a kill request.
+The runner should report the exit within a bound and not ask for a rerun.
+
+### Restarts
+
+18 stops: 6 scheduled crashes, 6 injected kills and 6 clean stops (5 mid-run
+and the final one); 18 starts, all `rc=0`
+([run2-restarts.tsv](phase2-gate-2g3/run2-restarts.tsv),
+[run2-hook.log](phase2-gate-2g3/run2-hook.log)). Four clean stops returned
+`rc=0` with `aliveAtReturn=n`; the 12:26:59 and the final stop returned
+`rc=killed` with `aliveAtReturn=y`, as in Run 1.
+
+| stop | kind |
+| --- | --- |
+| 10:21:46 | crash |
+| 10:28:25 | relbury-r1 (D+572ms) |
+| 10:37:16 | clean (19.8s) |
+| 10:52:40 | crash |
+| 11:09:09 | clean (began 11:08:06, 62.7s; the 47 doubles) |
+| 11:13:24 | crashon-burst |
+| 11:20:31 | relbury-r2 (D+2110ms) |
+| 11:24:30 | crash (db moved behind `fusestall`) |
+| 11:26:01 | crashafter |
+| 11:33:04 | crashon-stall, in the stall |
+| 11:40:03 | crash (db direct again) |
+| 11:42:10 | crashon-burst |
+| 11:55:46 | clean (19.1s) |
+| 12:11:11 | crash |
+| 12:26:59 | clean (18.2s) |
+| 12:42:23 | crash |
+| 12:58:11 | clean (18.9s) |
+| 13:07:40 | final clean stop (began 13:07:21, 19.2s) |
+
+### `wr status` just after each restart
+
+`statustime.sh` ran B `wr status -i portal -z --limit 1`, A `wr status
+--limit 1`, C `wr status -l 1` and B2 (B again) one after another as each
+start line reached `restarts.tsv`, 1-2s after the start returned. Each value
+is one reading in ms ([run2-statustime.tsv](phase2-gate-2g3/run2-statustime.tsv),
+[run2-statustime-table.txt](phase2-gate-2g3/run2-statustime-table.txt)).
+Columns are as in Run 1. `walbacklog.py` still reads `history.bolt`, which
+the final store does not have, so its backlog column does not apply.
+
+| start | after | start took | completions | segments | B | B2 | A | C |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 10:06:45 | initial | 0.8s | 0 | 0 | 60 | 65 | 50 | 41 |
+| 10:21:54 | crash | 7.5s | 88,698 | 3 | 118 | 120 | 98 | 46 |
+| 10:28:46 | relbury-r1 | 17.6s | 158,385 | 6 | 252 | 246 | 160 | 40 |
+| 10:37:36 | clean | 20.4s | 261,354 | 10 | 360 | 383 | 282 | 39 |
+| 10:53:04 | crash | 24.5s | 419,149 | 16 | 439 | 440 | 289 | 46 |
+| 11:09:26 | clean | 16.9s | 611,048 | 24 | **664** | 571 | 283 | 45 |
+| 11:13:57 | crashon-burst | 27.4s | 646,041 | 25 | 435 | 394 | 274 | 47 |
+| 11:20:58 | relbury-r2 | 24.2s | 724,182 | 29 | 617 | 360 | 297 | 45 |
+| 11:24:59 | crash | 29.4s | 771,852 | 30 | 538 | 482 | 283 | 51 |
+| 11:26:34 | crashafter | 29.0s | 788,195 | 31 | 554 | 458 | 268 | 58 |
+| 11:35:20 | crashon-stall | 17.5s | 856,041 | 34 | 353 | 342 | 243 | 51 |
+| 11:40:25 | crash | 22.1s | 898,441 | 36 | 329 | 365 | 205 | 44 |
+| 11:42:42 | crashon-burst | 27.3s | 919,042 | 36 | 421 | 662 | 304 | 45 |
+| 11:56:08 | clean | 21.0s | 1,074,942 | 43 | 383 | 358 | 275 | 44 |
+| 12:11:38 | crash | 26.8s | 1,214,038 | 48 | 388 | 367 | 262 | 40 |
+| 12:27:19 | clean | 20.0s | 1,358,108 | 54 | 394 | 391 | 272 | 61 |
+| 12:42:50 | crash | 26.8s | 1,522,816 | 61 | 376 | 382 | 278 | 53 |
+| 12:58:34 | clean | 22.7s | 1,711,169 | 68 | 406 | 405 | 279 | 38 |
+
+- B, the 2g.3 criterion: at most 664ms, at 11:09:26. It rose to about
+  600ms while the history grew to 800,000 completions, then held at 330-420ms
+  from 1.07M to 1.71M completions and 43 to 68 sealed segments. At the
+  same history size Run 1 took 15.0s to 22.7s. PASS.
+- B2: at most 662ms. A: at most 304ms. C, the 1g.3 criterion: at most 61ms,
+  against 60s. PASS.
+
+### Scale
+
+`lsf.tsv` ([run2-lsf.tsv](phase2-gate-2g3/run2-lsf.tsv)) counts runners
+through bsubpack. RUN reached 6,000 at 10:31:47, 25 minutes after the first
+start. From then to the end it was 6,000 or more in 148 of 156 samples,
+median 6,107; every dip was at a restart. Peak RUN was 8,000, the bsubpack
+cap of 500 packs of 16, after the clean stops
+([run2-orphans.tsv](phase2-gate-2g3/run2-orphans.tsv)).
+
+Load: 1,853,545 runs of 1,818,448 keys in 3h; at most 13,215 exit-0 ends a
+minute, median 10,523 ([run2-latency.txt](phase2-gate-2g3/run2-latency.txt)).
+Manager RSS peaked at 13.1GB; starts took 0.8s to 29.4s
+([run2-starttimes.txt](phase2-gate-2g3/run2-starttimes.txt)). The sampler's
+ping peaked at 27.9s, only across restarts, and was at most 163ms
+otherwise.
+
+Two things that are not gate criteria but are worse than Run 1:
+
+- End-to-acknowledgement latency. The steady-state archive p99 is 51.7s
+  (Run 1 0.01s, 1g.3 Run 3c 0.65s), with 33,569 archives over 30s. The p50
+  is unchanged, and the tail comes in bursts: some 10-minute windows have a
+  p99 under 3s, others over 60s. This run did not look into the cause.
+- `getrs` (prodsim's `status_portal_summary`) is still slow: the manager
+  logged a p95 of 25.7s and a maximum of 133s. Item 2b.3 fixed only the
+  limited query.
+
+### Verdict and what needs doing
+
+1. **The 47 doubles.** They are a host-level stall on node-14-08 during one
+   clean stop, by the evidence above, but `doubles outside=0` fails as
+   printed. Deciding whether to excuse them or to rerun the soak is for the
+   orchestrator. The runner probe above would show whether wr could report
+   an exit it has not yet reaped.
+2. **Archive tail latency.** Worth a look before the next run, though no
+   criterion covers it.
+3. **Tooling.** `walbacklog.py` still reads `history.bolt`.
+
+Item 2g.3 stays unticked.
+
+### Files
+
+- [run2-soakgate.txt](phase2-gate-2g3/run2-soakgate.txt),
+  [run2-relburycheck.txt](phase2-gate-2g3/run2-relburycheck.txt),
+  [run2-markers-analysis.txt](phase2-gate-2g3/run2-markers-analysis.txt),
+  [run2-doubles.txt](phase2-gate-2g3/run2-doubles.txt),
+  [run2-runnerlogs.txt](phase2-gate-2g3/run2-runnerlogs.txt),
+  [run2-rundepcheck-summary.txt](phase2-gate-2g3/run2-rundepcheck-summary.txt),
+  [run2-latency.txt](phase2-gate-2g3/run2-latency.txt),
+  [run2-starttimes.txt](phase2-gate-2g3/run2-starttimes.txt),
+  [run2-dbstart-err.txt](phase2-gate-2g3/run2-dbstart-err.txt): analysis
+  outputs.
+- [run2-doubles-evidence.txt](phase2-gate-2g3/run2-doubles-evidence.txt),
+  [run2-reservation-wait.txt](phase2-gate-2g3/run2-reservation-wait.txt),
+  [run2-statustime-table.txt](phase2-gate-2g3/run2-statustime-table.txt),
+  [run2-packs.txt](phase2-gate-2g3/run2-packs.txt): extracts for this
+  write-up.
+- [run2-restarts.tsv](phase2-gate-2g3/run2-restarts.tsv),
+  [run2-statustime.tsv](phase2-gate-2g3/run2-statustime.tsv),
+  [run2-hook.log](phase2-gate-2g3/run2-hook.log),
+  [run2-stall.log](phase2-gate-2g3/run2-stall.log),
+  [run2-fusestall.log](phase2-gate-2g3/run2-fusestall.log),
+  [run2-ramp.log](phase2-gate-2g3/run2-ramp.log),
+  [run2-orphans.tsv](phase2-gate-2g3/run2-orphans.tsv),
+  [run2-stopwatch.log](phase2-gate-2g3/run2-stopwatch.log),
+  [run2-relbury-driver.log](phase2-gate-2g3/run2-relbury-driver.log),
+  [run2-launch-guard.log](phase2-gate-2g3/run2-launch-guard.log),
+  [run2-lsf.tsv](phase2-gate-2g3/run2-lsf.tsv): the soak's own records.
+- [run2-soak-go.sh](phase2-gate-2g3/run2-soak-go.sh),
+  [run2-analyse.sh](phase2-gate-2g3/run2-analyse.sh): the launcher and
+  analysis scripts.
 
 ## Run 1: 2026-12-11, 5beb5f91
 

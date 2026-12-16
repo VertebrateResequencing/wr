@@ -1,0 +1,56 @@
+nondurable source=wait inside=0 outside=0 runs=1853545 outsidePct=0.0000
+totals n/a
+abandoned n=7 stalls=1 ok
+doubles inside=0 outside=47 acknowledged=0
+missing ran=1818448 absent=0 excused=308
+peakRUN=8000
+double portal_compress 20261216T104749.39320 outside reserved=1797419265 acknowledged=no
+double portal_compress 20261216T103145.23609 outside reserved=1797419261 acknowledged=no
+double portal_compress 20261216T104749.40307 outside reserved=1797419256 acknowledged=no
+double portal_compress 20261216T104749.40307 outside reserved=1797419256 acknowledged=no
+double portal_compress 20261216T103145.15568 outside reserved=1797419257 acknowledged=no
+double portal_compress 20261216T102145.31158 outside reserved=1797419266 acknowledged=no
+double portal_compress 20261216T103645.64310 outside reserved=1797419281 acknowledged=no
+double portal_compress 20261216T103645.64310 outside reserved=1797419281 acknowledged=no
+double portal_compress 20261216T104749.8613 outside reserved=1797419263 acknowledged=no
+double portal_compress 20261216T103645.38879 outside reserved=1797419267 acknowledged=no
+double portal_compress 20261216T103645.4458 outside reserved=1797419269 acknowledged=no
+double portal_compress 20261216T102645.52793 outside reserved=1797419259 acknowledged=no
+double portal_compress 20261216T103645.62307 outside reserved=1797419267 acknowledged=no
+double portal_compress 20261216T103645.29747 outside reserved=1797419270 acknowledged=no
+double portal_compress 20261216T103145.53622 outside reserved=1797419277 acknowledged=no
+double portal_compress 20261216T103645.41610 outside reserved=1797419268 acknowledged=no
+double portal_compress 20261216T103145.45285 outside reserved=1797419259 acknowledged=no
+double portal_compress 20261216T102645.5022 outside reserved=1797419263 acknowledged=no
+double portal_compress 20261216T103645.32271 outside reserved=1797419284 acknowledged=no
+double portal_compress 20261216T103145.51799 outside reserved=1797419267 acknowledged=no
+double portal_compress 20261216T103145.14883 outside reserved=1797419262 acknowledged=no
+double portal_compress 20261216T104749.52301 outside reserved=1797419273 acknowledged=no
+double portal_compress 20261216T103645.10870 outside reserved=1797419272 acknowledged=no
+double portal_compress 20261216T103145.4557 outside reserved=1797419261 acknowledged=no
+double portal_compress 20261216T103645.9149 outside reserved=1797419256 acknowledged=no
+double portal_compress 20261216T104749.57256 outside reserved=1797419259 acknowledged=no
+double portal_compress 20261216T103645.51004 outside reserved=1797419260 acknowledged=no
+double portal_compress 20261216T102645.40270 outside reserved=1797419260 acknowledged=no
+double portal_compress 20261216T102645.10215 outside reserved=1797419260 acknowledged=no
+double portal_compress 20261216T102645.15661 outside reserved=1797419262 acknowledged=no
+double portal_compress 20261216T102145.23652 outside reserved=1797419263 acknowledged=no
+double portal_compress 20261216T103645.5533 outside reserved=1797419263 acknowledged=no
+double portal_compress 20261216T104749.29627 outside reserved=1797419265 acknowledged=no
+double portal_compress 20261216T102145.45431 outside reserved=1797419266 acknowledged=no
+double portal_compress 20261216T104749.4441 outside reserved=1797419268 acknowledged=no
+double portal_compress 20261216T103645.1769 outside reserved=1797419268 acknowledged=no
+double portal_compress 20261216T103145.19580 outside reserved=1797419268 acknowledged=no
+double portal_compress 20261216T103145.30244 outside reserved=1797419269 acknowledged=no
+double portal_compress 20261216T104749.40425 outside reserved=1797419270 acknowledged=no
+double portal_compress 20261216T102645.33773 outside reserved=1797419270 acknowledged=no
+double portal_compress 20261216T103145.62942 outside reserved=1797419271 acknowledged=no
+double portal_compress 20261216T102145.31225 outside reserved=1797419271 acknowledged=no
+double portal_compress 20261216T103645.5972 outside reserved=1797419271 acknowledged=no
+double portal_compress 20261216T103145.18574 outside reserved=1797419273 acknowledged=no
+double portal_compress 20261216T103145.41229 outside reserved=1797419276 acknowledged=no
+double portal_compress 20261216T104749.48350 outside reserved=1797419277 acknowledged=no
+double portal_compress 20261216T103145.49100 outside reserved=1797419284 acknowledged=no
+killed portal_compress 20261216T111158.26985 outside reserved=1797423775
+killed portal_dedupe 20261216T112402.65129 outside reserved=1797422122
+killed portal_compress 20261216T103645.26047 outside reserved=1797419261

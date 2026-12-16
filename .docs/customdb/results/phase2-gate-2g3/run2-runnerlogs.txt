@@ -1,0 +1,37 @@
+runner logs: 78312
+  final_state_fail: 9964
+  kill_requested: 26577
+  killed_child: 24191
+  outcome_ok: 1803029
+  outcome_ok-newserver: 6544
+error texts:
+    9505 final: receive time out
+     459 final: send time out
+logs whose last line is "kill requested externally": 45
+    /nfs/hgi/wr/sb10-bigdb/customdb/2g3/soak/run4/runnerlogs/26.12.16/10-37-53.node-14-08.4115266
+    /nfs/hgi/wr/sb10-bigdb/customdb/2g3/soak/run4/runnerlogs/26.12.16/11-07-21.node-14-08.820123
+    /nfs/hgi/wr/sb10-bigdb/customdb/2g3/soak/run4/runnerlogs/26.12.16/11-06-36.node-14-08.813256
+    /nfs/hgi/wr/sb10-bigdb/customdb/2g3/soak/run4/runnerlogs/26.12.16/11-07-01.node-14-08.817151
+    /nfs/hgi/wr/sb10-bigdb/customdb/2g3/soak/run4/runnerlogs/26.12.16/11-06-55.node-14-08.816030
+    /nfs/hgi/wr/sb10-bigdb/customdb/2g3/soak/run4/runnerlogs/26.12.16/11-06-54.node-14-08.815776
+    /nfs/hgi/wr/sb10-bigdb/customdb/2g3/soak/run4/runnerlogs/26.12.16/11-06-35.node-14-08.812959
+    /nfs/hgi/wr/sb10-bigdb/customdb/2g3/soak/run4/runnerlogs/26.12.16/10-37-53.node-14-08.4115215
+    /nfs/hgi/wr/sb10-bigdb/customdb/2g3/soak/run4/runnerlogs/26.12.16/10-37-53.node-14-08.4115702
+    /nfs/hgi/wr/sb10-bigdb/customdb/2g3/soak/run4/runnerlogs/26.12.16/11-06-36.node-14-08.813250
+    /nfs/hgi/wr/sb10-bigdb/customdb/2g3/soak/run4/runnerlogs/26.12.16/10-37-53.node-14-08.4115217
+    /nfs/hgi/wr/sb10-bigdb/customdb/2g3/soak/run4/runnerlogs/26.12.16/11-06-28.node-14-08.811339
+    /nfs/hgi/wr/sb10-bigdb/customdb/2g3/soak/run4/runnerlogs/26.12.16/11-06-54.node-14-08.815808
+    /nfs/hgi/wr/sb10-bigdb/customdb/2g3/soak/run4/runnerlogs/26.12.16/11-07-21.node-14-08.820122
+    /nfs/hgi/wr/sb10-bigdb/customdb/2g3/soak/run4/runnerlogs/26.12.16/11-06-30.node-14-08.812252
+    /nfs/hgi/wr/sb10-bigdb/customdb/2g3/soak/run4/runnerlogs/26.12.16/11-06-54.node-14-08.815783
+    /nfs/hgi/wr/sb10-bigdb/customdb/2g3/soak/run4/runnerlogs/26.12.16/11-06-36.node-14-08.813271
+    /nfs/hgi/wr/sb10-bigdb/customdb/2g3/soak/run4/runnerlogs/26.12.16/10-37-53.node-14-08.4115628
+    /nfs/hgi/wr/sb10-bigdb/customdb/2g3/soak/run4/runnerlogs/26.12.16/11-07-01.node-14-08.817150
+    /nfs/hgi/wr/sb10-bigdb/customdb/2g3/soak/run4/runnerlogs/26.12.16/11-06-30.node-14-08.812270
+kill requested with no kill line before the job ended or the log ended (incl. above): 50
+    2026-12-16T13:07:31+0000 /nfs/hgi/wr/sb10-bigdb/customdb/2g3/soak/run4/runnerlogs/26.12.16/12-58-39.node-14-12.494444
+    2026-12-16T12:26:52+0000 /nfs/hgi/wr/sb10-bigdb/customdb/2g3/soak/run4/runnerlogs/26.12.16/12-13-45.node-14-12.3803949
+    2026-12-16T10:37:11+0000 /nfs/hgi/wr/sb10-bigdb/customdb/2g3/soak/run4/runnerlogs/26.12.16/10-25-07.node-14-13.1601005
+    2026-12-16T12:26:55+0000 /nfs/hgi/wr/sb10-bigdb/customdb/2g3/soak/run4/runnerlogs/26.12.16/12-14-41.node-14-12.3834543
+    2026-12-16T13:07:36+0000 /nfs/hgi/wr/sb10-bigdb/customdb/2g3/soak/run4/runnerlogs/26.12.16/12-58-41.node-14-12.497532
+problems: 0

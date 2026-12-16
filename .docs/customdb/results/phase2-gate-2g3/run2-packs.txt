@@ -1,0 +1,13 @@
+# 2g.3 run 2: bsubpack work dir soak-2g3r2 (built from the 09d5231a export)
+## bsubpack.conf
+BSUBPACK_SLOTS=16
+BSUBPACK_SLOT_MEM=1024
+BSUBPACK_PACK_CORES=2
+BSUBPACK_MAX_PACKS=500
+## daemon.log 'pack ended' lines by how
+   1166 how="agent exiting"
+   1166 how="agent idle"
+## LSF outcome of each pack (packlogs/*.log)
+   1166 Successfully completed.
+## largest Max Memory of any pack (MB; reservation 16 x 1024 = 16384MB)
+11648 11863 11867 

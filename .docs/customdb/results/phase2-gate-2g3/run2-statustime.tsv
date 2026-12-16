@@ -1,0 +1,125 @@
+1797415606334	start	rc=0 	error=[Errno_2]_No_such_file_or_directory:_'/nfs/hgi/wr/sb10-bigdb/customdb/2g3/soak/run4/dbdir/db/history.bolt'
+1797415607403	status	B	ms=60	rc=0	bytes=10816
+1797415607470	status	A	ms=50	rc=0	bytes=11436
+1797415607525	status	C	ms=41	rc=0	bytes=1
+1797415607571	status	B2	ms=65	rc=0	bytes=10816
+1797415607641	after	rc=0 	error=[Errno_2]_No_such_file_or_directory:_'/nfs/hgi/wr/sb10-bigdb/customdb/2g3/soak/run4/dbdir/db/history.bolt'
+1797416506947	stop	rc=crash kind=crash 	error=[Errno_2]_No_such_file_or_directory:_'/nfs/hgi/wr/sb10-bigdb/customdb/2g3/soak/run4/dbdir/db/history.bolt'
+1797416514898	start	rc=0 	error=[Errno_2]_No_such_file_or_directory:_'/nfs/hgi/wr/sb10-bigdb/customdb/2g3/soak/run4/dbdir/db/history.bolt'
+1797416515945	status	B	ms=118	rc=0	bytes=58155
+1797416516068	status	A	ms=98	rc=0	bytes=68513
+1797416516174	status	C	ms=46	rc=0	bytes=1
+1797416516226	status	B2	ms=120	rc=0	bytes=58154
+1797416516352	after	rc=0 	error=[Errno_2]_No_such_file_or_directory:_'/nfs/hgi/wr/sb10-bigdb/customdb/2g3/soak/run4/dbdir/db/history.bolt'
+1797416905863	stop	rc=crash kind=crash manual=relbury-r1 	error=[Errno_2]_No_such_file_or_directory:_'/nfs/hgi/wr/sb10-bigdb/customdb/2g3/soak/run4/dbdir/db/history.bolt'
+1797416926404	start	rc=0 manual=relbury-r1 	error=[Errno_2]_No_such_file_or_directory:_'/nfs/hgi/wr/sb10-bigdb/customdb/2g3/soak/run4/dbdir/db/history.bolt'
+1797416927731	status	B	ms=252	rc=0	bytes=67857
+1797416927989	status	A	ms=160	rc=0	bytes=47680
+1797416928155	status	C	ms=40	rc=0	bytes=1
+1797416928201	status	B2	ms=246	rc=0	bytes=56889
+1797416928453	after	rc=0 manual=relbury-r1 	error=[Errno_2]_No_such_file_or_directory:_'/nfs/hgi/wr/sb10-bigdb/customdb/2g3/soak/run4/dbdir/db/history.bolt'
+1797417436324	stop	rc=0 kind=clean 	error=[Errno_2]_No_such_file_or_directory:_'/nfs/hgi/wr/sb10-bigdb/customdb/2g3/soak/run4/dbdir/db/history.bolt'
+1797417457205	start	rc=0 	error=[Errno_2]_No_such_file_or_directory:_'/nfs/hgi/wr/sb10-bigdb/customdb/2g3/soak/run4/dbdir/db/history.bolt'
+1797417458247	status	B	ms=360	rc=0	bytes=57076
+1797417458612	status	A	ms=282	rc=0	bytes=46893
+1797417458899	status	C	ms=39	rc=0	bytes=1
+1797417458943	status	B2	ms=383	rc=0	bytes=67992
+1797417459332	after	rc=0 	error=[Errno_2]_No_such_file_or_directory:_'/nfs/hgi/wr/sb10-bigdb/customdb/2g3/soak/run4/dbdir/db/history.bolt'
+1797418360479	stop	rc=crash kind=crash 	error=[Errno_2]_No_such_file_or_directory:_'/nfs/hgi/wr/sb10-bigdb/customdb/2g3/soak/run4/dbdir/db/history.bolt'
+1797418385377	start	rc=0 	error=[Errno_2]_No_such_file_or_directory:_'/nfs/hgi/wr/sb10-bigdb/customdb/2g3/soak/run4/dbdir/db/history.bolt'
+1797418386429	status	B	ms=439	rc=0	bytes=78339
+1797418386874	status	A	ms=289	rc=0	bytes=82521
+1797418387169	status	C	ms=46	rc=0	bytes=1
+1797418387221	status	B2	ms=440	rc=0	bytes=89288
+1797418387670	after	rc=0 	error=[Errno_2]_No_such_file_or_directory:_'/nfs/hgi/wr/sb10-bigdb/customdb/2g3/soak/run4/dbdir/db/history.bolt'
+1797419350164	stop	rc=0 kind=clean 	error=[Errno_2]_No_such_file_or_directory:_'/nfs/hgi/wr/sb10-bigdb/customdb/2g3/soak/run4/dbdir/db/history.bolt'
+1797419366907	start	rc=0 	error=[Errno_2]_No_such_file_or_directory:_'/nfs/hgi/wr/sb10-bigdb/customdb/2g3/soak/run4/dbdir/db/history.bolt'
+1797419367946	status	B	ms=664	rc=0	bytes=67116
+1797419368617	status	A	ms=283	rc=0	bytes=58044
+1797419368906	status	C	ms=45	rc=0	bytes=1
+1797419368957	status	B2	ms=571	rc=0	bytes=67116
+1797419369534	after	rc=0 	error=[Errno_2]_No_such_file_or_directory:_'/nfs/hgi/wr/sb10-bigdb/customdb/2g3/soak/run4/dbdir/db/history.bolt'
+1797419605337	stop	rc=crash kind=crash manual=crashon-burst 	error=[Errno_2]_No_such_file_or_directory:_'/nfs/hgi/wr/sb10-bigdb/customdb/2g3/soak/run4/dbdir/db/history.bolt'
+1797419637453	start	rc=0 manual=crashon-burst 	error=[Errno_2]_No_such_file_or_directory:_'/nfs/hgi/wr/sb10-bigdb/customdb/2g3/soak/run4/dbdir/db/history.bolt'
+1797419638497	status	B	ms=435	rc=0	bytes=67258
+1797419638938	status	A	ms=274	rc=0	bytes=67414
+1797419639218	status	C	ms=47	rc=0	bytes=1
+1797419639271	status	B2	ms=394	rc=0	bytes=67258
+1797419639670	after	rc=0 manual=crashon-burst 	error=[Errno_2]_No_such_file_or_directory:_'/nfs/hgi/wr/sb10-bigdb/customdb/2g3/soak/run4/dbdir/db/history.bolt'
+1797420031345	stop	rc=crash kind=crash manual=relbury-r2 	error=[Errno_2]_No_such_file_or_directory:_'/nfs/hgi/wr/sb10-bigdb/customdb/2g3/soak/run4/dbdir/db/history.bolt'
+1797420058553	start	rc=0 manual=relbury-r2 	error=[Errno_2]_No_such_file_or_directory:_'/nfs/hgi/wr/sb10-bigdb/customdb/2g3/soak/run4/dbdir/db/history.bolt'
+1797420059678	status	B	ms=617	rc=0	bytes=67264
+1797420060316	status	A	ms=297	rc=0	bytes=70753
+1797420060619	status	C	ms=45	rc=0	bytes=1
+1797420060670	status	B2	ms=360	rc=0	bytes=67264
+1797420061037	after	rc=0 manual=relbury-r2 	error=[Errno_2]_No_such_file_or_directory:_'/nfs/hgi/wr/sb10-bigdb/customdb/2g3/soak/run4/dbdir/db/history.bolt'
+1797420270590	stop	rc=crash kind=crash 	error=[Errno_2]_No_such_file_or_directory:_'/nfs/hgi/wr/sb10-bigdb/customdb/2g3/soak/run4/dbdir/db/history.bolt'
+1797420300129	start	rc=0 	error=[Errno_2]_No_such_file_or_directory:_'/nfs/hgi/wr/sb10-bigdb/customdb/2g3/soak/run4/dbdir/db/history.bolt'
+1797420301175	status	B	ms=538	rc=0	bytes=67211
+1797420301719	status	A	ms=283	rc=0	bytes=70961
+1797420302009	status	C	ms=51	rc=0	bytes=1
+1797420302065	status	B2	ms=482	rc=0	bytes=78119
+1797420302552	after	rc=0 	error=[Errno_2]_No_such_file_or_directory:_'/nfs/hgi/wr/sb10-bigdb/customdb/2g3/soak/run4/dbdir/db/history.bolt'
+1797420361536	stop	rc=crash kind=crash manual=crashafter 	error=[Errno_2]_No_such_file_or_directory:_'/nfs/hgi/wr/sb10-bigdb/customdb/2g3/soak/run4/dbdir/db/history.bolt'
+1797420394774	start	rc=0 manual=crashafter 	error=[Errno_2]_No_such_file_or_directory:_'/nfs/hgi/wr/sb10-bigdb/customdb/2g3/soak/run4/dbdir/db/history.bolt'
+1797420395911	status	B	ms=554	rc=0	bytes=67211
+1797420396472	status	A	ms=268	rc=0	bytes=68822
+1797420396748	status	C	ms=58	rc=0	bytes=1
+1797420396815	status	B2	ms=458	rc=0	bytes=67211
+1797420397280	after	rc=0 manual=crashafter 	error=[Errno_2]_No_such_file_or_directory:_'/nfs/hgi/wr/sb10-bigdb/customdb/2g3/soak/run4/dbdir/db/history.bolt'
+1797420784089	stop	rc=crash kind=crash manual=crashon-stall 	error=[Errno_2]_No_such_file_or_directory:_'/nfs/hgi/wr/sb10-bigdb/customdb/2g3/soak/run4/dbdir/db/history.bolt'
+1797420920924	start	rc=0 manual=crashon-stall 	error=[Errno_2]_No_such_file_or_directory:_'/nfs/hgi/wr/sb10-bigdb/customdb/2g3/soak/run4/dbdir/db/history.bolt'
+1797420921982	status	B	ms=353	rc=0	bytes=78164
+1797420922340	status	A	ms=243	rc=0	bytes=70785
+1797420922591	status	C	ms=51	rc=0	bytes=1
+1797420922647	status	B2	ms=342	rc=0	bytes=78160
+1797420922997	after	rc=0 manual=crashon-stall 	error=[Errno_2]_No_such_file_or_directory:_'/nfs/hgi/wr/sb10-bigdb/customdb/2g3/soak/run4/dbdir/db/history.bolt'
+1797421203557	stop	rc=crash kind=crash 	error=[Errno_2]_No_such_file_or_directory:_'/nfs/hgi/wr/sb10-bigdb/customdb/2g3/soak/run4/dbdir/db/history.bolt'
+1797421225841	start	rc=0 	error=[Errno_2]_No_such_file_or_directory:_'/nfs/hgi/wr/sb10-bigdb/customdb/2g3/soak/run4/dbdir/db/history.bolt'
+1797421226892	status	B	ms=329	rc=0	bytes=78232
+1797421227228	status	A	ms=205	rc=0	bytes=70987
+1797421227440	status	C	ms=44	rc=0	bytes=1
+1797421227491	status	B2	ms=365	rc=0	bytes=67264
+1797421227863	after	rc=0 	error=[Errno_2]_No_such_file_or_directory:_'/nfs/hgi/wr/sb10-bigdb/customdb/2g3/soak/run4/dbdir/db/history.bolt'
+1797421330666	stop	rc=crash kind=crash manual=crashon-burst 	error=[Errno_2]_No_such_file_or_directory:_'/nfs/hgi/wr/sb10-bigdb/customdb/2g3/soak/run4/dbdir/db/history.bolt'
+1797421362623	start	rc=0 manual=crashon-burst 	error=[Errno_2]_No_such_file_or_directory:_'/nfs/hgi/wr/sb10-bigdb/customdb/2g3/soak/run4/dbdir/db/history.bolt'
+1797421363665	status	B	ms=421	rc=0	bytes=67208
+1797421364092	status	A	ms=304	rc=0	bytes=69102
+1797421364401	status	C	ms=45	rc=0	bytes=1
+1797421364452	status	B2	ms=662	rc=0	bytes=67208
+1797421365125	after	rc=0 manual=crashon-burst 	error=[Errno_2]_No_such_file_or_directory:_'/nfs/hgi/wr/sb10-bigdb/customdb/2g3/soak/run4/dbdir/db/history.bolt'
+1797422147300	stop	rc=0 kind=clean 	error=[Errno_2]_No_such_file_or_directory:_'/nfs/hgi/wr/sb10-bigdb/customdb/2g3/soak/run4/dbdir/db/history.bolt'
+1797422168229	start	rc=0 	error=[Errno_2]_No_such_file_or_directory:_'/nfs/hgi/wr/sb10-bigdb/customdb/2g3/soak/run4/dbdir/db/history.bolt'
+1797422169271	status	B	ms=383	rc=0	bytes=79070
+1797422169659	status	A	ms=275	rc=0	bytes=50650
+1797422169940	status	C	ms=44	rc=0	bytes=1
+1797422169990	status	B2	ms=358	rc=0	bytes=79070
+1797422170353	after	rc=0 	error=[Errno_2]_No_such_file_or_directory:_'/nfs/hgi/wr/sb10-bigdb/customdb/2g3/soak/run4/dbdir/db/history.bolt'
+1797423071757	stop	rc=crash kind=crash 	error=[Errno_2]_No_such_file_or_directory:_'/nfs/hgi/wr/sb10-bigdb/customdb/2g3/soak/run4/dbdir/db/history.bolt'
+1797423099244	start	rc=0 	error=[Errno_2]_No_such_file_or_directory:_'/nfs/hgi/wr/sb10-bigdb/customdb/2g3/soak/run4/dbdir/db/history.bolt'
+1797423100538	status	B	ms=388	rc=0	bytes=79419
+1797423100931	status	A	ms=262	rc=0	bytes=69731
+1797423101199	status	C	ms=40	rc=0	bytes=1
+1797423101245	status	B2	ms=367	rc=0	bytes=78555
+1797423101617	after	rc=0 	error=[Errno_2]_No_such_file_or_directory:_'/nfs/hgi/wr/sb10-bigdb/customdb/2g3/soak/run4/dbdir/db/history.bolt'
+1797424019240	stop	rc=killed kind=clean 	error=[Errno_2]_No_such_file_or_directory:_'/nfs/hgi/wr/sb10-bigdb/customdb/2g3/soak/run4/dbdir/db/history.bolt'
+1797424039574	start	rc=0 	error=[Errno_2]_No_such_file_or_directory:_'/nfs/hgi/wr/sb10-bigdb/customdb/2g3/soak/run4/dbdir/db/history.bolt'
+1797424040624	status	B	ms=394	rc=0	bytes=79629
+1797424041024	status	A	ms=272	rc=0	bytes=69816
+1797424041302	status	C	ms=61	rc=0	bytes=1
+1797424041370	status	B2	ms=391	rc=0	bytes=79629
+1797424041767	after	rc=0 	error=[Errno_2]_No_such_file_or_directory:_'/nfs/hgi/wr/sb10-bigdb/customdb/2g3/soak/run4/dbdir/db/history.bolt'
+1797424943277	stop	rc=crash kind=crash 	error=[Errno_2]_No_such_file_or_directory:_'/nfs/hgi/wr/sb10-bigdb/customdb/2g3/soak/run4/dbdir/db/history.bolt'
+1797424970214	start	rc=0 	error=[Errno_2]_No_such_file_or_directory:_'/nfs/hgi/wr/sb10-bigdb/customdb/2g3/soak/run4/dbdir/db/history.bolt'
+1797424971348	status	B	ms=376	rc=0	bytes=76810
+1797424971730	status	A	ms=278	rc=0	bytes=78535
+1797424972014	status	C	ms=53	rc=0	bytes=1
+1797424972073	status	B2	ms=382	rc=0	bytes=76810
+1797424972463	after	rc=0 	error=[Errno_2]_No_such_file_or_directory:_'/nfs/hgi/wr/sb10-bigdb/customdb/2g3/soak/run4/dbdir/db/history.bolt'
+1797425891703	stop	rc=0 kind=clean 	error=[Errno_2]_No_such_file_or_directory:_'/nfs/hgi/wr/sb10-bigdb/customdb/2g3/soak/run4/dbdir/db/history.bolt'
+1797425914124	start	rc=0 	error=[Errno_2]_No_such_file_or_directory:_'/nfs/hgi/wr/sb10-bigdb/customdb/2g3/soak/run4/dbdir/db/history.bolt'
+1797425915174	status	B	ms=406	rc=0	bytes=68385
+1797425915586	status	A	ms=279	rc=0	bytes=60151
+1797425915871	status	C	ms=38	rc=0	bytes=1
+1797425915915	status	B2	ms=405	rc=0	bytes=68385
+1797425916326	after	rc=0 	error=[Errno_2]_No_such_file_or_directory:_'/nfs/hgi/wr/sb10-bigdb/customdb/2g3/soak/run4/dbdir/db/history.bolt'

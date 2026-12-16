@@ -1,0 +1,17 @@
+1797420275 db behind fusestall since 1797420270; stall due at 1797420690
+1797420693 STALL START pid=3545151 lsfRUN=6109 load=5.87
+1797420693 stalled 1s goroutines=total 12474 held=2 lsfRUN=6109
+1797420713 stalled 21s goroutines=total 16314 held=2 lsfRUN=6102
+1797420733 stalled 41s goroutines=total 17777 held=2 lsfRUN=6102
+1797420753 stalled 61s goroutines=total 17710 held=2 lsfRUN=6102
+1797420773 stalled 81s goroutines=total 14349 held=2 lsfRUN=6102
+1797420808 stalled 101s goroutines= held=2 lsfRUN=6102
+1797420843 stalled 136s goroutines= held=2 lsfRUN=6102
+1797420879 stalled 171s goroutines= held=2 lsfRUN=6102
+1797420899 STALL END after 207s
+1797420919 post-stall +227s goroutines=total 17
+1797420939 post-stall +247s goroutines=total 4515
+1797420959 post-stall +267s goroutines=total 11097
+1797420979 post-stall +287s goroutines=total 12500
+1797420999 post-stall +307s goroutines=total 12660
+1797421019 post-stall +327s goroutines=total 12625

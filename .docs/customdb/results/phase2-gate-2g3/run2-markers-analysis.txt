@@ -1,0 +1,60 @@
+runs=1853545 keys=1818448 by kind: {'portal_dedupe': 1016583, 'walk': 48, 'put': 46, 'fofnput': 7740, 'stat': 4046, 'portal_compress': 824690, 'pipeline': 335, 'tidy': 24, 'combine': 26, 'build': 4, 'publish': 3}
+runs with no end marker (SIGKILLed, lost, or still running at the end): 25642
+  by nearest event: {'none': 1, 'stop-clean': 25634, 'stop-crash': 7}
+runs ended by a signal: 0 {}
+  by nearest event: {}
+exit codes: {'0': 1809418, '3': 18485}
+
+DOUBLE RUNS (non-put key run again after a run that exited 0): 50
+  portal_compress 20261216T104749.39320: run1 node-14-08/823204 s=1797419265590 e=1797419280186 rc=0 | run2 node-13-21/2638229 s=1797419434835 e=1797419452060 rc=0 | run1 near stop-clean@-6s run2 near stop-clean@+149s
+  portal_compress 20261216T111158.26985: run1 node-14-12/3922056 s=1797423776860 e=1797423939166 rc=0 | run2 node-12-2-1/3588071 s=1797425811614 e=1797425843052 rc=0 | run1 near stop-clean@-62s run2 near stop-clean@-61s
+  portal_compress 20261216T103145.23609: run1 node-14-08/822749 s=1797419261187 e=1797419283313 rc=0 | run2 node-13-24/1133109 s=1797419434890 e=1797419455120 rc=0 | run1 near stop-clean@-3s run2 near stop-clean@+149s
+  portal_compress 20261216T104749.40307: run1 node-14-08/822137 s=1797419256365 e=1797419289063 rc=0 | run2 node-13-25/2465819 s=1797419434881 e=1797419456947 rc=3 | run1 near stop-clean@+3s run2 near stop-clean@+149s
+  portal_compress 20261216T104749.40307: run1 node-14-08/822137 s=1797419256365 e=1797419289063 rc=0 | run2 node-13-13/2300384 s=1797419502351 e=1797419519339 rc=0 | run1 near stop-clean@+3s run2 near stop-crash@-102s
+  portal_compress 20261216T103145.15568: run1 node-14-08/822283 s=1797419257360 e=1797419276493 rc=0 | run2 node-13-25/2465820 s=1797419434902 e=1797419459694 rc=0 | run1 near stop-clean@-10s run2 near stop-clean@+149s
+  portal_dedupe 20261216T112402.65129: run1 node-14-20/708019 s=1797422122208 e=1797422137175 rc=0 | run2 node-12-1-1/954819 s=1797423873953 e=1797423888586 rc=0 | run1 near stop-clean@+10s run2 near stop-clean@-127s
+  portal_compress 20261216T102145.31158: run1 node-14-08/823242 s=1797419266187 e=1797419286313 rc=0 | run2 node-13-22/802248 s=1797419434810 e=1797419455843 rc=0 | run1 near stop-clean@+0s run2 near stop-clean@+149s
+  portal_compress 20261216T103645.64310: run1 node-14-08/824980 s=1797419281725 e=1797419291764 rc=0 | run2 node-13-19/1898233 s=1797419435018 e=1797419449308 rc=3 | run1 near stop-clean@+5s run2 near stop-clean@+149s
+  portal_compress 20261216T103645.64310: run1 node-14-08/824980 s=1797419281725 e=1797419291764 rc=0 | run2 node-13-22/827344 s=1797419521439 e=1797419531311 rc=0 | run1 near stop-clean@+5s run2 near stop-crash@-83s
+  portal_compress 20261216T103645.26047: run1 node-13-10/333777 s=1797419262115 e=1797419285885 rc=0 | run2 node-13-19/2134773 s=1797420057882 e=1797420084821 rc=0 | run1 near stop-clean@-0s run2 near stop-crash@+27s
+  portal_compress 20261216T104749.8613: run1 node-14-08/822931 s=1797419263595 e=1797419292248 rc=0 | run2 node-13-10/442566 s=1797419434906 e=1797419474716 rc=0 | run1 near stop-clean@+6s run2 near stop-clean@+149s
+  portal_compress 20261216T103645.38879: run1 node-14-08/823405 s=1797419267337 e=1797419288035 rc=0 | run2 node-13-10/442669 s=1797419434950 e=1797419447515 rc=0 | run1 near stop-clean@+2s run2 near stop-clean@+149s
+  portal_compress 20261216T103645.4458: run1 node-14-08/823797 s=1797419270049 e=1797419283460 rc=0 | run2 node-13-10/442713 s=1797419434985 e=1797419448087 rc=0 | run1 near stop-clean@-3s run2 near stop-clean@+149s
+  portal_compress 20261216T102645.52793: run1 node-14-08/822592 s=1797419259887 e=1797419282925 rc=0 | run2 node-14-24/4142971 s=1797419435002 e=1797419454591 rc=0 | run1 near stop-clean@-3s run2 near stop-clean@+149s
+  portal_compress 20261216T103645.62307: run1 node-14-08/823472 s=1797419267668 e=1797419279945 rc=0 | run2 node-14-24/4142994 s=1797419435107 e=1797419450116 rc=0 | run1 near stop-clean@-6s run2 near stop-clean@+149s
+  portal_compress 20261216T103645.29747: run1 node-14-08/823961 s=1797419270950 e=1797419298912 rc=0 | run2 node-14-24/4143029 s=1797419435151 e=1797419463174 rc=0 | run1 near stop-clean@+13s run2 near stop-clean@+149s
+  portal_compress 20261216T103145.53622: run1 node-14-08/824601 s=1797419277950 e=1797419289015 rc=0 | run2 node-14-24/4143097 s=1797419435226 e=1797419463520 rc=0 | run1 near stop-clean@+3s run2 near stop-clean@+149s
+  portal_compress 20261216T103645.41610: run1 node-14-08/823584 s=1797419268908 e=1797419289757 rc=0 | run2 node-14-17/3060633 s=1797419435177 e=1797419469326 rc=0 | run1 near stop-clean@+3s run2 near stop-clean@+149s
+  portal_compress 20261216T103145.45285: run1 node-14-08/822415 s=1797419259154 e=1797419283836 rc=0 | run2 node-14-26/400825 s=1797419434944 e=1797419459257 rc=0 | run1 near stop-clean@-2s run2 near stop-clean@+149s
+  portal_compress 20261216T102645.5022: run1 node-14-08/822895 s=1797419263070 e=1797419273618 rc=0 | run2 node-13-13/2247890 s=1797419435241 e=1797419446072 rc=0 | run1 near stop-clean@-13s run2 near stop-clean@+149s
+  portal_compress 20261216T103645.32271: run1 node-14-08/825318 s=1797419284433 e=1797419295574 rc=0 | run2 node-13-13/2247982 s=1797419435540 e=1797419448011 rc=0 | run1 near stop-clean@+9s run2 near stop-clean@+149s
+  portal_compress 20261216T103145.51799: run1 node-14-08/823370 s=1797419267099 e=1797419281847 rc=0 | run2 node-14-25/165668 s=1797419434974 e=1797419459054 rc=0 | run1 near stop-clean@-4s run2 near stop-clean@+149s
+  portal_compress 20261216T103145.14883: run1 node-14-08/822875 s=1797419262835 e=1797419289843 rc=0 | run2 node-13-14/3530842 s=1797419435028 e=1797419472415 rc=0 | run1 near stop-clean@+4s run2 near stop-clean@+149s
+  portal_compress 20261216T104749.52301: run1 node-14-08/824180 s=1797419273926 e=1797419288406 rc=0 | run2 node-13-14/3530862 s=1797419435170 e=1797419446019 rc=0 | run1 near stop-clean@+2s run2 near stop-clean@+149s
+  portal_compress 20261216T103645.10870: run1 node-14-08/824086 s=1797419272624 e=1797419286869 rc=0 | run2 node-13-14/3530861 s=1797419435223 e=1797419450246 rc=0 | run1 near stop-clean@+1s run2 near stop-clean@+149s
+  portal_compress 20261216T103145.4557: run1 node-14-08/822846 s=1797419262002 e=1797419277121 rc=0 | run2 node-14-15/1981045 s=1797419435067 e=1797419467841 rc=0 | run1 near stop-clean@-9s run2 near stop-clean@+149s
+  portal_compress 20261216T103645.9149: run1 node-14-08/822173 s=1797419256791 e=1797419271135 rc=0 | run2 node-14-12/2178211 s=1797419434787 e=1797419459905 rc=0 | run1 near stop-clean@-15s run2 near stop-clean@+148s
+  portal_compress 20261216T104749.57256: run1 node-14-08/822498 s=1797419259600 e=1797419273153 rc=0 | run2 node-13-19/1898030 s=1797419434756 e=1797419443362 rc=0 | run1 near stop-clean@-13s run2 near stop-clean@+148s
+  portal_compress 20261216T103645.51004: run1 node-14-08/822640 s=1797419260117 e=1797419275231 rc=0 | run2 node-13-19/1898033 s=1797419434770 e=1797419447493 rc=0 | run1 near stop-clean@-11s run2 near stop-clean@+148s
+  portal_compress 20261216T102645.40270: run1 node-14-08/822681 s=1797419260322 e=1797419272679 rc=0 | run2 node-14-12/2178228 s=1797419434777 e=1797419449904 rc=0 | run1 near stop-clean@-14s run2 near stop-clean@+148s
+  portal_compress 20261216T102645.10215: run1 node-14-08/822711 s=1797419260650 e=1797419284175 rc=0 | run2 node-13-19/1898041 s=1797419434782 e=1797419451205 rc=0 | run1 near stop-clean@-2s run2 near stop-clean@+148s
+  portal_compress 20261216T102645.15661: run1 node-14-08/822886 s=1797419263027 e=1797419270402 rc=0 | run2 node-14-12/2178246 s=1797419434832 e=1797419445527 rc=0 | run1 near stop-clean@-16s run2 near stop-clean@+149s
+  portal_compress 20261216T102145.23652: run1 node-14-08/822980 s=1797419263838 e=1797419290550 rc=0 | run2 node-14-12/2178241 s=1797419434825 e=1797419461066 rc=0 | run1 near stop-clean@+4s run2 near stop-clean@+149s
+  portal_compress 20261216T103645.5533: run1 node-14-08/822991 s=1797419264055 e=1797419275090 rc=0 | run2 node-13-19/1898083 s=1797419434852 e=1797419444090 rc=0 | run1 near stop-clean@-11s run2 near stop-clean@+149s
+  portal_compress 20261216T104749.29627: run1 node-14-08/823140 s=1797419265082 e=1797419273840 rc=0 | run2 node-13-19/1898088 s=1797419434849 e=1797419453170 rc=0 | run1 near stop-clean@-12s run2 near stop-clean@+149s
+  portal_compress 20261216T102145.45431: run1 node-14-08/823280 s=1797419266669 e=1797419277423 rc=0 | run2 node-13-19/1898092 s=1797419434909 e=1797419457725 rc=0 | run1 near stop-clean@-9s run2 near stop-clean@+149s
+  portal_compress 20261216T104749.4441: run1 node-14-08/823483 s=1797419268114 e=1797419287026 rc=0 | run2 node-14-12/2178263 s=1797419434868 e=1797419449887 rc=0 | run1 near stop-clean@+1s run2 near stop-clean@+149s
+  portal_compress 20261216T103645.1769: run1 node-14-08/823494 s=1797419268219 e=1797419280305 rc=0 | run2 node-14-12/2178271 s=1797419434962 e=1797419466164 rc=0 | run1 near stop-clean@-6s run2 near stop-clean@+149s
+  portal_compress 20261216T103145.19580: run1 node-14-08/823529 s=1797419268535 e=1797419285003 rc=0 | run2 node-13-19/1898122 s=1797419434857 e=1797419450271 rc=0 | run1 near stop-clean@-1s run2 near stop-clean@+149s
+
+true overlaps (a second run began before an earlier one ended): 0
+
+re-runs after a run that did not exit 0 (killed, failed or lost; retries/wr retry are expected): 35011
+   16760  previous run noend  near stop-clean
+   10497  previous run rc3    near stop-crash
+    7022  previous run rc3    near stop-clean
+     316  previous run rc3    near stall-start
+     216  previous run rc3    near stall-end
+     200  previous run rc3    near none
+
+ctrdep: runs=0 dependency-done-file missing at start=0 started before dependency finished=0
