@@ -1,0 +1,48 @@
+# 6ca3a102 + seam + fix sketch, host=farm22-hgi01 2026-12-16T15:19:49Z
+=== RUN   TestRedN1408BlockedPostStartStepExitZeroIsReported
+
+  Given a runner whose post-start step blocks and whose command exits 0 t=2026-12-16T15:20:13+0000 lvl=warn msg="recovering: opened database" db=/tmp/wrtest-62920-config-2853908704/.wr_development/db elapsed=5ms caller=clog.go:338
+t=2026-12-16T15:20:13+0000 lvl=warn msg="recovering: decoded live jobs" jobs=0 runStates=0 elapsed=0s caller=clog.go:338
+t=2026-12-16T15:20:13+0000 lvl=warn msg="recovering: built dependency-group state" memberships=0 elapsed=0s caller=clog.go:338
+t=2026-12-16T15:20:13+0000 lvl=warn msg="recovering prior state" total=0 caller=clog.go:338
+t=2026-12-16T15:20:13+0000 lvl=warn msg="recovering: prior state recovered" restored=0 total=0 caller=clog.go:338
+✔✔✔✔✔✔✔
+    the runner waits for it and reports it complete within the bound ✔✔✔✔✔t=2026-12-16T15:20:14+0000 lvl=warn msg="add wait" n=1 p50=1.077ms p99=1.077ms max=1.077ms caller=clog.go:338
+t=2026-12-16T15:20:14+0000 lvl=warn msg="reservation wait" n=1 p50=1.212ms p99=1.212ms max=1.242ms notDurable=0 abandoned=0 caller=clog.go:338
+t=2026-12-16T15:20:14+0000 lvl=warn msg="db writer" writer=log batches=5 records=8 bytes=3157 meanSync=1.04ms maxSync=1.255ms interval=1m0s caller=clog.go:338
+t=2026-12-16T15:20:14+0000 lvl=warn msg="db writer" writer=fold txs=1 items=1 meanHold=1.952ms maxHold=1.952ms maxLag=992µs interval=1m0s caller=clog.go:338
+
+
+
+12 total assertions
+
+--- PASS: TestRedN1408BlockedPostStartStepExitZeroIsReported (1.41s)
+=== RUN   TestRedN1408BlockedPostStartStepStopKill
+
+  Given a runner blocked after start whose command exits 0 before a clean stop t=2026-12-16T15:20:14+0000 lvl=warn msg="recovering: opened database" db=/tmp/wrtest-62920-config-3646509304/.wr_development/db elapsed=4ms caller=clog.go:338
+t=2026-12-16T15:20:14+0000 lvl=warn msg="recovering: decoded live jobs" jobs=0 runStates=0 elapsed=0s caller=clog.go:338
+t=2026-12-16T15:20:14+0000 lvl=warn msg="recovering: built dependency-group state" memberships=0 elapsed=0s caller=clog.go:338
+t=2026-12-16T15:20:14+0000 lvl=warn msg="recovering prior state" total=0 caller=clog.go:338
+t=2026-12-16T15:20:14+0000 lvl=warn msg="recovering: prior state recovered" restored=0 total=0 caller=clog.go:338
+✔✔✔✔✔✔✔t=2026-12-16T15:20:14+0000 lvl=warn msg="add wait" n=1 p50=1.081ms p99=1.081ms max=1.096ms caller=clog.go:338
+t=2026-12-16T15:20:14+0000 lvl=warn msg="reservation wait" n=1 p50=962µs p99=962µs max=962µs notDurable=0 abandoned=0 caller=clog.go:338
+
+    it is reported, and is complete after a restart t=2026-12-16T15:20:14+0000 lvl=warn msg="kill requested externally" jobkey=04be9ebdea9334fceaa79b1aadbddf87 caller=clog.go:338
+t=2026-12-16T15:20:15+0000 lvl=warn msg="command ran OK, but executing it had problem(s)" jobkey=04be9ebdea9334fceaa79b1aadbddf87 cmd="touch /tmp/TestRedN1408BlockedPostStartStepStopKill1350488798/001/exited; exit 0" err="os: process already finished" caller=clog.go:338
+t=2026-12-16T15:20:15+0000 lvl=warn msg="db writer" writer=log batches=5 records=8 bytes=3147 meanSync=991µs maxSync=1.331ms interval=1m0s caller=clog.go:338
+t=2026-12-16T15:20:15+0000 lvl=warn msg="db writer" writer=fold txs=1 items=1 meanHold=1.982ms maxHold=1.982ms maxLag=560µs interval=1m0s caller=clog.go:338
+    red_node1408_test.go:316: kills requested by the manager: 1
+✔✔t=2026-12-16T15:20:15+0000 lvl=warn msg="recovering: opened database" db=/tmp/wrtest-62920-config-3646509304/.wr_development/db elapsed=3ms caller=clog.go:338
+t=2026-12-16T15:20:15+0000 lvl=warn msg="recovering: decoded live jobs" jobs=0 runStates=0 elapsed=0s caller=clog.go:338
+t=2026-12-16T15:20:15+0000 lvl=warn msg="recovering: built dependency-group state" memberships=0 elapsed=0s caller=clog.go:338
+t=2026-12-16T15:20:15+0000 lvl=warn msg="recovering prior state" total=0 caller=clog.go:338
+t=2026-12-16T15:20:15+0000 lvl=warn msg="recovering: prior state recovered" restored=0 total=0 caller=clog.go:338
+✔✔✔✔✔
+
+
+26 total assertions
+
+--- PASS: TestRedN1408BlockedPostStartStepStopKill (1.19s)
+PASS
+ok  	github.com/VertebrateResequencing/wr/jobqueue	2.617s
+# exit=0

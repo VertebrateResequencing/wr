@@ -54,10 +54,13 @@ runners on one host, node-14-08, during the clean stop that began at
 seen the exit when the stop killed it, so no outcome was reported and the
 next manager ran the job again ([below](#the-47-doubles-one-host-in-one-clean-stop)).
 None of the 47 first runs was acknowledged, so wr did not lose an
-acknowledged result. The evidence points at that host rather than at wr,
-but the run does not prove it. `soakgate.py` now excuses such runs, and
-its rerun prints `doubles inside=0 outside=0`
-([below](#soakgate-rerun-the-47-runs-excused)).
+acknowledged result. `soakgate.py` now excuses such runs, and its rerun
+prints `doubles inside=0 outside=0`
+([below](#soakgate-rerun-the-47-runs-excused)). The first diagnosis put
+the doubles down to the host. A
+[second diagnosis](#run-2-node-14-08-runners-second-diagnosis)
+found a wr defect: the runners
+blocked in their post-start step and never waited for their commands.
 
 Every other criterion passes. `wr status -i portal -z --limit 1` took at
 most 664ms after the 18 starts, flat at about 400ms from 1M completions on;
@@ -213,7 +216,10 @@ So, for about 30s, processes on node-14-08 that had finished their work
 were not reaped, and runners there could not complete a kill. This fits a
 host-level stall, such as processes stuck in uninterruptible sleep on NFS,
 better than a wr fault: wr re-ran jobs it never acknowledged, which its
-contract allows. The first `soakgate.py` run counted them as `doubles
+contract allows. (Overturned by the
+[second diagnosis](#run-2-node-14-08-runners-second-diagnosis):
+the runners never reached
+`cmd.Wait()`.) The first `soakgate.py` run counted them as `doubles
 outside=47`; the fixed one excuses them
 ([above](#soakgate-rerun-the-47-runs-excused)). A probe that would show
 whether wr can do better: a runner test whose command exits 0 while a
@@ -317,18 +323,23 @@ Two things that are not gate criteria but are worse than Run 1:
 
 ### Verdict and what needs doing
 
-1. **The 47 doubles.** They are a host-level stall on node-14-08 during one
-   clean stop, by the evidence above. `soakgate.py` now excuses them, and
-   its rerun prints `doubles outside=0`
-   ([above](#soakgate-rerun-the-47-runs-excused)).
+1. **The 47 doubles.** First put down to a host-level stall on node-14-08
+   during one clean stop. `soakgate.py` now excuses them, and its rerun
+   prints `doubles outside=0`
+   ([above](#soakgate-rerun-the-47-runs-excused)). The
+   [second diagnosis](#run-2-node-14-08-runners-second-diagnosis)
+   found a wr defect instead: the runner's post-start OOM
+   monitor setup can block, without bound, before `cmd.Wait()`. Develop
+   has it too.
 2. **Archive tail latency.** Worth a look before the next run, though no
    criterion covers it.
 3. **Tooling.** `walbacklog.py` still reads `history.bolt`.
 
 Every criterion passes, so item 2g.3 is ticked implemented.
 [Below](#run-2-anomalies-diagnosis), the three anomalies are diagnosed: the
-archive tail and the doubles are not wr defects, and `getrs` is a wr
-scalability defect that develop shares.
+archive tail is not a wr defect, and `getrs` is a wr scalability defect
+that develop shares. The doubles were first judged not a wr defect; the
+[second diagnosis](#run-2-node-14-08-runners-second-diagnosis) found that they are one.
 
 ### Run 2 anomalies, diagnosis
 
@@ -344,7 +355,7 @@ with its runner's outcome line, as `latency.py` does, one row per run.
 | --- | --- | --- | --- |
 | archive ack p99 51.7s | job commands on 3 overloaded hosts took ~50s to exit after their E marker | no | none |
 | `getrs` p95 25.7s, max 133s | `-o summary` reads the usage of every completed key of every matching rep group | yes, scalability; 5beb5f91 and develop have it | [below](#getrs-reads-every-completed-job) |
-| 47 doubles | 72 commands on node-14-08 did not end when killed | no evidence of one; host cause not proven | none; `soakgate.py` now excuses them |
+| 47 doubles | 72 runners on node-14-08 blocked before `cmd.Wait()` ([second diagnosis](#run-2-node-14-08-runners-second-diagnosis)) | yes; develop has it | [run2-diag2-red_node1408_test.go.txt](phase2-gate-2g3/run2-diag2-red_node1408_test.go.txt) |
 
 #### Archive acknowledgement tail: three hosts, not the manager
 
@@ -518,7 +529,9 @@ exited when killed, because psimjob.sh writes E before it exits. soakgate
 already excuses that race when the runner logs "killed by user request".
 Here the runner never got that far, so the runs count as doubles.
 
-- wr defect: no evidence of one. The runner probe proposed
+- wr defect: no evidence of one. (Overturned by the
+  [second diagnosis](#run-2-node-14-08-runners-second-diagnosis).)
+  The runner probe proposed
   [above](#the-47-doubles-one-host-in-one-clean-stop), a descendant holding
   stdout, does not fit: the 45 commands had no children when killed.
 - Red command: none.
@@ -527,6 +540,215 @@ Here the runner never got that far, so the runs count as doubles.
   request after the run's E marker and nothing after it, and every such
   runner was on the one host. soakgate's killed rule was then widened to
   cover this case ([rerun](#soakgate-rerun-the-47-runs-excused)).
+
+### Run 2 node-14-08 runners, second diagnosis
+
+Done on 2026-12-16 after an independent review rejected the host-stall
+explanation above. No product code changed. Evidence:
+[run2-diag2-sequences.txt](phase2-gate-2g3/run2-diag2-sequences.txt),
+[run2-diag2-attempts.txt](phase2-gate-2g3/run2-diag2-attempts.txt),
+[run2-diag2-host.txt](phase2-gate-2g3/run2-diag2-host.txt) and the red test
+files listed [below](#red-test-a-blocked-post-start-step).
+
+**Cause.** The 72 runners never reached `cmd.Wait()`. Each blocked in its
+post-start step, after logging "started executing" and before sending its
+jstart (Started) request. Their commands then exited or were killed, but
+nothing waited for them or reported them, so the next manager ran 45 of
+the jobs again. This is a wr defect: a slow step that only sets up OOM
+monitoring or reports the start can stop the runner from reaping and
+reporting its command. A kill does not help, because the kill only
+signals the process. The defect came with af0fc57e (#526, "Fix memory kill
+attribution"). It is in develop (d1a4b6d7), where the red test fails the
+same way, and in every release from v0.37.0.
+
+**What is proven and what is not.** The logs and the manager's attempt
+counts pin the block to the stretch between "started executing" and the
+jstart send. Within that stretch, the block was most likely
+`newCgroupOOMMonitor`'s read of `/proc/<pid>/cgroup`. This rests on
+elimination and on a probe of the host now; the read was not seen to
+block at the time. What held the kernel lock on node-14-08 from 11:07:36
+is unknown.
+
+#### Where the runners stopped
+
+| runs started 11:07:20 to 11:08:06 | sequence after "started executing" | count |
+| --- | --- | --- |
+| node-14-08, at or after 11:07:36.365 | "kill requested externally", then nothing | 45 |
+| node-14-08, at or after 11:07:36.365 | "kill requested externally", "killed child of cmd", then nothing | 27 |
+| node-14-08, before 11:07:36.365 | "command ran OK" (or failed), or killed and then reached Execute's end | 56 |
+| other hosts, killed by the stop | "kill requested externally" ... "jobqueue Execute(...)", "wr runner exiting" | 3,625 |
+
+- Every one of the 72 runs logged "started executing" and then nothing
+  until the kill. The runner logs at info, and a jstart that succeeds logs
+  nothing, so the logs alone cannot say whether jstart was sent. The next
+  section shows it was not.
+- The boundary is the S markers: pid 822020 (S at 11:07:36.069) finished,
+  and pid 822137 (S at 11:07:36.365) is the first stuck run. The 72
+  started from 11:07:36 to 11:08:05. After that the stop meant no new
+  reservations.
+- On the same host and in the same stop, the 4 runs that started before
+  the boundary and were killed logged "killed child of cmd", then "jobqueue
+  Execute(...)" and "wr runner exiting". So the kill-and-wait path worked
+  on node-14-08 for runners already past the post-start step.
+- The 27 killed runs show the main goroutine was not waiting on the pipes
+  or in `cmd.Wait()`. Their kill found the perl child, SIGTERMed it and
+  SIGKILLed bash. Once both were dead, the pipes closed, and a runner
+  waiting there returns within milliseconds, as the 4 above did. The 45
+  are the same case with bash already exited after writing E: the kill
+  found no children because bash was a zombie no one had waited for.
+- The host was not frozen. The stuck commands forked perl and `date` and
+  wrote their markers, and the kill's `/proc` scan found children. Only the
+  runners' own post-start step stood still.
+
+#### The manager: jstart was never sent
+
+- `applyJobStart` increments the job's `Attempts`. `handleStart` persists it
+  with `updateJobRunStateDurable` before it answers, and recovery restores
+  it (`store_runstate.go`). The first later reservation of all 72 keys
+  handed out `attempts=0`. The 271 runs killed by the same stop on other
+  hosts and run again were next reserved with `attempts=1` (256) or
+  `attempts=2` (15). So the manager recorded no start for any of the 72
+  runs ([run2-diag2-attempts.txt](phase2-gate-2g3/run2-diag2-attempts.txt)).
+  Two of the keys ran a third time, and that reservation shows
+  `attempts=1`, from the first rerun's start.
+- No jstart was in flight either. The client sends one request at a time
+  under one lock (`requestOnce`). The touches that brought the kill
+  requests got through from 11:08:08 to 11:08:21, so no jstart held that
+  lock then. A jstart that fails logs "could not report command start" at
+  warn, and none did. The manager's goroutine dumps at 11:08:18 and
+  11:08:48 show no pending handler from these runners
+  ([run2-diag-node1408.txt](phase2-gate-2g3/run2-diag-node1408.txt),
+  section 4).
+- So the manager never stopped answering Started requests. The runners
+  never sent one. The question of why only node-14-08 becomes why only
+  node-14-08's runners blocked before the send.
+
+#### The host
+
+[run2-diag2-host.txt](phase2-gate-2g3/run2-diag2-host.txt):
+
+- node-14-08 runs kernel 5.15.0-190 with cgroup v1
+  (`systemd.unified_cgroup_hierarchy=0`). On 5.15, a read of
+  `/proc/<pid>/cgroup` takes `cgroup_mutex` for the whole read, in an
+  uninterruptible wait. `newCgroupOOMMonitor` makes this read for every
+  command, then reads the memory cgroup's `memory.oom_control` through
+  cgroupfs. Three other soak hosts run the same kernel and had no stuck
+  runner, so the kernel version alone does not explain it.
+- A probe today ([run2-diag2-cgprobe.py](phase2-gate-2g3/run2-diag2-cgprobe.py),
+  45s at 50 reads a second). On node-14-08, `/proc/self/cgroup` waited up
+  to 69ms (99.5ms in a second run), while `/proc/self/stat` stayed under
+  0.3ms. On two busy peers the cgroup read stayed at 0.4ms and 3.9ms. The
+  lock is contended on that host now. That does not show what held it for
+  about 90s on the day.
+- LSF: no job started or finished on node-14-08 from 11:04:15 to 11:09:27,
+  sb10's packs included. So LSF made or removed no job cgroup during the
+  stall. The one event near it is another user's job, which had a
+  cgroup-enforced 100GB limit and ended at 11:09:27, just as the stall
+  ended. Whether it held the lock is unknown.
+- Timing fits a lock held from about 11:07:36 until after 11:09:08. New
+  runners there passed the same step from 11:09:27. The stuck runners
+  were killed by the scheduler after the manager gave up at 11:09:08, and
+  were gone by 11:09:39. A thread in an uninterruptible wait holds up its
+  process's exit until the wait ends.
+- `/var/log/syslog` and `kern.log` are readable only by root and `adm`. The
+  dmesg ring buffer starts at 12:09:41. The default hung-task warning needs
+  120s, longer than this stall.
+- The other candidate in the stretch, `startedRequest`, reads the hostname
+  from procfs and opens a UDP socket to learn the local IP. Neither takes a
+  cgroup lock, and neither waits on another host.
+
+#### The stretch from "started executing" to `cmd.Wait()`
+
+In `Execute` (`jobqueue/client.go` at 6ca3a102), in order:
+
+| step | call | bound |
+| --- | --- | --- |
+| OOM monitor setup | `newCgroupOOMMonitor`: `os.ReadFile("/proc/<pid>/cgroup")` | none; `cgroup_mutex` on 5.15 |
+| | then `os.ReadFile` of each memory cgroup's `memory.oom_control` (v1) or `memory.events` (v2) | none |
+| start report | `startedRequest` -> `runnerHostAndIP`: `os.Hostname()` | none (procfs read) |
+| | `internal.CurrentIP`: UDP `DialContext(context.Background(), ...)` | none, but a UDP connect does not wait on the network |
+| | on a dial error, `sh -c "ip -4 route get ..."` with `context.Background()`, then an interface scan | none |
+| | `job.Lock()` | none; others hold it only briefly |
+| jstart | `c.request(startReq)`: the client lock, `c.Lock()` | none; waits behind any request in flight |
+| | send and receive | at least `ClientMinRequestTimeout` (60s) each attempt; a client set to ride out outages retries for up to `RetryTime` (24h by default) while the manager is unreachable, logging warnings |
+| background | `retryStartReport`, the checking goroutine | start goroutines; do not block |
+| output | `<-stderrWait`, `<-stdoutWait` | none; EOF on the command's pipes, which a descendant can hold open |
+| wait | `cmd.Wait()` | returns once the shell has exited |
+
+So the stretch has no overall bound, and its first step can wait in the
+kernel for as long as another task holds `cgroup_mutex`. Meanwhile the
+touch loop keeps the job alive and acts on kill requests. But a kill can
+only signal the process. Nothing waits for it, and `Execute` never reaches
+the code that reports. A 60s jstart against a slow manager has the same
+shape, bounded but long.
+
+#### Red test: a blocked post-start step
+
+[run2-diag2-red_node1408_test.go.txt](phase2-gate-2g3/run2-diag2-red_node1408_test.go.txt)
+(working copy `/nfs/users/nfs_s/sb10/node1408diag/red_node1408_test.go`)
+needs a test-only seam.
+[run2-diag2-apply-seam.sh](phase2-gate-2g3/run2-diag2-apply-seam.sh)
+adds `cgroupOOMMonitorHook` to a `git archive` copy and routes the one
+call site through it; with the hook unset, nothing changes. The hook
+records the pid and blocks, as the kernel read would. The command is
+`touch exited; exit 0`. Each test waits until the hook is blocked and
+the command has exited, then:
+
+- `TestRedN1408BlockedPostStartStepExitZeroIsReported`: `Execute` must
+  return within 20s, the shell must not be left a zombie, and the job must
+  be complete.
+- `TestRedN1408BlockedPostStartStepStopKill`: a clean stop's kill reaches
+  the runner through its touch loop (the manager requests 1 kill), as on
+  node-14-08. `Execute` must return within 20s, and after a restart the
+  job must be complete.
+
+```bash
+# on farm22-hgi01 or farm22-ibackup01; exports the ref, applies the seam,
+# copies in the test and runs, with OS_* unset, an empty HOME and the shared
+# Go caches:
+/nfs/users/nfs_s/sb10/node1408diag/run-red.sh 6ca3a102 <out>
+/nfs/users/nfs_s/sb10/node1408diag/run-red.sh origin/develop <out>
+# which run, in <tree>/jobqueue:
+# go test -count=1 -timeout 8m -run 'TestRedN1408' -v .
+```
+
+Both fail on HEAD and on develop, with `Execute did not return`
+([run2-diag2-red-head.out](phase2-gate-2g3/run2-diag2-red-head.out),
+[run2-diag2-red-develop.out](phase2-gate-2g3/run2-diag2-red-develop.out)).
+The stop test's log has "kill requested externally" and nothing after it
+until the hook is released, as the 45 node-14-08 runners did. With fix
+option 1 sketched in
+[run2-diag2-apply-fix-sketch.sh](phase2-gate-2g3/run2-diag2-apply-fix-sketch.sh),
+both pass in 1.4s and 1.2s
+([run2-diag2-fix-sketch.out](phase2-gate-2g3/run2-diag2-fix-sketch.out)).
+
+#### Fix options
+
+1. **Take the OOM monitor off the critical path.** Set it up in a
+   goroutine. After `cmd.Wait()`, use it only if it is ready within a short
+   bound, and bound the after-exit read (`oomKillIncreased`) the same way.
+   This is the sketch above. Simpler still: a command starts in its
+   runner's cgroup, so the runner could read `/proc/self/cgroup` once when
+   it starts rather than per command. The cost is a baseline OOM count
+   that may be read a little late, and attribution is best effort already.
+   A thread stuck in the kernel can still delay the runner's own exit, but
+   the job is reported first.
+2. **Reap whatever else happens.** Right after `cmd.Start()`, start a
+   goroutine that drains the pipes and calls `cmd.Wait()`. Have the main
+   path report the outcome when that goroutine finishes, even if a
+   post-start step has not returned, and settle an unsent start through
+   the existing pending-start path. This covers any later step that
+   blocks, including a slow jstart, but changes more of `Execute`.
+3. **Bound each step.** Give `CurrentIP`'s fallback a context deadline,
+   and make jstart wait for the client lock with `lockUnlessDone`. This
+   helps only steps that can be cancelled. A read stuck in the kernel
+   cannot be, so this alone would not have saved node-14-08.
+
+Option 1 is the smallest fix that covers this incident, and option 2 is
+the more robust one. `soakgate.py`'s excusal from 1c5e280e
+([above](#soakgate-rerun-the-47-runs-excused)) now hides a wr defect.
+Once the fix lands, narrow or revert it so that such runs count as
+doubles again.
 
 ### Files
 
@@ -538,6 +760,19 @@ Here the runner never got that far, so the runs count as doubles.
   [run2-diag-red-getrs.sh](phase2-gate-2g3/run2-diag-red-getrs.sh),
   [run2-diag-red-getrs.out](phase2-gate-2g3/run2-diag-red-getrs.out): the
   anomaly diagnosis.
+- [run2-diag2-sequences.txt](phase2-gate-2g3/run2-diag2-sequences.txt),
+  [run2-diag2-attempts.txt](phase2-gate-2g3/run2-diag2-attempts.txt),
+  [run2-diag2-host.txt](phase2-gate-2g3/run2-diag2-host.txt),
+  [run2-diag2-cgprobe.py](phase2-gate-2g3/run2-diag2-cgprobe.py),
+  [run2-diag2-red_node1408_test.go.txt](phase2-gate-2g3/run2-diag2-red_node1408_test.go.txt),
+  [run2-diag2-apply-seam.sh](phase2-gate-2g3/run2-diag2-apply-seam.sh),
+  [run2-diag2-run-red.sh](phase2-gate-2g3/run2-diag2-run-red.sh),
+  [run2-diag2-apply-fix-sketch.sh](phase2-gate-2g3/run2-diag2-apply-fix-sketch.sh),
+  [run2-diag2-red-head.out](phase2-gate-2g3/run2-diag2-red-head.out),
+  [run2-diag2-red-develop.out](phase2-gate-2g3/run2-diag2-red-develop.out),
+  [run2-diag2-fix-sketch.out](phase2-gate-2g3/run2-diag2-fix-sketch.out):
+  the [second diagnosis](#run-2-node-14-08-runners-second-diagnosis) of the
+  node-14-08 runners.
 - [run2-soakgate.txt](phase2-gate-2g3/run2-soakgate.txt),
   [run2-soakgate-rerun.txt](phase2-gate-2g3/run2-soakgate-rerun.txt),
   [run2-relburycheck.txt](phase2-gate-2g3/run2-relburycheck.txt),

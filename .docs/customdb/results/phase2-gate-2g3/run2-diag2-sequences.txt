@@ -1,0 +1,104 @@
+# 2g.3 Run 2, node-14-08, second diagnosis: what each runner logged after 'started executing'
+# Source: soak/run4/runnerlogs/26.12.16, every 'started executing' from 11:07:20 to 11:08:06 (the stop began 11:08:06).
+# 'pre' = started before 11:07:36, 'post' = at or after (second resolution). Messages after 'started executing' up to the
+# runner's next reservation, first three shown; the runner logs at info, so a successful jstart logs nothing.
+## 1. sequence classes
+     1 node-14-08 post  started executing > command ran OK
+    45 node-14-08 post  started executing > kill requested externally
+    27 node-14-08 post  started executing > kill requested externally > killed child of cmd
+     1 node-14-08 pre   started executing > command [...] failed 
+    40 node-14-08 pre   started executing > command ran OK
+    10 node-14-08 pre   started executing > command ran OK > runner exiting
+     4 node-14-08 pre   started executing > kill requested externally > killed child of cmd
+    15 other post       started executing > command [...] failed 
+     7 other post       started executing > command [...] failed > runner exiting
+  1219 other post       started executing > command ran OK
+  1147 other post       started executing > command ran OK > runner exiting
+    90 other post       started executing > kill requested externally > Execute err
+     1 other post       started executing > kill requested externally > failed to kill child of cmd
+  3178 other post       started executing > kill requested externally > killed child of cmd
+    27 other pre        started executing > command [...] failed 
+     3 other pre        started executing > command [...] failed > runner exiting
+  2269 other pre        started executing > command ran OK
+   343 other pre        started executing > command ran OK > runner exiting
+    15 other pre        started executing > kill requested externally > Execute err
+     1 other pre        started executing > kill requested externally > failed to kill child of cmd
+   340 other pre        started executing > kill requested externally > killed child of cmd
+# node-14-08 post 'command ran OK' (1) is pid 822020, started 11:07:36 but before 11:07:36.365 by its S marker.
+# node-14-08 pre 'kill requested externally > killed child of cmd' (4): same host, same stop, same kill path; all 4 went on
+# to 'jobqueue Execute(...)' and 'wr runner exiting', i.e. they reached cmd.Wait(). All 3,625 runs on other hosts that logged
+# the kill (started 11:07:20-11:08:06) went on to 'jobqueue Execute(...)' too: none stopped at the kill lines.
+
+## 2. the 72 stuck runs: start second, runner log, last line (nothing between 'started executing' and the kill lines)
+11:07:36 10-37-53.node-14-08.4115485 msg="kill requested externally"
+11:07:36 11-06-36.node-14-08.813271 msg="kill requested externally"
+11:07:37 10-37-53.node-14-08.4115243 msg="killed child of cmd"
+11:07:37 11-06-37.node-14-08.813619 msg="kill requested externally"
+11:07:38 10-37-53.node-14-08.4115333 msg="killed child of cmd"
+11:07:38 10-37-53.node-14-08.4115421 msg="killed child of cmd"
+11:07:38 11-06-37.node-14-08.813620 msg="killed child of cmd"
+11:07:39 10-37-53.node-14-08.4115266 msg="kill requested externally"
+11:07:39 10-37-53.node-14-08.4115508 msg="killed child of cmd"
+11:07:39 10-37-53.node-14-08.4115534 msg="kill requested externally"
+11:07:39 11-06-37.node-14-08.813635 msg="killed child of cmd"
+11:07:39 11-06-55.node-14-08.816030 msg="kill requested externally"
+11:07:40 10-37-53.node-14-08.4115245 msg="kill requested externally"
+11:07:40 10-37-53.node-14-08.4115424 msg="killed child of cmd"
+11:07:40 10-37-53.node-14-08.4115702 msg="kill requested externally"
+11:07:40 11-07-21.node-14-08.820122 msg="kill requested externally"
+11:07:41 10-37-53.node-14-08.4115640 msg="kill requested externally"
+11:07:41 11-06-28.node-14-08.811340 msg="killed child of cmd"
+11:07:41 11-06-30.node-14-08.812272 msg="kill requested externally"
+11:07:42 10-37-53.node-14-08.4115257 msg="kill requested externally"
+11:07:42 10-37-53.node-14-08.4115476 msg="kill requested externally"
+11:07:43 11-06-28.node-14-08.811379 msg="kill requested externally"
+11:07:43 11-06-36.node-14-08.813250 msg="kill requested externally"
+11:07:43 11-06-37.node-14-08.813643 msg="kill requested externally"
+11:07:43 11-07-21.node-14-08.820123 msg="kill requested externally"
+11:07:44 11-06-30.node-14-08.812264 msg="killed child of cmd"
+11:07:45 11-06-28.node-14-08.811339 msg="kill requested externally"
+11:07:45 11-06-35.node-14-08.812959 msg="kill requested externally"
+11:07:46 10-37-53.node-14-08.4115478 msg="kill requested externally"
+11:07:46 10-37-53.node-14-08.4115493 msg="kill requested externally"
+11:07:47 10-37-53.node-14-08.4115484 msg="kill requested externally"
+11:07:47 11-06-34.node-14-08.812952 msg="kill requested externally"
+11:07:47 11-06-36.node-14-08.813256 msg="kill requested externally"
+11:07:48 10-37-53.node-14-08.4115375 msg="kill requested externally"
+11:07:48 10-37-53.node-14-08.4115410 msg="kill requested externally"
+11:07:48 11-06-37.node-14-08.813621 msg="killed child of cmd"
+11:07:48 11-06-54.node-14-08.815776 msg="kill requested externally"
+11:07:48 11-07-01.node-14-08.817151 msg="kill requested externally"
+11:07:49 10-37-53.node-14-08.4115269 msg="killed child of cmd"
+11:07:49 11-06-30.node-14-08.812252 msg="kill requested externally"
+11:07:49 11-06-54.node-14-08.815808 msg="kill requested externally"
+11:07:50 10-37-53.node-14-08.4115346 msg="kill requested externally"
+11:07:50 10-37-53.node-14-08.4115372 msg="killed child of cmd"
+11:07:50 11-06-54.node-14-08.815783 msg="kill requested externally"
+11:07:50 11-07-01.node-14-08.817150 msg="kill requested externally"
+11:07:51 11-06-28.node-14-08.811331 msg="kill requested externally"
+11:07:51 11-06-28.node-14-08.811368 msg="kill requested externally"
+11:07:51 11-06-30.node-14-08.812282 msg="killed child of cmd"
+11:07:51 11-06-54.node-14-08.815777 msg="killed child of cmd"
+11:07:51 11-07-21.node-14-08.820124 msg="kill requested externally"
+11:07:52 11-06-36.node-14-08.813293 msg="kill requested externally"
+11:07:52 11-06-54.node-14-08.815788 msg="killed child of cmd"
+11:07:53 10-37-53.node-14-08.4115246 msg="killed child of cmd"
+11:07:53 11-06-28.node-14-08.811347 msg="killed child of cmd"
+11:07:53 11-06-30.node-14-08.812246 msg="kill requested externally"
+11:07:53 11-06-30.node-14-08.812270 msg="kill requested externally"
+11:07:53 11-06-54.node-14-08.815782 msg="killed child of cmd"
+11:07:54 11-06-55.node-14-08.816032 msg="killed child of cmd"
+11:07:56 10-37-53.node-14-08.4115215 msg="kill requested externally"
+11:07:56 10-37-53.node-14-08.4115473 msg="killed child of cmd"
+11:07:57 10-37-53.node-14-08.4115678 msg="kill requested externally"
+11:07:57 11-06-36.node-14-08.813255 msg="kill requested externally"
+11:07:58 10-37-53.node-14-08.4115619 msg="killed child of cmd"
+11:07:58 11-06-28.node-14-08.811329 msg="killed child of cmd"
+11:07:59 11-06-40.node-14-08.814113 msg="killed child of cmd"
+11:08:01 10-37-53.node-14-08.4115217 msg="kill requested externally"
+11:08:02 10-37-53.node-14-08.4115439 msg="killed child of cmd"
+11:08:02 10-37-53.node-14-08.4115523 msg="killed child of cmd"
+11:08:02 10-37-53.node-14-08.4115695 msg="killed child of cmd"
+11:08:04 10-37-53.node-14-08.4115486 msg="kill requested externally"
+11:08:04 10-37-53.node-14-08.4115628 msg="kill requested externally"
+11:08:05 11-06-35.node-14-08.812953 msg="killed child of cmd"

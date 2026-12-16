@@ -1,0 +1,69 @@
+# 2g.3 Run 2, node-14-08, second diagnosis: the host (read-only, as sb10, 2026-12-16 15:00-15:10 UTC)
+
+## 1. node-14-08: kernel and cgroup setup
+$ ssh node-14-08 'uname -r; stat -fc %T /sys/fs/cgroup; cat /proc/self/cgroup; cat /proc/cmdline'
+5.15.0-190-generic
+tmpfs                      (cgroup v1: /sys/fs/cgroup is a tmpfs of per-controller hierarchies)
+13:rdma:/
+12:perf_event:/
+11:pids:/user.slice/user-11346.slice/session-67478.scope
+10:cpuset:/
+9:net_cls,net_prio:/
+8:devices:/user.slice
+7:blkio:/
+6:hugetlb:/
+5:cpu,cpuacct:/
+4:misc:/
+3:freezer:/
+2:memory:/user.slice/user-11346.slice/session-67478.scope
+1:name=systemd:/user.slice/user-11346.slice/session-67478.scope
+BOOT_IMAGE=/vmlinuz-5.15.0-190-generic ... systemd.unified_cgroup_hierarchy=0 systemd.legacy_systemd_cgroup_controller ...
+up 112 days (booted 2026-08-26); load ~170-190 on 256 cpus at the time of reading
+
+# On 5.15, reading /proc/<pid>/cgroup runs proc_cgroup_show(), which takes cgroup_mutex (mutex_lock, an
+# uninterruptible wait) for the whole read. newCgroupOOMMonitor() makes this read for every command, between
+# 'started executing' and the jstart request. Then, per memory line, it reads <cgroupfs>/memory/<path>/memory.oom_control
+# (a kernfs open, under kernfs locks that cgroup mkdir/rmdir also take).
+
+## 2. kernels and cgroup mode of the 20 soak hosts that logged the stop's kill (uname -r; stat -fc %T /sys/fs/cgroup)
+# all cgroup v1 (tmpfs). node-14-08 shares 5.15.0-190 with node-14-20, node-13-27 and node-13-20, which had no stuck runner.
+node-13-07 5.15.0-179  node-13-09 5.15.0-204  node-13-10 5.15.0-204  node-13-11 5.15.0-191  node-13-16 5.15.0-177
+node-13-19 5.15.0-185  node-13-20 5.15.0-190  node-13-22 5.15.0-203  node-13-24 5.15.0-204  node-13-27 5.15.0-190
+node-14-08 5.15.0-190  node-14-10 5.15.0-204  node-14-12 5.15.0-204  node-14-13 5.15.0-204  node-14-17 5.15.0-204
+node-14-20 5.15.0-190  node-14-22 5.15.0-204  node-14-24 5.15.0-204  node-14-26 5.15.0-204  node-13-14 (no answer)
+
+## 3. Probe now: 45s of reading /proc/self/cgroup and /proc/self/stat every 20ms (cgprobe.py), three hosts at once
+# /proc/self/stat takes no cgroup lock and stays under 1ms everywhere; /proc/self/cgroup on node-14-08 waits up to
+# 69ms (a separate 60s run: 99.5ms), against 0.4ms and 3.9ms on two busy peers. cgroup_mutex is contended on
+# node-14-08 now; this does not show what held it for ~90s at 11:07:36.
+node-14-08 5.15.0-190-generic n 2209 cgroup ms p50 0.093 p99 0.251 max 69.161 | stat ms p50 0.045 p99 0.077 max 0.230 | load 192.91
+node-13-10 5.15.0-204-generic n 2230 cgroup ms p50 0.061 p99 0.252 max 0.390 | stat ms p50 0.043 p99 0.093 max 0.231 | load 179.45
+node-14-12 5.15.0-204-generic n 2226 cgroup ms p50 0.087 p99 0.254 max 3.931 | stat ms p50 0.053 p99 0.091 max 0.898 | load 164.16
+# /proc/cgroups num_cgroups (memory controller): node-14-08 1627, node-13-10 1842, node-14-20 2161, node-14-12 7541,
+# node-13-27 2218, node-13-20 1421: nothing unusual about node-14-08's cgroup count.
+
+## 4. Kernel and system logs: not readable
+# /var/log/syslog and /var/log/kern.log are root:adm 0640; journalctl shows only sb10's own user units
+# (Hint: not seeing messages from other users and the system); dmesg starts at 12:09:41 (run2-diag-node1408.txt, section 5).
+# The default hung-task warning needs 120s in D state; the stall was about 90-100s, so even root may find nothing.
+
+## 5. LSF jobs on node-14-08, 11:00-11:12 (bhist -n 5 -u all -m node-14-08 -a -l, every event in the window;
+##    other users' names and paths redacted)
+11:00:06 684077 userA Done successfully. The CPU time used is 252.6 seconds;
+11:00:06 684077 userA Post job process done successfully;
+11:00:48 683399 userB Done successfully. The CPU time used is 2922.3 seconds;
+11:00:48 683399 userB Post job process done successfully;
+11:00:48 684973 userB Dispatched 16 Task(s) on Host(s) <node-14-08> x16
+11:00:49 684973 userB Running (paths redacted)
+11:00:49 684973 userB Starting (Pid 610153);
+11:01:59 684973 userB Done successfully. The CPU time used is 637.3 seconds;
+11:01:59 684973 userB Post job process done successfully;
+11:04:15 676627 userC Done successfully. The CPU time used is 1489.6 seconds;
+11:04:15 676627 userC Post job process done successfully;
+11:09:27 679877 userD Done successfully. The CPU time used is 91.0 seconds;
+11:09:27 679877 userD Post job process done successfully;
+# No LSF job started or finished on node-14-08 from 11:04:15 to 11:09:27, so LSF made no job cgroup then (the query includes
+# sb10's bsubpack packs: none started or ended in the window). The one event near the stall is job 679877 (another user's
+# job, 100GB memory limit enforced by LSF cgroups, 10:46:32-11:09:27, 91s CPU) finishing at 11:09:27, just
+# after the stall ended (new runners there ran from 11:09:27, the stuck runners were gone by 11:09:39). Whether it held
+# cgroup_mutex is not known.

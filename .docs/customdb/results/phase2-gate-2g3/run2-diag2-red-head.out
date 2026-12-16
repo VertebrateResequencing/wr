@@ -1,0 +1,71 @@
+# ref=6ca3a102 (6ca3a102) host=farm22-hgi01 2026-12-16T15:17:45Z
+# go test -count=1 -timeout 8m -run 'TestRedN1408' -v .
+=== RUN   TestRedN1408BlockedPostStartStepExitZeroIsReported
+
+  Given a runner whose post-start step blocks and whose command exits 0 t=2026-12-16T15:18:09+0000 lvl=warn msg="recovering: opened database" db=/tmp/wrtest-51634-config-4030255941/.wr_development/db elapsed=5ms caller=clog.go:338
+t=2026-12-16T15:18:09+0000 lvl=warn msg="recovering: decoded live jobs" jobs=0 runStates=0 elapsed=0s caller=clog.go:338
+t=2026-12-16T15:18:09+0000 lvl=warn msg="recovering: built dependency-group state" memberships=0 elapsed=0s caller=clog.go:338
+t=2026-12-16T15:18:09+0000 lvl=warn msg="recovering prior state" total=0 caller=clog.go:338
+t=2026-12-16T15:18:09+0000 lvl=warn msg="recovering: prior state recovered" restored=0 total=0 caller=clog.go:338
+✔✔✔✔✔✔✔
+    the runner waits for it and reports it complete within the bound ✘t=2026-12-16T15:18:29+0000 lvl=warn msg="add wait" n=1 p50=1.147ms p99=1.147ms max=1.175ms caller=clog.go:338
+t=2026-12-16T15:18:29+0000 lvl=warn msg="reservation wait" n=1 p50=768µs p99=768µs max=768µs notDurable=0 abandoned=0 caller=clog.go:338
+t=2026-12-16T15:18:29+0000 lvl=warn msg="db writer" writer=log batches=5 records=8 bytes=3153 meanSync=757µs maxSync=1.025ms interval=1m0s caller=clog.go:338
+t=2026-12-16T15:18:29+0000 lvl=warn msg="db writer" writer=fold txs=1 items=1 meanHold=2.055ms maxHold=2.055ms maxLag=1.284ms interval=1m0s caller=clog.go:338
+
+
+
+Failures:
+
+  * /tmp/sb10-n1408/6ca3a102/jobqueue/red_node1408_test.go 
+  Line 202:
+  Expected: nil
+  Actual:   'Execute did not return'
+
+
+8 total assertions
+
+--- FAIL: TestRedN1408BlockedPostStartStepExitZeroIsReported (20.27s)
+=== RUN   TestRedN1408BlockedPostStartStepStopKill
+
+  Given a runner blocked after start whose command exits 0 before a clean stop t=2026-12-16T15:18:29+0000 lvl=warn msg="recovering: opened database" db=/tmp/wrtest-51634-config-132804474/.wr_development/db elapsed=4ms caller=clog.go:338
+t=2026-12-16T15:18:29+0000 lvl=warn msg="recovering: decoded live jobs" jobs=0 runStates=0 elapsed=0s caller=clog.go:338
+t=2026-12-16T15:18:29+0000 lvl=warn msg="recovering: built dependency-group state" memberships=0 elapsed=0s caller=clog.go:338
+t=2026-12-16T15:18:29+0000 lvl=warn msg="recovering prior state" total=0 caller=clog.go:338
+t=2026-12-16T15:18:29+0000 lvl=warn msg="recovering: prior state recovered" restored=0 total=0 caller=clog.go:338
+✔✔✔✔✔✔✔t=2026-12-16T15:18:29+0000 lvl=warn msg="add wait" n=1 p50=858µs p99=858µs max=858µs caller=clog.go:338
+t=2026-12-16T15:18:29+0000 lvl=warn msg="reservation wait" n=1 p50=602µs p99=602µs max=602µs notDurable=0 abandoned=0 caller=clog.go:338
+
+    it is reported, and is complete after a restart t=2026-12-16T15:18:29+0000 lvl=warn msg="kill requested externally" jobkey=4fac157c8c4be643e89300f9c0081d6e caller=clog.go:338
+t=2026-12-16T15:18:49+0000 lvl=warn msg="db writer" writer=log batches=3 records=5 bytes=2797 meanSync=739µs maxSync=965µs interval=1m0s caller=clog.go:338
+t=2026-12-16T15:18:49+0000 lvl=warn msg="db writer" writer=fold txs=1 items=1 meanHold=1.524ms maxHold=1.524ms maxLag=969µs interval=1m0s caller=clog.go:338
+t=2026-12-16T15:18:50+0000 lvl=warn msg="could not report command start to server; keeping the healthy command running and re-reporting in the background" jobkey=4fac157c8c4be643e89300f9c0081d6e err="send time out" caller=clog.go:338
+t=2026-12-16T15:18:52+0000 lvl=warn msg="could not touch" jobkey=4fac157c8c4be643e89300f9c0081d6e err="send time out" caller=clog.go:338
+t=2026-12-16T15:18:53+0000 lvl=warn msg="could not touch" jobkey=4fac157c8c4be643e89300f9c0081d6e err="send time out" caller=clog.go:338
+t=2026-12-16T15:18:55+0000 lvl=warn msg="could not report command start to server; will keep retrying" jobkey=4fac157c8c4be643e89300f9c0081d6e err="send time out" caller=clog.go:338
+t=2026-12-16T15:18:56+0000 lvl=warn msg="could not report command start to server; will keep retrying" jobkey=4fac157c8c4be643e89300f9c0081d6e err="send time out" caller=clog.go:338
+t=2026-12-16T15:18:56+0000 lvl=eror msg="failed to update server with cmd's final state" jobkey=4fac157c8c4be643e89300f9c0081d6e err="send time out" caller=clog.go:344
+t=2026-12-16T15:18:58+0000 lvl=warn msg="could not touch" jobkey=4fac157c8c4be643e89300f9c0081d6e err="send time out" caller=clog.go:338
+t=2026-12-16T15:18:58+0000 lvl=warn msg="could not touch" jobkey=4fac157c8c4be643e89300f9c0081d6e err="object closed" caller=clog.go:338
+t=2026-12-16T15:19:13+0000 lvl=warn msg="tried to reconnect to server but failed" jobkey=4fac157c8c4be643e89300f9c0081d6e err="jobqueue Connect(): could not reach the server" caller=clog.go:338
+t=2026-12-16T15:19:33+0000 lvl=warn msg="tried to reconnect to server but failed" jobkey=4fac157c8c4be643e89300f9c0081d6e err="jobqueue Connect(): could not reach the server" caller=clog.go:338
+t=2026-12-16T15:19:49+0000 lvl=warn msg="tried to reconnect to server but failed" jobkey=4fac157c8c4be643e89300f9c0081d6e err="jobqueue Connect(): could not reach the server" caller=clog.go:338
+    red_node1408_test.go:316: kills requested by the manager: 1
+✘
+
+
+Failures:
+
+  * /tmp/sb10-n1408/6ca3a102/jobqueue/red_node1408_test.go 
+  Line 318:
+  Expected: nil
+  Actual:   'Execute did not return'
+
+
+16 total assertions
+
+--- FAIL: TestRedN1408BlockedPostStartStepStopKill (80.11s)
+FAIL
+FAIL	github.com/VertebrateResequencing/wr/jobqueue	100.396s
+FAIL
+# exit=1

@@ -1,0 +1,337 @@
+/*******************************************************************************
+ * Copyright (c) 2026 Genome Research Ltd.
+ *
+ * Author: Sendu Bala <sb10@sanger.ac.uk>
+ *
+ * Permission is hereby granted, free of charge, to any person obtaining
+ * a copy of this software and associated documentation files (the
+ * "Software"), to deal in the Software without restriction, including
+ * without limitation the rights to use, copy, modify, merge, publish,
+ * distribute, sublicense, and/or sell copies of the Software, and to
+ * permit persons to whom the Software is furnished to do so, subject to
+ * the following conditions:
+ *
+ * The above copyright notice and this permission notice shall be included
+ * in all copies or substantial portions of the Software.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
+ * EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+ * MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
+ * IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+ * CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,
+ * TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
+ * SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+ ******************************************************************************/
+
+package jobqueue
+
+// Red tests for the 2g.3 Run 2 node-14-08 doubles (second diagnosis). They
+// need the test-only seam that apply-seam.sh adds (cgroupOOMMonitorHook), which
+// stands in for newCgroupOOMMonitor's reads of /proc/<pid>/cgroup and the
+// cgroup's OOM counter: on a cgroup v1 host running kernel 5.15 the first takes
+// cgroup_mutex, an uninterruptible kernel wait with no bound.
+
+import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	jqs "github.com/VertebrateResequencing/wr/jobqueue/scheduler"
+	. "github.com/smartystreets/goconvey/convey"
+)
+
+// n1408Wait bounds each wait. The command exits at once and the touch interval
+// is 50ms, so a runner that waits for its command reports within a second;
+// 20s is the bound the sibling stop tests use.
+const n1408Wait = 20 * time.Second
+
+var errN1408Timeout = errors.New("Execute did not return")
+
+// n1408BlockedMonitor returns a cgroupOOMMonitorHook that records the command's
+// pid and then blocks until release is closed, as a read of /proc/<pid>/cgroup
+// blocked in the kernel would.
+func n1408BlockedMonitor(release <-chan struct{}, pid *atomic.Int64) func(int) (*cgroupOOMMonitor, error) {
+	return func(p int) (*cgroupOOMMonitor, error) {
+		pid.Store(int64(p))
+		<-release
+
+		return nil, os.ErrNotExist
+	}
+}
+
+// n1408IsZombie reports whether pid is a process that has exited but has not
+// been waited for.
+func n1408IsZombie(pid int) bool {
+	data, err := os.ReadFile(filepath.Join("/proc", strconv.Itoa(pid), "stat"))
+	if err != nil {
+		return false
+	}
+
+	s := string(data)
+
+	i := strings.LastIndexByte(s, ')')
+	if i < 0 || i+2 >= len(s) {
+		return false
+	}
+
+	return s[i+2] == 'Z'
+}
+
+// n1408ExitedWithin reports whether, within d, the hook has been entered (so
+// the post-start step is blocked) and the command has exited: it is a zombie,
+// or it is gone because the runner has already waited for it.
+func n1408ExitedWithin(pid *atomic.Int64, d time.Duration) bool {
+	deadline := time.Now().Add(d)
+	for time.Now().Before(deadline) {
+		if p := pid.Load(); p > 0 {
+			if _, err := os.Stat(filepath.Join("/proc", strconv.Itoa(int(p)))); err != nil || n1408IsZombie(int(p)) {
+				return true
+			}
+		}
+
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	return false
+}
+
+func n1408Job(dir, repGroup string) *Job {
+	cwd := filepath.Join(dir, "job")
+	if err := os.MkdirAll(cwd, 0o700); err != nil {
+		panic(err)
+	}
+
+	return &Job{
+		Cmd: "touch " + filepath.Join(dir, "exited") + "; exit 0", Cwd: cwd, CwdMatters: true,
+		RepGroup: repGroup, ReqGroup: repGroup,
+		Requirements: &jqs.Requirements{RAM: 10, Time: time.Minute, Cores: 0, Other: make(map[string]string)},
+	}
+}
+
+// n1408Drain waits, for a bounded time, for an Execute that was blocked to
+// finish once released, so a failing test leaves nothing running.
+func n1408Drain(executed <-chan error) {
+	select {
+	case <-executed:
+	case <-time.After(3 * n1408Wait):
+	}
+}
+
+func n1408Await(executed <-chan error) error {
+	select {
+	case err := <-executed:
+		return err
+	case <-time.After(n1408Wait):
+		return errN1408Timeout
+	}
+}
+
+// TestRedN1408BlockedPostStartStepExitZeroIsReported: a command that exits 0
+// while the runner's post-start step (the cgroup OOM monitor setup) is blocked
+// must still be waited for and reported complete within a bound.
+func TestRedN1408BlockedPostStartStepExitZeroIsReported(t *testing.T) {
+	if runnermode || servermode {
+		return
+	}
+
+	ctx := context.Background()
+	config, serverConfig, addr, _, clientConnectTime := jobqueueTestInit(false)
+	serverConfig.Timings.TouchInterval = 50 * time.Millisecond
+
+	Convey("Given a runner whose post-start step blocks and whose command exits 0", t, func() {
+		server, _, token, err := serve(ctx, serverConfig)
+		So(err, ShouldBeNil)
+
+		defer server.Stop(ctx, true)
+
+		jq, err := Connect(addr, config.ManagerCAFile, config.ManagerCertDomain, token, clientConnectTime)
+		So(err, ShouldBeNil)
+
+		defer disconnect(jq)
+
+		release := make(chan struct{})
+
+		var (
+			pid         atomic.Int64
+			releaseOnce sync.Once
+		)
+
+		doRelease := func() { releaseOnce.Do(func() { close(release) }) }
+		defer doRelease()
+
+		jq.cgroupOOMMonitorHook = n1408BlockedMonitor(release, &pid)
+
+		const repGroup = "n1408_blocked_post_start"
+
+		dir := t.TempDir()
+
+		added, _, err := jq.Add([]*Job{n1408Job(dir, repGroup)}, os.Environ(), true)
+		So(err, ShouldBeNil)
+		So(added, ShouldEqual, 1)
+
+		reserved, err := jq.Reserve(2 * time.Second)
+		So(err, ShouldBeNil)
+		So(reserved, ShouldNotBeNil)
+
+		executed := make(chan error, 1)
+
+		go func() { executed <- jq.Execute(ctx, reserved, "/bin/sh") }()
+
+		// the post-start step is blocked and the command has exited 0
+		So(n1408ExitedWithin(&pid, n1408Wait), ShouldBeTrue)
+
+		Convey("the runner waits for it and reports it complete within the bound", func() {
+			execErr := n1408Await(executed)
+
+			stillZombie := n1408IsZombie(int(pid.Load()))
+
+			// let a blocked Execute finish, so the test leaves nothing behind
+			doRelease()
+
+			if errors.Is(execErr, errN1408Timeout) {
+				n1408Drain(executed)
+			}
+
+			So(execErr, ShouldBeNil)
+			So(stillZombie, ShouldBeFalse)
+
+			jobs, errg := jq.GetByRepGroup(repGroup, false, 0, "", false, false)
+			So(errg, ShouldBeNil)
+			So(len(jobs), ShouldEqual, 1)
+			So(jobs[0].State, ShouldEqual, JobStateComplete)
+		})
+	})
+}
+
+// TestRedN1408BlockedPostStartStepStopKill is the node-14-08 case: the post-
+// start step blocks, the command exits 0, then a clean stop's kill reaches the
+// runner through its touch loop. The runner must still wait for the command
+// and report it, so the job is complete after a restart rather than run again.
+func TestRedN1408BlockedPostStartStepStopKill(t *testing.T) {
+	if runnermode || servermode {
+		return
+	}
+
+	ctx := context.Background()
+	config, serverConfig, addr, _, clientConnectTime := jobqueueTestInit(false)
+	serverConfig.Timings.TouchInterval = 50 * time.Millisecond
+	serverConfig.dontWipeDevDB = true
+
+	Convey("Given a runner blocked after start whose command exits 0 before a clean stop", t, func() {
+		inShutdown := make(chan struct{})
+		releaseShutdown := make(chan struct{})
+
+		var shutdownOnce sync.Once
+
+		shutdownRunnersWaitHook = func() {
+			close(inShutdown)
+			<-releaseShutdown
+		}
+
+		defer func() { shutdownRunnersWaitHook = nil }()
+
+		server, _, token, err := serve(ctx, serverConfig)
+		So(err, ShouldBeNil)
+
+		jq, err := Connect(addr, config.ManagerCAFile, config.ManagerCertDomain, token, clientConnectTime)
+		So(err, ShouldBeNil)
+
+		defer disconnect(jq)
+
+		var kills atomic.Int32
+
+		jq.beforeServerKillHook = func() { kills.Add(1) }
+
+		release := make(chan struct{})
+
+		var (
+			pid         atomic.Int64
+			releaseOnce sync.Once
+		)
+
+		doRelease := func() { releaseOnce.Do(func() { close(release) }) }
+		defer doRelease()
+
+		jq.cgroupOOMMonitorHook = n1408BlockedMonitor(release, &pid)
+
+		const repGroup = "n1408_blocked_post_start_stop"
+
+		dir := t.TempDir()
+
+		added, _, err := jq.Add([]*Job{n1408Job(dir, repGroup)}, os.Environ(), true)
+		So(err, ShouldBeNil)
+		So(added, ShouldEqual, 1)
+
+		reserved, err := jq.Reserve(2 * time.Second)
+		So(err, ShouldBeNil)
+		So(reserved, ShouldNotBeNil)
+
+		executed := make(chan error, 1)
+
+		go func() { executed <- jq.Execute(ctx, reserved, "/bin/sh") }()
+
+		So(n1408ExitedWithin(&pid, n1408Wait), ShouldBeTrue)
+
+		stopped := make(chan struct{})
+
+		go func() {
+			server.Stop(ctx, true)
+			close(stopped)
+		}()
+
+		// a runner that has already reported has nothing for the stop to wait
+		// for, so either is fine here
+		select {
+		case <-inShutdown:
+		case <-stopped:
+		case <-time.After(n1408Wait):
+		}
+
+		Convey("it is reported, and is complete after a restart", func() {
+			execErr := n1408Await(executed)
+
+			stillZombie := n1408IsZombie(int(pid.Load()))
+			killed := kills.Load()
+
+			shutdownOnce.Do(func() { close(releaseShutdown) })
+			<-stopped
+
+			shutdownRunnersWaitHook = nil
+
+			doRelease()
+
+			if errors.Is(execErr, errN1408Timeout) {
+				n1408Drain(executed)
+			}
+
+			// on HEAD the stop's kill reaches the blocked runner (killed > 0);
+			// a runner that waited for its command at once may report first
+			t.Logf("kills requested by the manager: %d", killed)
+
+			So(execErr, ShouldBeNil)
+			So(stillZombie, ShouldBeFalse)
+
+			server, _, token, err = serve(ctx, serverConfig)
+			So(err, ShouldBeNil)
+
+			defer server.Stop(ctx, true)
+
+			jq2, errc := Connect(addr, config.ManagerCAFile, config.ManagerCertDomain, token, clientConnectTime)
+			So(errc, ShouldBeNil)
+
+			defer disconnect(jq2)
+
+			jobs, errg := jq2.GetByRepGroup(repGroup, false, 0, "", false, false)
+			So(errg, ShouldBeNil)
+			So(len(jobs), ShouldEqual, 1)
+			So(jobs[0].State, ShouldEqual, JobStateComplete)
+		})
+	})
+}
