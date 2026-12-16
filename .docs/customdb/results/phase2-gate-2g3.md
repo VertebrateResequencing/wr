@@ -287,6 +287,51 @@ Not gate criteria:
   [run3-analyse.sh](phase2-gate-2g3/run3-analyse.sh): the launcher and
   analysis scripts.
 
+### Independent review
+
+A clean-context reviewer re-derived the verdict from the raw tree on
+2026-12-16 and agrees: passed. Evidence is in
+`/nfs/users/nfs_s/sb10/2g3r3-review/`.
+
+- Tools: a fresh `git archive 0bc21e7b`, whose `developers/soak/` equals
+  the version before 1c5e280e (`git diff 1c5e280e^ HEAD --
+  developers/soak/` is empty). Rerun on farm22-hgi01 with `dbstart` on a
+  local `/tmp` copy of the store, they reproduce `soakgate.txt`,
+  `relburycheck.txt`, `markers.txt`, `doubles.txt`/`doubles.tsv` and
+  `runnerlogs.txt` byte for byte, and `dbstart.tsv` to the same md5.
+- Doubles: an awk pass over the raw markers, keyed on kind and id, finds
+  the same single run after an exit 0 and no overlap. Its runner log shows
+  "killed by user request; killing the cmd also failed: os: process already
+  finished" for its own reservation, a line Execute writes only after
+  `cmd.Wait()` returns, so it is the excused stop race and not the
+  node-14-08 block.
+- Runner fix: each of the 2,099,887 "started executing" lines in the 81,370
+  runner logs has a terminal line ("command ran OK", an `Execute(...)`
+  outcome or an exit-code line) before the runner's next reservation. Each
+  non-empty log ends in "wr runner exiting" or "could not reach the server";
+  17 are empty. The 25,947 kill requests end in 25,943 kills and 4 "command
+  ran OK". node-14-08 ran 2,138 runners with no exception.
+- `wr status`: each of the 18 starts has B, A, C and B2 readings 1.0s to
+  3.1s after the start was recorded, all `rc=0`; B at most 1,649ms, C at
+  most 69ms.
+- Scale and schedule: RUN at least 6,000 in 149 of 156 samples from
+  17:41:25, median 6,109.5, peak 7,995; 3h00m56s. The 11 scheduled stops
+  follow `RESTART_KINDS`. Each injector's tag is on one stop and one start
+  (two for the two burst kills), `watcher.log` has one line per `crashon`
+  trigger, and `rundep` made 40 instances, so each injector ran once.
+- Binary: `wr.real` and bsubpack carry `vcs.revision` d25bd57 (the export,
+  which matches `0bc21e7b` file for file), with dc92989c's
+  `startOOMMonitor` in `wr.real`. It was written at 17:16:06, before the
+  first start, and not changed after.
+- Evidence files: every `run3-*` copy matches its raw source or the
+  reviewer's own output, and none holds a token.
+
+Two notes, neither a gate failure. `statustime.sh`'s wal-backlog column
+logged `history.bolt` not found at every stop and start, as the Phase 2
+store has no such file, so the backlog size at each timing is not recorded;
+the timings still ran 1-3s after each start. The 5,932 dip at 18:53:38
+came with the 18:53 burst, 36s before the crashon-burst kill.
+
 ## Run 2: 2026-12-16, 09d5231a
 
 Run on Wednesday 2026-12-16 from farm22-wrstat01 on LSF queue `normal`,

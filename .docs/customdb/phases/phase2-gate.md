@@ -91,7 +91,27 @@ independent of history size (owner ruling, 2026-11-18).
   runner is fixed and the rule reverted
   ([results](../results/phase2-gate-2g3.md#the-runner-fix)), and Run 3
   is that rerun.
-- [ ] reviewed
+- [x] reviewed
+  - Independent re-derivation of Run 3, 2026-12-16 (evidence
+    `/nfs/users/nfs_s/sb10/2g3r3-review/`): the soak tools of a fresh
+    `git archive 0bc21e7b`, equal to those before 1c5e280e, rerun on the raw
+    tree with `dbstart` on a local copy of the store, reproduce
+    `soakgate.txt`, `relburycheck.txt`, `markers`, `doubles` and
+    `runnerlogs` byte for byte, and `dbstart.tsv` to the same md5. An awk
+    pass over the raw markers finds the same one run after an exit 0; its
+    runner reached `cmd.Wait()` and logged "killed by user request", so it
+    is the excused stop race, not the node-14-08 pattern. Every one of the
+    2,099,887 "started executing" lines in the 81,370 runner logs has a
+    terminal line before the runner's next reservation, and all 25,947 kill
+    requests end in a kill (25,943) or "command ran OK" (4). The 18 starts
+    each have B, A, C and B2 readings, all `rc=0` (B at most 1,649ms, C at
+    most 69ms). RUN is at least 6,000 in 149 of 156 samples from 17:41:25
+    (median 6,109.5, peak 7,995) over 3h00m56s; the 11 scheduled stops
+    follow `RESTART_KINDS` and each injector fired once. `wr.real` and
+    bsubpack carry `vcs.revision` d25bd57 (the export, which matches
+    `0bc21e7b` file for file and has dc92989c's OOM monitor change), built
+    at 17:16:06, before the first start, and never changed. The committed
+    `run3-*` files match the raw data and hold no secrets.
 
 ### Item 2g.4: make speed-full
 
