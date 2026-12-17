@@ -583,9 +583,8 @@ func boltOpenErrorThatIsNotCorruption(err error, dbFile string) error {
 // once the reported problem is resolved if it is ErrDBUnreadable, or put the
 // bbolt file back at dbFile and remove ".converting" to keep using it. A
 // manager start adds that it is to start wr again (see startAdvice). One whose
-// refusal says what to do already (see startAdvice), or that a manager start
-// advises itself, as errNotStoreOrFile, is returned unchanged, as is
-// errConvertDBFileTaken, whose advice to move away what is at dbFile is the
+// refusal says what to do already (see startAdvice) is returned unchanged, as
+// is errConvertDBFileTaken, whose advice to move away what is at dbFile is the
 // only way to resume.
 func (c *boltConversion) failedLeft(err error) error {
 	failure := c.failed(err)
@@ -593,7 +592,7 @@ func (c *boltConversion) failedLeft(err error) error {
 		return failure
 	}
 
-	if errors.Is(failure, errNotStoreOrFile) || errors.Is(failure, errConvertDBFileTaken) {
+	if errors.Is(failure, errConvertDBFileTaken) {
 		return failure
 	}
 

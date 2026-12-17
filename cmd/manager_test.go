@@ -301,6 +301,7 @@ func TestManagerCompactReportsSizes(t *testing.T) {
 		dir := t.TempDir()
 		config = &internal.Config{
 			ManagerDBFile:    filepath.Join(dir, "db"),
+			ManagerDBBkFile:  filepath.Join(dir, "db_bk"),
 			ManagerTokenFile: filepath.Join(dir, "client.token"),
 		}
 		caFile = filepath.Join(dir, "ca.pem")
@@ -308,16 +309,25 @@ func TestManagerCompactReportsSizes(t *testing.T) {
 		exitCode := -1
 		managerCompactExit = func(code int) { exitCode = code }
 
-		stats := jobqueue.CompactStats{BeforeSize: 2500000, AfterSize: 1200000}
-		compactDBFile = func(string, string) (jobqueue.CompactStats, error) { return stats, nil }
+		var compactedDB, compactedBk string
 
-		Convey("with its sizes before and after", func() {
+		stats := jobqueue.CompactStats{BeforeSize: 2500000, AfterSize: 1200000}
+		compactDBFile = func(dbFile, dbBkFile string) (jobqueue.CompactStats, error) {
+			compactedDB, compactedBk = dbFile, dbBkFile
+
+			return stats, nil
+		}
+
+		Convey("with its sizes before and after, having compacted the configured database, keeping what its "+
+			"configured backup location needs", func() {
 			logged := clog.ToBufferAtLevel("info")
 
 			managerCompactCmd.Run(managerCompactCmd, nil)
 
 			So(exitCode, ShouldEqual, -1)
 			So(logged.String(), ShouldContainSubstring, "compacted "+config.ManagerDBFile+": 2.5 MB -> 1.2 MB")
+			So(compactedDB, ShouldEqual, config.ManagerDBFile)
+			So(compactedBk, ShouldEqual, config.ManagerDBBkFile)
 		})
 	})
 }

@@ -1073,6 +1073,10 @@ func (queue *Queue) readyItemData() []any {
 		}
 	}
 
+	// Recording starts before the read lock is released: items leave ready
+	// only under the write lock, so none can leave between the copy and the
+	// start of recording, where it would be in data yet never recorded as a
+	// leaver.
 	queue.readyQueue.recordLeavers()
 	queue.mutex.RUnlock()
 

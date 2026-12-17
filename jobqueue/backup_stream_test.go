@@ -109,6 +109,13 @@ const (
 	// unfetched backup to be abandoned fails.
 	backupStreamTestLongIdle = 10 * time.Minute
 	backupStreamTestStopWait = time.Minute
+
+	// backupStreamTestFetchWait is how long a whole backup fetch may take:
+	// these backups are a few chunks of a few KiB, each fetched in well under
+	// a second, so a fetch still going after a minute, as one waiting forever
+	// for the client's lock or for a producer no one releases would be, has
+	// hung.
+	backupStreamTestFetchWait = time.Minute
 )
 
 var (
@@ -141,7 +148,7 @@ func TestBackupStreamLifecycle(t *testing.T) {
 		server, _, token, err := serve(ctx, serverConfig)
 		So(err, ShouldBeNil)
 
-		defer server.Stop(ctx, true)
+		defer backupStreamStopWithin(ctx, server)
 
 		jq, err := Connect(addr, config.ManagerCAFile, config.ManagerCertDomain, token, clientConnectTime)
 		So(err, ShouldBeNil)
@@ -165,7 +172,7 @@ func TestBackupStreamLifecycle(t *testing.T) {
 			So(err, ShouldNotBeNil)
 			So(err.Error(), ShouldContainSubstring, errBackupStreamUnknown.Error())
 
-			So(jq.BackupDB(path), ShouldBeNil)
+			So(backupStreamFetchWithin(jq, path), ShouldBeNil)
 			assertStoreFileLiveJobs(path, 1)
 		})
 
@@ -203,8 +210,9 @@ func TestBackupStreamLifecycle(t *testing.T) {
 
 		Convey("a backup the client fails to write is ended at once, so it no longer counts "+
 			"towards maxBackupStreams", func() {
-			So(jq.fetchBackup(backupStreamFailingWriter{err: errBackupStreamTestWrite}), ShouldEqual,
-				errBackupStreamTestWrite)
+			So(backupStreamWithin("Client.fetchBackup", backupStreamTestFetchWait, func() error {
+				return jq.fetchBackup(backupStreamFailingWriter{err: errBackupStreamTestWrite})
+			}), ShouldEqual, errBackupStreamTestWrite)
 
 			backupStreamAssertNoneHeld(jq)
 		})
@@ -215,7 +223,7 @@ func TestBackupStreamLifecycle(t *testing.T) {
 			realSock := jq.sock
 			jq.sock = &backupStreamChunkTimeoutSocket{Socket: realSock, ch: jq.ch}
 
-			err := jq.BackupDB(path)
+			err := backupStreamFetchWithin(jq, path)
 
 			jq.sock = realSock
 
@@ -227,19 +235,7 @@ func TestBackupStreamLifecycle(t *testing.T) {
 		Convey("a manager stops promptly while a backup is part fetched", func() {
 			backupStreamFetchChunk(jq, backupStreamStart(jq), 0)
 
-			stopped := make(chan struct{})
-
-			go func() {
-				defer close(stopped)
-
-				server.Stop(ctx, true)
-			}()
-
-			select {
-			case <-stopped:
-			case <-time.After(backupStreamTestStopWait):
-				So("manager stop waited for the unfetched backup", ShouldBeEmpty)
-			}
+			backupStreamStopWithin(ctx, server)
 		})
 
 		Convey("no more than maxBackupStreams backups can be fetched at once", func() {
@@ -264,7 +260,7 @@ func TestBackupStreamLifecycle(t *testing.T) {
 			So(err, ShouldNotBeNil)
 			So(err.Error(), ShouldContainSubstring, errBackupStreamUnknown.Error())
 
-			So(jq.BackupDB(path), ShouldBeNil)
+			So(backupStreamFetchWithin(jq, path), ShouldBeNil)
 			assertStoreFileLiveJobs(path, 1)
 		})
 
@@ -312,6 +308,38 @@ func setBackupStreamIdleTimeout(timeout time.Duration) {
 	backupStreamIdleTimeout = timeout
 }
 
+// backupStreamStopWithin stops server, failing the test if the stop takes
+// longer than backupStreamTestStopWait, as one waiting for an unfetched backup
+// to be abandoned would.
+func backupStreamStopWithin(ctx context.Context, server *Server) {
+	backupStreamWithin("the manager's stop", backupStreamTestStopWait, func() struct{} {
+		server.Stop(ctx, true)
+
+		return struct{}{}
+	})
+}
+
+// backupStreamWithin returns what fn returns, failing the test, without
+// waiting further, if fn has not returned within limit, naming what as what
+// hung, so that a hang fails at once and not at the package's timeout. fn runs
+// on its own goroutine, so it must make no assertions.
+func backupStreamWithin[T any](what string, limit time.Duration, fn func() T) T {
+	done := make(chan T, 1)
+
+	go func() { done <- fn() }()
+
+	select {
+	case v := <-done:
+		return v
+	case <-time.After(limit):
+		So(what+" had not returned after "+limit.String(), ShouldBeEmpty)
+
+		var zero T
+
+		return zero
+	}
+}
+
 // backupStreamStart has jq's manager start a backup, returning its id.
 func backupStreamStart(jq *Client) string {
 	resp, err := backupStreamRequest(jq, "", 0)
@@ -349,6 +377,14 @@ func backupStreamShortenIdle(server *Server, id string) {
 	So(st, ShouldNotBeNil)
 
 	st.idleTimeout = backupStreamTestIdle
+}
+
+// backupStreamFetchWithin returns the error of jq.BackupDB(path), failing the
+// test if it takes longer than backupStreamTestFetchWait.
+func backupStreamFetchWithin(jq *Client, path string) error {
+	return backupStreamWithin("Client.BackupDB", backupStreamTestFetchWait, func() error {
+		return jq.BackupDB(path)
+	})
 }
 
 // backupStreamAssertNoneHeld asserts that jq's manager holds no backup that
@@ -434,7 +470,7 @@ func backupStreamAssertExactFetch(jq *Client, path string, size int) {
 	Reset(func() { backupProduceHook.Store(nil) })
 	backupProduceHook.Store(&produce)
 
-	So(jq.BackupDB(path), ShouldBeNil)
+	So(backupStreamFetchWithin(jq, path), ShouldBeNil)
 
 	got, err := os.ReadFile(path)
 	So(err, ShouldBeNil)
@@ -459,7 +495,7 @@ func backupStreamAssertFailedFetch(jq *Client, dir string, failure error) {
 	Reset(func() { backupProduceHook.Store(nil) })
 	backupProduceHook.Store(&produce)
 
-	So(jq.BackupDB(filepath.Join(dir, "mydb.db")), ShouldNotBeNil)
+	So(backupStreamFetchWithin(jq, filepath.Join(dir, "mydb.db")), ShouldNotBeNil)
 
 	entries, err := os.ReadDir(dir)
 	So(err, ShouldBeNil)

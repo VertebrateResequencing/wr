@@ -856,6 +856,20 @@ func TestCloudDeployUploadsLocalDB(t *testing.T) {
 			soDirHoldsOnly(dir, append([]string{"db"}, names...)...)
 		})
 
+		Convey("with a store directory as its db file and a user's empty directory beside it named as an export "+
+			"file wr makes, removing stale exports leaves it, as wr makes only files there", func() {
+			So(os.Mkdir(config.ManagerDBFile, ownerReadWriteExecute), ShouldBeNil)
+
+			mine := filepath.Join(dir, "db"+exportFileInfix+"1234")
+			So(os.Mkdir(mine, ownerReadWriteExecute), ShouldBeNil)
+
+			removeStaleExports(context.Background(), config.ManagerDBFile)
+
+			info, err := os.Stat(mine)
+			So(err, ShouldBeNil)
+			So(info.IsDir(), ShouldBeTrue)
+		})
+
 		Convey("with a store directory as its db file, another deploy's upload step while this one uploads "+
 			"leaves this one's export file", func() {
 			So(os.Mkdir(config.ManagerDBFile, ownerReadWriteExecute), ShouldBeNil)

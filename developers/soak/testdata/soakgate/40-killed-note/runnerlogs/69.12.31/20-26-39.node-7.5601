@@ -1,0 +1,5 @@
+t=1969-12-31T20:26:40-0500 lvl=info msg="reserved a job" key=7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a cmd="/soak/prodsim-1/psimjob.sh portal_sort V.1 1.0 100 2" attempts=0
+t=1969-12-31T20:26:40-0500 lvl=info msg="will start executing" key=7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a cmd="/soak/prodsim-1/psimjob.sh portal_sort V.1 1.0 100 2"
+t=1969-12-31T20:26:40-0500 lvl=info msg="started executing" jobkey=7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a cmd="/soak/prodsim-1/psimjob.sh portal_sort V.1 1.0 100 2" pid=701
+t=1969-12-31T20:26:45-0500 lvl=warn msg="kill requested externally" jobkey=7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a caller=clog.go:338 caller=clog.go:338
+t=1969-12-31T20:26:45-0500 lvl=warn msg="jobqueue Execute(7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a): killed by user request; unmounting also caused problem(s): fusermount: exit status 1" caller=clog.go:338 caller=clog.go:338

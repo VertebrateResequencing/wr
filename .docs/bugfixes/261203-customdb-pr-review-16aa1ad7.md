@@ -15247,3 +15247,255 @@ Gates on the final tree, all remote (logs /nfs/users/nfs_s/sb10/s7cnt-fix/):
 test PASS on farm22-hgi01 (1541 passed), race PASS on farm22-ibackup01
 (1541 passed), vet PASS for the 5 tag sets on farm22-hgi01, lint 0 issues
 3 times with fresh caches on farm22-hgi01 (run1, lint2, lint3).
+
+Accepted on the orchestrator's check (02bbd164).
+
+## Spec-free pass 7, area A5+A6 (backup/compact/export, open/record/stats), 2026-12-17
+
+Source: spec-free PR review pass 7, area A5+A6. Reviewer evidence:
+/nfs/hgi/wr/sb10-bigdb/customdb/s7a56/ (mutants.pl, out/, red/). Survival
+runs there are of the full jobqueue package at the pass's commit; nothing in
+the files below changed between e7d2733e and 02bbd164. Fix evidence:
+/nfs/users/nfs_s/sb10/s7fix2/ (bin/mut.py and bin/muts*.sh, m1/ and m2/
+with sum and one log per run). Every mutant run below was in a `git ls-files`
+copy of the working tree on farm22-ibackup01 /tmp, unmutated first.
+
+- [x] Test gap A15: store_backup_tick.go ~1214 keepTiling's `end = p.end()`
+  is pinned for two parts only; the mutant `end = p.size` survives.
+  - Red: A15 survives the full package (s7a56/out/sumF*, "A15 rc=1" with
+    only the known TestOwnMemoryMB flake failing, and rc=0 in the pattern
+    run); the reviewer's TestS7A56ReopenKeepsThreeTilingParts fails under it
+    (s7a56/red/out/sum R15mut) and passes unmutated (R15pristine).
+  - Fixed (test only): jobqueue/store_backup_tick_test.go,
+    TestLogStoreIncrementalBackup's "Given a log store in production
+    deployment with one open wal file" (3 ticks, 3 parts) gains "a store
+    reopened over the backup keeps all 3 parts on its first tick, deleting
+    none": it closes the store, reopens it, ticks, and asserts no part was
+    removed and the 3 parts are unchanged. Under A15 it fails (m1/sum "A15
+    rc=1 --- FAIL: TestLogStoreIncrementalBackup"); unmutated it passes.
+- [x] Test gap A25/A25b: store_content.go ~334 isBackupMark's base32
+  alphabet check is never exercised; A25 (`(c < '0' || c > '9')`) and A25b
+  (`true ||`) survive.
+  - Red: both survive the full package (s7a56/out/sum*, "A25 rc=0", "A25b
+    rc=1" with only TestOwnMemoryMB failing); the reviewer's
+    TestS7A56MarkOutsideBase32IsForeign fails under each (R25mut, R25bmut).
+  - Fixed (test only): jobqueue/store_backup_identity_test.go,
+    TestLogStoreBackupMarkJudgedByContent's "Given a log store in production
+    deployment that has made a backup tick" gains a case: with the store
+    closed, a backup-mark of 26 `0`s (a mark's length, outside the alphabet)
+    replaces its mark; the reopened store, which judges the mark by its
+    content, fails its first tick with errBackupForeignFile and leaves the
+    file as it was. It fails under A25 and A25b (m1/sum) and passes
+    unmutated.
+- [x] Test gap B05: store_open.go ~417 removeFreshEntry's
+  `entry.Type().IsRegular() &&` is unpinned.
+  - Red: B05 survives the full package (s7a56/out/sum*, "B05 rc=0"); the
+    reviewer's TestS7A56FreshDirTmpNamedLinkKept fails under it (R05mut).
+  - Fixed (test only): jobqueue/store_open_dirs_test.go,
+    TestStoreOpenEmptyDirectory gains, beside "a test hook writes a file
+    into" it, the case of a symbolic link named VERSION.tmp put into the
+    empty db directory after the open found it empty: the open fails with
+    errDBFileChanged and the link is left pointing at its target. It fails
+    under B05 (m1/sum) and passes unmutated.
+- [x] Test gap B24: store_record.go ~360 recordingStore.end's `r.closed ||`
+  is unpinned.
+  - Red: B24 survives the full package (s7a56/out/sum*, "B24 rc=0" in the
+    pattern run, rc=1 with only TestOwnMemoryMB in the full run).
+  - Fixed (test only): jobqueue/store_record_test.go,
+    TestStoreRecordWriteFailure gains "Given a recording store with a call
+    in flight when it closes": the call's end after the close leaves the
+    recording byte for byte as the close left it and logs nothing (under B24
+    the write to the closed file fails and logs "store recording failed").
+    It fails under B24 (m1/sum) and passes unmutated.
+- [x] Smell: dirTarget.form's and moveAside's errors named `t.path` where
+  every other user-facing dirTarget message uses `t.location()`, the backup
+  as configured; writeFileDurably left its `.tmp` behind on failure.
+  - Checked: localBackupTarget sets `name` when the configured db_bk differs
+    from the path worked on (a relative "." or "..", or a ".." after a
+    symbolic link), and backupTick's underName renames only paths under the
+    store's own directory, so these two errors reached the user naming the
+    path the kernel reached, not the one configured. moveAside's
+    errBoltPreExists still names `pre`, the real path of that file.
+  - Red: jobqueue/store_backup_tick_test.go,
+    TestLogStoreIncrementalBackupOfConverted gains "Given a log store in
+    production deployment whose local db_bk is configured through a
+    symbolic link and a "..", so it reaches a path other than its text",
+    with a non-bbolt regular file there (moveAside) and a named pipe there
+    (form): each tick must fail with errNotABackup naming the backup as
+    configured and not the reached path. With the old `t.path` restored
+    (m2/sum PRE5form, PRE5move) each fails, "backup .../014/db_bk is neither
+    a directory nor a regular file" and "backup file .../012/db_bk is not a
+    bbolt file" not containing ".../link/../db_bk". jobqueue/store_open_test.go
+    TestStoreWriteFileDurably writes VERSION where a non-empty directory is:
+    with the old code (m2/sum PRE5tmp) it fails "VERSION.tmp not to exist,
+    but Lstat gave error <nil>".
+  - Fixed: jobqueue/store_backup.go, form's error and moveAside's
+    hasBoltMagic and notBoltBackupError name `t.location()`;
+    jobqueue/store_fsutil.go, writeFileDurably joins `removeIfExists(tmp)`
+    to a failed write, sync, close or rename, as dirTarget.put and the
+    checkpoint writer do. All three tests pass (m2/sum PRISTINE rc=0).
+
+## Spec-free pass 7, area A7+A8 (convert+glue, server+client), 2026-12-17
+
+Source: spec-free PR review pass 7, area A7+A8. Reviewer evidence:
+/nfs/hgi/wr/sb10-bigdb/customdb/s7a78/ (mutlist.pl, out/, red/). Fix
+evidence as for A5+A6.
+
+- [x] Test gap C06: store_convert.go ~679 renameBack's checkDBFileFree is
+  unpinned: a corrupt source found in step 4, after something was put at
+  dbFile since step 3, could be renamed back over it.
+  - Red: C06 survives the full package (s7a78/out/sum*, "C06 rc=1" with
+    only TestOwnMemoryMB, rc=0 in the convert pattern run); the reviewer's
+    TestS7A78AbandonKeepsDBFileOccupant fails under it and passes unmutated
+    (s7a78/out/sumRed).
+  - Fixed (test only): jobqueue/store_convert_test.go, TestStoreConvert
+    gains "when a file the store never wrote is put at dbFile after step 3
+    and step 4 then finds the source corrupt, starting fails, not as
+    corrupt, and the abandon renames nothing over it": errConvertDBFileTaken,
+    the bbolt file unchanged at its pre name, the file at dbFile as it was.
+    It fails under C06 (m1/sum) and passes unmutated.
+- [x] Test gap G01: reqstat_cache.go ~308 mergeReqStatValues's
+  slices.Compact is unpinned, so a sample value both a sealed segment and
+  the open segment hold could count twice towards the learned requirements.
+  - Red: G01 survives the full package (s7a78/out/sum*); the reviewer's
+    TestS7A78LearnedRAMDuplicateAcrossSealedAndOpen fails under it
+    (sumRed).
+  - Fixed (test only): jobqueue/store_segment_test.go,
+    TestHistSegmentRepeatedSampleCountsOnce: 6 completions of req group q at
+    100 to 600MB sealed, then a 200MB completion folded into the open
+    segment; the learned RAM stays the sealed-only value (100). It fails
+    under G01 (m1/sum) and passes unmutated.
+- [x] Smell: store_convert.go ~596 failedLeft's
+  `errors.Is(failure, errNotStoreOrFile) ||` is dead.
+  - Checked: failedLeft's errors come from setAside's syncDir and hook,
+    buildStoreFromBolt (openBoltSource, MkdirAll, writeStoreVersion,
+    newStoreBuild, startConvertedWAL into the new ".converting") and
+    renameIntoPlace (syncDir, hook, storeRename, checkDBFileFree), passed
+    through failed (boltOpenErrorThatIsNotCorruption, abandon). None reaches
+    errNotStoreOrFile's producers (dbFileFormOf, notStoreDirError via
+    createStoreDir, notStoreDirOr and refuseNotStoreDir, refuseNotRemovable),
+    which run only on the store's open and wipe paths. Reviewer mutant C04
+    (the clause dropped) survives.
+  - Fixed (no behaviour change, no new test): the clause and its doc phrase
+    are gone; TestStoreConvert and the convert suite pass.
+- [x] Smell: server.go ~5497 Serve's `config.DBFile, config.DBFileBackup =
+  cleanStorePath(...)` is redundant.
+  - Checked: in jobqueue, config.DBFile and DBFileBackup are read only by
+    Serve's storeConfig, which openStore cleans first (`cfg.cleaned()`), and
+    by newStartupStatusReporter, whose sidecar path is
+    internal.DBUpgradeStatusPath, built on SidecarBase, which cleans it.
+  - Fixed (no behaviour change, no new test): the line is gone.
+    TestServeSlashedDBFileKeepsSidecarBeside still passes.
+- [x] Test gap S27: queue/queue.go ~1076 readyItemData's `recordLeavers()`
+  before `RUnlock()` is unpinned (the mutant moving it after the unlock
+  survives, s7a78/out/sum* "S27 rc=0").
+  - Accepted test gap (decision: no new seam): pinning it needs a hook
+    between the unlock and the start of recording. A comment at the line now
+    says why it must run under the read lock: items leave ready only under
+    the write lock (Reserve, suspend, bury, removal and dependent moves), so
+    none can leave between the copy and the start of recording, where it
+    would be in the callback's data yet never recorded as a leaver.
+- [x] TestBackupStreamLifecycle had no bound of its own: a hang in a manager
+  stop or a backup fetch was caught only by the 25-minute package timeout.
+  - Fixed (test only): jobqueue/backup_stream_test.go. backupStreamWithin
+    runs a wait on its own goroutine and fails the test, naming what hung,
+    if it has not returned within its limit. The deferred and the explicit
+    manager stops go through backupStreamStopWithin
+    (backupStreamTestStopWait, a minute; stopping takes seconds), and every
+    Client.BackupDB and fetchBackup through backupStreamFetchWithin
+    (backupStreamTestFetchWait, a minute; these backups are a few chunks of
+    a few KiB). Single chunk requests keep the client's own timeout, and
+    backupStreamWaitBusy and backupStreamAwaitErr were already bounded. The
+    test passes. No hang was reproduced: with the busy case's release()
+    dropped, so the producer is still held at the deferred stop, both the
+    old and the new test pass in 25s on farm22-ibackup01 (s7fix2/hang/), as
+    the stop does not wait for the producer.
+- [x] Investigate: TestLogStoreRerunGuardHeldBatches failed once at
+  store_log_guard_test.go:234 (the put-back of d, "Expected: true Actual:
+  false") in a full package run on farm22-ibackup01 (s7a78/out/C07.log,
+  under C07, a convert mutant unrelated to the guard), unreproduced in 150
+  isolated runs. Hypothesis: logSyncFailHold.hook holds the first armed
+  wal-segment sync of any store, so another store still open could take the
+  hold.
+  - Checked: the hook filtered on the wal extension only, and
+    wal.SetTestSyncHook is process-wide. If another store's sync takes the
+    hold, d's archive is never held: it settles before the add's guard is
+    registered, so the add does not put d back, which is that failure's
+    signature (the same assertion M27 fails, as recorded above). Shown with
+    a scratch test (s7fix2/bin/demo_head_test.go.txt): a hold armed for the
+    store under test, then an add on a second open store in another
+    directory; at 02bbd164 the other store's add is held ("the other store's
+    add was held by the hold armed for the store under test", m1/sum
+    DEMO_head rc=1).
+  - Fixed (test only): jobqueue/store_log_guard_test.go. arm takes the
+    store's directory and the hook holds only syncs of wal files in it;
+    newLogSyncFailHolds' holds and failNextSync are armed for the store
+    given. With the fix the scratch test passes (DEMO_fix rc=0, the other
+    store's add returns, the store under test's archive is held); with the
+    directory check bypassed it fails as before (m3/sum HOLDUNSCOPED). The
+    guard tests pass 20 times over (m3/sum GUARD20 rc=0).
+  - Watch item: which store took the hold in that run is not known, and no
+    load-matched A/B attributes that failure to this cause; if it recurs
+    with the hold scoped, it has another cause.
+
+## Spec-free pass 7, area A9 (cmd+tooling+docs), 2026-12-17
+
+Source: spec-free PR review pass 7, area A9. Reviewer evidence:
+/nfs/hgi/wr/sb10-bigdb/customdb/s7a9/ (mutlist.pl, out/, red/). Fix
+evidence as for A5+A6.
+
+- [x] soakgate.py's KILLED regex: run.sh's comment called the mutant that
+  takes any "; <text>: " in place of PROBLEMS' phrases equivalent, but
+  jobqueue's maybeAppendHighMemoryNote (appendHighMemoryNote,
+  memory_attribution.go) makes a kill reason "killed by user request; note:
+  command used too much RAM", which is no problem of the kill's and must
+  not be excused.
+  - Red: the reviewer's P04 (s7a9/red/py/soakgate_P04.py, that mutant of
+    HEAD's soakgate.py) passes run.sh's 39 cases.
+  - Fixed: developers/soak/testdata/soakgate/40-killed-note/, the
+    reviewer's case 39 copy whose P.1 kill reason ends with that note, with
+    expected.txt as soakgate.py gives it: P.1 counted as a double, doubles
+    outside=3. run.sh's comment drops the claim and says case 40 pins the
+    phrases themselves. In a scratchpad copy of developers/soak with P04 as
+    soakgate.py, run.sh fails "FAIL 40-killed-note" (doubles outside=2, P.1
+    listed as killed), and passes 39 of 39 without case 40; with HEAD's
+    soakgate.py it passes 40 of 40.
+- [x] Test gap M03: cmd/manager.go:696 passes config.ManagerDBBkFile to
+  compactDBFile, which TestManagerCompactReportsSizes' stub ignored, so the
+  mutant passing "" survives (s7a9/out/sum* "M03 rc=0").
+  - Fixed (test only): cmd/manager_test.go, the stub records both arguments
+    and the test asserts them against the configured ManagerDBFile and
+    ManagerDBBkFile. It fails under M03 (m1/sum) and passes unmutated.
+- [x] bsubpack test gaps: exitReason's "stopping" (B07) and "too old" (B09)
+  cases, its refusal while the agent reports a process running (B08,
+  `len(req.Running) > 0 ||`), and endPack's `d.dirty = true` (B10) all
+  survive the package's tests (s7a9/out/sum* rc=0). B11 is skipped, as
+  decided.
+  - Fixed (test only): developers/soak/bsubpack/packs_test.go,
+    TestPackEndsLogged gains the up pack logged as ended "stopping" when the
+    daemon is stopping and "too old" once older than packMaxAge, and an
+    exiting agent that still reports a process running is told to kill it,
+    its pack stays up and nothing is logged as ended.
+    developers/soak/bsubpack/daemon_test.go, TestDaemonCrash gains "Given a
+    bsubpack daemon whose saved state holds an up pack": a pack closed on
+    its agent's exit is in the next periodic save, so a daemon that crashes
+    after it restarts with the pack closed. Under B07, B08 and B09
+    TestPackEndsLogged fails and under B10 TestDaemonCrash fails (m1/sum);
+    unmutated the package passes.
+- [x] Docs: developers/soak/README.md's list of how a `pack ended` happens
+  lacked `stopping` and `too old`.
+  - Fixed: it now names both, `too old` with `BSUBPACK_PACK_MAX_AGE`.
+- [x] Test gap M20: cmd/cloud.go removeStaleExports' `IsRegular` filter is
+  unpinned (s7a9/out/sum* "M20 rc=0"): without it an empty user directory
+  named like an export file is removed.
+  - Fixed (test only): cmd/cloud_test.go, TestCloudDeployUploadsLocalDB
+    gains a user's empty directory `db.export-1234` beside the store
+    directory, which removing stale exports leaves. It fails under M20
+    (m1/sum) and passes unmutated.
+
+Gates for the three sections above, on the final tree, all remote (logs
+/nfs/users/nfs_s/sb10/s7fix2/): test PASS on farm22-hgi01 (1543 passed),
+race PASS on farm22-ibackup01 (1543 passed), lint 0 issues 3 times with
+fresh caches on farm22-hgi01 (run1, lint2, lint3), vet PASS for the 5 tag
+sets on farm22-hgi01, developers/soak/testdata/soakgate/run.sh PASS (40
+cases) and the bsubpack package tests PASS.

@@ -990,7 +990,7 @@ func (t dirTarget) form() (backupForm, error) {
 		return backupFile, nil
 	default:
 		return backupNone, fmt.Errorf("%w: backup %s is neither a directory nor a regular file",
-			errNotABackup, t.path)
+			errNotABackup, t.location())
 	}
 }
 
@@ -1162,13 +1162,13 @@ func (t dirTarget) moveAside(string) error {
 		return err
 	}
 
-	isBolt, err := hasBoltMagic(t.path, t.path)
+	isBolt, err := hasBoltMagic(t.path, t.location())
 	if err != nil {
 		return err
 	}
 
 	if !isBolt {
-		return notBoltBackupError(t.path, "backup file "+t.path)
+		return notBoltBackupError(t.path, "backup file "+t.location())
 	}
 
 	if err = storeRename(t.path, pre); err != nil {

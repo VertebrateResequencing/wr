@@ -473,6 +473,22 @@ func soOpenFailsCreatingNothing(ctx context.Context, t *testing.T, cfg storeConf
 	}), ShouldResemble, before)
 }
 
+func TestStoreWriteFileDurably(t *testing.T) {
+	Convey("Given a directory at the name writeFileDurably is asked to write", t, func() {
+		dir := t.TempDir()
+		path := filepath.Join(dir, storeVersionFile)
+		plantFile(filepath.Join(path, "mine"))
+
+		Convey("the write fails, as its rename over the directory does, leaving no .tmp behind and the "+
+			"directory as it was", func() {
+			So(writeFileDurably(path, []byte("content\n")), ShouldNotBeNil)
+
+			So(path+storeTmpExt, shouldNotExist)
+			So(filepath.Join(path, "mine"), shouldExist)
+		})
+	})
+}
+
 // TestStoreRuntimeErrorsNameConfigured proves that a read error of a running
 // store names the file under the db file as configured, not the target of a
 // symbolic link at it, and that an unlinked db file's errors are unchanged.

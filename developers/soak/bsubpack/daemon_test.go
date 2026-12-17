@@ -281,6 +281,27 @@ func TestDaemonCrash(t *testing.T) {
 			So(r.envOf(secondID, 1), ShouldBeEmpty)
 		})
 	})
+
+	Convey("Given a bsubpack daemon whose saved state holds an up pack", t, func() {
+		set := &settings{dir: t.TempDir(), slots: testSlots, maxPacks: 10, queue: defaultQueue, packMaxAge: time.Hour}
+		d := newDaemon(set, &recLauncher{}, slog.New(slog.DiscardHandler))
+		d.st.Packs[upPack] = &pack{ID: upPack, State: packUp, Slots: testSlots, Started: time.Now()}
+		d.dirty = true
+		So(d.save(), ShouldBeNil)
+
+		Convey("a pack closed on its agent's exit is in the next periodic save, so a daemon that crashes after "+
+			"it restarts with the pack closed", func() {
+			resp := d.sync(context.Background(), &syncReq{Pack: upPack, Host: testHost, Slots: testSlots,
+				Exiting: true})
+			So(resp.Exit, ShouldBeTrue)
+			So(d.save(), ShouldBeNil)
+
+			restarted := newDaemon(set, &recLauncher{}, slog.New(slog.DiscardHandler))
+			So(restarted.load(), ShouldBeNil)
+			So(restarted.st.Packs, ShouldContainKey, upPack)
+			So(restarted.st.Packs[upPack].State, ShouldEqual, packClosed)
+		})
+	})
 }
 
 // newTestRigSaving is newTestRig with the daemon's periodic save every

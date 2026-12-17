@@ -408,6 +408,57 @@ func TestHistSegmentSealClearsOpenSamples(t *testing.T) {
 	})
 }
 
+// TestHistSegmentRepeatedSampleCountsOnce proves that a sample value a sealed
+// segment and the open segment both hold counts once towards a req group's
+// learned requirements, as the bbolt store kept one sample per (req group,
+// value).
+func TestHistSegmentRepeatedSampleCountsOnce(t *testing.T) {
+	if runnermode || servermode {
+		return
+	}
+
+	ctx := context.Background()
+
+	Convey("Given 6 completions in req group q with peak RAMs of 100 to 600MB, sealed", t, func() {
+		pauseLogFolder()
+
+		s, _ := openTestLogStore(t, ctx)
+		jobs := testLogJobs("repeated samples", segTestRepGroup, 6)
+
+		for i, job := range jobs {
+			job.ReqGroup, job.PeakRAM = "q", (i+1)*100
+		}
+
+		_, err := s.storeNewJobsGuarded(ctx, jobs, false, nil)
+		So(err, ShouldBeNil)
+		So(archiveConcurrently(s, jobs, segTestEnd), ShouldBeNil)
+		So(s.foldNow(), ShouldBeNil)
+		So(s.sealNow(), ShouldBeNil)
+
+		sealedOnly, errl := s.loadReqGroupRecs("q")
+		So(errl, ShouldBeNil)
+
+		Convey("another completion of 200MB folded into the open segment leaves the learned RAM as it was",
+			func() {
+				again := testLogJobs("repeated samples again", segTestRepGroup, 1)
+				again[0].ReqGroup, again[0].PeakRAM = "q", 200
+
+				_, err = s.storeNewJobsGuarded(ctx, again, false, nil)
+				So(err, ShouldBeNil)
+				So(archiveConcurrently(s, again, segTestEnd), ShouldBeNil)
+				So(s.foldNow(), ShouldBeNil)
+
+				So(s.segs().sampleValues("q", histSampleRAM), ShouldResemble, []int{100, 200, 300, 400, 500, 600})
+				So(s.openSampled().values("q", histSampleRAM), ShouldResemble, []int{200})
+
+				rec, errl := s.loadReqGroupRecs("q")
+				So(errl, ShouldBeNil)
+				So(rec.RAM, ShouldEqual, sealedOnly.RAM)
+				So(rec.RAM, ShouldEqual, 100)
+			})
+	})
+}
+
 func TestHistSegmentReadAfterSeal(t *testing.T) {
 	if runnermode || servermode {
 		return

@@ -275,9 +275,11 @@ about its packs every 30s, and a pack LSF says has ended, or is not found,
 takes its running elements with it (`EXIT`). A `bjobs` that fails or times
 out, as when LSF is down, changes nothing. The daemon logs every pack end it
 sees in `daemon.log` (`pack ended`, with how: an agent exiting, as on LSF's
-kill signal, or idle, `bjobs`, or its own bkills). Surplus packs are the newest
-queued, last in LSF's queue; once one has been surplus to the pending elements
-for 5 minutes, the daemon bkills it, so the rest keep their places.
+kill signal, or idle, `bjobs`, its own bkills, `stopping` as the daemon stops,
+or `too old` once a pack with nothing running is past
+`BSUBPACK_PACK_MAX_AGE`). Surplus packs are the newest queued, last in LSF's
+queue; once one has been surplus to the pending elements for 5 minutes, the
+daemon bkills it, so the rest keep their places.
 
 Build it into its own work dir on NFS, visible from every exec node, never
 into a dir a running soak uses:

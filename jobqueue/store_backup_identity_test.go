@@ -1700,6 +1700,22 @@ func TestLogStoreBackupMarkJudgedByContent(t *testing.T) {
 			So(heldIn(restoredBackup(cfg.dbBkFile), jobs), ShouldResemble, sortedKeys(jobs...))
 		})
 
+		Convey("when, with it closed, a user's backup-mark of a mark's length but outside the base32 alphabet "+
+			"replaces its mark, the reopened store, judging the mark by its content, fails its first tick "+
+			"with errBackupForeignFile, leaving it as it was", func() {
+			So(s.close(ctx), ShouldBeNil)
+
+			content := strings.Repeat("0", backupMarkChars) + "\n"
+			So(os.WriteFile(mark, []byte(content), dbFilePermission), ShouldBeNil)
+
+			reopened := openIncBackupStore(ctx, cfg)
+			So(reopened.backupTick(), ShouldWrap, errBackupForeignFile)
+
+			data, err := os.ReadFile(mark)
+			So(err, ShouldBeNil)
+			So(string(data), ShouldEqual, content)
+		})
+
 		Convey("a restore of a backup holding a backup-mark.tmp, as a crash in the put of a mark leaves, "+
 			"leaves it out without naming it", func() {
 			plantFileHolding(filepath.Join(cfg.dbBkFile, backupMarkTmpName), "partial")

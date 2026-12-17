@@ -852,6 +852,29 @@ func TestStoreOpenEmptyDirectory(t *testing.T) {
 			So(string(data), ShouldEqual, "mine")
 		})
 
+		Convey("and an empty directory as its db file that a test hook puts a symbolic link named as a file a "+
+			"store writes into after the open finds it empty, the open fails with errDBFileChanged, keeping "+
+			"the link", func() {
+			So(os.Mkdir(f.cfg.dbFile, logStoreDirPerm), ShouldBeNil)
+
+			other := filepath.Join(t.TempDir(), "mine")
+			plantFileHolding(other, "mine")
+
+			link := filepath.Join(f.cfg.dbFile, storeVersionFile+storeTmpExt)
+
+			setRestoreHook(func(at restorePoint) error {
+				if at != restoreAtEmptyDBFile {
+					return nil
+				}
+
+				return os.Symlink(other, link)
+			})
+
+			result := openRestoring(ctx, f.cfg)
+			So(result.err, ShouldWrap, errDBFileChanged)
+			soLinkTo(link, other)
+		})
+
 		Convey("and a directory holding a file no store writes as its db file, an open still refuses it, "+
 			"restoring nothing", func() {
 			plantFileHolding(filepath.Join(f.cfg.dbFile, "notes.txt"), "mine")

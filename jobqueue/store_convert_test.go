@@ -999,6 +999,30 @@ func TestStoreConvert(t *testing.T) {
 			}
 		})
 
+		Convey("when a file the store never wrote is put at dbFile after step 3 and step 4 then finds the "+
+			"source corrupt, starting fails, not as corrupt, and the abandon renames nothing over it", func() {
+			zeroBoltBucketRoot(dbFile, bucketStdO)
+
+			damaged := sha256Of(dbFile)
+
+			setConvertHook(func(at convertPoint) error {
+				if at == convertAtRenamed {
+					return os.WriteFile(dbFile, []byte(convertForeignContent), dbFilePermission)
+				}
+
+				return nil
+			})
+
+			_, _, err := openStore(ctx, convertStoreConfig(dbFile))
+			So(err, ShouldWrap, errConvertDBFileTaken)
+			So(errors.Is(err, errStoreCorrupt), ShouldBeFalse)
+			So(sha256Of(dbFile+convertPreSuffix), ShouldEqual, damaged)
+
+			content, errr := os.ReadFile(dbFile)
+			So(errr, ShouldBeNil)
+			So(string(content), ShouldEqual, convertForeignContent)
+		})
+
 		for _, occupant := range []struct {
 			name  string
 			place func(path string) error

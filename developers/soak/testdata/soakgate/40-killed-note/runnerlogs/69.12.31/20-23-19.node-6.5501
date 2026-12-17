@@ -1,0 +1,5 @@
+t=1969-12-31T20:23:20-0500 lvl=info msg="reserved a job" key=6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f cmd="/soak/prodsim-1/psimjob.sh portal_index U.1 1.0 100 2" attempts=0
+t=1969-12-31T20:23:20-0500 lvl=info msg="will start executing" key=6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f cmd="/soak/prodsim-1/psimjob.sh portal_index U.1 1.0 100 2"
+t=1969-12-31T20:23:20-0500 lvl=info msg="started executing" jobkey=6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f cmd="/soak/prodsim-1/psimjob.sh portal_index U.1 1.0 100 2" pid=601
+t=1969-12-31T20:23:25-0500 lvl=warn msg="kill requested externally" jobkey=6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f caller=clog.go:338 caller=clog.go:338
+t=1969-12-31T20:23:25-0500 lvl=warn msg="jobqueue Execute(6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f): killed by user request; deleting the un-uploaded mount cache also failed: remove \"/tmp/cache\": permission denied" caller=clog.go:338 caller=clog.go:338

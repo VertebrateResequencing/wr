@@ -199,8 +199,9 @@ func (e *renamedError) Unwrap() error {
 
 // writeFileDurably writes content to path through a .tmp file, fsynced then
 // renamed into place, and fsyncs path's directory, so that path is never seen
-// partly written. Something other than a regular file at the .tmp's name is
-// errStoreNameTaken, and left (see openStoreFile).
+// partly written. A failed write removes the .tmp file. Something other than
+// a regular file at the .tmp's name is errStoreNameTaken, and left (see
+// openStoreFile).
 func writeFileDurably(path string, content []byte) error {
 	tmp := path + storeTmpExt
 
@@ -215,11 +216,11 @@ func writeFileDurably(path string, content []byte) error {
 	}
 
 	if err = errors.Join(err, f.Close()); err != nil {
-		return err
+		return errors.Join(err, removeIfExists(tmp))
 	}
 
 	if err = storeRename(tmp, path); err != nil {
-		return err
+		return errors.Join(err, removeIfExists(tmp))
 	}
 
 	return syncDir(filepath.Dir(path))

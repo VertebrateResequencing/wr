@@ -261,6 +261,34 @@ func TestPackEndsLogged(t *testing.T) {
 			So(h.ended(), ShouldResemble, []string{"500[1] agent idle"})
 		})
 
+		Convey("the up pack is logged as ended when the daemon is stopping", func() {
+			d.stopping = true
+
+			resp := d.sync(ctx, &syncReq{Pack: upPack, Host: testHost, Slots: testSlots})
+			So(resp.Exit, ShouldBeTrue)
+			So(h.ended(), ShouldResemble, []string{"500[1] stopping"})
+		})
+
+		Convey("the up pack is logged as ended once it is older than packMaxAge", func() {
+			d.st.Packs[upPack].Started = t0.Add(-2 * set.packMaxAge)
+
+			resp := d.sync(ctx, &syncReq{Pack: upPack, Host: testHost, Slots: testSlots})
+			So(resp.Exit, ShouldBeTrue)
+			So(h.ended(), ShouldResemble, []string{"500[1] too old"})
+		})
+
+		Convey("the up pack whose exiting agent still reports a process running is not closed: the agent is "+
+			"told to kill it, and nothing is logged as ended", func() {
+			stray := runInfo{Key: "999[1]", Pid: 12345, Start: t0}
+
+			resp := d.sync(ctx, &syncReq{Pack: upPack, Host: testHost, Slots: testSlots, Exiting: true,
+				Running: []runInfo{stray}})
+			So(resp.Exit, ShouldBeFalse)
+			So(resp.Kill, ShouldResemble, []string{stray.Key})
+			So(h.ended(), ShouldBeEmpty)
+			So(d.st.Packs[upPack].State, ShouldEqual, packUp)
+		})
+
 		Convey("each pack bjobs says has ended is logged as ended", func() {
 			d.applyPackStates([]string{upPack, queuedPack},
 				map[string]string{upPack: stateExit, queuedPack: stateDone}, t0.Add(time.Second))

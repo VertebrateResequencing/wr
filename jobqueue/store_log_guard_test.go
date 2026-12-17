@@ -32,6 +32,7 @@ package jobqueue
 
 import (
 	"context"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -83,7 +84,7 @@ func TestLogStoreRerunGuardHeldBatches(t *testing.T) {
 
 		Reset(func() { s.releaseRerunGuard(guard) })
 
-		hold.arm()
+		hold.arm(s.dir)
 
 		added := make(chan storedResult, 1)
 
@@ -152,7 +153,7 @@ func TestLogStoreRerunGuardHeldBatches(t *testing.T) {
 		s, _ := openTestLogStore(t, ctx)
 		d, m := guardTestJobs(ctx, s)
 
-		hold.arm()
+		hold.arm(s.dir)
 
 		archived := archiveAsync(s, d)
 
@@ -202,7 +203,7 @@ func TestLogStoreRerunGuardHeldBatches(t *testing.T) {
 		d, m := guardTestJobs(ctx, s)
 		x := runningTestJob(ctx, s, testDBJob("echo c4 guard other", "c4guard"))
 
-		hold.arm()
+		hold.arm(s.dir)
 
 		archivedD := archiveAsync(s, d)
 
@@ -336,7 +337,7 @@ func TestLogStoreRerunGuardServer(t *testing.T) {
 		g := startGuardServer(ctx)
 
 		readGate.resetAfter()
-		hold.arm()
+		hold.arm(g.logStore().dir)
 
 		added := g.addAsync(g.m)
 
@@ -406,7 +407,7 @@ func TestLogStoreRerunGuardServer(t *testing.T) {
 		hold := newLogSyncFailHold()
 		g := startGuardServer(ctx)
 
-		hold.arm()
+		hold.arm(g.logStore().dir)
 
 		archived := g.archiveAsync()
 
@@ -527,7 +528,7 @@ func TestLogStoreRerunGuardFailedArchive(t *testing.T) {
 
 		Convey("an archive of d whose batch fails with EIO does not have the guard report d kept live, and d stays "+
 			"live, also after reopen", func() {
-			hold.arm()
+			hold.arm(s.dir)
 
 			archived := make(chan archivedResult, 1)
 
@@ -692,10 +693,14 @@ func (g *guardServer) soRunsOnceMore(ctx context.Context) {
 	rdaSoRunsOnceMore(ctx, g.dgrServer, g.jq, g.waiterKey, g.m.Key())
 }
 
-// logSyncFailHold is a wal sync hook that holds the first wal file sync after
-// arm until Release, which says what that sync returns.
+// logSyncFailHold is a wal sync hook that holds the first sync of a wal file
+// of the store armed for after arm until Release, which says what that sync
+// returns. The hook sees every store's syncs, so it holds only those of the
+// store armed for: another store still open, as one of an earlier test's
+// could be, must not take the hold in its place.
 type logSyncFailHold struct {
 	armed       bool
+	dir         string
 	mu          sync.Mutex
 	entered     chan struct{}
 	release     chan error
@@ -704,7 +709,7 @@ type logSyncFailHold struct {
 
 func (h *logSyncFailHold) hook(path string) error {
 	h.mu.Lock()
-	held := h.armed && strings.HasSuffix(path, wal.SegmentExt)
+	held := h.armed && strings.HasSuffix(path, wal.SegmentExt) && filepath.Dir(path) == h.dir
 
 	if held {
 		h.armed = false
@@ -720,10 +725,10 @@ func (h *logSyncFailHold) hook(path string) error {
 	return <-h.release
 }
 
-// arm makes the next wal file sync hold.
-func (h *logSyncFailHold) arm() {
+// arm makes the next sync of a wal file of the store in dir hold.
+func (h *logSyncFailHold) arm(dir string) {
 	h.mu.Lock()
-	h.armed = true
+	h.armed, h.dir = true, dir
 	h.mu.Unlock()
 }
 
@@ -959,7 +964,7 @@ func TestLogStoreGuardedPutBacks(t *testing.T) {
 					So("the add neither waited nor returned", ShouldBeEmpty)
 				}
 
-				failNextSync(holds, unlockX)
+				failNextSync(holds, s, unlockX)
 				So(receiveStored(readded).err, ShouldWrap, syscall.EIO)
 
 				r := receiveStored(added)
@@ -1206,7 +1211,7 @@ func TestLogStoreRevivingPutBacks(t *testing.T) {
 			awaitParked(parked)
 			soLive(s, m.Key(), true)
 
-			hold.arm()
+			hold.arm(s.dir)
 			unlockAgain()
 			hold.awaitEntered()
 			hold.Release(syscall.EIO)
@@ -1237,7 +1242,7 @@ func TestLogStoreRevivingPutBacks(t *testing.T) {
 			logPutBackHook = func() {
 				logPutBackHook = nil
 
-				hold.arm()
+				hold.arm(s.dir)
 			}
 
 			first := addAsync(ctx, s, m)
@@ -1299,7 +1304,7 @@ func TestLogStoreRevivingPutBacks(t *testing.T) {
 				case <-time.After(logSyncHoldWait):
 				}
 
-				hold.arm()
+				hold.arm(s.dir)
 			}
 
 			first := addAsync(ctx, s, m1)
@@ -1324,10 +1329,11 @@ func TestLogStoreRevivingPutBacks(t *testing.T) {
 }
 
 // newLogSyncFailHolds installs a wal sync hook that hands each wal file sync to
-// the latest hold that the returned func makes, armed, so a test can hold, then
-// fail, one batch's sync after another. The latest is released when the Convey
-// block ends. Make it before the store, as newLogSyncFailHold.
-func newLogSyncFailHolds() func() *logSyncFailHold {
+// the latest hold that the returned func makes, armed for the store in the dir
+// given it, so a test can hold, then fail, one batch's sync after another. The
+// latest is released when the Convey block ends. Make it before the store, as
+// newLogSyncFailHold.
+func newLogSyncFailHolds() func(dir string) *logSyncFailHold {
 	var latest atomic.Pointer[logSyncFailHold]
 
 	Reset(func() {
@@ -1343,18 +1349,19 @@ func newLogSyncFailHolds() func() *logSyncFailHold {
 		return nil
 	}))
 
-	return func() *logSyncFailHold {
+	return func(dir string) *logSyncFailHold {
 		h := &logSyncFailHold{entered: make(chan struct{}), release: make(chan error, 1)}
-		h.arm()
+		h.arm(dir)
 		latest.Store(h)
 
 		return h
 	}
 }
 
-// failNextSync holds the next wal file sync and fails it with EIO.
-func failNextSync(hold func() *logSyncFailHold, start func()) {
-	h := hold()
+// failNextSync holds the next sync of a wal file of the store s and fails it
+// with EIO.
+func failNextSync(hold func(dir string) *logSyncFailHold, s *logStore, start func()) {
+	h := hold(s.dir)
 
 	start()
 	h.awaitEntered()
@@ -1444,7 +1451,7 @@ func TestLogStoreDeferredPutBackFailures(t *testing.T) {
 
 		Convey("when the add's own block fails with EIO, the add returns that error without waiting for the "+
 			"put-back of d, which puts d back, and m is not stored, also after reopen", func() {
-			failNextSync(hold, ra.goOn)
+			failNextSync(hold, s, ra.goOn)
 
 			r := receiveStored(ra.added)
 			So(r.err, ShouldWrap, syscall.EIO)
@@ -1467,7 +1474,7 @@ func TestLogStoreDeferredPutBackFailures(t *testing.T) {
 
 				Reset(goOn)
 
-				failNextSync(hold, ra.unlockAgain)
+				failNextSync(hold, s, ra.unlockAgain)
 				So(receiveWithin(ra.putBack, logSyncHoldWait), ShouldWrap, syscall.EIO)
 
 				awaitClosed(decided, "the add never decided on d again")
@@ -1475,7 +1482,7 @@ func TestLogStoreDeferredPutBackFailures(t *testing.T) {
 				// the wal has opened its next segment, so the next sync held is the further block's
 				So(s.updateJobRunStateDurable(m), ShouldBeNil)
 
-				failNextSync(hold, goOn)
+				failNextSync(hold, s, goOn)
 
 				r := receiveStored(ra.added)
 				So(r.err, ShouldWrap, syscall.EIO)
@@ -1498,7 +1505,7 @@ func TestLogStoreDeferredPutBackFailures(t *testing.T) {
 
 			Reset(goOn)
 
-			failNextSync(hold, ra.unlockAgain)
+			failNextSync(hold, s, ra.unlockAgain)
 			So(receiveWithin(ra.putBack, logSyncHoldWait), ShouldWrap, syscall.EIO)
 
 			awaitClosed(decided, "the add never decided on d again")
@@ -1533,7 +1540,7 @@ func TestLogStoreDeferredPutBackFailures(t *testing.T) {
 
 				Reset(goOn)
 
-				failNextSync(hold, ra.unlockAgain)
+				failNextSync(hold, s, ra.unlockAgain)
 				So(receiveWithin(ra.putBack, logSyncHoldWait), ShouldWrap, syscall.EIO)
 
 				awaitClosed(decided, "the add never decided on d again")
@@ -1543,7 +1550,7 @@ func TestLogStoreDeferredPutBackFailures(t *testing.T) {
 				// the wal has opened its next segment, so the next sync held is the second put-back's
 				So(s.updateJobRunStateDurable(m), ShouldBeNil)
 
-				failNextSync(hold, unlock2)
+				failNextSync(hold, s, unlock2)
 				So(receiveWithin(putBack2, logSyncHoldWait), ShouldWrap, syscall.EIO)
 
 				r := receiveStored(ra.added)

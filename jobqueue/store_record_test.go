@@ -864,6 +864,30 @@ func TestStoreRecordWriteFailure(t *testing.T) {
 			So(recordedMethods(t, path), ShouldResemble, []string{recordRepGroupsMethod})
 		})
 	})
+
+	Convey("Given a recording store with a call in flight when it closes", t, func() {
+		path := filepath.Join(t.TempDir(), "closed.rec")
+
+		rs, err := newRecordingStore(ctx, openStoreIn(ctx, t.TempDir()), path)
+		So(err, ShouldBeNil)
+
+		inFlight := rs.begin(recordRepGroupsMethod)
+		So(rs.close(ctx), ShouldBeNil)
+
+		closed, err := os.ReadFile(path)
+		So(err, ShouldBeNil)
+
+		Convey("the call ending after the close writes nothing and logs no failure", func() {
+			capture := captureLogsAtLevel("warn")
+
+			rs.end(inFlight, recNone{}, []string(nil), error(nil))
+
+			after, err := os.ReadFile(path)
+			So(err, ShouldBeNil)
+			So(after, ShouldResemble, closed)
+			So(capture.String(), ShouldBeEmpty)
+		})
+	})
 }
 
 // replayedFoldErrors replays the recording at path against a fresh store with

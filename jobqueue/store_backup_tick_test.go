@@ -43,6 +43,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -645,6 +646,20 @@ func TestLogStoreIncrementalBackup(t *testing.T) {
 			restored := restoredBackup(cfg.dbBkFile)
 			So(liveIn(restored, added), ShouldResemble, jobKeys(added))
 			So(partFilesIn(restored.dir), ShouldBeEmpty)
+		})
+
+		Convey("a store reopened over the backup keeps all 3 parts on its first tick, deleting none", func() {
+			So(s.close(ctx), ShouldBeNil)
+
+			before := backupParts(cfg.dbBkFile, 1)
+			So(before, ShouldHaveLength, 3)
+
+			reopened := openIncBackupStore(ctx, cfg)
+			rec := recordBackupOps(reopened)
+			So(reopened.backupTick(), ShouldBeNil)
+
+			So(opsNamed(rec.recorded(), "remove", isPart), ShouldBeEmpty)
+			So(backupParts(cfg.dbBkFile, 1)[:len(before)], ShouldResemble, before)
 		})
 
 		Convey("with the last part deleted, restoring yields the first 20 live and no error", func() {
@@ -1711,6 +1726,46 @@ func TestLogStoreIncrementalBackupOfConverted(t *testing.T) {
 				So(string(got), ShouldEqual, notBolt)
 			})
 		})
+
+	Convey("Given a log store in production deployment whose local db_bk is configured through a symbolic "+
+		"link and a \"..\", so it reaches a path other than its text", t, func() {
+		withManualBackupTicks()
+
+		cfg := incBackupConfig(t, internal.Production)
+		other := t.TempDir()
+		So(os.Mkdir(filepath.Join(other, "sub"), logStoreDirPerm), ShouldBeNil)
+
+		link := filepath.Join(filepath.Dir(cfg.dbFile), "link")
+		So(os.Symlink(filepath.Join(other, "sub"), link), ShouldBeNil)
+
+		cfg.dbBkFile = link + "/../" + incTestBackupName
+		reached := filepath.Join(other, incTestBackupName)
+
+		soNamesConfigured := func(err error) {
+			So(err.Error(), ShouldContainSubstring, cfg.dbBkFile)
+			So(err.Error(), ShouldNotContainSubstring, reached)
+		}
+
+		s := openIncBackupStore(ctx, cfg)
+		addIncTestJobs(ctx, s, "inc reached", 5)
+
+		Convey("a tick finding a regular file that is not bbolt there fails naming the backup as configured",
+			func() {
+				So(os.WriteFile(reached, []byte("not a bbolt file"), dbFilePermission), ShouldBeNil)
+
+				err := s.backupTick()
+				So(err, ShouldWrap, errNotABackup)
+				soNamesConfigured(err)
+			})
+
+		Convey("a tick finding a named pipe there fails naming the backup as configured", func() {
+			So(syscall.Mkfifo(reached, dbFilePermission), ShouldBeNil)
+
+			err := s.backupTick()
+			So(err, ShouldWrap, errNotABackup)
+			soNamesConfigured(err)
+		})
+	})
 
 	Convey("Given a log store in production deployment and an object that is not bbolt at an S3 db_bk", t,
 		func() {
