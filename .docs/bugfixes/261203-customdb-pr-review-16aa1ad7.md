@@ -15165,3 +15165,85 @@ Evidence: .docs/customdb/results/phase2-gate-2g3.md, Run 1 (soak of
     watch the root memory cgroup (the zombie lists `/`), so an unrelated
     node OOM kill could be blamed on a SIGKILLed job. The background set-up
     widens that window slightly. Routed as delivery-queue row 31.
+
+## Spec-free pass 7, history count code, 2026-12-17
+
+Source: spec-free PR review pass 7, history count code (s7a4c), at
+e7d2733e. Reviewer evidence: /nfs/hgi/wr/sb10-bigdb/customdb/s7a4c/
+(mutants.pl, out/, red/). Fix evidence:
+/nfs/hgi/wr/sb10-bigdb/customdb/s7cnt-fix-scratch/ (s7.sh, mut.pl,
+out/summary and logs).
+
+- [x] Test gap B11: store_recover.go:921 `s.open.prior = segments`, which
+  store_segment.go:229 reads when a commit derives its attributions
+  (`w.pend.derive(w.prior.withOpen(w.dir, w.open), w.open.live)`), is
+  defended by no test: with it removed after a reopen the full package
+  passes (rc=0).
+  - Red: the reviewer's scratch TestRedS7a4cMidChunkAfterReopen passes at
+    e7d2733e and fails under B11 with "with the completion unfolded rga
+    status: got 0 (<nil>), the walk 1".
+  - Fixed (test only): jobqueue/store_history_counts_speed_test.go.
+    TestHistoryFoldOfAKeyNotedMidChunk now has two cases over one setup:
+    the original, and a seal+reopen variant (the job's rglookup sealed,
+    another job folded into the open segment, the store reopened) that
+    runs the same mid-chunk fold. The shared fold is
+    foldWithTheJobAddedMidChunk. In a `git archive` copy on farm22-hgi01
+    with B11 applied, the reopen case fails at line 836 (every rga query
+    "got map[] ..., the walk map[complete.0..false:1] ...", status "got
+    0 (<nil>), the walk 1 (<nil>)"); the original case still passes, as
+    it did under B11 before. Unmutated, both pass.
+- [x] Test gap C02: store_history_counts.go:310 `if fresh || dropped {
+  from = nil }`; the mutant `if fresh` survives the full package.
+  - Red: the reviewer's scratch TestRedS7a4cKeyKeepingModifyReattributes
+    passes at e7d2733e and fails under C02 (a limit-1 selection returns
+    the wrong key; limit 3 fetches 1 of 2).
+  - Fixed (test only): jobqueue/store_history_counts_race_test.go,
+    TestHistoryCountAfterAModifyKeepingTheKey: 2 completions of a rep
+    group, the oldest added again, modified keeping its key (its modify
+    and new rglookup in one commit), then deleted; counts and selections
+    must agree with the walk unfolded, folded and sealed. Under C02
+    (`_ = dropped; if fresh`) in a scratch copy on farm22-hgi01 it fails
+    at line 282 "folded race query 1: got ... [df62285b...], the walk
+    ... [2ce4c45f...]" and query 2 "got ... map[complete.0..false:1]
+    [df62285b...], the walk ... map[complete.0..false:2] [2ce4c45f...
+    df62285b...]". Unmutated it passes.
+- [x] Smell: store_history_read.go retrieveOldestCompleteJobsByRepGroup
+  reset `page` and retrieveCompleteJobStatusByRepGroup reset `summary`
+  inside the view callback, leftovers of a retried design.
+  - Checked: viewHistoryCounting is resolvePendingForCount (which never
+    calls fn) then viewCounting, which calls fn once at its end
+    (`s.closedOr(fn(r))`) or returns errDBClosed before it; viewHistory
+    likewise calls fn once at its end. No path calls fn twice.
+  - Fixed (no behaviour change, no new test): jobqueue/store_history_read.go,
+    both values are initialised once before the view and the per-call
+    resets are gone. The history count and selection tests cover both
+    functions (TestHistoryCountsAgreeWithWalk and the rest of the suite).
+- [x] Fragile test: rac_item_lookup_test.go's "walking every candidate
+  allocates no more than walking the first chunk" compared two
+  `testing.AllocsPerRun` results, which count process-wide mallocs; it
+  failed "84 <= 25" in a pristine full-package run on farm22-ibackup01
+  alongside another full-package run.
+  - Red (load-matched A/B, farm22-ibackup01, 20 runs each of
+    TestRACCycleItemsInAnyOrder at e7d2733e with a scratch file of 8
+    allocating goroutines gated by S7NOISE, all pinned with taskset to
+    one CPU): quiet (S7NOISE=0, no spinner) 0 of 20 fail; under load
+    (S7NOISE=8 and 2 busy spinners on the same CPU, so the OS deschedules
+    the test's thread, sysmon preempts AllocsPerRun's goroutine and the
+    noise goroutines run inside its measurement) 5 of 20 fail with
+    "Expected '312058' to be less than or equal to '25'" and similar.
+    Noise without CPU contention (S7NOISE=8 unpinned) failed 0 of 20:
+    AllocsPerRun runs at GOMAXPROCS 1, so other goroutines only run when
+    its goroutine is preempted or blocks.
+  - Fixed (test only): jobqueue/rac_item_lookup_test.go. The case now
+    asserts the property directly: after the first chunk is looked up,
+    each later chunk (at least 3) is looked up into the same backing
+    arrays (`&items.keys[0]` and `&items.items[0]` unchanged). Under the
+    same load the fixed test passes 20 of 20 (and 20 of 20 quiet).
+    Mutants in scratch copies on farm22-hgi01: `r.keys = nil` in place of
+    `r.keys[:0]` fails it "Expected: 0 Actual: 3"; `GetMany(r.keys, nil)`
+    in place of `r.items[:0]` fails it the same way.
+
+Gates on the final tree, all remote (logs /nfs/users/nfs_s/sb10/s7cnt-fix/):
+test PASS on farm22-hgi01 (1541 passed), race PASS on farm22-ibackup01
+(1541 passed), vet PASS for the 5 tag sets on farm22-hgi01, lint 0 issues
+3 times with fresh caches on farm22-hgi01 (run1, lint2, lint3).

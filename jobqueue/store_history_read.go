@@ -1146,8 +1146,6 @@ func (s *logStore) retrieveOldestCompleteJobsByRepGroup(repgroup string,
 	page := &completeJobsPage{fetched: make(map[string]int), counted: make(map[string]int)}
 
 	err := s.viewHistoryCounting(repgroup, func(r *historyRead) error {
-		page = &completeJobsPage{fetched: make(map[string]int), counted: make(map[string]int)}
-
 		selected, err := r.selectOldest(query, page.counted)
 		if err != nil {
 			return err
@@ -1176,8 +1174,6 @@ func (s *logStore) retrieveCompleteJobStatusByRepGroup(repgroup string,
 	}
 
 	err := view(repgroup, func(r *historyRead) error {
-		summary = NewRepGroupStatus()
-
 		return r.addRepGroupStatus(summary, includeDetails)
 	})
 

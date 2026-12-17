@@ -239,6 +239,53 @@ func TestHistoryCountOvertakenByAModify(t *testing.T) {
 	})
 }
 
+func TestHistoryCountAfterAModifyKeepingTheKey(t *testing.T) {
+	if runnermode || servermode {
+		return
+	}
+
+	ctx := context.Background()
+
+	Convey(fmt.Sprintf("Given 2 completions of rep group %s, the oldest added again, then modified keeping its "+
+		"key, which drops its rglookups and looks it up again in one commit, then deleted", histRaceRepGroup), t,
+		func() {
+			pauseLogFolder()
+
+			s := openLogStoreIn(ctx, t.TempDir())
+
+			Reset(func() { So(s.close(ctx), ShouldBeNil) })
+
+			start := time.Date(2026, 12, 14, 0, 0, 0, 0, time.UTC)
+
+			So(histRaceArchive(ctx, s, "echo keepkey", 2, false, start), ShouldBeNil)
+			So(s.foldNow(), ShouldBeNil)
+
+			again := testDBJob("echo keepkey 0", histRaceRepGroup)
+			_, err := s.storeNewJobsGuarded(ctx, []*Job{again}, false, nil)
+			So(err, ShouldBeNil)
+			So(s.foldNow(), ShouldBeNil)
+
+			same := testDBJob("echo keepkey 0", histRaceRepGroup)
+			same.Priority = 7
+			So(same.Key(), ShouldEqual, again.Key())
+			So(s.modifyLiveJobs(ctx, []string{again.Key()}, []*Job{same}), ShouldBeNil)
+			So(s.deleteLiveJobs(ctx, []string{again.Key()}), ShouldBeNil)
+
+			Convey("the completion counts and is found under the rep group again, as the walk does, before and "+
+				"after the modify folds and once sealed", func() {
+				want, err := walkCompleteCount(s, histRaceRepGroup)
+				So(err, ShouldBeNil)
+				So(want, ShouldEqual, 2)
+
+				So(histCountsDisagreeFor(s, "unfolded", []string{histRaceRepGroup}), ShouldBeEmpty)
+				So(s.foldNow(), ShouldBeNil)
+				So(histCountsDisagreeFor(s, "folded", []string{histRaceRepGroup}), ShouldBeEmpty)
+				So(s.sealNow(), ShouldBeNil)
+				So(histCountsDisagreeFor(s, "sealed", []string{histRaceRepGroup}), ShouldBeEmpty)
+			})
+		})
+}
+
 // histRaceArchive adds then archives n jobs of histRaceRepGroup, of commands
 // prefix and an index, started from start, keeping them live to run again if
 // rerun.

@@ -795,10 +795,7 @@ func TestHistoryFoldOfAKeyNotedMidChunk(t *testing.T) {
 
 	ctx := context.Background()
 
-	Convey("Given a queued job of rga whose rglookup history has folded, added again under rgb, the add held "+
-		"once written, before it applies", t, func() {
-		hold := newAppendedHold()
-
+	Convey("Given a queued job of rga whose rglookup history has folded", t, func() {
 		pauseLogFolder()
 
 		s := openLogStoreIn(ctx, t.TempDir())
@@ -811,55 +808,86 @@ func TestHistoryFoldOfAKeyNotedMidChunk(t *testing.T) {
 		So(err, ShouldBeNil)
 		So(s.foldNow(), ShouldBeNil)
 
-		file, off := s.w.Durable()
-		before := historyPos{file: file, off: uint64(off)} //nolint:gosec // an offset
+		Convey("added again under rgb, the add held once written, before it applies, a fold whose chunk the "+
+			"add applies during, once the folder has resolved what it then knew, keeps both rep groups of the "+
+			"job, so that once it completes, before a fold of that, counts of both answer as the walk does",
+			func() {
+				foldWithTheJobAddedMidChunk(ctx, s, job, rgb)
 
-		hold.arm()
+				So(histCountsDisagreeFor(s, "with the completion unfolded", []string{rga, rgb}), ShouldBeEmpty)
+				So(s.foldNow(), ShouldBeNil)
+				So(histCountsDisagreeFor(s, "after the fold", []string{rga, rgb}), ShouldBeEmpty)
+			})
 
-		added := make(chan error, 1)
+		Convey("sealed, with another job folded into the open segment, and the store reopened, the same "+
+			"fold finds the job's rglookup in the segments sealed before the reopen, so counts of both rep "+
+			"groups answer as the walk does", func() {
+			So(s.sealNow(), ShouldBeNil)
 
-		go func() {
-			_, erra := s.storeNewJobsGuarded(ctx, []*Job{testDBJob(job.Cmd, rgb)}, false, nil)
-			added <- erra
-		}()
-
-		hold.awaitEntered()
-		So(pollUntilFor(logSyncHoldWait, func() bool {
-			file, off = s.w.Durable()
-
-			return historyPos{file: file, off: uint64(off)}.after(before) //nolint:gosec // an offset
-		}), ShouldBeTrue)
-
-		Convey("a fold whose chunk the add applies during, once the folder has resolved what it then knew, "+
-			"keeps both rep groups of the job, so that once it completes, before a fold of that, counts of both "+
-			"answer as the walk does", func() {
-			var (
-				once   sync.Once
-				during bool
-			)
-
-			read := func() {
-				once.Do(func() {
-					hold.Release()
-
-					during = <-added == nil &&
-						archiveJobsInStore(s, histLiveCostCompleted([]*Job{job})) == nil
-				})
-			}
-
-			logFoldReadHook.Store(&read)
-			Reset(func() { logFoldReadHook.Store(nil) })
-
+			_, err = s.storeNewJobsGuarded(ctx, []*Job{testDBJob("echo noted mid chunk other", rgb)}, false, nil)
+			So(err, ShouldBeNil)
 			So(s.foldNow(), ShouldBeNil)
 
-			logFoldReadHook.Store(nil)
+			reopened := reopenLogStore(ctx, s)
+			So(reopened.open, ShouldNotBeNil)
 
-			So(during, ShouldBeTrue)
-			So(histCountsDisagreeFor(s, "with the completion unfolded", []string{rga, rgb}), ShouldBeEmpty)
-			So(s.foldNow(), ShouldBeNil)
-			So(histCountsDisagreeFor(s, "after the fold", []string{rga, rgb}), ShouldBeEmpty)
+			foldWithTheJobAddedMidChunk(ctx, reopened, job, rgb)
+
+			So(histCountsDisagreeFor(reopened, "with the completion unfolded", []string{rga, rgb}), ShouldBeEmpty)
+			So(reopened.foldNow(), ShouldBeNil)
+			So(histCountsDisagreeFor(reopened, "after the fold", []string{rga, rgb}), ShouldBeEmpty)
 		})
 	})
+}
+
+// foldWithTheJobAddedMidChunk folds s while job is added again under rg: the
+// add is held once written, before it applies, and let go by the fold once
+// the folder has resolved what it then knew, so that the add applies during
+// the fold's chunk; job then completes, before the fold commits.
+func foldWithTheJobAddedMidChunk(ctx context.Context, s *logStore, job *Job, rg string) {
+	hold := newAppendedHold()
+
+	file, off := s.w.Durable()
+	before := historyPos{file: file, off: uint64(off)} //nolint:gosec // an offset
+
+	hold.arm()
+
+	added := make(chan error, 1)
+
+	go func() {
+		_, erra := s.storeNewJobsGuarded(ctx, []*Job{testDBJob(job.Cmd, rg)}, false, nil)
+		added <- erra
+	}()
+
+	hold.awaitEntered()
+	So(pollUntilFor(logSyncHoldWait, func() bool {
+		file, off = s.w.Durable()
+
+		return historyPos{file: file, off: uint64(off)}.after(before) //nolint:gosec // an offset
+	}), ShouldBeTrue)
+
+	var (
+		once   sync.Once
+		during bool
+	)
+
+	read := func() {
+		once.Do(func() {
+			hold.Release()
+
+			during = <-added == nil &&
+				archiveJobsInStore(s, histLiveCostCompleted([]*Job{job})) == nil
+		})
+	}
+
+	logFoldReadHook.Store(&read)
+	Reset(func() { logFoldReadHook.Store(nil) })
+
+	So(s.foldNow(), ShouldBeNil)
+
+	logFoldReadHook.Store(nil)
+
+	So(during, ShouldBeTrue)
 }
 
 // histCountsDisagreeFor is histCountsDisagree of rgs.

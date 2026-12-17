@@ -516,19 +516,26 @@ func TestRACCycleItemsInAnyOrder(t *testing.T) {
 			})
 		}
 
-		Convey("walking every candidate allocates no more than walking the first chunk, as each chunk "+
-			"reuses the slices of the one before", func() {
-			walk := func(n int) float64 {
-				return testing.AllocsPerRun(5, func() {
-					items := newRACReadyItems(q, candidates)
+		Convey("walking every candidate looks each chunk up into the slices the first chunk was, as each "+
+			"chunk reuses the slices of the one before", func() {
+			items := newRACReadyItems(q, candidates)
+			items.item(0)
 
-					for i := range n {
-						items.item(i)
-					}
-				})
+			keys, found := &items.keys[0], &items.items[0]
+			chunks, moved := 0, 0
+
+			for i := racItemChunk; i < len(candidates); i += racItemChunk {
+				items.item(i)
+
+				chunks++
+
+				if &items.keys[0] != keys || &items.items[0] != found {
+					moved++
+				}
 			}
 
-			So(walk(len(candidates)), ShouldBeLessThanOrEqualTo, walk(racItemChunk))
+			So(chunks, ShouldBeGreaterThanOrEqualTo, 3)
+			So(moved, ShouldEqual, 0)
 		})
 
 		Convey("one racReadyItems asked for every order in turn gives each candidate its own item", func() {
