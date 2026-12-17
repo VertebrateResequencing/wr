@@ -337,16 +337,8 @@ func DirOf(path string) string {
 		return cleaned + sep + ".."
 	}
 
-	i := strings.LastIndex(cleaned, sep)
-	if i < 0 {
-		return "."
-	}
-
-	if i == 0 {
-		return sep
-	}
-
-	return cleaned[:i]
+	// a ".." element comes before the last, so a separator follows it
+	return cleaned[:strings.LastIndex(cleaned, sep)]
 }
 
 // HoldsDotDot reports whether path has a ".." element.

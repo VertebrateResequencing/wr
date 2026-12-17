@@ -568,6 +568,37 @@ func TestClientAddAndWait(t *testing.T) {
 		So(addAndWaitExitCodesByKey(result.jobs, input), ShouldResemble, []int{0, 12, 0})
 	})
 
+	Convey("AddAndWait of a job given twice returns it once", t, func() {
+		ctx := context.Background()
+		serverConfig, addr, standardReqs, clientConnectTime := subscriptionTestConfig(t)
+		server, _, token, err := serve(ctx, serverConfig)
+		So(err, ShouldBeNil)
+
+		defer server.Stop(ctx, true)
+
+		jq, err := Connect(addr, serverConfig.CAFile, serverConfig.CertDomain, token, clientConnectTime)
+		So(err, ShouldBeNil)
+
+		defer disconnect(jq)
+
+		runner, err := Connect(addr, serverConfig.CAFile, serverConfig.CertDomain, token, clientConnectTime)
+		So(err, ShouldBeNil)
+
+		defer disconnect(runner)
+
+		waitCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		defer cancel()
+
+		one := subscriptionTestJobs("subscription-e1-twice", standardReqs, 1)
+		resultCh := addAndWaitAsync(waitCtx, jq, []*Job{one[0], one[0]})
+
+		archiveNextAddAndWaitJob(runner)
+
+		result := receiveAddAndWaitResult(resultCh, 6*time.Second)
+		So(result.err, ShouldBeNil)
+		So(result.jobs, ShouldHaveLength, 1)
+	})
+
 	Convey("AddAndWait returns a successful complete job with exit code 0", t, func() {
 		ctx := context.Background()
 		serverConfig, addr, standardReqs, clientConnectTime := subscriptionTestConfig(t)

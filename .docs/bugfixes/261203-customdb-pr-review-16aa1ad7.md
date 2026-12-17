@@ -15833,3 +15833,220 @@ times with fresh caches on farm22-hgi01 (run2, x1.lint2.log, x1.lint3.log),
 vet PASS for the 5 tag sets (x1.vet.*.log), the developers tests (bsubpack,
 dbstart, prodsim, speedjudge; x1.devtests.log) and
 developers/soak/testdata/soakgate/run.sh PASS (40 cases).
+
+## Spec-free pass 10, 2026-12-17
+
+Source: spec-free PR review pass 10. Reviewer evidence:
+/nfs/hgi/wr/sb10-bigdb/customdb/s10a14/, s10a56/, s10a78/ and s10a9/
+(mutant lists, out/, red/). Fix evidence: /nfs/users/nfs_s/sb10/s10fix/
+(mut/muts.py, mut/run.sh, mut/drive1.sh and drive2.sh; mut/m1/sum and
+mut/m2/sum with one log per run). Every mutant run was in a
+`git ls-files -co` copy of the working tree in farm22-ibackup01's /tmp, and
+every adopted test passed there unmutated first (the PRISTINE lines of the
+sums).
+
+- [x] Flake: jobqueue/store_history_blocks_test.go damageDecompressedRecords
+  accepted a bit flip that still decompressed, even to the original bytes (a
+  zstd bit the decoder ignores), so TestHistoryMixedCodecs then saw no
+  corrupt read about once in 600 runs under load.
+  - Fixed (test only): it decompresses the block first and keeps searching
+    until a flip decompresses to bytes other than those. TestHistoryMixedCodecs
+    ran 3000 times on farm22-hgi01 with no failure (flake3000.log).
+- [x] N1: store_log_changes.go appendChange's `if err != nil` after
+  writeFramesCounted was dead: one state record takes the single-frame path,
+  which returns no error.
+  - Fixed (no behaviour change, no new test): the branch is gone and a
+    comment says why the error is ignored; a failure of the write itself is
+    still the write's.
+- [x] N2: "first job's key" in addStored (store_log.go) and rerunGuard's docs
+  (running_dependent.go, store.go) is the add's member, the smallest key of
+  the jobs it keeps (logAdd.keep), which may already be live, even handed
+  out.
+  - Fixed (docs): each now says member, as logAdd.keep makes it, and
+    addStored and setDependents say it may already be live.
+- [x] N3 (G28): store_facets.go histOpen.facetEntry's block and index match
+  was untested; the reviewer's live-store red could not hit the race.
+  - Fixed (test only): jobqueue/store_history_limit_test.go,
+    TestHistOpenFacetEntryOfRefRecord: an open segment's facets answer for a
+    ref naming the key index's record, not for one naming an earlier record
+    of the key in another block or at another index, nor for a record of
+    unknown class. A direct unit test of histOpen, as no supported path can
+    time a fold between a query's lookup and its facets read. It fails under
+    G28 (m1/05_G28.log).
+- [x] N4: store_history_counts.go sortedLookupKeys' doc was garbled.
+  - Fixed (docs): its input must be sorted by key; it returns them sorted by
+    key then rep group, sorting each key's few entries.
+- [x] N21c: store_compact.go histMerge.facetEntry's unknown-class return was
+  untested.
+  - Fixed (test only): jobqueue/store_compact_test.go,
+    TestStoreCompactMerge gains the reviewer's red as "Given 2 small segments
+    of records with a start time before 1678": compacting merges them into
+    one holding every key. It fails under N21c (m1/06_N21c.log).
+- [x] N56: store_stats.go logWriterReport.report's `max(..., 1)` on syncs
+  was untested.
+  - Fixed (test only): jobqueue/store_stats_test.go,
+    TestLogWriterReportBatchWithoutSync (the reviewer's red): a report of a
+    batch whose sync the last report counted does not panic. It fails under
+    N56 (m1/07_N56.log).
+  - Also: logStore.close's last stats report is now reportLastStats, which
+    logs a panic, as the reporter goroutine does, rather than let it stop the
+    close. No test: nothing can make the reports panic without a mutant.
+- [x] N24: store_export.go completeJobsOf's corrupt "complete job %s has no
+  history entry" was untested.
+  - Fixed (test only): jobqueue/store_export_test.go, TestReadStore gains
+    "reading its jobs fails with errStoreCorrupt, calling fn for no complete
+    job, when a complete job's key, in the history key index, has no history
+    entry" (its overlay entry removed). It fails under N24
+    (m1/08_N24.log).
+- [x] N30: store_symlink.go mayFollowLink's `followed == 0` was untested.
+  - Fixed (test only): jobqueue/store_open_dirs_test.go,
+    TestStoreOpenCorruptBesideLinkedWorkingDir gains "Given a db file that is
+    a link to a second link, to a store, with a .corrupt beside the second
+    link only": an open opens the store. It fails under N30
+    (m1/09_N30.log).
+- [x] N43: store_record.go end's `r.err != nil` (recording stops after an
+  error) was untested.
+  - Fixed (test only): jobqueue/store_record_test.go,
+    TestStoreRecordWriteFailure gains "once the next call has stopped the
+    recording, a later call records nothing, even when the file would take
+    its write" (the recording's file is swapped for a writable one), and the
+    existing case now counts the failure logged once. Both fail under N43
+    (m1/10_N43.log).
+- [x] Smell: recordingStore.close returned the recording's own failure,
+  already logged, so a store whose dev recording failed closed with an error.
+  - Fixed: close no longer returns r.err (failLocked logged it); it still
+    returns a failure to write the end frame or close the file, which nothing
+    has logged. TestStoreRecordWriteFailure's case is now "the next call
+    stops the recording, logging the write's error once, and close, which
+    does not report it again, returns no error". Putting r.err back in the
+    join fails it (RECCLOSE, m1/11_RECCLOSE.log).
+- [x] S41 (pre-existing on develop): subscription.go distinctKeysInOrder's
+  dedupe was untested.
+  - Fixed (test only): jobqueue/subscription_test.go, TestClientAddAndWait
+    gains "AddAndWait of a job given twice returns it once" (the reviewer's
+    red). It fails under S41 (m1/12_S41.log).
+- [x] T09: store.go lockStoreResolving's release of the lock when resolving
+  fails was untested.
+  - Fixed (test only): jobqueue/store_open_test.go,
+    TestStoreOpenSymlinkedDBFile's self-link case now also removes the link
+    and opens again, which must take the lock at once; it shortens
+    managerDBOpenTimeout (shortenDBOpenTimeout), so under T09 the test fails
+    in 0.36s rather than after 30s (m1/13_T09.log).
+- [x] A01b: server.go suspendJobs' `|| wasReady` was untested.
+  - Fixed (test only): jobqueue/suspend_resume_test.go,
+    TestSuspendOfReadyJobTriggersReadyCallback (the reviewer's red, its
+    ready wait a pollUntil): suspending a ready job calls the ready-added
+    callback. It fails under A01b (m2/03_A01b.log; m1/14_A01b.log ran no
+    test, as the copy did not yet hold it). A test of the scheduler's count
+    instead was tried and dropped, as it failed unmutated (m1's jobqueue
+    PRISTINE log, its only failure): a suspended ready job's scheduler group
+    keeps its count (previouslyScheduledGroups), so the count is not what
+    the callback changes.
+- [x] L05: client.go cancelBackup's `BackupCancel: true` was untested.
+  - Fixed (test only): jobqueue/backup_stream_test.go,
+    TestBackupStreamLifecycle gains "cancelBackup ends at once a backup
+    nothing has been fetched of, so it no longer counts towards
+    maxBackupStreams" (backupStreamAssertNoneHeld rather than the reviewer's
+    look at the server's map). It fails under L05 (m1/15_L05.log).
+- [x] B02: behaviours.go fillEnvFromDB's `!p.behaviours.includesRun()` was
+  untested.
+  - Fixed (test only): jobqueue/behaviours_env_test.go, TestBehaviourRunEnv
+    gains "the manager reads no environment from its database for a lost Job
+    with no run behaviour" (the reviewer's
+    TestS10A78FillEnvFromDBReadsNothingWithoutRun, with
+    envReadCountingStore). It fails under B02 (m1/18_B02.log).
+- [x] Dead code: internal/utils.go DirOf's `i < 0` and `i == 0` branches were
+  unreachable: a path holding ".." whose last element is not ".." has a
+  separator after that "..".
+  - Fixed (no behaviour change): DirOf returns the text before the last
+    separator. TestDotDotPaths passes; with filepath.Dir in its place it
+    fails (DIROF, m1/31_DIROF.log).
+- [x] Stale name: archiveFoldReportInterval covered every writer and wait
+  line.
+  - Fixed: renamed storeStatsReportInterval in jobqueue and in
+    .docs/customdb/spec.md's A3 (which notes the old name). Earlier bugfix
+    records keep the name they were written with.
+- [x] Usability: the removed "backup" method left an older `wr manager
+  backup` with a bare "unknown command"; and a BackupCancel request with no
+  BackupID started a backup.
+  - Fixed: serverCLI.go answers "backup" (requestMethodBackupWhole) with the
+    new ErrClientTooOld, "this wr is too old for the manager; use the wr of
+    the manager's version", which the old client prints after "jobqueue
+    backup():". wr has no client/server version check to reuse (the REST
+    ServerVersions is the only version the manager reports). A cancel naming
+    no backup now does nothing. TestBackupStreamLifecycle gains "a cancel
+    naming no backup starts none and does nothing" and "an older wr's
+    request for a whole backup in one reply fails telling its user to use
+    the wr of the manager's version"; each fails without its fix (OLDBK,
+    CANCELNOID; m1/16, m1/17).
+- [x] CL6 (pre-existing logic): cmd/cloud.go bootstrapUploadKeyFile's
+  `&& !wrMayHaveStarted` was untested.
+  - Fixed (test only): cmd/cloud_test.go, TestCloudDeployLocalKeyFileFailure
+    gains "Given a writable key file dir and a server whose upload fails, as
+    it has no ssh key, so no connection is tried": onto a server wr may have
+    started on it does not tear the deployment down; onto a fresh one it
+    does. The server has no private key, so createSSHClientConfig fails with
+    errMissingSSHKey before any dial, and the zero Provider's TearDown
+    panics before contacting anything (callOnZeroProvider). It fails under
+    CL6 (m1/20_CL6.log).
+- [x] SL5, SL3: developers/speedlines.sh us_figures' empty-value guard and
+  dep-granularity-check's peakRssMb guard were untested.
+  - Fixed (test only): developers/speedjudge/speedlines_test.go,
+    TestSpeedLinesMissingFigures (the reviewer's red): archive-rate from a
+    tree printing whole ms only gets no us figures; dep-granularity-check
+    with no peakRssMb is not measured. Each fails under its mutant
+    (m1/21_SL3.log, 22_SL5.log).
+- [x] BC1, BC2, BC4, BC5: developers/soak/bsubpack/config.go had no tests.
+  - Fixed (test only): developers/soak/bsubpack/config_test.go (new),
+    TestSettings (the reviewer's red, its env change undone by Reset): a
+    conf's slots and slot memory give the pack memory and a commented line is
+    ignored (BC1); the environment overrides the conf (BC4); 0 slots and a
+    0s agent idle are bad settings (BC2, BC5). Each fails under its mutant
+    (m1/23 to 26).
+  - BC3: readConf's `!strings.HasPrefix(line, "#")` was redundant: a
+    commented line's key keeps its "#", so it names no setting. Dropped; the
+    doc says so, and TestSettings' commented line still leaves the queue
+    unset.
+- [x] Q07: developers/prodsim/soak.go incompleteCounter's `if c.jq == nil`
+  was untested.
+  - Fixed (test only): developers/prodsim/soak_test.go,
+    TestIncompleteCounterReusesClient (the reviewer's red): two counts use
+    the one connection. It fails under Q07 (m1/28_Q07.log).
+- [x] Q11: developers/prodsim/sampler.go fileMB's `!d.IsDir()` was untested.
+  - Fixed (test only): developers/prodsim/sampler_test.go, TestFileMB gains
+    "fileMB leaves out the directories' own sizes". It fails under Q11
+    (m1/29_Q11.log).
+- [x] D04: developers/soak/dbstart/main.go printJob's minFields was
+  untested.
+  - Fixed (test only): developers/soak/dbstart/main_test.go,
+    TestPrintJobKinds gains "printJob skips, without panicking, a job whose
+    command starts like a soak job's but has fewer than 3 fields". It fails
+    under D04 (m1/30_D04.log).
+- [x] BT5: developers/soak/bsubpack/proc.go readStat's LastIndexByte was
+  untested.
+  - Fixed (test only): developers/soak/bsubpack/proc_test.go, TestReadStat
+    (the reviewer's red): a process whose executable, a copy of sleep in
+    t.TempDir, is named "a) b" has its parent read. Reset kills and waits for
+    that exact process. It fails under BT5 (m1/27_BT5.log).
+- [x] CL4: cmd/cloud.go removeUnlocked's ErrNotExist guard was untested.
+  - Fixed (test only): cmd/cloud_test.go, TestRemoveUnlocked: removing an
+    export file already gone succeeds. It fails under CL4 (m1/19_CL4.log).
+- [x] Docs (pre-existing): internal/config.go convRelativeToAbsPath's ".."
+  rule reads as if it applied to every path.
+  - Fixed (docs): a relative path is joined to ManagerDir, which cleans it as
+    text, ".." included; only an absolute path holding ".." keeps it.
+- Not adopted, as told: s10a56/red/red_s10a56_attrs_test.go and s10a78's
+  B01 test.
+
+After lint's fixes and cleanorder, the mutants whose tests lint touched,
+N21c, N30, A01b, BT5 and CL6, were run again on the final tree on
+farm22-hgi01 (mut/m3/sum): each still fails, and each test passes
+unmutated.
+
+Gates for the section above, on the final tree, all remote (logs
+/nfs/users/nfs_s/sb10/s10fix/): test PASS on farm22-hgi01 (run2, 1570
+passed), race PASS on farm22-ibackup01 (run2, 1570 passed), lint 0 issues 3
+times with fresh caches on farm22-hgi01 (run2, x1.lint2.log, x1.lint3.log),
+vet PASS for the 5 tag sets (x1.vet.*.log), the developers tests (bsubpack,
+dbstart, prodsim, speedjudge; x1.devtests.log) and
+developers/soak/testdata/soakgate/run.sh PASS (40 cases).

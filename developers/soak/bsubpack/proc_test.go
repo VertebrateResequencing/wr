@@ -39,6 +39,34 @@ import (
 	. "github.com/smartystreets/goconvey/convey"
 )
 
+func TestReadStat(t *testing.T) {
+	Convey("Given a running process whose executable is named \"a) b\", so its comm holds \") \"", t, func() {
+		sleep, err := exec.LookPath("sleep")
+		So(err, ShouldBeNil)
+
+		data, err := os.ReadFile(sleep)
+		So(err, ShouldBeNil)
+
+		exe := filepath.Join(t.TempDir(), "a) b")
+		So(os.WriteFile(exe, data, 0o700), ShouldBeNil) //nolint:gosec // an executable copy of sleep
+
+		cmd := exec.CommandContext(context.Background(), exe, "60")
+		So(cmd.Start(), ShouldBeNil)
+
+		Reset(func() {
+			So(cmd.Process.Kill(), ShouldBeNil)
+			So(cmd.Wait(), ShouldNotBeNil) // killed
+		})
+
+		Convey("readStat reads its parent and start time from after the comm's last \")\"", func() {
+			ppid, start, ok := readStat(cmd.Process.Pid)
+			So(ok, ShouldBeTrue)
+			So(ppid, ShouldEqual, os.Getpid())
+			So(start, ShouldNotBeEmpty)
+		})
+	})
+}
+
 func TestTerminate(t *testing.T) {
 	Convey("Given a process that left a child behind when it exited", t, func() {
 		dir := t.TempDir()

@@ -91,6 +91,47 @@ func TestIncompleteTotalLeavesOutComplete(t *testing.T) {
 		})
 }
 
+func TestIncompleteCounterReusesClient(t *testing.T) {
+	Convey("Given the dynamic portal's incomplete counter against a live manager", t, func() {
+		same := make(chan bool, 1)
+
+		r := startOutageRun(t, testSimMinute, 1, func(s *sim, ctx context.Context) {
+			c := &incompleteCounter{s: s}
+			defer c.close()
+
+			if _, err := c.count(ctx); err != nil {
+				same <- false
+
+				return
+			}
+
+			first := c.jq
+
+			if _, err := c.count(ctx); err != nil {
+				same <- false
+
+				return
+			}
+
+			same <- first == c.jq
+		})
+		defer r.cleanup()
+
+		Convey("two counts use the one connection, rather than opening, and leaking, a client a count", func() {
+			var got bool
+
+			// the actor sends as soon as its counts end, each bounded by the
+			// client's timeout, so the minute only matters if it hangs
+			select {
+			case got = <-same:
+			case <-time.After(time.Minute):
+			}
+
+			So(got, ShouldBeTrue)
+		})
+	})
+}
+
 func TestDynamicPortalPausesOverMaxIncomplete(t *testing.T) {
 	Convey("Given the dynamic portal against a manager that runs none of its jobs", t, func() {
 		portal := func(maxIncomplete int) *outageRun {

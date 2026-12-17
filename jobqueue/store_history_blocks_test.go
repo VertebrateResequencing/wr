@@ -30,6 +30,7 @@ package jobqueue
 // decompressed blocks.
 
 import (
+	"bytes"
 	"context"
 	"encoding/binary"
 	"errors"
@@ -1351,20 +1352,25 @@ func damageCompressedLength(codec byte, compressed []byte) {
 }
 
 // damageDecompressedRecords damages the last byte of compressed bytes that
-// still lets them decompress, so that they decompress to records one of whose
-// CRCs fails.
+// still lets them decompress, to bytes other than the original's, so that they
+// decompress to records one of whose CRCs fails. A flip that decompresses to
+// the original bytes (a bit compression ignores) is undone and the search goes
+// on.
 func damageDecompressedRecords(codec byte, compressed []byte) {
+	orig, err := decompressedBlock(codec, compressed)
+	So(err, ShouldBeNil)
+
 	for i := len(compressed) - 1; i >= 0; i-- {
 		compressed[i] ^= 0x01
 
-		if decompressBlock(codec, compressed) == nil {
+		if got, errd := decompressedBlock(codec, compressed); errd == nil && !bytes.Equal(got, orig) {
 			return
 		}
 
 		compressed[i] ^= 0x01
 	}
 
-	So("no byte of the block decompresses when damaged", ShouldBeEmpty)
+	So("no byte of the block decompresses to other bytes when damaged", ShouldBeEmpty)
 }
 
 // decompressBlock returns the error of decompressing compressed with codec.

@@ -32,6 +32,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/VertebrateResequencing/wr/queue"
 	. "github.com/smartystreets/goconvey/convey"
 )
 
@@ -643,5 +644,67 @@ func TestJobqueueSuspendResumeLimitGroups(t *testing.T) {
 		So(err, ShouldBeNil)
 		So(reserved, ShouldBeNil)
 		So(getJob(jq, delayed).State, ShouldEqual, JobStateSuspended)
+	})
+}
+
+// TestSuspendOfReadyJobTriggersReadyCallback covers the scheduler being told
+// of a suspended ready job, so it stops asking for runners for it.
+func TestSuspendOfReadyJobTriggersReadyCallback(t *testing.T) {
+	if runnermode || servermode {
+		return
+	}
+
+	ctx := context.Background()
+
+	Convey("Given a ready job", t, func() {
+		d := dgrStartServer(ctx)
+		defer d.stop(ctx)
+
+		jq := d.connect()
+		defer disconnect(jq)
+
+		target := d.job("echo suspend ready callback", "suspend-ready-callback")
+		dgrAddJobs(jq, []*Job{target})
+		key := target.Key()
+
+		So(pollUntil(func() bool {
+			item, err := d.server.q.Get(key)
+
+			return err == nil && item.Stats().State == queue.ItemStateReady
+		}), ShouldBeTrue)
+
+		called := make(chan struct{}, 64)
+
+		d.server.q.SetReadyAddedCallback(func(_ string, _ []any) {
+			select {
+			case called <- struct{}{}:
+			default:
+			}
+		})
+
+		// the add's own call of the callback may come once it is set; let it
+		// land, then forget it, so only the suspend's call is counted. One
+		// arriving later still only lets the test pass, never fail.
+		time.Sleep(500 * time.Millisecond)
+
+		for len(called) > 0 {
+			<-called
+		}
+
+		Convey("suspending it calls the ready-added callback", func() {
+			n, err := jq.Suspend([]*JobEssence{{JobKey: key}})
+			So(err, ShouldBeNil)
+			So(n, ShouldEqual, 1)
+
+			triggered := false
+
+			select {
+			case <-called:
+				triggered = true
+			case <-time.After(3 * time.Second):
+			}
+
+			So(triggered, ShouldBeTrue)
+		})
 	})
 }

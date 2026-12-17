@@ -50,6 +50,16 @@ func TestFileMB(t *testing.T) {
 		So(fileMB(dir), ShouldEqual, 5)
 	})
 
+	Convey("fileMB leaves out the directories' own sizes: a store directory whose files total a byte under "+
+		"5MiB is 4MiB", t, func() {
+		dir := t.TempDir()
+		So(os.Mkdir(filepath.Join(dir, "sub"), 0o700), ShouldBeNil)
+		So(os.WriteFile(filepath.Join(dir, "a"), make([]byte, 3<<mibShift), 0o600), ShouldBeNil)
+		So(os.WriteFile(filepath.Join(dir, "sub", "b"), make([]byte, 2<<mibShift-1), 0o600), ShouldBeNil)
+
+		So(fileMB(dir), ShouldEqual, 4)
+	})
+
 	Convey("fileMB gives a symlinked store directory's size as the total of the files in its target, as "+
 		"<runDir>/db is when WRDEV_PRODSIM_DBDIR is set", t, func() {
 		tmp := t.TempDir()

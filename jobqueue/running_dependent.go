@@ -68,7 +68,7 @@ package jobqueue
 //     as a job to run again, any of those that is a live dependent it read and
 //     is no longer live (logStore.appendGuardedAdd);
 //   - an archive, in its own write, keeps a live dependent the add read live
-//     to run again if the add's first job is already live
+//     to run again if the add's member is already live
 //     (rerunGuards.archiving), the job's item leaving the queue as normal for the
 //     add to queue it again.
 //
@@ -77,9 +77,10 @@ package jobqueue
 // was queued rather than running when the add read it, but ran and completed
 // before the add got to it, is covered too. Neither does any database lookup
 // per dependent: the add's write looks up only the dependents archived while
-// it was in flight. The add's first job is the smallest key it stores, and an
-// archive of a dependent the add read waits, before it decides, for the add's
-// write to finish (logStore.awaitArchivePeers), so that job being live tells
+// it was in flight. The add's member is the smallest key of the jobs it keeps
+// (logAdd.keep), and an archive of a dependent the add read waits,
+// before it decides, for the add's write to finish
+// (logStore.awaitArchivePeers), so that job being live tells
 // such an archive that the add's write, with the put-backs it holds, has been
 // applied.
 // An add that fails after its write, before it queues such a job again, leaves
@@ -342,7 +343,8 @@ func (s *Server) storeRerunMarks(ctx context.Context, marks rerunMarks) {
 // reads them until it has given them its dependencies (see
 // running_dependent.go). An archive of one of them in that time keeps it live to
 // run again if the add's write has applied, which the archive tells, as it
-// decides, by member, the first job the add stores live, being live.
+// decides, by member, the smallest key of the jobs the add keeps (logAdd.keep),
+// being live.
 // Otherwise the archive notes it, for the add's write to put back.
 type rerunGuard struct {
 	mu sync.Mutex
@@ -360,8 +362,9 @@ type rerunGuard struct {
 	kept     map[string]bool
 }
 
-// setDependents records the keys of the live dependents g's add read, and the
-// key of the first job it will store live.
+// setDependents records the keys of the live dependents g's add read, and
+// member, the smallest key of the jobs it keeps (logAdd.keep), which may
+// already be live, even handed out.
 func (g *rerunGuard) setDependents(keys []string, member []byte) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -392,7 +395,7 @@ func (g *rerunGuard) isDependentLocked(key string) bool {
 }
 
 // keeps reports whether the keyed job is one of g's dependents and g's add has
-// stored its jobs, as addStored tells of the add's first job as seen by the
+// stored its jobs, as addStored tells of the add's member as seen by the
 // archive, and if so notes that the job's archive keeps it live for the add to
 // queue again. An archive before setDependents is never kept: the add has yet to
 // write.
@@ -519,7 +522,7 @@ func (r *rerunGuards) release(g *rerunGuard) {
 }
 
 // archiving is called by the archive of the keyed job as it decides, in write
-// txID, where addStored tells whether an add's first job is stored. It reports
+// txID, where addStored tells whether an add's member is live. It reports
 // whether a guard keeps the job live for its add to run again (see
 // rerunGuard.keeps); if none does, each notes the key for its add's write.
 func (r *rerunGuards) archiving(txID int, addStored func(member []byte) bool, key string) bool {
@@ -564,7 +567,7 @@ func (r *rerunGuards) archiveFailed(key string) {
 // archiveOutcomeLocked returns what the archive of the job's successful
 // completion, deciding as write txID (the log store counts each archive as a
 // write of its own), must do with its live record; addStored tells whether an
-// add's first job is stored. A job marked to run again is kept live,
+// add's member is live. A job marked to run again is kept live,
 // and its item stays in the queue (archiveKeptLive). So is a job an add
 // guarding it has stored its jobs for, making it a dependent whose run ended
 // before the add could give it its dependencies; but its item is removed like

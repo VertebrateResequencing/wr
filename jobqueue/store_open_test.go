@@ -3613,8 +3613,11 @@ func TestStoreOpenSymlinkedDBFile(t *testing.T) {
 		})
 	})
 
-	Convey("Given a db file that is a symbolic link to itself, an open fails with ELOOP, changing nothing", t,
+	Convey("Given a db file that is a symbolic link to itself, an open fails with ELOOP, changing nothing and "+
+		"leaving the store unlocked, so the next open, once the link is gone, takes the lock at once", t,
 		func() {
+			shortenDBOpenTimeout()
+
 			cfg, _ := logStoreOpenConfig(t)
 			So(os.Symlink(filepath.Base(cfg.dbFile), cfg.dbFile), ShouldBeNil)
 
@@ -3623,6 +3626,12 @@ func TestStoreOpenSymlinkedDBFile(t *testing.T) {
 			soLinkTo(cfg.dbFile, filepath.Base(cfg.dbFile))
 			So(besideDBFile(cfg.dbFile), ShouldResemble,
 				[]string{filepath.Base(cfg.dbFile), filepath.Base(cfg.dbFile) + storeLockSuffix})
+
+			So(os.Remove(cfg.dbFile), ShouldBeNil)
+
+			s, _, err := openStore(ctx, cfg)
+			So(err, ShouldBeNil)
+			So(s.close(ctx), ShouldBeNil)
 		})
 
 	Convey("Given a db file that is a symbolic link to a named pipe, an open fails naming the db file as "+

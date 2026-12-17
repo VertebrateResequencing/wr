@@ -217,6 +217,32 @@ func TestBackupStreamLifecycle(t *testing.T) {
 			backupStreamAssertNoneHeld(jq)
 		})
 
+		Convey("cancelBackup ends at once a backup nothing has been fetched of, so it no longer counts "+
+			"towards maxBackupStreams", func() {
+			jq.cancelBackup(backupStreamStart(jq))
+
+			backupStreamAssertNoneHeld(jq)
+		})
+
+		Convey("a cancel naming no backup starts none and does nothing", func() {
+			resp, err := jq.request(&clientRequest{Method: requestMethodBackupChunk, BackupCancel: true})
+			So(err, ShouldBeNil)
+			So(resp.BackupID, ShouldBeEmpty)
+
+			backupStreamAssertNoneHeld(jq)
+		})
+
+		Convey("an older wr's request for a whole backup in one reply fails telling its user to use the wr of "+
+			"the manager's version", func() {
+			_, err := jq.request(&clientRequest{Method: requestMethodBackupWhole})
+			So(err, ShouldNotBeNil)
+
+			jqErr, ok := errors.AsType[Error](err)
+			So(ok, ShouldBeTrue)
+			So(jqErr.Err, ShouldEqual, ErrClientTooOld)
+			So(err.Error(), ShouldContainSubstring, "use the wr of the manager's version")
+		})
+
 		Convey("a backup whose chunk request fails, as one whose reply times out does, fails "+
 			"Client.BackupDB with that error and is ended at once, so it no longer counts "+
 			"towards maxBackupStreams", func() {

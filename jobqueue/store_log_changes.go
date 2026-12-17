@@ -113,14 +113,10 @@ func (s *logStore) appendChange(c *logQueuedChange) {
 
 	s.addStateAt(&f, logRecState, c.seq, c.k, &c.rs)
 
-	_, err := s.writeFramesCounted(&f, finished, &counted)
+	// One record takes writeFramesCounted's single-frame path, which returns
+	// no error; a failure of the write itself is the write's, not this call's.
+	_, _ = s.writeFramesCounted(&f, finished, &counted) //nolint:errcheck // never fails, as said above
 	returned = true
-
-	if err != nil {
-		finished()
-
-		clog.Error(s.ctx, "Database operation updateJobAfterChange failed", "err", s.underName(err))
-	}
 }
 
 // queueJobChange makes change to job under its write lock, then takes the seq

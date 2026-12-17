@@ -102,6 +102,7 @@ const (
 	ErrBeingDrained     = "server is being drained"
 	ErrStopReserving    = "recovered on a new server; you should stop reserving"
 	ErrRecovering       = "server is recovering prior state, please retry"
+	ErrClientTooOld     = "this wr is too old for the manager; use the wr of the manager's version"
 	ServerModeNormal    = "started"
 	ServerModePause     = "paused"
 	ServerModeDrain     = "draining"
@@ -5716,7 +5717,7 @@ func Serve(ctx context.Context, config ServerConfig) (s *Server, msg string, tok
 
 	// registered on bgWG before handleSignals starts, so a signal-driven
 	// shutdown's wait on bgWG cannot come before this Add.
-	go s.waitStatsReporter(bgCtx, archiveFoldReportInterval, s.bgWG.Add(1))
+	go s.waitStatsReporter(bgCtx, storeStatsReportInterval, s.bgWG.Add(1))
 
 	go s.handleSignals(ctx, sigs, certExpired, stopSigHandling)
 

@@ -1951,8 +1951,9 @@ As an operator, I want a periodic log line per writer and per wait, so that
 a burst can be attributed without a code change.
 
 Follows `archivefold.go`: atomics only, no behaviour derived. Every
-`archiveFoldReportInterval` (Phase 2 moves it into `store_stats.go`,
-since F5 deletes `archivefold.go`), for each writer with activity, warn
+`storeStatsReportInterval` (`archivefold.go`'s `archiveFoldReportInterval`,
+which Phase 2 moves into `store_stats.go`, since F5 deletes
+`archivefold.go`, and renames), for each writer with activity, warn
 `dbWriterStatsLogMsg = "db writer"` with `writer` (`newJobs`, `addChunk`,
 `archive`, `bestEffort`, `batch`; Phase 1 adds `log` and `fold`), `txs`,
 `items`, `meanLock`, `maxLock` (waiting for turn and lock), `meanHold`,

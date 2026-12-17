@@ -80,6 +80,17 @@ func TestPrintJobKinds(t *testing.T) {
 
 		So(out.String(), ShouldEqual, "jobslive\t"+relb.Key()+"\trelb\tt1.rel.4\tburied\t3\t2\th3\t11\t0\t0\n")
 	})
+
+	Convey("printJob skips, without panicking, a job whose command starts like a soak job's but has fewer "+
+		"than 3 fields", t, func() {
+		var out bytes.Buffer
+
+		So(func() {
+			printJob(&out, "jobslive", &jobqueue.Job{Cmd: ": x", Cwd: "/x"})
+			printJob(&out, "jobslive", &jobqueue.Job{Cmd: "/a/psimjob.sh portal", Cwd: "/x"})
+		}, ShouldNotPanic)
+		So(out.String(), ShouldBeEmpty)
+	})
 }
 
 func TestRunPrintsBboltColumns(t *testing.T) {

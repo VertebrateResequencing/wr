@@ -494,14 +494,16 @@ func (c *Config) convRelativeToAbsPaths() {
 }
 
 // convRelativeToAbsPath converts the possible relative path to abs path of a
-// property in ManagerDir. An absolute path is cleaned (see CleanPath), as the
-// join cleans a relative one, so that a path given with a trailing slash, such
-// as a managerdbfile of "/x/db/", names what it names without one, and a name
-// made by adding to it, such as the db's lock "/x/db.lock", is beside it, not
-// in it; but one holding a ".." element, such as "/x/link/../db", keeps it, so
-// it names the file the kernel reaches through a linked directory (only its
-// "." elements are dropped; a name made by adding to one whose last element is
-// ".." is made beside what it reaches, see SidecarBase).
+// property in ManagerDir. A relative path is joined to ManagerDir, which
+// cleans it as text (filepath.Join), ".." elements included. An absolute path
+// is cleaned too (see CleanPath), so that a path given with a trailing slash,
+// such as a managerdbfile of "/x/db/", names what it names without one, and a
+// name made by adding to it, such as the db's lock "/x/db.lock", is beside it,
+// not in it; but an absolute path holding a ".." element, such as
+// "/x/link/../db", keeps it, so it names the file the kernel reaches through a
+// linked directory (only its "." elements are dropped; a name made by adding to
+// one whose last element is ".." is made beside what it reaches, see
+// SidecarBase).
 func (c *Config) convRelativeToAbsPath(property *string) {
 	if !filepath.IsAbs(*property) {
 		*property = filepath.Join(c.ManagerDir, *property)

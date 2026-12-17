@@ -603,8 +603,8 @@ func (b *histFooterBuilder) lookupRGs(k logKey, fn func(rg string)) int {
 	return examined
 }
 
-// sortedLookupKeys returns keys, sorted by key, sorted by key then rep group,
-// in place, sorting only each key's few.
+// sortedLookupKeys returns keys, which must already be sorted by key, sorted
+// by key then rep group, in place: it sorts only each key's few entries.
 func sortedLookupKeys(keys []histLookupKey) []histLookupKey {
 	for i := 0; i < len(keys); {
 		j := i + 1

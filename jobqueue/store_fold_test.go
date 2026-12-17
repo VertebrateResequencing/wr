@@ -205,10 +205,10 @@ func TestStoreFoldIdleNoWriterLine(t *testing.T) {
 	ctx := context.Background()
 
 	Convey("Given an idle log store reporting every 50ms", t, func() {
-		old := archiveFoldReportInterval
-		archiveFoldReportInterval = storeStatsTestInterval
+		old := storeStatsReportInterval
+		storeStatsReportInterval = storeStatsTestInterval
 
-		Reset(func() { archiveFoldReportInterval = old })
+		Reset(func() { storeStatsReportInterval = old })
 
 		logPath, logCtx := managerLogContext(t, ctx)
 		s, _ := openTestLogStore(t, logCtx)
@@ -1925,10 +1925,10 @@ func TestStoreFoldNotOnReplyPath(t *testing.T) {
 		"for 2s inside its first fold, once it has written it into the open segment", t, func() {
 		sealEachChunk()
 
-		old := archiveFoldReportInterval
-		archiveFoldReportInterval = storeStatsTestInterval
+		old := storeStatsReportInterval
+		storeStatsReportInterval = storeStatsTestInterval
 
-		Reset(func() { archiveFoldReportInterval = old })
+		Reset(func() { storeStatsReportInterval = old })
 
 		entered := make(chan struct{})
 

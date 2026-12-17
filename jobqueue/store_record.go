@@ -388,7 +388,7 @@ func encodeRecorded(v any) []byte {
 }
 
 // failLocked stops the recording, which is incomplete from here on, logging why;
-// close returns the error. mu must be held.
+// close does not report it again. mu must be held.
 func (r *recordingStore) failLocked(err error) {
 	r.err = err
 	clog.Error(r.ctx, "store recording failed; the recording is incomplete", "err", err)
@@ -396,7 +396,9 @@ func (r *recordingStore) failLocked(err error) {
 
 // close closes the wrapped store, then the recording, ending it with
 // recordingEndFrame so that a replay can tell it whole, unless the recording
-// failed, which leaves it incomplete and unended.
+// failed, which leaves it incomplete and unended. It does not return a
+// failure failLocked has logged already, so a store whose recording failed
+// earlier still closes cleanly.
 func (r *recordingStore) close(ctx context.Context) error {
 	err := r.s.close(ctx)
 
@@ -409,11 +411,12 @@ func (r *recordingStore) close(ctx context.Context) error {
 
 	r.closed = true
 
+	var errw error
 	if r.err == nil {
-		_, r.err = r.file.Write(recordingEndFrame)
+		_, errw = r.file.Write(recordingEndFrame)
 	}
 
-	return errors.Join(err, r.err, r.file.Close())
+	return errors.Join(err, errw, r.file.Close())
 }
 
 func (r *recordingStore) depGroupEverSeen(depGroup string) (bool, error) {

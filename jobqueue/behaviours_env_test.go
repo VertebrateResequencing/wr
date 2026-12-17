@@ -340,6 +340,26 @@ func TestBehaviourRunEnv(t *testing.T) {
 			So(err.Error(), ShouldContainSubstring, "the job's environment could not be read")
 		})
 
+		Convey("the manager reads no environment from its database for a lost Job with no run behaviour", func() {
+			ctx := context.Background()
+
+			testDB, _, err := openStore(ctx, storeConfig{dbFile: filepath.Join(t.TempDir(), "queue.db"),
+				deployment: internal.Development})
+			So(err, ShouldBeNil)
+
+			defer func() { So(testDB.close(ctx), ShouldBeNil) }()
+
+			counting := &envReadCountingStore{store: testDB}
+
+			job := &Job{Cwd: cwd, Cmd: testWSCmd, Behaviours: Behaviours{{When: OnFailure, Do: CleanupAll}}}
+			job.EnvKey, err = testDB.storeEnv([]byte("an environment"))
+			So(err, ShouldBeNil)
+
+			pin := job.pinBehaviours()
+			pin.fillEnvFromDB(ctx, counting)
+			So(counting.reads, ShouldEqual, 0)
+		})
+
 		Convey("only a run behaviour makes the Job's environment be decoded", func() {
 			// decoding is a decompress and a decode of every variable the Job was
 			// added with, on the path of every Job that exits, so a Job with no
@@ -369,4 +389,17 @@ func TestBehaviourRunEnv(t *testing.T) {
 			So(readProbedEnv(out).testVar, ShouldEqual, "from_job_env")
 		})
 	})
+}
+
+// envReadCountingStore is a store that counts its retrieveEnv calls.
+type envReadCountingStore struct {
+	store
+
+	reads int
+}
+
+func (c *envReadCountingStore) retrieveEnv(ctx context.Context, key string) []byte {
+	c.reads++
+
+	return c.store.retrieveEnv(ctx, key)
 }

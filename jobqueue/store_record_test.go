@@ -850,17 +850,36 @@ func TestStoreRecordWriteFailure(t *testing.T) {
 		rs.file, err = os.Open(path)
 		So(err, ShouldBeNil)
 
-		Convey("the next call stops the recording, and close returns the write's error", func() {
+		Convey("the next call stops the recording, logging the write's error once, and close, which does "+
+			"not report it again, returns no error", func() {
+			capture := captureLogsAtLevel("warn")
+
 			_, err = rs.retrieveRepGroups()
+			So(err, ShouldBeNil)
+
+			_, err = rs.retrieveRepGroups()
+			So(err, ShouldBeNil)
+
+			So(rs.close(ctx), ShouldBeNil)
+			So(strings.Count(capture.String(), "write "+path), ShouldEqual, 1)
+
+			So(recordedMethods(t, path), ShouldResemble, []string{recordRepGroupsMethod})
+		})
+
+		Convey("once the next call has stopped the recording, a later call records nothing, even when the "+
+			"file would take its write", func() {
+			_, err = rs.retrieveRepGroups()
+			So(err, ShouldBeNil)
+
+			So(rs.file.Close(), ShouldBeNil)
+
+			rs.file, err = os.OpenFile(path, os.O_WRONLY|os.O_APPEND, 0)
 			So(err, ShouldBeNil)
 
 			_, err = rs.retrieveRepGroups()
 			So(err, ShouldBeNil)
 
-			err = rs.close(ctx)
-			So(err, ShouldNotBeNil)
-			So(err.Error(), ShouldContainSubstring, "write "+path)
-
+			So(rs.close(ctx), ShouldBeNil)
 			So(recordedMethods(t, path), ShouldResemble, []string{recordRepGroupsMethod})
 		})
 	})

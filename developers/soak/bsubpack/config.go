@@ -205,8 +205,8 @@ func sameFile(a, b string) bool {
 // overrides.
 type confValues map[string]string
 
-// readConf reads KEY=VALUE lines from path, ignoring blank and # lines. A
-// missing file is no values.
+// readConf reads KEY=VALUE lines from path, ignoring blank lines; a # line's
+// key keeps its #, so it names no setting. A missing file is no values.
 func readConf(path string) (confValues, error) {
 	vals := confValues{}
 
@@ -222,7 +222,7 @@ func readConf(path string) (confValues, error) {
 	sc := bufio.NewScanner(f)
 	for sc.Scan() {
 		line := strings.TrimSpace(sc.Text())
-		if k, v, ok := strings.Cut(line, "="); ok && !strings.HasPrefix(line, "#") {
+		if k, v, ok := strings.Cut(line, "="); ok {
 			vals[strings.TrimSpace(k)] = strings.TrimSpace(v)
 		}
 	}

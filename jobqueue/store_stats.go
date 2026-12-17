@@ -32,7 +32,7 @@ package jobqueue
 // It uses atomics only, takes no lock on any write path, derives no behaviour
 // from the figures, and logs periodic summaries at WARN (the level the
 // manager's server handler passes without --debug) every
-// archiveFoldReportInterval, never a line per write. A writer or wait with
+// storeStatsReportInterval, never a line per write. A writer or wait with
 // nothing to report in an interval logs nothing, so an idle manager adds no
 // log volume.
 //
@@ -89,7 +89,7 @@ const (
 	percent = 100
 )
 
-// archiveFoldReportInterval is how often the store's writers and the server's
+// storeStatsReportInterval is how often the store's writers and the server's
 // waits are summarised (the "db writer", "add wait" and "reservation wait"
 // lines). It has to be long enough that the lines are trivial volume in a
 // production log at warn (one line a minute, and none at all while idle), and
@@ -104,7 +104,7 @@ const (
 // aborts the whole `make race` run at its first lane.
 //
 //nolint:gochecknoglobals // internal tuning knob; a var only so tests can vary it
-var archiveFoldReportInterval = time.Minute
+var storeStatsReportInterval = time.Minute
 
 // writerSummary is one interval's worth of a writerStats.
 type writerSummary struct {
@@ -433,7 +433,7 @@ func waitSummaryArgs(summary waitSummary) []any {
 
 // waitStatsReporter logs the server's wait lines every interval until ctx is
 // done, then once more so the last interval is not lost, and marks wgk done on
-// s.bgWG. interval is passed in, not read from archiveFoldReportInterval here,
+// s.bgWG. interval is passed in, not read from storeStatsReportInterval here,
 // for the reason given there.
 func (s *Server) waitStatsReporter(ctx context.Context, interval time.Duration, wgk string) {
 	defer internal.LogPanic(ctx, "jobqueue wait stats reporter", false)

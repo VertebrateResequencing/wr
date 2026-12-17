@@ -660,6 +660,27 @@ func TestStoreOpenCorruptBesideLinkedWorkingDir(t *testing.T) {
 			})
 		})
 
+	Convey("Given a db file that is a link to a second link, to a store, with a .corrupt beside the second link "+
+		"only", t, func() {
+		cfg, root := logStoreOpenConfig(t)
+		s, _ := seededLogStore(ctx, cfg)
+		So(s.close(ctx), ShouldBeNil)
+
+		target := filepath.Join(root, "elsewhere")
+		middle := filepath.Join(root, "middle")
+
+		So(os.Rename(cfg.dbFile, target), ShouldBeNil)
+		So(os.Symlink(target, middle), ShouldBeNil)
+		So(os.Symlink(middle, cfg.dbFile), ShouldBeNil)
+		plantFileHolding(middle+storeCorruptSuffix, "not beside the db file")
+
+		Convey("an open of it opens the store, as only a .corrupt beside the db file itself is refused", func() {
+			result := openRestoring(ctx, cfg)
+			So(result.err, ShouldBeNil)
+			So(result.s, ShouldNotBeNil)
+		})
+	})
+
 	Convey("Given a db file that is a link to a store holding an entry named \"..corrupt\"", t, func() {
 		cfg, root := logStoreOpenConfig(t)
 		s, _ := seededLogStore(ctx, cfg)

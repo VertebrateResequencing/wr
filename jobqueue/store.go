@@ -122,7 +122,7 @@ type pendingCommit interface {
 //
 // The rerun guard methods carry an ordering promise: an archive recorded after
 // a guard registered sees it, and the addStored function a store gives
-// rerunGuards.archiving reports true only if the add's first job was committed
+// rerunGuards.archiving reports true only if the add's member was committed
 // before the archive was recorded.
 //
 //nolint:interfacebloat // the whole storage surface the server uses, as one seam

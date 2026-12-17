@@ -326,10 +326,10 @@ func TestStoreReserveHealthy(t *testing.T) {
 // now until the Convey block ends log their wait and "db writer" lines only
 // when they stop.
 func reserveTestReportAtStop() {
-	productionInterval := archiveFoldReportInterval
-	archiveFoldReportInterval = time.Hour
+	productionInterval := storeStatsReportInterval
+	storeStatsReportInterval = time.Hour
 
-	Reset(func() { archiveFoldReportInterval = productionInterval })
+	Reset(func() { storeStatsReportInterval = productionInterval })
 }
 
 // durableLogCopy copies what is durable of the log store s's directory to a

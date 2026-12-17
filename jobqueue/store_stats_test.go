@@ -33,6 +33,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/VertebrateResequencing/wr/jobqueue/wal"
 	. "github.com/smartystreets/goconvey/convey"
 )
 
@@ -164,6 +165,19 @@ func TestWriterStats(t *testing.T) {
 		w.observe(3, time.Time{})
 
 		So(w.take(), ShouldResemble, writerSummary{})
+	})
+}
+
+// TestLogWriterReportBatchWithoutSync covers wal.Writer.commit counting a
+// batch's sync before the batch, so a report can see a batch whose sync an
+// earlier report counted.
+func TestLogWriterReportBatchWithoutSync(t *testing.T) {
+	Convey("A report of a batch whose sync the last report counted does not panic", t, func() {
+		r := &logWriterReport{last: wal.WriterStats{Syncs: 1}}
+
+		So(func() {
+			r.report(context.Background(), time.Minute, wal.WriterStats{Batches: 1, Syncs: 1}, 0)
+		}, ShouldNotPanic)
 	})
 }
 
@@ -393,10 +407,10 @@ func TestStoreStatsLogLines(t *testing.T) {
 	ctx := context.Background()
 
 	Convey("Given a log server reporting every 50ms", t, func() {
-		productionInterval := archiveFoldReportInterval
-		archiveFoldReportInterval = storeStatsTestInterval
+		productionInterval := storeStatsReportInterval
+		storeStatsReportInterval = storeStatsTestInterval
 
-		defer func() { archiveFoldReportInterval = productionInterval }()
+		defer func() { storeStatsReportInterval = productionInterval }()
 
 		_, serverConfig, addr, standardReqs, clientConnectTime := startDurabilityConfig(t)
 		logPath, serverCtx := managerLogContext(t, ctx)
@@ -487,10 +501,10 @@ func TestStoreStatsReportedAtStop(t *testing.T) {
 	ctx := context.Background()
 
 	Convey("Given a log server whose report interval never ends", t, func() {
-		productionInterval := archiveFoldReportInterval
-		archiveFoldReportInterval = time.Hour
+		productionInterval := storeStatsReportInterval
+		storeStatsReportInterval = time.Hour
 
-		defer func() { archiveFoldReportInterval = productionInterval }()
+		defer func() { storeStatsReportInterval = productionInterval }()
 
 		_, serverConfig, addr, standardReqs, clientConnectTime := startDurabilityConfig(t)
 		logPath, serverCtx := managerLogContext(t, ctx)

@@ -517,6 +517,16 @@ func (s *logStore) walFromNotedTorn() bool {
 	return s.removedAsTorn(s.checkpointFrom())
 }
 
+// reportLastStats logs the writer lines of the interval the stats reporter,
+// now stopped, did not. Like the reporter, it logs a panic doing so rather than
+// let it stop the close.
+func (s *logStore) reportLastStats(ctx context.Context) {
+	defer internal.LogPanic(ctx, "jobqueue log store stats report at close", false)
+
+	s.stats.report(ctx, s.statsEvery, s.w.Stats(), s.w.TakeMaxSync())
+	s.foldStats.report(ctx, foldWriterName, s.statsEvery)
+}
+
 // jobOfFlat returns the job of a flat spec, decoded with ch, and a flat run
 // state.
 func jobOfFlat(spec, state []byte, ch codec.Handle) (*Job, error) {
@@ -1806,7 +1816,7 @@ func newLogStore(ctx context.Context, dir string) *logStore {
 		guardAdds:    make(map[*rerunGuard]*logWrite),
 		files:        make(map[uint32]*os.File),
 		recoveryCuts: make(map[uint32]int64),
-		statsEvery:   archiveFoldReportInterval,
+		statsEvery:   storeStatsReportInterval,
 		statsStop:    make(chan struct{}),
 		statsExited:  make(chan struct{}),
 		reqStats:     newReqStatCache(),
@@ -1942,8 +1952,7 @@ func (s *logStore) close(ctx context.Context) (retErr error) {
 
 	close(s.statsStop)
 	<-s.statsExited
-	s.stats.report(ctx, s.statsEvery, s.w.Stats(), s.w.TakeMaxSync())
-	s.foldStats.report(ctx, foldWriterName, s.statsEvery)
+	s.reportLastStats(ctx)
 	s.backups.Wait()
 
 	return errors.Join(err, s.closeFiles(), s.lock.release())
@@ -2551,8 +2560,9 @@ func (s *logStore) unfinishedGuardAdd(key string) chan struct{} {
 	return nil
 }
 
-// addStored is the rerun guards' addStored: whether member, an add's first
-// job's key, is live.
+// addStored is the rerun guards' addStored: whether member, an add's member
+// (the smallest key of the jobs it keeps, logAdd.keep), is live. That job may
+// have been live, even handed out, before the add (planAddJob).
 func (s *logStore) addStored(member []byte) bool {
 	live, err := s.checkIfLive(string(member))
 

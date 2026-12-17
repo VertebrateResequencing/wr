@@ -246,6 +246,13 @@ func TestCloudDeployWebsiteURL(t *testing.T) {
 	})
 }
 
+func TestRemoveUnlocked(t *testing.T) {
+	Convey("removeUnlocked of an export file already gone, as another deploy removed it after this one "+
+		"listed it, succeeds", t, func() {
+		So(removeUnlocked(filepath.Join(t.TempDir(), "db"+exportFileInfix+"123")), ShouldBeNil)
+	})
+}
+
 // failingCloudTestBackup is a teardown sync's backup that fails.
 func failingCloudTestBackup(string) error {
 	return errCloudTestBackup
@@ -1131,6 +1138,30 @@ func TestCloudDeployLocalKeyFileFailure(t *testing.T) {
 			So(toreDown, ShouldBeFalse)
 			So(exitCode, ShouldEqual, 1)
 			So(logged.String(), ShouldContainSubstring, "failed to create key file "+keyFile)
+		})
+
+		Convey("deploying onto a freshly spawned server tears the deployment down", func() {
+			toreDown, _ := callOnZeroProvider(upload(false))
+			So(toreDown, ShouldBeTrue)
+		})
+	})
+
+	Convey("Given a writable key file dir and a server whose upload fails, as it has no ssh key, so no "+
+		"connection is tried", t, func() {
+		config = &internal.Config{Deployment: internal.Production, ManagerDir: t.TempDir()}
+
+		clog.ToBufferAtLevel("error")
+
+		upload := func(wrMayHaveStarted bool) func() {
+			return func() {
+				bootstrapUploadKeyFile(&cloud.Provider{}, cloud.NewServer("ubuntu", "192.0.2.10", ""), "key",
+					wrMayHaveStarted)
+			}
+		}
+
+		Convey("deploying onto a server wr may have started on does not tear the deployment down", func() {
+			toreDown, _ := callOnZeroProvider(upload(true))
+			So(toreDown, ShouldBeFalse)
 		})
 
 		Convey("deploying onto a freshly spawned server tears the deployment down", func() {

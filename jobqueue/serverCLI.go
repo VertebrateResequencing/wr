@@ -71,6 +71,10 @@ const (
 	requestMethodKill              = "jkill"
 	requestMethodDelete            = "jdel"
 
+	// requestMethodBackupWhole is the method by which an older wr fetched a
+	// whole backup in one reply, answered now with ErrClientTooOld.
+	requestMethodBackupWhole = "backup"
+
 	// schedGroupWithLimitParts is the number of parts a scheduler group splits
 	// into when it carries a limit-groups suffix (the group name and the limit
 	// groups).
@@ -854,15 +858,18 @@ func (s *Server) serverInfoCopy() *ServerInfo {
 // handleBackupChunk starts a backup of the database for the client to fetch,
 // replying with its id, when the request names none; otherwise it replies
 // with the next chunk of the backup it names (see backupStreams), or ends that
-// backup if the client has given up fetching it.
+// backup if the client has given up fetching it. A cancel naming no backup
+// does nothing.
 func (s *Server) handleBackupChunk(ctx context.Context, cr *clientRequest) (*serverResponse, string, string) {
 	switch {
-	case cr.BackupID == "":
-		return s.startBackupStream(ctx)
 	case cr.BackupCancel:
-		s.backupStreams.cancel(cr.BackupID)
+		if cr.BackupID != "" {
+			s.backupStreams.cancel(cr.BackupID)
+		}
 
 		return &serverResponse{}, "", ""
+	case cr.BackupID == "":
+		return s.startBackupStream(ctx)
 	}
 
 	data, done, err := s.backupStreams.chunk(cr.BackupID, cr.BackupOffset)
@@ -2645,6 +2652,8 @@ func (s *Server) dispatchMethod(ctx context.Context, cr *clientRequest, drain bo
 		return s.handlePing(), "", ""
 	case requestMethodBackupChunk:
 		return s.handleBackupChunk(ctx, cr)
+	case requestMethodBackupWhole:
+		return nil, ErrClientTooOld, ""
 	case "pause":
 		return s.handlePause(ctx)
 	case "resume":

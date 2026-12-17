@@ -328,6 +328,36 @@ func TestStoreCompactMerge(t *testing.T) {
 			So(segmentFacetsIndexed(dbFile, histNumbers(dbFile)[0]), ShouldBeTrue)
 		})
 	})
+
+	Convey("Given 2 small segments of records with a start time before 1678, which UnixNano cannot hold, "+
+		"so of unknown class", t, func() {
+		pauseLogFolder()
+
+		dbFile := filepath.Join(t.TempDir(), convertDBName)
+		s := openLogStoreIn(ctx, dbFile)
+		cmds := []string{"echo compact unknown class 1", "echo compact unknown class 2"}
+		keys := make([]string, 0, len(cmds))
+
+		for _, cmd := range cmds {
+			job := testDBJob(cmd, convertRG1)
+			_, err := s.storeNewJobsGuarded(ctx, []*Job{job}, false, nil)
+			So(err, ShouldBeNil)
+			archiveTestJob(s, job, time.Date(1600, 1, 1, 0, 0, 0, 0, time.UTC), segTestEnd)
+			foldOverlay(s)
+
+			keys = append(keys, job.Key())
+		}
+
+		So(s.close(ctx), ShouldBeNil)
+		So(histNumbers(dbFile), ShouldHaveLength, 2)
+
+		Convey("compacting merges them into one holding every key", func() {
+			_, err := CompactDBFileStats(dbFile, "")
+			So(err, ShouldBeNil)
+			So(histNumbers(dbFile), ShouldHaveLength, 1)
+			So(keysInSegments(dbFile, keys), ShouldBeTrue)
+		})
+	})
 }
 
 // writeMovedTwice adds a job under rgs[0] to s, archives it and folds it

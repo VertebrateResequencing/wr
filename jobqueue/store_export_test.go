@@ -556,6 +556,22 @@ func TestReadStore(t *testing.T) {
 				So(calls[false], ShouldEqual, 0)
 			})
 
+			Convey("reading its jobs fails with errStoreCorrupt, calling fn for no complete job, when a "+
+				"complete job's key, in the history key index, has no history entry", func() {
+				k, errk := parseLogKey(jobs[1].Key())
+				So(errk, ShouldBeNil)
+				So(s.state.history, ShouldContainKey, k)
+
+				delete(s.state.overlay, k)
+
+				So(s.readJobs(func(live bool, _ *Job) error {
+					calls[live]++
+
+					return nil
+				}), ShouldWrap, errStoreCorrupt)
+				So(calls[false], ShouldEqual, 0)
+			})
+
 			Convey("reading its jobs fails, calling fn for nothing, when a live job's spec record cannot "+
 				"be read", func() {
 				k, errk := parseLogKey(jobs[0].Key())

@@ -86,6 +86,32 @@ func TestSpeedLinesReportStorm(t *testing.T) {
 	})
 }
 
+func TestSpeedLinesMissingFigures(t *testing.T) {
+	Convey("Given scenario output whose summary lacks some figures", t, func() {
+		line := func(scenario, content string) string {
+			out := filepath.Join(t.TempDir(), scenario+".out")
+			writeFile(t, out, content)
+
+			got, err := runSpeedLines(`scenario_line `+scenario+` "$1"`, out)
+			So(err, ShouldBeNil)
+
+			return got
+		}
+
+		Convey("archive-rate from a tree printing whole ms only, as an older baseline does, gets no us "+
+			"figures", func() {
+			So(line("archive-rate", "ARCHRATE-SUMMARY archivers=4 archives=10 errors=0 rate=5.0/s meanMs=1 "+
+				"p50Ms=1 p99Ms=2 maxMs=3 meanDepth=0 maxDepth=1 overFloor=0\n"), ShouldEqual,
+				"BenchmarkScenarioArchiveRate 1 5.0 archives/s 1 mean-ms 2 p99-ms 3 max-ms")
+		})
+
+		Convey("dep-granularity-check with no peakRssMb is not measured", func() {
+			So(line("dep-granularity-check", "DEPGRAN-SUMMARY waiters=1 members=2 recoverySec=3 addSec=4\n"),
+				ShouldBeEmpty)
+		})
+	})
+}
+
 // runSpeedLines runs script in bash with speedlines.sh sourced and arg as $1,
 // returning what it printed, or an error holding its stderr.
 func runSpeedLines(script, arg string) (string, error) {

@@ -328,6 +328,37 @@ func TestHistFacetFrameWideFields(t *testing.T) {
 	})
 }
 
+func TestHistOpenFacetEntryOfRefRecord(t *testing.T) {
+	Convey("Given an open segment whose key index names a completion of a key at block 1 index 3", t, func() {
+		o := newHistOpen(t.TempDir(), 1)
+		k := logKeyOf(testDBJob("echo open facets", histEqRepGroup))
+		cl := histClass{state: JobStateComplete}
+		o.foot.jobs[k] = histBuiltJob{seq: 2, block: 1, idx: 3, class: o.foot.class(cl), end: 7}
+
+		Convey("its facets answer for a ref naming that record", func() {
+			e, got, ok := o.facetEntry(k, histKeyEntry{key: k, seq: 2, block: 1, idx: 3})
+			So(ok, ShouldBeTrue)
+			So(got, ShouldResemble, cl)
+			So(e.end, ShouldEqual, 7)
+		})
+
+		Convey("they do not answer for a ref naming an earlier record of the key, in another block or at "+
+			"another index, which the newer one replaced since the ref was taken", func() {
+			for _, entry := range []histKeyEntry{{key: k, seq: 1, block: 0, idx: 3}, {key: k, seq: 1, block: 1, idx: 2}} {
+				_, _, ok := o.facetEntry(k, entry)
+				So(ok, ShouldBeFalse)
+			}
+		})
+
+		Convey("they do not answer for a record of unknown class", func() {
+			o.foot.jobs[k] = histBuiltJob{seq: 2, block: 1, idx: 3, class: histClassUnknown}
+
+			_, _, ok := o.facetEntry(k, histKeyEntry{key: k, seq: 2, block: 1, idx: 3})
+			So(ok, ShouldBeFalse)
+		})
+	})
+}
+
 // histLimitCost is what one limited query of histGrowRepGroup read: the record
 // blocks it read and the jobs it decoded in full, and what it answered.
 type histLimitCost struct {
