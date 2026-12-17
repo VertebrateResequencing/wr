@@ -28,6 +28,7 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -46,6 +47,17 @@ const (
 type proc struct {
 	pid   int
 	start string
+}
+
+// treeWhileSame returns processTree(root), or nothing if rootProc is set and
+// the process now at root's pid is not it.
+func treeWhileSame(root int, rootProc proc) []proc {
+	tree := processTree(root)
+	if len(tree) == 0 || rootProc.pid == 0 || tree[0].start == rootProc.start {
+		return tree
+	}
+
+	return nil
 }
 
 // procTable is a snapshot of every process, by pid and by parent pid.
@@ -120,8 +132,22 @@ func readStat(pid int) (int, string, bool) {
 // adds the processes an earlier look found in root's tree, so descendants
 // orphaned since (say by root exiting on the first signal) are killed too. Only
 // exact pids are signalled, each only while it is still the process it was.
+//
+// root's pid is looked up afresh only while it is still the process first
+// seen there (known[0] when that is root, as for an element that has already
+// exited and been reaped), so a reused pid's unrelated tree is never killed.
 func terminate(root int, grace time.Duration, known []proc) {
-	procs := append(processTree(root), known...)
+	var rootProc proc
+	if len(known) > 0 && known[0].pid == root {
+		rootProc = known[0]
+	}
+
+	tree := treeWhileSame(root, rootProc)
+	if rootProc.pid == 0 && len(tree) > 0 {
+		rootProc = tree[0]
+	}
+
+	procs := slices.Concat(tree, known)
 	signalAll(procs, syscall.SIGINT)
 	signalAll(procs, syscall.SIGTERM)
 
@@ -130,7 +156,7 @@ func terminate(root int, grace time.Duration, known []proc) {
 		time.Sleep(killCheckEvery)
 	}
 
-	signalAll(append(procs, processTree(root)...), syscall.SIGKILL)
+	signalAll(append(procs, treeWhileSame(root, rootProc)...), syscall.SIGKILL)
 }
 
 func signalAll(procs []proc, sig syscall.Signal) {

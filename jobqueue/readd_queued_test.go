@@ -386,34 +386,53 @@ func TestStoreNewJobsKeepsHandedOutRecord(t *testing.T) {
 			return record
 		}
 
-		progress := func(state JobState) *Job {
+		progress := func(state JobState, ran bool) *Job {
 			job := freshJob()
 			job.State = state
-			job.Attempts = 1
-			job.StartTime = time.Now()
-			job.Pid = 1
-			job.Host = reserveDurabilityHost
+
+			if ran {
+				job.Attempts = 1
+				job.StartTime = time.Now()
+				job.Pid = 1
+				job.Host = reserveDurabilityHost
+			}
 
 			So(database.updateJobAfterChangeDurable(job), ShouldBeNil)
 
 			return recordOf()
 		}
 
-		for _, state := range []JobState{
-			JobStateReserved, JobStateRunning, JobStateLost, JobStateDelayed, JobStateBuried,
-			JobStateSuspended, JobStateReady,
-		} {
-			Convey("an add does not replace it once it is "+string(state), func() {
-				before := progress(state)
+		addKeeps := func(before *Job) {
+			_, err = database.storeNewJobsGuarded(ctx, []*Job{freshJob()}, false, nil)
+			So(err, ShouldBeNil)
+			So(recordOf(), ShouldResemble, before)
+		}
 
-				_, err = database.storeNewJobsGuarded(ctx, []*Job{freshJob()}, false, nil)
-				So(err, ShouldBeNil)
-				So(recordOf(), ShouldResemble, before)
+		handedOut := []JobState{
+			JobStateReserved, JobStateRunning, JobStateLost, JobStateDelayed, JobStateBuried, JobStateSuspended,
+		}
+
+		for _, state := range append(handedOut, JobStateReady) {
+			Convey("an add does not replace it once it is "+string(state), func() {
+				addKeeps(progress(state, true))
+			})
+		}
+
+		// each of these states alone says the job was handed out, whatever its
+		// attempts and start time: BuryWaiting buries a job whose dependency
+		// failed without it ever running
+		for _, state := range handedOut {
+			Convey("an add does not replace it once it is "+string(state)+" without ever having run", func() {
+				before := progress(state, false)
+				So(before.Attempts, ShouldEqual, 0)
+				So(before.StartTime, ShouldBeZeroValue)
+
+				addKeeps(before)
 			})
 		}
 
 		Convey("an add replaces it when it is a complete job's, so re-running it", func() {
-			before := progress(JobStateComplete)
+			before := progress(JobStateComplete, true)
 
 			_, err = database.storeNewJobsGuarded(ctx, []*Job{freshJob()}, false, nil)
 			So(err, ShouldBeNil)

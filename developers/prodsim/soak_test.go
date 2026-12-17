@@ -79,6 +79,18 @@ func TestPortalMaxIncompleteDefault(t *testing.T) {
 	})
 }
 
+func TestIncompleteTotalLeavesOutComplete(t *testing.T) {
+	Convey("The dynamic portal's count of incomplete jobs leaves out complete ones, which pile up all soak", t,
+		func() {
+			summaries := map[string]*jobqueue.RepGroupStatus{
+				"a": {Counts: map[jobqueue.JobState]int{jobqueue.JobStateComplete: 500, jobqueue.JobStateReady: 2}},
+				"b": {Counts: map[jobqueue.JobState]int{jobqueue.JobStateRunning: 3, jobqueue.JobStateComplete: 7}},
+			}
+
+			So(incompleteTotal(summaries), ShouldEqual, 5)
+		})
+}
+
 func TestDynamicPortalPausesOverMaxIncomplete(t *testing.T) {
 	Convey("Given the dynamic portal against a manager that runs none of its jobs", t, func() {
 		portal := func(maxIncomplete int) *outageRun {

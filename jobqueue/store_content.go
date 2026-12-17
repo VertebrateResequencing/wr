@@ -322,6 +322,31 @@ func isBackupStagedName(name string) bool {
 	}, name)
 }
 
+// openRegularFile opens the regular file at path for reading. If path is not
+// a regular file it returns errNotRegularFile, having read nothing, as
+// readFileStart does.
+func openRegularFile(path string) (*os.File, error) {
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+
+	switch {
+	case errors.Is(err, syscall.ELOOP), errors.Is(err, syscall.ENXIO):
+		return nil, fmt.Errorf("%w: %s", errNotRegularFile, path)
+	case err != nil:
+		return nil, err
+	}
+
+	info, err := f.Stat()
+
+	switch {
+	case err != nil:
+		return nil, errors.Join(err, f.Close())
+	case !info.Mode().IsRegular():
+		return nil, errors.Join(fmt.Errorf("%w: %s", errNotRegularFile, path), f.Close())
+	}
+
+	return f, nil
+}
+
 // isBackupMark reports whether data, a backup-mark's content, is a mark a tick
 // puts (see markBackup): backupMarkChars characters of the standard base32
 // alphabet, as crypto/rand.Text gives, and a newline.
@@ -629,22 +654,9 @@ func isStoreOnlyName(name string) bool {
 // is not followed, a named pipe is opened without waiting for a writer, and a
 // socket, whose open fails with ENXIO, is not opened.
 func readFileStart(path string, n int64) ([]byte, error) {
-	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
-
-	switch {
-	case errors.Is(err, syscall.ELOOP), errors.Is(err, syscall.ENXIO):
-		return nil, fmt.Errorf("%w: %s", errNotRegularFile, path)
-	case err != nil:
+	f, err := openRegularFile(path)
+	if err != nil {
 		return nil, err
-	}
-
-	info, err := f.Stat()
-
-	switch {
-	case err != nil:
-		return nil, errors.Join(err, f.Close())
-	case !info.Mode().IsRegular():
-		return nil, errors.Join(fmt.Errorf("%w: %s", errNotRegularFile, path), f.Close())
 	}
 
 	data, err := io.ReadAll(io.LimitReader(f, n+1))

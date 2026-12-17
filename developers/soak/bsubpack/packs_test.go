@@ -43,6 +43,7 @@ const (
 	newestPack = "300[1]"
 	upPack     = "500[1]"
 	queuedPack = "600[1]"
+	assignPack = "1[1]"
 )
 
 // recLauncher records the packs a daemon submits and kills, without running

@@ -42,7 +42,6 @@ import (
 	"slices"
 	"strings"
 	"sync/atomic"
-	"syscall"
 	"time"
 
 	"github.com/VertebrateResequencing/muxfys/v5"
@@ -1198,10 +1197,11 @@ func notBoltBackupError(path, what string) error {
 
 // download copies the file name under t.path to local. Something other than a
 // regular file at name is errBackupNameTaken, naming it, and is not read; one
-// put there after that check is not followed (see writePacedFile), so a tick
-// reading IDENTITY mid-run, or a restore after its listing, never reads
-// through a symbolic link. Something other than a regular file at local is
-// errStoreNameTaken, and is not written through (see openStoreFile).
+// put there after that check is not read either (see openRegularFile), so a
+// tick reading IDENTITY mid-run, or a restore after its listing, never reads
+// through a symbolic link or waits on a named pipe. Something other than a
+// regular file at local is errStoreNameTaken, and is not written through (see
+// openStoreFile).
 func (t dirTarget) download(name, local string) error {
 	path := pathUnder(t.path, filepath.FromSlash(name))
 
@@ -1213,7 +1213,7 @@ func (t dirTarget) download(name, local string) error {
 		return err
 	}
 
-	in, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW, 0)
+	in, err := openRegularFile(path)
 	if err != nil {
 		return err
 	}

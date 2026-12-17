@@ -136,11 +136,11 @@ type killGroup struct {
 
 // killGroups resolves bkill's ids to elements. With -J, the id 0 (or none)
 // names every element of the arrays whose name matches, each reported on its
-// own.
+// own. As LSF's bkill does, -J is ignored when an id other than 0 is given.
 func (d *daemon) killGroups(b *bkillArgs) []killGroup {
 	sorted := d.st.sortedElements()
 
-	if b.pattern != "" {
+	if b.pattern != "" && !slices.ContainsFunc(b.ids, func(id string) bool { return id != "0" }) {
 		return d.killGroupsByName(sorted, b.pattern)
 	}
 

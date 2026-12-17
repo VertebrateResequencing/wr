@@ -83,4 +83,69 @@ func TestTerminate(t *testing.T) {
 			So(alive(orphan), ShouldBeTrue)
 		})
 	})
+
+	Convey("Given a process at a pid an earlier look recorded as a different process", t, func() {
+		cmd := exec.CommandContext(context.Background(), "sleep", "60")
+		So(cmd.Start(), ShouldBeNil)
+
+		pid := cmd.Process.Pid
+		waited := make(chan struct{})
+
+		go func() {
+			cmd.Wait() //nolint:errcheck // killed below
+			close(waited)
+		}()
+
+		Reset(func() {
+			syscall.Kill(pid, syscall.SIGKILL) //nolint:errcheck // it may be gone
+			<-waited
+		})
+
+		Convey("terminate of that pid spares it, as it is a reuse of an exited element's pid", func() {
+			terminate(pid, 100*time.Millisecond, []proc{{pid: pid, start: "1"}})
+
+			ended := false
+
+			select {
+			case <-waited:
+				ended = true
+			case <-time.After(killCheckEvery):
+			}
+
+			So(ended, ShouldBeFalse)
+		})
+	})
+
+	Convey("Given a process that ignores SIGINT and SIGTERM and starts a child after terminate's first look", t,
+		func() {
+			pidFile := filepath.Join(t.TempDir(), "late.pid")
+			script := `trap "" INT TERM; sleep 0.5; (trap "" INT TERM; exec sleep 60) & echo $! > ` + pidFile +
+				`; wait`
+
+			cmd := exec.CommandContext(context.Background(), jobShell, "-c", script)
+			So(cmd.Start(), ShouldBeNil)
+
+			go cmd.Wait() //nolint:errcheck // killed by terminate
+
+			late := 0
+
+			Reset(func() {
+				if late > 0 && alive(late) {
+					syscall.Kill(late, syscall.SIGKILL) //nolint:errcheck // best effort
+				}
+
+				syscall.Kill(cmd.Process.Pid, syscall.SIGKILL) //nolint:errcheck // it may be gone
+			})
+
+			Convey("terminate's final SIGKILL reaches that child", func() {
+				terminate(cmd.Process.Pid, 2*time.Second, nil)
+
+				data, err := os.ReadFile(pidFile)
+				So(err, ShouldBeNil)
+
+				late, err = strconv.Atoi(strings.TrimSpace(string(data)))
+				So(err, ShouldBeNil)
+				So(waitFor(func() bool { return !alive(late) }), ShouldBeTrue)
+			})
+		})
 }

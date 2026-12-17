@@ -229,12 +229,20 @@ fi
 # compares scenarios the same way as benchmarks. Units ending /s, and
 # throughput-factor, are better higher; everything else is better lower.
 
-# dur_ms <go duration> prints it in ms (eg. 35ms, 1.2s, 800µs, <=50ms).
+# dur_ms <go duration> prints it in ms (eg. 35ms, 1.2s, 800µs, <=50ms, and
+# those of a minute or more, 1m5.2s or 1h2m3s), failing on anything else.
 dur_ms() {
   echo "$1" | sed 's/^<=//' | awk '{
-    v = $0; u = v; sub(/[a-zµ]+$/, "", v); sub(/^[0-9.]+/, "", u)
-    m = (u == "s") ? 1000 : (u == "ms") ? 1 : (u == "µs" || u == "us") ? 0.001 : (u == "m") ? 60000 : -1
-    if (m < 0 || v == "") exit 1; printf "%.3f\n", v * m }'
+    v = $0; t = 0; if (v == "") exit 1
+    while (v != "") {
+      if (!match(v, /^[0-9.]+/)) exit 1
+      n = substr(v, 1, RLENGTH); v = substr(v, RLENGTH + 1)
+      if (!match(v, /^(h|m|s|ms|µs|us|ns)/)) exit 1
+      u = substr(v, 1, RLENGTH); v = substr(v, RLENGTH + 1)
+      t += n * ((u == "h") ? 3600000 : (u == "m") ? 60000 : (u == "s") ? 1000 : (u == "ms") ? 1 : \
+        (u == "ns") ? 0.000001 : 0.001)
+    }
+    printf "%.3f\n", t }'
 }
 kv() { printf '%s\n' "$1" | grep -aoE "(^| )$2=[0-9.]+" | head -1 | cut -d= -f2; }
 

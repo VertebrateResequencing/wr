@@ -334,7 +334,9 @@ Fidelity limits:
   reported (`-o` and `-e` files are written); other options are accepted and
   ignored. `bjobs` understands `-w -a -r -p -J -q -u -o -noheader` and ids;
   `bkill` understands `-b -r -J -s -q -u` and ids (`-s` is ignored: kills are
-  always LSF's SIGINT, SIGTERM, then SIGKILL 10s later).
+  always LSF's SIGINT, SIGTERM, then SIGKILL 10s later). As in LSF, `bkill
+  -J` acts on the jobs its name matches only with no id or the id 0; given
+  any other id it ignores `-J` and kills the ids.
 - `bjobs` lists only fake jobs, so a script counting all of your jobs sees
   none of your other real jobs. Find packs with the real `bjobs` by full path.
 - A bkilled element stays `RUN` until its pack's agent has killed it (a

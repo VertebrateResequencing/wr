@@ -290,7 +290,7 @@ func (b *incBackup) removeDurably(names ...string) error {
 // tickMu.
 func (b *incBackup) forgetContents(first uint32) {
 	b.ckpts, b.parts, b.hists = nil, make(map[uint32][]backupPart), make(map[uint32]bool)
-	b.versionPending, b.versionFrom, b.histShipped, b.segShipped = true, first, false, false
+	b.versionPending, b.versionFrom, b.segShipped = true, first, false
 	b.mark = ""
 
 	b.mu.Lock()
@@ -846,10 +846,8 @@ type incBackup struct {
 	// store's identity (hasIdentity), whether this store has shipped wal bytes
 	// to it (shippedWAL), whether it lacks VERSION (versionPending) and the
 	// least walFrom of a checkpoint it must hold before it gets it
-	// (versionFrom), its checkpoints, whether a tick's history step has run
-	// since the backup was started (histShipped), the sealed history segments
-	// it holds (hists) and, once a tick has shipped every sealed segment
-	// (segShipped),
+	// (versionFrom), its checkpoints, the sealed history segments it holds
+	// (hists) and, once a tick has shipped every sealed segment (segShipped),
 	// the folded position the last covers (segFolded), whether the history
 	// step must ship every sealed segment again, as one the backup holds may
 	// be another history's of the same number (reshipAll, see
@@ -867,7 +865,6 @@ type incBackup struct {
 	versionPending bool
 	versionFrom    uint32
 	ckpts          []uint32
-	histShipped    bool
 	hists          map[uint32]bool
 	reshipAll      bool
 	segShipped     bool
@@ -1062,9 +1059,9 @@ func (b *incBackup) newestCheckpoint() uint32 {
 // walFrom, as its checkpoint's backlog holds what its history has yet to fold
 // of the wal before it (a tick ships a checkpoint only if its backlog starts at
 // or before the shipped history's folded position), or 0, all of them, if it
-// has no checkpoint or history yet.
+// has no checkpoint yet. Every caller runs in a tick after its history step.
 func (b *incBackup) neededFrom() uint32 {
-	if !b.histShipped || len(b.ckpts) == 0 {
+	if len(b.ckpts) == 0 {
 		return 0
 	}
 
@@ -2035,7 +2032,7 @@ func (s *logStore) startBackupAgain(first uint32) error {
 		return err
 	}
 
-	b.versionPending, b.versionFrom, b.histShipped, b.reshipAll = true, first, false, true
+	b.versionPending, b.versionFrom, b.reshipAll = true, first, true
 
 	return nil
 }
@@ -2275,15 +2272,14 @@ func (s *logStore) histAhead() (uint32, bool) {
 
 // shipHistory is a tick's history step (spec E4, step 2): it ships every
 // sealed segment the backup lacks, once each, or every one if the backup was
-// started again (see shipSegments), noting that the step has run, which ends
-// that reship: a step that fails leaves reshipAll set, so the next tick's step
-// ships every segment again.
+// started again (see shipSegments), then ends that reship: a step that fails
+// leaves reshipAll set, so the next tick's step ships every segment again.
 func (s *logStore) shipHistory() error {
 	if err := s.shipSegments(); err != nil {
 		return err
 	}
 
-	s.inc.histShipped, s.inc.reshipAll = true, false
+	s.inc.reshipAll = false
 
 	return nil
 }
@@ -2493,7 +2489,7 @@ func (s *logStore) shipNewCheckpoint(ckpt uint32) (bool, error) {
 		return false, err
 	}
 
-	if !b.histShipped || header.histFrom.after(b.shippedFolded()) {
+	if header.histFrom.after(b.shippedFolded()) {
 		s.keepCheckpoint(ckpt, header.histFrom)
 
 		return false, nil

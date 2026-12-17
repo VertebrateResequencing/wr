@@ -1414,12 +1414,37 @@ func TestLogStoreTornWALFromReopen(t *testing.T) {
 				So(files, ShouldContain, reusedFrom+1)
 				So(os.Remove(wal.SegmentPath(dir, reusedFrom)), ShouldBeNil)
 
-				broken, err := openLogStore(logCtx, dir)
+				broken, erro := openLogStore(logCtx, dir)
 				if broken != nil {
 					Reset(func() { So(broken.close(ctx), ShouldBeNil) })
 				}
 
-				So(err, ShouldWrap, errStoreCorrupt)
+				So(erro, ShouldWrap, errStoreCorrupt)
+			})
+
+			Convey("cut inside its header and removed as torn by an open that died, then a later wal file "+
+				"put beside it, the next open is errStoreCorrupt, not an absent walFrom ignoring that file", func() {
+				So(os.Truncate(wal.SegmentPath(dir, walFrom), int64(wal.LenFlagsLen+1)), ShouldBeNil)
+
+				died := func() error { return errRecoverRun }
+				logTornRemovedHook.Store(&died)
+				Reset(func() { logTornRemovedHook.Store(nil) })
+
+				_, err = openLogStore(logCtx, dir)
+				So(err, ShouldWrap, errRecoverRun)
+
+				logTornRemovedHook.Store(nil)
+
+				w, errw := wal.NewWriter(dir, walFrom+1, 1<<20, nil)
+				So(errw, ShouldBeNil)
+				So(w.Close(), ShouldBeNil)
+
+				broken, erro := openLogStore(logCtx, dir)
+				if broken != nil {
+					Reset(func() { So(broken.close(ctx), ShouldBeNil) })
+				}
+
+				So(erro, ShouldWrap, errStoreCorrupt)
 			})
 		})
 }

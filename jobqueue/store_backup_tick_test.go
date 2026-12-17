@@ -1481,7 +1481,7 @@ func retargetBackup(s *logStore, target backupTarget) {
 	defer s.inc.tickMu.Unlock()
 
 	s.inc.target = target
-	s.inc.prepared, s.inc.histShipped = false, false
+	s.inc.prepared = false
 }
 
 // heldIn returns the keys, sorted, of those of jobs live or complete in s.
@@ -2515,6 +2515,84 @@ func TestLogStoreIncrementalBackupAfterRecoveryCut(t *testing.T) {
 			})
 
 			So(crashes, ShouldBeGreaterThan, 2)
+		})
+	})
+
+	Convey("Given a closed log store in production deployment whose backup's history folded into its last wal "+
+		"file n, past its checkpoint's walFrom, so that an open makes no checkpoint", t, func() {
+		withManualBackupTicks()
+		smallWALSegments()
+
+		cfg := incBackupConfig(t, internal.Production)
+		s, err := openLogStoreLocked(ctx, cfg)
+		So(err, ShouldBeNil)
+
+		addArchiveSingly := func(store *logStore, prefix string, k int) []*Job {
+			var jobs []*Job
+
+			for i := range k {
+				j := addIncTestJobs(ctx, store, fmt.Sprintf("%s%d", prefix, i), 1)
+				So(store.flush(), ShouldBeNil)
+				archiveIncTestJobs(store, j)
+				So(store.flush(), ShouldBeNil)
+
+				jobs = append(jobs, j...)
+			}
+
+			return jobs
+		}
+
+		base := addIncTestJobs(ctx, s, "inc torn reused base", 20)
+		So(s.checkpoint(), ShouldBeNil)
+		_, err = s.rotate()
+		So(err, ShouldBeNil)
+		addArchiveSingly(s, "inc torn reused folded", 4)
+		foldOverlay(s)
+		So(s.backupTick(), ShouldBeNil)
+		So(s.close(ctx), ShouldBeNil)
+
+		files, err := walFileNumbers(cfg.dbFile)
+		So(err, ShouldBeNil)
+
+		n := files[len(files)-1]
+		folded := backupHistFolded(t, cfg.dbBkFile)
+		So(folded.file, ShouldEqual, n)
+
+		Convey("with n torn, a crash at any point of the first tick of a run that reuses n, writing past "+
+			"that folded position, leaves a backup restoring a prefix of what the run added, as the tick ships "+
+			"only n's header until its history step", func() {
+			tornWALFile(wal.SegmentPath(cfg.dbFile, n))
+
+			var after []*Job
+
+			partial := []string{}
+
+			crashes := crashAtEachFirstTickOp(ctx, t, cfg, func(reopened *logStore) {
+				after = addArchiveSingly(reopened, "inc torn reused after", 4)
+
+				for i := range 4 {
+					after = append(after, addIncTestJobs(ctx, reopened, fmt.Sprintf("inc torn reused added%d", i), 1)...)
+					So(reopened.flush(), ShouldBeNil)
+				}
+			}, func(_ *logStore, crashCfg storeConfig, ops []string, _ bool) {
+				restored := restoredBackup(crashCfg.dbBkFile)
+				So(heldIn(restored, base), ShouldHaveLength, len(base))
+
+				// the run added and completed after[:4] in order, then added
+				// after[4:]: a restore may hold a prefix of them, never a later
+				// job without every earlier one
+				heldKeys := heldIn(restored, after)
+				want := jobKeys(after[:len(heldKeys)])
+				slices.Sort(want)
+
+				if !slices.Equal(heldKeys, want) {
+					partial = append(partial, fmt.Sprintf("after %d ops %v: held %d of %d, not a prefix", len(ops),
+						ops[max(0, len(ops)-3):], len(heldKeys), len(after)))
+				}
+			})
+
+			So(crashes, ShouldBeGreaterThan, 2)
+			So(partial, ShouldBeEmpty)
 		})
 	})
 

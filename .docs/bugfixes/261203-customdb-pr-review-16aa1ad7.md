@@ -15499,3 +15499,144 @@ race PASS on farm22-ibackup01 (1543 passed), lint 0 issues 3 times with
 fresh caches on farm22-hgi01 (run1, lint2, lint3), vet PASS for the 5 tag
 sets on farm22-hgi01, developers/soak/testdata/soakgate/run.sh PASS (40
 cases) and the bsubpack package tests PASS.
+
+## Spec-free pass 8, 2026-12-17
+
+Source: spec-free PR review pass 8. Reviewer evidence:
+/nfs/hgi/wr/sb10-bigdb/customdb/s8a14/, s8a56/, s8a78/ and s8a9/ (mutant
+lists, out/, red/). Fix evidence: /nfs/users/nfs_s/sb10/s8fix/ (mut/muts.py
+and mut/run.sh; mut/m1/sum with one log per run). Every mutant run was in a
+`git ls-files -co` copy of the working tree on farm22-ibackup01 /tmp, with
+the adopted tests passing unmutated first (m1/sum PRISTINE lines).
+
+- [x] Test gap R13: store_runstate.go ~53 runStateHandedOut's explicit
+  state list was unpinned: with JobStateBuried dropped, an add replaced the
+  live record of a job buried without ever running (attempts 0, no start
+  time, as BuryWaiting leaves a job whose dependency failed).
+  - Fixed (test only): jobqueue/readd_queued_test.go,
+    TestStoreNewJobsKeepsHandedOutRecord gains, for each of the six states
+    the list names (reserved, running, lost, delayed, buried, suspended),
+    "an add does not replace it once it is <state> without ever having
+    run", with the record's attempts 0 and start time zero. It fails under
+    the reviewer's R13 and under the same list with JobStateReserved or
+    JobStateDelayed dropped (m1/sum R13, R13r, R13d) and passes unmutated.
+- [x] Nit R03: store_recover.go ~861 walFromAbsent's `|| len(files) != 0`
+  was unpinned.
+  - Fixed (test only): jobqueue/store_recover_test.go,
+    TestLogStoreTornWALFromReopen gains the reviewer's case: walFrom cut
+    inside its header and removed as torn by an open that died, then a
+    later wal file put beside it; the next open is errStoreCorrupt, not an
+    absent walFrom that ignores the later file. It fails under R03 (m1/sum)
+    and passes unmutated.
+- [x] Test gap C13: store_backup_tick.go ~822 replaceTornParts' `end =
+  min(end, int64(wal.FrameHeader+wal.HeaderLen))` was unpinned.
+  - Fixed (test only): jobqueue/store_backup_tick_test.go,
+    TestLogStoreIncrementalBackupAfterRecoveryCut gains the reviewer's
+    TestS8A56TornReusedPastFolded as "Given a closed log store in
+    production deployment whose backup's history folded into its last wal
+    file n, past its checkpoint's walFrom": with n torn, a crash at each
+    point of the first tick of a run that reuses n past the folded
+    position leaves a backup restoring a prefix of what the run added.
+    The reviewer's debug output (the `aligned` frame scan, which their own
+    runs showed false) is left out. Under C13 a crash after the put of n's
+    first part restores 4 of the 8 jobs out of order, "not a prefix"
+    (m1/C13.log); unmutated it passes.
+- [x] Smell: store_backup_tick.go's histShipped was dead state, true
+  wherever it was read: neededFrom and shipNewCheckpoint run only from
+  shipBackup's steps after shipHistory, which set it.
+  - Fixed (no behaviour change, no new test): the field, its two guards,
+    its three resets and the test helper retargetBackup's reset are gone;
+    the incBackup field doc, neededFrom's doc ("every caller runs in a tick
+    after its history step") and shipHistory's doc say so. The backup
+    tick tests pass.
+- [x] Nit: dirTarget.download (store_backup.go) opened name without
+  O_NONBLOCK, so a named pipe put there after its refuseNotRegular check
+  would block the open.
+  - Fixed: jobqueue/store_content.go, readFileStart's open-and-check is now
+    openRegularFile (O_NOFOLLOW, O_NONBLOCK, ELOOP and ENXIO, then the
+    fstat), which download uses after its check, so a file swapped in
+    after it is errNotRegularFile, unread, as in readStart. The pre-check
+    stays, as it names the backup's file as taken and never opens a device.
+  - No new test: reaching the open with something other than a regular
+    file needs a seam between the check and the open, which download does
+    not have. The shared open's named-pipe case is pinned by
+    TestStoreConvert's case of a SOURCE swapped for a named pipe
+    (readFileStart): with O_NONBLOCK dropped from openRegularFile its open
+    does not return (m2/sum NONBLOCK); unmutated it passes.
+- [x] Nit M25: reqstat_samples.go ~187 roundRecommendation's `<` was
+  unpinned.
+  - Fixed (test only): jobqueue/reqstat_samples_test.go,
+    TestRoundRecommendation: 150 with max 200 and step 100 becomes 200, and
+    100, exactly one step below, stays 100. It fails under M25 (m1/sum) and
+    passes unmutated.
+- [x] Bug (soak tooling): bsubpack proc.go terminate looked up root's tree
+  afresh even when an earlier look (known[0]) recorded a different process
+  at that pid. killExitedTrees calls it with the pid of an element that has
+  exited and been reaped, so a reused pid's unrelated tree was killed.
+  - Red: the reviewer's TestS8A9TerminateSparesReusedRootPid fails at
+    537459fd.
+  - Fixed: developers/soak/bsubpack/proc.go, terminate notes root's
+    identity (known[0] when that is root, else what its first look finds)
+    and both its looks go through treeWhileSame, which returns nothing once
+    the process at root's pid is not that one. So a root that exits and is
+    reused during the grace period is spared too.
+    developers/soak/bsubpack/proc_test.go, TestTerminate gains "Given a
+    process at a pid an earlier look recorded as a different process":
+    terminate spares it. Without the identity check (m1/sum PIDREUSE) it
+    fails; with it it passes.
+- [x] Test gaps K01, K04, K05b, K07, K09, K12, K13, K14 (bsubpack mutants
+  the suite let survive) and P01b (prodsim).
+  - Fixed (test only), each adopted from the reviewer's red tests in
+    GoConvey style: developers/soak/bsubpack/bkill_test.go TestBkill (K01:
+    bkill -r reports a running element EXIT at once, and tells its agent to
+    kill it); agent_test.go TestAgentElements (K04: an element exiting 0 as
+    its pack ends is reported killed by SIGTERM; K13: an element's
+    environment drops the submission's LSB_ variables); sync_test.go
+    TestSyncSettles (K07: an acknowledged but unreported element has ended,
+    an unacknowledged one is pending again; K09: a pack's sequence catches
+    up with its agent's acknowledgement); bjobs_test.go TestBjobsRunning
+    (K12: bjobs -r lists an assigned element as RUN); store_test.go
+    TestPruneArraysAndEnvs (K05b: pruning keeps the environment of an
+    array with a pending element); proc_test.go TestTerminate (K14:
+    terminate's SIGKILL reaches a child started during the grace period);
+    developers/prodsim/soak_test.go TestIncompleteTotalLeavesOutComplete
+    (incompleteTotal leaves out complete jobs). K14 is applied as the
+    reviewer's mutant on the fixed line (the SIGKILL's second look
+    dropped). Each fails under its mutant (m1/sum; P01, which does not
+    compile, is killed by the build) and passes unmutated.
+- [x] Nit: bsubpack `bkill -J <pat> <id>...` ignored its ids and killed
+  every live element whose name matched.
+  - Checked: LSF's bkill man page (farm22 LSF 10.1) says -J "is ignored if
+    a job ID other than 0 is specified", so acting only on the ids whose
+    name matches would not be LSF's behaviour either.
+  - Fixed: developers/soak/bsubpack/bkill.go, killGroups uses -J only when
+    every id is 0 (or none is given), else it kills the ids, as LSF does.
+    TestBkill gains "Given a daemon with a pending element of each of the
+    arrays wrp_a and wrp_b": `bkill -J wrp_a* 0` kills only wrp_a's, and
+    `bkill -J wrp_a* <wrp_b's id>` kills wrp_b's, reporting it terminated.
+    With the old condition (m1/sum BKILLJ) the second fails; with the fix
+    it passes. developers/soak/README.md's fidelity list says so.
+- [x] Nit (pre-existing): developers/speed.sh dur_ms read only one number
+  and unit, so a Go duration of a minute or more (`1m5.2s`, `2m0s`,
+  `1h2m3s`) failed and report-storm's max-archive-ms read 0.
+  - Fixed: dur_ms sums each number-and-unit pair (h, m, s, ms, µs or us,
+    ns) and fails on anything else. /nfs/users/nfs_s/sb10/s8fix/speedcheck.sh
+    runs speed.sh's own dur_ms and report-storm scenario_line on 14 sample
+    durations and a report-storm output whose archive max is 1m5.2s: with
+    the fix all pass (speedcheck.new.out); with HEAD's speed.sh the 5
+    multi-unit and ns samples fail and max-archive-ms reads 0
+    (speedcheck.head.out).
+- [x] Docs: developers/soak/README.md checked against the bsubpack changes;
+  the only change it needed is the bkill -J note above.
+- [x] Deferred (not fixed): a `Client.BackupDB` riding out an outage whose
+  chunk reply is lost fails with errBackupStreamOutOfStep instead of
+  resuming; nothing is corrupted. Recorded in
+  .docs/customdb/phases/incidentals.md.
+
+Gates for the section above, on the final tree, all remote (logs
+/nfs/users/nfs_s/sb10/s8fix/): test PASS on farm22-hgi01 (run2, 1550
+passed, bsubpack, prodsim and speedjudge among them), race PASS on
+farm22-ibackup01 (run2, 1550 passed), lint 0 issues 3 times with fresh
+caches on farm22-hgi01 (a quick run, run2, lint3.log), vet PASS for the 5
+tag sets on farm22-ibackup01 (vet2.*.log), and
+developers/soak/testdata/soakgate/run.sh PASS (40 cases).

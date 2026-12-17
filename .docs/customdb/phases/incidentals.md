@@ -3440,3 +3440,21 @@ called ready, or explicitly deferred with the owner.
 
   Owner: a follow-up branch after the customdb PR, not this PR (routed
   by the orchestrator, 2026-12-03).
+
+- [ ] (from spec-free PR review pass 8, 2026-12-17) A `Client.BackupDB`
+  riding out a manager outage cannot resume a streamed backup after a lost
+  reply. If the reply to a chunk request is lost and the client sends the
+  request again, the manager has already moved the stream past that chunk,
+  so `backupStreams.checkout` (`jobqueue/backup_stream.go`) finds
+  `st.offset != offset`, ends the stream and returns
+  `errBackupStreamOutOfStep`. The backup then fails cleanly rather than
+  resuming. Nothing is corrupted: `stageBackup` (`jobqueue/client.go`)
+  removes the partial download and leaves the file at the backup path as
+  it was, and the user can run the backup again.
+  - **Possible fix:** let a request for the chunk just served be answered
+    again (keep the last chunk until the next request moves past it), or
+    have the client restart the stream from 0 on
+    `errBackupStreamOutOfStep`.
+
+  Owner: deferred by the orchestrator, 2026-12-17; a follow-up branch
+  after the customdb PR, not this PR.
