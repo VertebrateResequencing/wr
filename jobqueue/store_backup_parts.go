@@ -85,8 +85,8 @@ func walPartsIn(dir string) (map[uint32][]backupPart, error) {
 
 // assembleWALFile appends to wal file n in dir, created if need be, each of
 // parts, sorted by offset, that starts where the file ends, until one does
-// not, then removes every part but the whole file. Parts holding nothing from
-// offset 0 make no file.
+// not, then removes every part but the whole file. When there is no whole file
+// and no part starts at offset 0, it makes no file, only removing the parts.
 func assembleWALFile(dir string, n uint32, parts []backupPart) error {
 	whole := filepath.Base(wal.SegmentPath(dir, n))
 

@@ -49,10 +49,36 @@ type proc struct {
 	start string
 }
 
-// treeWhileSame returns processTree(root), or nothing if rootProc is set and
-// the process now at root's pid is not it.
-func treeWhileSame(root int, rootProc proc) []proc {
-	tree := processTree(root)
+// terminateLooking is terminate, looking up root's tree with look, which a
+// test can have stand in for a process that exits, its pid then reused, during
+// the grace period.
+func terminateLooking(look func(int) []proc, root int, grace time.Duration, known []proc) {
+	var rootProc proc
+	if len(known) > 0 && known[0].pid == root {
+		rootProc = known[0]
+	}
+
+	tree := treeWhileSame(look, root, rootProc)
+	if rootProc.pid == 0 && len(tree) > 0 {
+		rootProc = tree[0]
+	}
+
+	procs := slices.Concat(tree, known)
+	signalAll(procs, syscall.SIGINT)
+	signalAll(procs, syscall.SIGTERM)
+
+	deadline := time.Now().Add(grace)
+	for time.Now().Before(deadline) && anyAlive(procs) {
+		time.Sleep(killCheckEvery)
+	}
+
+	signalAll(append(procs, treeWhileSame(look, root, rootProc)...), syscall.SIGKILL)
+}
+
+// treeWhileSame returns look(root), or nothing if rootProc is set and the
+// process now at root's pid is not it.
+func treeWhileSame(look func(int) []proc, root int, rootProc proc) []proc {
+	tree := look(root)
 	if len(tree) == 0 || rootProc.pid == 0 || tree[0].start == rootProc.start {
 		return tree
 	}
@@ -137,26 +163,7 @@ func readStat(pid int) (int, string, bool) {
 // seen there (known[0] when that is root, as for an element that has already
 // exited and been reaped), so a reused pid's unrelated tree is never killed.
 func terminate(root int, grace time.Duration, known []proc) {
-	var rootProc proc
-	if len(known) > 0 && known[0].pid == root {
-		rootProc = known[0]
-	}
-
-	tree := treeWhileSame(root, rootProc)
-	if rootProc.pid == 0 && len(tree) > 0 {
-		rootProc = tree[0]
-	}
-
-	procs := slices.Concat(tree, known)
-	signalAll(procs, syscall.SIGINT)
-	signalAll(procs, syscall.SIGTERM)
-
-	deadline := time.Now().Add(grace)
-	for time.Now().Before(deadline) && anyAlive(procs) {
-		time.Sleep(killCheckEvery)
-	}
-
-	signalAll(append(procs, treeWhileSame(root, rootProc)...), syscall.SIGKILL)
+	terminateLooking(processTree, root, grace, known)
 }
 
 func signalAll(procs []proc, sig syscall.Signal) {

@@ -48,3 +48,24 @@ func TestBjobsRunning(t *testing.T) {
 		So(strings.Fields(resp.Stdout), ShouldContain, stateRun)
 	})
 }
+
+func TestBjobsSelects(t *testing.T) {
+	Convey("Given a daemon with a pending element in the default queue and another in queue long", t, func() {
+		d := newDaemon(&settings{}, nil, slog.New(slog.DiscardHandler))
+		els := addPending(d, firstFakeID, 2)
+		d.st.Arrays[els[0].ID] = &array{ID: els[0].ID, Name: "x", Spec: "x", Queue: defaultQueue, User: "u"}
+		d.st.Arrays[els[1].ID] = &array{ID: els[1].ID, Name: "y", Spec: "y", Queue: "long", User: "u"}
+
+		Convey("bjobs -q long lists only the one in queue long", func() {
+			resp := d.bjobs(&cmdReq{Name: cmdBjobs, Args: []string{"-q", "long", "-o", "jobid", optNoHeader}})
+			So(resp.Stderr, ShouldBeEmpty)
+			So(resp.Stdout, ShouldEqual, els[1].key()+"\n")
+		})
+
+		Convey("bjobs of an id that names no job says only that it is not found, as LSF does", func() {
+			resp := d.bjobs(&cmdReq{Name: cmdBjobs, Args: []string{"999"}})
+			So(resp.Stdout, ShouldBeEmpty)
+			So(resp.Stderr, ShouldEqual, "Job <999> is not found\n")
+		})
+	})
+}

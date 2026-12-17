@@ -187,6 +187,16 @@ func TestDepGroupMembers(t *testing.T) {
 // can break. Both Conveys fail by HANGING rather than by asserting, so each
 // bounds its wait and fails on the deadline branch naming the deadlock; without
 // that the failure is go test's 10-minute package-wide panic instead.
+func TestDepGroupSetLeavesOutEmptyName(t *testing.T) {
+	Convey("A job whose DepGroups include the empty name joins only its named groups", t, func() {
+		So(depGroupSet([]string{"", "a"}), ShouldResemble, map[string]bool{"a": true})
+
+		m := newDepGroupMembers()
+		m.replace("k", []string{"", "a"})
+		So(m.memberships(), ShouldEqual, 1)
+	})
+}
+
 func TestDepGroupMembersConcurrent(t *testing.T) {
 	if runnermode || servermode {
 		return

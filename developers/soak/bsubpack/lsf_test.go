@@ -59,20 +59,21 @@ func TestPollPacks(t *testing.T) {
 			So(elementState(d), ShouldEqual, stateRun)
 		})
 
-		Convey("a bjobs killed at its timeout after listing only part of its answer leaves the pack running",
-			func() {
-				d := newStubbedDaemon(t, `echo "826012 1 DONE"; exec sleep 30`)
-				d.st.Packs["826012[1]"] = &pack{ID: "826012[1]", State: packUp, Slots: testSlots,
-					Submitted: time.Now().Add(-2 * missingGrace)}
+		Convey("a bjobs killed at its timeout after listing only part of its answer leaves the packs running, "+
+			"the one it listed as ended too", func() {
+			d := newStubbedDaemon(t, `echo "826012 1 DONE"; exec sleep 30`)
+			d.st.Packs["826012[1]"] = &pack{ID: "826012[1]", State: packUp, Slots: testSlots,
+				Submitted: time.Now().Add(-2 * missingGrace)}
 
-				tctx, cancel := context.WithTimeout(ctx, stubHangWait)
-				defer cancel()
+			tctx, cancel := context.WithTimeout(ctx, stubHangWait)
+			defer cancel()
 
-				d.pollPacks(tctx)
+			d.pollPacks(tctx)
 
-				So(packState(d), ShouldEqual, packUp)
-				So(elementState(d), ShouldEqual, stateRun)
-			})
+			So(packState(d), ShouldEqual, packUp)
+			So(elementState(d), ShouldEqual, stateRun)
+			So(d.st.Packs["826012[1]"].State, ShouldEqual, packUp)
+		})
 
 		Convey("a pack bjobs does not list, without saying it is not found, is still running", func() {
 			d := newStubbedDaemon(t, `exit 0`)

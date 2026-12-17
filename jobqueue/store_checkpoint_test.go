@@ -2423,8 +2423,8 @@ func TestLogStoreCheckpointAppendGenerations(t *testing.T) {
 		}
 
 		Convey("once a checkpoint has passed its append barrier, the change appends before the next "+
-			"checkpoint's cut, which waits for it to apply, and the change is read after its wal file is gone, "+
-			"also after reopen", func() {
+			"checkpoint's cut, which waits for it to apply, later checkpoints still complete, and the change is "+
+			"read after its wal file is gone, also after reopen", func() {
 			So(s.checkpoint(), ShouldBeNil)
 
 			resumeWrite()
@@ -2453,6 +2453,23 @@ func TestLogStoreCheckpointAppendGenerations(t *testing.T) {
 			}
 
 			So(walFilesBelow(dir, s.checkpointFrom()), ShouldBeEmpty)
+
+			// The change, finding the generation moved on, retried in the
+			// next one; the note it took in the one it loaded must have been
+			// taken back, or the checkpoint whose barrier waits on that
+			// generation's parity again never ends.
+			for range 2 {
+				later := make(chan error, 1)
+
+				go func() { later <- s.checkpoint() }()
+
+				select {
+				case errl := <-later:
+					So(errl, ShouldBeNil)
+				case <-time.After(ckptTestTimeout):
+					So("a later checkpoint never ended", ShouldBeEmpty)
+				}
+			}
 
 			eachReopen(ctx, &s, func(st *logStore) {
 				So(storedLiveJobState(t, st, job.Key()), ShouldEqual, JobStateBuried)

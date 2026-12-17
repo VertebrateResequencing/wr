@@ -47,6 +47,19 @@ func TestSyncSettles(t *testing.T) {
 			So(d.pendQ, ShouldBeEmpty)
 		})
 
+		Convey("an agent that later reports it ended with exit 0 does not change it from EXIT once bkill -r has "+
+			"ended it, as LSF does not", func() {
+			p := &pack{ID: assignPack, State: packUp}
+			killed := time.Now()
+			So(d.killElement(e, true, killed), ShouldBeTrue)
+
+			d.applyFinished(p, endInfo{Key: e.key(), Exit: 0, End: killed.Add(time.Second)})
+
+			So(e.State, ShouldEqual, stateExit)
+			So(e.Exit, ShouldEqual, exitKilledPending)
+			So(e.End, ShouldEqual, killed)
+		})
+
 		Convey("an agent that never acknowledged that reply may not have started it, so it is pending again", func() {
 			d.settleUnreported(e, 4, time.Now())
 

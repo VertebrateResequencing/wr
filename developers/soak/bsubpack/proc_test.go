@@ -148,4 +148,136 @@ func TestTerminate(t *testing.T) {
 				So(waitFor(func() bool { return !alive(late) }), ShouldBeTrue)
 			})
 		})
+
+	Convey("Given root, its child and its grandchild", t, func() {
+		pidFile := filepath.Join(t.TempDir(), "grandchild.pid")
+		root, grandchild := startTree(`/bin/bash -c 'sleep 60 & echo $! > `+pidFile+`; wait'; true`, pidFile)
+
+		Reset(func() {
+			syscall.Kill(grandchild, syscall.SIGKILL)       //nolint:errcheck // it may be gone
+			syscall.Kill(root.Process.Pid, syscall.SIGKILL) //nolint:errcheck // it may be gone
+		})
+
+		Convey("terminate of root kills the grandchild too", func() {
+			terminate(root.Process.Pid, 0, nil)
+			So(endedSoon(grandchild), ShouldBeTrue)
+		})
+	})
+
+	Convey("Given two unrelated processes started a few clock ticks apart", t, func() {
+		other := exec.CommandContext(context.Background(), "sleep", "60")
+		So(other.Start(), ShouldBeNil)
+
+		go other.Wait() //nolint:errcheck // killed below
+
+		time.Sleep(100 * time.Millisecond)
+
+		root := exec.CommandContext(context.Background(), "sleep", "60")
+		So(root.Start(), ShouldBeNil)
+
+		go root.Wait() //nolint:errcheck // killed below
+
+		Reset(func() {
+			syscall.Kill(other.Process.Pid, syscall.SIGKILL) //nolint:errcheck // it may be gone
+			syscall.Kill(root.Process.Pid, syscall.SIGKILL)  //nolint:errcheck // it may be gone
+		})
+
+		known := processTree(other.Process.Pid)
+		So(known, ShouldHaveLength, 1)
+
+		Convey("terminate of one, told of the other as known, kills both", func() {
+			terminate(root.Process.Pid, 0, known)
+			So(endedSoon(other.Process.Pid), ShouldBeTrue)
+			So(endedSoon(root.Process.Pid), ShouldBeTrue)
+		})
+	})
+
+	Convey("Given a process whose pid terminate's first look found held by a process since gone", t, func() {
+		cmd := exec.CommandContext(context.Background(), "sleep", "60")
+		So(cmd.Start(), ShouldBeNil)
+
+		pid := cmd.Process.Pid
+		waited := make(chan struct{})
+
+		go func() {
+			cmd.Wait() //nolint:errcheck // killed below
+			close(waited)
+		}()
+
+		Reset(func() {
+			syscall.Kill(pid, syscall.SIGKILL) //nolint:errcheck // it may be gone
+			<-waited
+		})
+
+		looks := 0
+		look := func(root int) []proc {
+			looks++
+			if looks == 1 {
+				return []proc{{pid: root, start: "1"}}
+			}
+
+			return processTree(root)
+		}
+
+		Convey("terminate of that pid, knowing nothing of it, spares it, as it is a reuse during the grace "+
+			"period", func() {
+			terminateLooking(look, pid, 0, nil)
+
+			ended := false
+
+			select {
+			case <-waited:
+				ended = true
+			case <-time.After(killCheckEvery):
+			}
+
+			So(looks, ShouldEqual, 2)
+			So(ended, ShouldBeFalse)
+		})
+	})
+}
+
+// startTree starts script, which writes the pid of a descendant to pidFile,
+// under jobShell, returning the started command and that pid.
+func startTree(script, pidFile string) (*exec.Cmd, int) {
+	cmd := exec.CommandContext(context.Background(), jobShell, "-c", script)
+	So(cmd.Start(), ShouldBeNil)
+
+	go cmd.Wait() //nolint:errcheck // killed by the test
+
+	pid := 0
+
+	So(waitFor(func() bool {
+		data, _ := os.ReadFile(pidFile)                        //nolint:errcheck // not written yet
+		pid, _ = strconv.Atoi(strings.TrimSpace(string(data))) //nolint:errcheck // not written yet
+
+		return pid > 0
+	}), ShouldBeTrue)
+
+	return cmd, pid
+}
+
+// endedSoon reports whether the process at pid has ended, gone or a zombie not
+// yet reaped, within killCheckEvery: terminate has sent its signals by the time
+// it returns, and a signal that kills takes far less than that to.
+func endedSoon(pid int) bool {
+	deadline := time.Now().Add(killCheckEvery)
+
+	for {
+		data, err := os.ReadFile(filepath.Join("/proc", strconv.Itoa(pid), "stat"))
+		if err != nil {
+			return true
+		}
+
+		s := string(data)
+		if state := strings.Fields(s[strings.LastIndexByte(s, ')')+1:]); len(state) > 0 && state[0] == "Z" {
+			return true
+		}
+
+		if time.Now().After(deadline) {
+			return false
+		}
+
+		time.Sleep(testPoll)
+	}
 }

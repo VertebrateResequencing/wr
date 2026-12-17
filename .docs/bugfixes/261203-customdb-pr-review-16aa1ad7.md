@@ -15640,3 +15640,196 @@ farm22-ibackup01 (run2, 1550 passed), lint 0 issues 3 times with fresh
 caches on farm22-hgi01 (a quick run, run2, lint3.log), vet PASS for the 5
 tag sets on farm22-ibackup01 (vet2.*.log), and
 developers/soak/testdata/soakgate/run.sh PASS (40 cases).
+
+## Spec-free pass 9, 2026-12-17
+
+Source: spec-free PR review pass 9. Reviewer evidence:
+/nfs/hgi/wr/sb10-bigdb/customdb/s9a14/, s9a56/, s9a78/ and s9a9/ (mutant
+lists, out/, red/). Fix evidence: /nfs/users/nfs_s/sb10/s9fix/ (mut/muts.py
+and mut/run.sh; mut/m1/sum and mut/m2/sum with one log per run). Every mutant
+run was in a `git ls-files -co` copy of the working tree in farm-host /tmp
+(m1 on farm22-ibackup01, m2 on farm22-hgi01), and every adopted test passed
+there unmutated first.
+
+- [x] Test gap G13: store_segment.go ~277 histSegmentWriter.reset's
+  `w.pend = histFoldDelta{}` was unpinned.
+  - Fixed (test only): jobqueue/store_segment_test.go,
+    TestHistSegmentFoldRetriedAfterFailedCommit (the reviewer's
+    TestS9a14FoldRetryAfterFailedCommitKeepsKeyIndex): a fold that fails
+    before its commit, then one also holding a completion of an
+    earlier-sorting rep group, leaves each key's history entry its own job,
+    in the open segment and once sealed. It fails under G13 (m1/G13.log) and
+    passes unmutated.
+- [x] Test gap N21: store_barriers.go ~112 enterAppend's retry undo
+  `s.appending[gen&1].Add(-1)` was unpinned.
+  - Fixed (test only): jobqueue/store_checkpoint_test.go,
+    TestLogStoreCheckpointAppendGenerations, the existing test of a write
+    held after loading the append generation, now also runs two more
+    checkpoints after the held write retried, each of which must complete
+    (the reviewer's s9a14_n21_test.go ran three; the second is the one whose
+    barrier waits on the retried generation's parity). Under N21 the second
+    never ends (m1/N21.log); unmutated it passes.
+- [x] Test gap H32: store_history_counts.go ~531 addCounts'
+  `maps.Clone(x.counts[c.repGroup])` was unpinned.
+  - Fixed (test only): jobqueue/store_history_counts_test.go,
+    TestHistoryCountsSealLeavesEarlierIndexAlone (the reviewer's
+    s9a14_h32_test.go): a seal leaves the earlier index's sums of a rep group
+    as they were. It fails under H32 (m1/H32.log) and passes unmutated.
+- [x] Test gap S20: store_backup_tick.go ~2157 forgetRecoveryCuts'
+  `clear(s.recoveryCuts)` was unpinned.
+  - Fixed (test only): jobqueue/store_backup_tick_test.go,
+    TestLogStoreIncrementalBackupAfterRecoveryCut gains the reviewer's
+    TestS9A56ReReadTickKeepsMatchedCut as "with its header damaged and the
+    rest zeroed, so recovery removes it and reuses n, a later tick of the
+    same run that reads the backup afresh, its mark gone, leaves n's parts
+    as they were", reusing the test's Given and reopenAndShip. It fails
+    under S20 (m1/S20.log) and passes unmutated.
+- [x] Nits S12, S24, S25, S31 (test gaps).
+  - Fixed (test only), each the reviewer's test in
+    jobqueue/store_backup_tick_test.go: TestCopyFileTo (S12, copyFileTo of
+    size 0 writes nothing), TestForgetMergedSegmentsKeepsBackupHeld (S24, a
+    merge note the backup still needs is kept, in memory and in its file),
+    TestAssembleWALPartsNoPartAtZero (S25, a part past offset 0 alone makes
+    no wal file and is removed) and TestLogStoreRestoreLeavesOutSegmentTmp
+    (S31, a restore leaves out a sealed segment's .tmp; the backup is copied
+    aside with os.CopyFS). Each fails under its mutant (m1/S12.log,
+    S24.log, S25.log, S31.log) and passes unmutated.
+  - jobqueue/store_backup_parts.go: assembleWALFile's doc no longer says
+    "Parts holding nothing from offset 0 make no file"; it says that when
+    there is no whole file and no part starts at offset 0, it makes no file,
+    only removing the parts.
+- [x] Test gaps D01, D02: running_dependent.go ~498-501 rerunGuards.register
+  seeding from scanKeys, and ~529-532 archiving's reset of scanKeys per
+  txID, were unpinned.
+  - Fixed (test only): jobqueue/running_dependent_rerun_test.go,
+    TestRerunGuardsSeedFromLastArchive (the reviewer's zz_s9a78_scankeys):
+    after 1000 archives, each a write of its own, a guard registered
+    afterwards counts only the last archive's key at risk. It fails under
+    D01 and D02 (m1/D01.log, D02.log) and passes unmutated. The reviewer's
+    zz_s9a78_handout_test.go is not adopted, as told (redundant).
+- [x] Nit V05: depgroups.go ~183 `if depGroup != ""` was unpinned.
+  - Fixed (test only): jobqueue/depgroups_test.go,
+    TestDepGroupSetLeavesOutEmptyName (the reviewer's zz_s9a78_depgroupset):
+    a job naming the empty dep group joins only its named groups. It fails
+    under V05 (m1/V05.log) and passes unmutated.
+- [x] Smell: store_convert_progress.go kept multi-phase generality only one
+  phase uses.
+  - Fixed (no behaviour change, no new test): completePhase no longer
+    defaults an empty state or detail to the phase's (its callers, read at
+    store_convert.go ~1800 and finish, always pass both), and startPhase no
+    longer resets phaseTotal and phaseProcessed (a reporter starts one phase,
+    once, so both are still 0 there). TestStoreConvert's progress tests and
+    TestDBUpgradeProgressLogRateLimit pass.
+- [x] Nit: internal/mangosreq/req.go, a near-verbatim copy of mangos v3.4.2
+  protocol/req, had wr's MIT header above the upstream Apache-2.0 one.
+  - Fixed: the MIT header is gone; the file keeps the Apache-2.0 header with
+    "Copyright 2022 The Mangos Authors" and "Copyright 2026 Genome Research
+    Ltd. (modifications)", and its package doc already states the change
+    made. req.go is the only copied file in internal/mangosreq (req_test.go
+    is wr's own and keeps the MIT header). No license-header check exists in
+    the repo (no goheader in .golangci.yml, nothing in the Makefile or
+    .github); lint passes.
+  - Not changed: internal/mangostlstcp/tlstcp.go, a copy of mangos'
+    transport/tlstcp, has the same MIT-above-Apache layout, but it is
+    unchanged on this branch (since #509 on develop), so it is outside this
+    PR.
+- [x] Test gap K32 (and K30): bsubpack proc.go ~99 tree()'s depth, and
+  terminate's `known[0].pid == root` check.
+  - Fixed (test only): developers/soak/bsubpack/proc_test.go, TestTerminate
+    gains "Given root, its child and its grandchild" (terminate kills the
+    grandchild) and "Given two unrelated processes started a few clock ticks
+    apart" (terminate of one, told of the other as known, kills both), the
+    reviewer's TestS9TerminateReachesGrandchildren and
+    TestS9TerminateKnownNotStartingAtRoot. They run terminate with no grace
+    and check the process has ended (gone or a zombie) within killCheckEvery
+    (endedSoon), not waitFor's 30s, so under K32 or K30 the test fails in
+    about 4s rather than 30s or more. Each fails under its mutant
+    (m2/K32.log, K30.log) and passes unmutated.
+- [x] Test gap K38b: bsubpack client.go ~162 unreachable's
+  `opErr.Op == "dial"` was unpinned.
+  - Fixed (test only): developers/soak/bsubpack/client_test.go (new),
+    TestUnreachable (the reviewer's zz_s9a9_unreachable_test.go): a dial
+    error is unreachable, a read or write error is not. It fails under K38b
+    (m2/K38b.log) and passes unmutated.
+- [x] Test gaps SP1, SP2: developers/speed.sh's dur_ms had no in-repo test.
+  - Fixed: dur_ms, kv, us_figures and scenario_line move unchanged from
+    speed.sh into developers/speedlines.sh, which speed.sh sources; it runs
+    nothing itself. developers/speedjudge/speedlines_test.go (new), which
+    make test runs, sources it in bash: TestSpeedLinesDurMs ports
+    s9a9/red/durms_check.sh's 15 cases (11 durations read, 4 refused). It
+    fails under SP1 and SP2 applied to speedlines.sh (m2/SP1.log, SP2.log)
+    and passes unmutated. This is the least intrusive design found: speed.sh
+    runs its benchmarks before it defines these functions, so a hidden
+    subcommand would have to move them anyway, and a test cutting the
+    function out of speed.sh's text would depend on its layout.
+- [x] Nit: speed.sh ~289 `"$(dur_ms "$max" || echo 0)"` turned an
+  unparsable report-storm archive max into 0ms.
+  - Fixed: developers/speedlines.sh, scenario_line leaves the
+    max-archive-ms figure out of the line when dur_ms cannot read the max,
+    so it is not measured; speedjudge then reports a figure BASE has and
+    HEAD lacks as MISSING, failing the gate, rather than passing a 0ms max.
+    TestSpeedLinesReportStorm: a max of 1m5.2s gives 65200.000
+    max-archive-ms, and one dur_ms cannot read gives a line without that
+    figure. With the old `|| echo 0` (m2/ECHO0.log) the second fails; with
+    the fix it passes.
+- [x] Test gap K29: bsubpack proc.go ~146-148 `if rootProc.pid == 0 &&
+  len(tree) > 0 { rootProc = tree[0] }` was unpinned, as no test could have
+  root's pid reused during the grace period.
+  - Fixed: developers/soak/bsubpack/proc.go, terminate is
+    terminateLooking(processTree, ...), and treeWhileSame takes the look up
+    to use, so a test can pass its own; a parameter rather than a package
+    var, so no agent goroutine of another test can race a test's change.
+    TestTerminate gains "Given a process whose pid terminate's first look
+    found held by a process since gone": its look up returns, first, a
+    process at that pid with another start time, then the real tree;
+    terminate, knowing nothing of it, spares the real process. Under K29 it
+    is killed (m2/K29.log); with the fix it is spared.
+- [x] Docs: DEVELOPERS.md and developers/README.md said dbstart was the one
+  soak helper with tests; bsubpack has tests too.
+  - Fixed: both name soak/bsubpack and soak/dbstart as the soak helpers
+    make test and make race test, and developers/README.md says what
+    speedlines.sh is.
+- [x] Nits K16, K19, K20, K21, K22, K26, K34, K35, K36, K37 (bsubpack LSF
+  fidelity mutants the suite let survive; s9a9/mutlist.pl).
+  - Fixed (test only), GoConvey in developers/soak/bsubpack:
+    bkill_test.go TestBkill gains, for the daemon with a pending element of
+    each of wrp_a and wrp_b: `bkill 0` kills both (K20, matchID's id 0);
+    once wrp_a's is killed, `bkill -J wrp_* 0` kills and reports only
+    wrp_b's, with no stderr (K16, killGroupsByName's live()), and `bkill`
+    of wrp_a's id again says "Job has already finished" and exits 255
+    (K19). bjobs_test.go TestBjobsSelects (new): `bjobs -q long` lists only
+    the element in queue long (K22), and `bjobs 999` says only "Job <999>
+    is not found" (K21, nothingFound's gaveIDs). lsf_test.go TestPollPacks'
+    bjobs killed at its timeout now also checks the pack it listed as DONE
+    stays up (K26: a non-exit error is an LSF failure even with no stderr).
+    agent_test.go TestAgentElements gains: an element's stdout and stderr
+    go to its -o file named %J.%I.log with its id and index when it has no
+    -e (K34, K35); and, with a stub daemon holding the agent's sync, an
+    element that ends before the reply is still in the agent's next
+    report, exit 3 (K36). sync_test.go TestSyncSettles gains: an element
+    bkill -r ended, which its agent then reports exiting 0, stays EXIT with
+    bkill's code and end time (K37). Each fails under its mutant (m2/sum)
+    and passes unmutated.
+  - Each of these is LSF-faithful as tested, so none is documented as a
+    deliberate difference: farm22 LSF 10.1's bkill and bjobs give those
+    messages and exit codes, bkill -r marks the job EXIT at once, and LSF
+    writes stderr to the -o file when there is no -e.
+- [x] K28 (bsubpack lsf.go packStatesArgs' `-a`): equivalent, so not
+  tested.
+  - bsubpack's own bjobs lists given ids in every state whatever -a says
+    (selectForBjobs' matchIDs path ignores b.all), and packStatesArgs only
+    ever passes ids. Real LSF does too: farm22's bjobs, given the id of a
+    finished job, lists it DONE with or without -a (m2/k28-lsf-probe.txt,
+    a probe `bsub -q normal true`). K28 survives (m2/sum) as expected.
+
+After lint's fixes and cleanorder, the bsubpack and speedjudge mutants
+K22, K29, K30, K32, K38b, SP1, SP2 and ECHO0 were run again on the final
+tree (mut/m3/sum): each still fails, and both packages pass unmutated.
+
+Gates for the section above, on the final tree, all remote (logs
+/nfs/users/nfs_s/sb10/s9fix/): test PASS on farm22-hgi01 (run2, 1562
+passed), race PASS on farm22-ibackup01 (run2, 1562 passed), lint 0 issues 3
+times with fresh caches on farm22-hgi01 (run2, x1.lint2.log, x1.lint3.log),
+vet PASS for the 5 tag sets (x1.vet.*.log), the developers tests (bsubpack,
+dbstart, prodsim, speedjudge; x1.devtests.log) and
+developers/soak/testdata/soakgate/run.sh PASS (40 cases).

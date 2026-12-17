@@ -766,6 +766,64 @@ func TestHistSegmentSealFinishedByNextFold(t *testing.T) {
 	})
 }
 
+// TestHistSegmentFoldRetriedAfterFailedCommit pins that a fold retried after
+// one that failed before its commit does not commit the failed attempt's key
+// index entries, which name where that attempt wrote its records, not where
+// the retry does.
+func TestHistSegmentFoldRetriedAfterFailedCommit(t *testing.T) {
+	if runnermode || servermode {
+		return
+	}
+
+	ctx := context.Background()
+
+	Convey("Given a fold that fails before its commit, then a completion under an earlier-sorting rep group",
+		t, func() {
+			pauseLogFolder()
+
+			s, _ := openTestLogStore(t, ctx)
+
+			late := testDBJob("echo fold retry late", "fold-retry-rgB")
+			addAndArchive(ctx, s, late)
+
+			fail := func() error { return errIncTestCrash }
+
+			Reset(func() { logFoldWrittenHook.Store(nil) })
+
+			logFoldWrittenHook.Store(&fail)
+			So(s.foldNow(), ShouldWrap, errIncTestCrash)
+			logFoldWrittenHook.Store(nil)
+
+			early := testDBJob("echo fold retry early", "fold-retry-rgA")
+			addAndArchive(ctx, s, early)
+
+			So(s.foldNow(), ShouldBeNil)
+
+			check := func(st *logStore) {
+				jobs, err := st.retrieveCompleteJobsByKeys([]string{late.Key(), early.Key()})
+				So(err, ShouldBeNil)
+
+				cmds := make([]string, len(jobs))
+				for i, j := range jobs {
+					cmds[i] = j.Cmd
+				}
+
+				So(cmds, ShouldResemble, []string{late.Cmd, early.Cmd})
+
+				byRG, err := st.retrieveCompleteJobsByRepGroup("fold-retry-rgB")
+				So(err, ShouldBeNil)
+				So(byRG, ShouldHaveLength, 1)
+				So(byRG[0].Cmd, ShouldEqual, late.Cmd)
+			}
+
+			Convey("each key's history entry is its own job, in the open segment and once sealed", func() {
+				check(s)
+				So(s.sealNow(), ShouldBeNil)
+				check(s)
+			})
+		})
+}
+
 func TestHistRepGroupPostingRefused(t *testing.T) {
 	Convey("Given a sealed segment holding rglookups of 3 keys under one rep group", t, func() {
 		dir := t.TempDir()

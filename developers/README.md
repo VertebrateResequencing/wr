@@ -3,8 +3,8 @@
 Developer tooling for reliability work on wr. **Not part of the shipped
 binary.** Apart from shell scripts it holds the Go commands
 `prodsim/`, `speedjudge/` and `soak/*/`. `make lint` lints them and
-`go build ./...` compiles them. `prodsim/`, `speedjudge/` and `soak/dbstart/`
-have tests, which `make test` and `make race` run.
+`go build ./...` compiles them. `prodsim/`, `speedjudge/`, `soak/bsubpack/`
+and `soak/dbstart/` have tests, which `make test` and `make race` run.
 
 Start with [`../DEVELOPERS.md`](../DEVELOPERS.md), then use `wrdev.sh`:
 
@@ -25,7 +25,8 @@ binary. Everything it creates lives under `$WRDEV_ROOT` (default
 `speed.sh` is what `make speed` and `make speed-full` run. It benchmarks the
 hot paths and runs the local speed scenarios for this tree and a baseline, then
 compares them with benchstat, and `speedjudge/` judges benchstat's CSV for
-regressions. See
+regressions. `speedlines.sh` holds the functions it sources to turn each
+scenario's output into a benchmark line, which `speedjudge/`'s tests check. See
 [`../DEVELOPERS.md`](../DEVELOPERS.md) §5 for when it is required, and the
 script's header for its knobs.
 

@@ -35,6 +35,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"strconv"
 	"testing"
 	"time"
 
@@ -54,6 +55,35 @@ const (
 
 // errRDRWrongJob is rdrReserveAndComplete's error for reserving some other job.
 var errRDRWrongJob = errors.New("did not reserve the expected job")
+
+// TestRerunGuardsSeedFromLastArchive proves that a guard registered after an
+// archive has settled still counts that archive's key at risk for its add's
+// write, and only the last archive's key, not every key ever archived.
+func TestRerunGuardsSeedFromLastArchive(t *testing.T) {
+	never := func([]byte) bool { return false }
+
+	Convey("Given rerunGuards that have seen many archives, each a write of its own", t, func() {
+		var r rerunGuards
+
+		const archives = 1000
+
+		for i := range archives {
+			r.archiving(i+1, never, "key"+strconv.Itoa(i+1))
+		}
+
+		Convey("a guard registered afterwards counts only the last archive's key at risk", func() {
+			g := r.register()
+
+			Reset(func() { r.release(g) })
+
+			last := "key" + strconv.Itoa(archives)
+			g.setDependents([]string{last, "key1"}, nil)
+
+			So(g.atRiskKeys(), ShouldResemble, []string{last})
+			So(r.scanKeys, ShouldHaveLength, 1)
+		})
+	})
+}
 
 // TestRunningDependentRerun proves that a running job whose dep group gains a
 // member is not clobbered: it keeps running, its archive is accepted, and it is

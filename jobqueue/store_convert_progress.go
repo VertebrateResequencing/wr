@@ -151,8 +151,6 @@ func (r *dbUpgradeReporter) startPhase(state, detail string) {
 	r.phaseStartedAt = time.Now()
 	r.phaseState = state
 	r.phaseDetail = detail
-	r.phaseProcessed = 0
-	r.phaseTotal = 0
 	// the phase's own start line is the first thing an operator sees of it, so
 	// the rate limit's interval runs from here: a phase shorter than one interval
 	// says nothing more.
@@ -203,14 +201,6 @@ func (r *dbUpgradeReporter) progressDue(processed int) bool {
 func (r *dbUpgradeReporter) completePhase(state, detail string, processed int) {
 	if r == nil || !r.phaseActive {
 		return
-	}
-
-	if state == "" {
-		state = r.phaseState
-	}
-
-	if detail == "" {
-		detail = r.phaseDetail
 	}
 
 	r.phaseActive = false

@@ -91,6 +91,44 @@ var histCountsDepGroups = []string{"dga", "dgb"} //nolint:gochecknoglobals // a 
 // dep groups have put back live, which the storms report.
 var histCountsPutBacks atomic.Int64 //nolint:gochecknoglobals // a test's tally
 
+// TestHistoryCountsSealLeavesEarlierIndexAlone pins that a seal replaces,
+// rather than changes, a rep group's count sums: an index published before the
+// seal shares them, and a count still holding it (which counts the sealed
+// segment as the open one) must not see the seal's deltas in its sealed sums
+// too.
+func TestHistoryCountsSealLeavesEarlierIndexAlone(t *testing.T) {
+	if runnermode || servermode {
+		return
+	}
+
+	ctx := context.Background()
+
+	Convey("Given a rep group with a sealed completion and another folded into the open segment", t, func() {
+		pauseLogFolder()
+
+		s, _ := openTestLogStore(t, ctx)
+
+		const rg = "seal-counts"
+
+		addAndArchive(ctx, s, testDBJob("echo seal counts 1", rg))
+		foldOverlay(s)
+
+		addAndArchive(ctx, s, testDBJob("echo seal counts 2", rg))
+		So(s.foldNow(), ShouldBeNil)
+
+		old := s.segs()
+		So(old.counts[rg], ShouldNotBeEmpty)
+
+		snapshot := maps.Clone(old.counts[rg])
+
+		Convey("sealing the open segment leaves the earlier index's sums of the rep group as they were", func() {
+			So(s.sealNow(), ShouldBeNil)
+			So(s.segs(), ShouldNotEqual, old)
+			So(old.counts[rg], ShouldResemble, snapshot)
+		})
+	})
+}
+
 // histCountsHistory generates a history in a log store: adds of jobs, some
 // again under other rep groups while queued, re-adds of complete jobs to run
 // again, archives of live and deleted jobs with varied classes and start

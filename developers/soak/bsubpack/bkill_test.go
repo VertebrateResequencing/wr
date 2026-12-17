@@ -69,6 +69,33 @@ func TestBkill(t *testing.T) {
 			So(els[1].State, ShouldEqual, statePend)
 		})
 
+		Convey("bkill 0 kills both", func() {
+			resp := d.bkill(&cmdReq{Name: cmdBkill, Args: []string{"0"}})
+			So(resp.Exit, ShouldEqual, 0)
+			So(resp.Stdout, ShouldEqual, "Job <0> is being terminated\n")
+			So(els[0].State, ShouldEqual, stateExit)
+			So(els[1].State, ShouldEqual, stateExit)
+		})
+
+		Convey("once wrp_a's has been killed", func() {
+			aID := strconv.FormatInt(a, 10)
+			So(d.bkill(&cmdReq{Name: cmdBkill, Args: []string{aID}}).Exit, ShouldEqual, 0)
+
+			Convey("bkill -J wrp_* 0 kills and reports only wrp_b's, the one not finished", func() {
+				resp := d.bkill(&cmdReq{Name: cmdBkill, Args: []string{"-J", "wrp_*", "0"}})
+				So(resp.Exit, ShouldEqual, 0)
+				So(resp.Stderr, ShouldBeEmpty)
+				So(resp.Stdout, ShouldEqual, "Job <"+strconv.FormatInt(b, 10)+"> is being terminated\n")
+				So(els[1].State, ShouldEqual, stateExit)
+			})
+
+			Convey("bkill of its id again says it has already finished, and fails, as LSF does", func() {
+				resp := d.bkill(&cmdReq{Name: cmdBkill, Args: []string{aID}})
+				So(resp.Exit, ShouldEqual, exitLSF)
+				So(resp.Stderr, ShouldEqual, "Job <"+aID+">: "+bkillFinished+"\n")
+			})
+		})
+
 		Convey("bkill -J wrp_a* with wrp_b's id ignores -J, as LSF does, killing wrp_b's", func() {
 			resp := d.bkill(&cmdReq{Name: cmdBkill, Args: []string{"-J", "wrp_a*", strconv.FormatInt(b, 10)}})
 			So(resp.Exit, ShouldEqual, 0)

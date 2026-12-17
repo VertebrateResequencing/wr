@@ -110,6 +110,60 @@ var errIncTestNoSpace = errors.New("no space left on device")
 // incTestPaces counts backupPaceHook's calls while a recordingTarget puts.
 var incTestPaces atomic.Int64 //nolint:gochecknoglobals // counted by a test hook
 
+func TestCopyFileTo(t *testing.T) {
+	Convey("Given a file of 10 bytes", t, func() {
+		path := filepath.Join(t.TempDir(), "f")
+		So(os.WriteFile(path, []byte("0123456789"), dbFilePermission), ShouldBeNil)
+
+		Convey("copyFileTo of 0 bytes from 0 writes nothing, and of -1 from 4 writes the rest", func() {
+			var zero, rest bytes.Buffer
+
+			So(copyFileTo(path, 0, 0)(&zero), ShouldBeNil)
+			So(zero.Len(), ShouldEqual, 0)
+
+			So(copyFileTo(path, 4, -1)(&rest), ShouldBeNil)
+			So(rest.String(), ShouldEqual, "456789")
+		})
+	})
+}
+
+func TestForgetMergedSegmentsKeepsBackupHeld(t *testing.T) {
+	Convey("Given a backup that holds segment 1, noted as merged into 3, which the store lacks", t, func() {
+		dir := t.TempDir()
+		s := &logStore{dir: dir, name: dir, inc: &incBackup{
+			hists:  map[uint32]bool{1: true},
+			merged: map[uint32]uint32{1: 3},
+		}}
+
+		So(writeMergedSegments(dir, s.inc.merged), ShouldBeNil)
+
+		Convey("forgetMergedSegments keeps the note, in memory and in its file", func() {
+			So(s.forgetMergedSegments([]*histSegment{{n: 2}}), ShouldBeNil)
+			So(s.inc.merged, ShouldResemble, map[uint32]uint32{1: 3})
+
+			merged, err := readMergedSegments(dir, dir)
+			So(err, ShouldBeNil)
+			So(merged, ShouldResemble, map[uint32]uint32{1: 3})
+		})
+	})
+}
+
+func TestAssembleWALPartsNoPartAtZero(t *testing.T) {
+	Convey("Given a restore directory holding only a part of wal file 5 starting past offset 0", t, func() {
+		dir := t.TempDir()
+		So(os.WriteFile(filepath.Join(dir, backupPartName(5, 16)), []byte("abcd"), dbFilePermission), ShouldBeNil)
+
+		Convey("assembleWALParts makes no wal file 5 and removes the part", func() {
+			So(assembleWALParts(dir), ShouldBeNil)
+			So(wal.SegmentPath(dir, 5), shouldNotExist)
+
+			entries, err := os.ReadDir(dir)
+			So(err, ShouldBeNil)
+			So(entries, ShouldBeEmpty)
+		})
+	})
+}
+
 // countingWriter counts the bytes written through it, failing with
 // errIncTestNoSpace once it has written limit bytes, if limit is not 0.
 type countingWriter struct {
@@ -2232,6 +2286,26 @@ func TestLogStoreIncrementalBackupAfterRecoveryCut(t *testing.T) {
 					reopened := reopenAndShip()
 
 					So(walFileSizes(cfg.dbFile)[n], ShouldBeLessThan, size)
+					So(snapshotOfRepGroup(restoredBackup(cfg.dbBkFile)), ShouldResemble,
+						snapshotOfRepGroup(reopened))
+				})
+
+			Convey("with its header damaged and the rest zeroed, so recovery removes it and reuses n, a later "+
+				"tick of the same run that reads the backup afresh, its mark gone, leaves n's parts as they were",
+				func() {
+					tornWALFile(wal.SegmentPath(cfg.dbFile, n))
+
+					reopened := reopenAndShip()
+					addIncTestJobs(ctx, reopened, "inc cut after more", 5)
+					So(reopened.backupTick(), ShouldBeNil)
+
+					before := backupParts(cfg.dbBkFile, n)
+					So(len(before), ShouldBeGreaterThan, 1)
+
+					So(os.Remove(filepath.Join(cfg.dbBkFile, backupMarkFile)), ShouldBeNil)
+					So(reopened.backupTick(), ShouldBeNil)
+
+					So(backupParts(cfg.dbBkFile, n), ShouldResemble, before)
 					So(snapshotOfRepGroup(restoredBackup(cfg.dbBkFile)), ShouldResemble,
 						snapshotOfRepGroup(reopened))
 				})
@@ -4969,6 +5043,53 @@ func TestLogStoreRestoreAfterCrashMidSegmentPut(t *testing.T) {
 			So(completeWithCmd(restored, first), ShouldResemble, jobKeys(first))
 			So(liveIn(restored, later), ShouldResemble, jobKeys(later))
 			So(completeWithCmd(restored, later), ShouldBeEmpty)
+		})
+	})
+}
+
+// TestLogStoreRestoreLeavesOutSegmentTmp proves that a restore from a store
+// backup leaves out a sealed segment's .tmp, as a put a crash cut short leaves
+// it, so the restored store does not take it as its open history segment,
+// holding history past the backup's log.
+func TestLogStoreRestoreLeavesOutSegmentTmp(t *testing.T) {
+	if runnermode || servermode {
+		return
+	}
+
+	ctx := context.Background()
+
+	Convey("Given a closed store whose directory backup holds sealed segments 1 to 3, copied aside", t, func() {
+		pauseLogFolder()
+		withManualBackupTicks()
+
+		cfg := incBackupConfig(t, internal.Production)
+		done := closedBackedStoreOfSegments(ctx, cfg, 3)
+
+		older := filepath.Join(t.TempDir(), "older")
+		So(os.CopyFS(older, os.DirFS(cfg.dbBkFile)), ShouldBeNil)
+
+		Convey("and the store then sealing segment 4 of 20 more completions, a copy of which is put in the "+
+			"older backup as 4's .tmp, a restore from it holds the first 60 completions and none of the 20", func() {
+			s, err := openLogStoreLocked(ctx, cfg)
+			So(err, ShouldBeNil)
+
+			more := addIncTestJobs(ctx, s, "inc tmp batch 4", compactBackedJobs)
+			archiveIncTestJobs(s, more)
+			foldOverlay(s)
+			So(s.close(ctx), ShouldBeNil)
+
+			seg, err := os.ReadFile(histSegmentPath(cfg.dbFile, 4))
+			So(err, ShouldBeNil)
+			So(os.WriteFile(filepath.Join(older, histName(4)+storeTmpExt), seg, dbFilePermission), ShouldBeNil)
+
+			capture := captureLogsAtLevel("warn")
+
+			Reset(clog.ToDefault)
+
+			restored := restoredBackup(older)
+			So(completeWithCmd(restored, done), ShouldResemble, jobKeys(done))
+			So(completeWithCmd(restored, more), ShouldBeEmpty)
+			So(logLinesContaining(capture.String(), restoreForeignSkippedLogMsg), ShouldBeEmpty)
 		})
 	})
 }
