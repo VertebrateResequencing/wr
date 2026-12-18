@@ -337,6 +337,20 @@ func TestLogLimitRecordRemovedByte(t *testing.T) {
 	})
 }
 
+// TestLogModifyMovedKeys proves a modify notes as made live only the new keys
+// that differ from their old ones: one that keeps its key makes nothing live,
+// so changes of that key need not wait for it (see logClaim.noteReviving).
+func TestLogModifyMovedKeys(t *testing.T) {
+	Convey("movedKeys gives only the new keys that differ from the old key at their index", t, func() {
+		a := logKeyOf(testDBJob("echo moved a", "moved"))
+		b := logKeyOf(testDBJob("echo moved b", "moved"))
+		c := logKeyOf(testDBJob("echo moved c", "moved"))
+
+		So(movedKeys([]logKey{a, b}, []logKey{a, c}), ShouldResemble, []logKey{c})
+		So(movedKeys([]logKey{a}, []logKey{a}), ShouldBeEmpty)
+	})
+}
+
 // reducerWrite is one write's ops, which apply together in order, and what
 // the store guarantees about when it applies relative to the key's other
 // writes (see allowedWriteOrder).

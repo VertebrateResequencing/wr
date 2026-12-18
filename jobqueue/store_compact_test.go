@@ -960,6 +960,42 @@ func TestStoreCompactDirectory(t *testing.T) {
 	})
 }
 
+// TestStoreCompactMakesOneCheckpoint proves compaction's store makes no
+// checkpoint but compactLog's, even when one is due while it closes, so none
+// rotates the writer after it.
+func TestStoreCompactMakesOneCheckpoint(t *testing.T) {
+	ctx := context.Background()
+
+	Convey("A compaction kept slow at its close while checkpoints are always due makes only its own", t, func() {
+		pauseLogFolder()
+
+		dbFile := filepath.Join(t.TempDir(), convertDBName)
+		writeCompactFixture(ctx, dbFile)
+
+		before, err := checkpointNumbers(dbFile)
+		So(err, ShouldBeNil)
+
+		Reset(func() {
+			logCheckpointEvery.Store(0)
+			logCloseWaitedHook.Store(nil)
+		})
+
+		logCheckpointEvery.Store(1)
+
+		// long enough for the checkpointer's poll to tick twice while the
+		// close waits.
+		slow := func() { time.Sleep(2*checkpointPoll + checkpointPoll/2) }
+		logCloseWaitedHook.Store(&slow)
+
+		_, err = CompactDBFileStats(dbFile, filepath.Join(t.TempDir(), "backup"))
+		So(err, ShouldBeNil)
+
+		after, err := checkpointNumbers(dbFile)
+		So(err, ShouldBeNil)
+		So(len(after)-len(before), ShouldEqual, 1)
+	})
+}
+
 // writeCompactFixture makes a closed log store at dbFile with
 // compactSmallSegments sealed segments, each of one completion under
 // convertRG1, then compactUnsealedJobs completions, half under each of

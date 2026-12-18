@@ -229,7 +229,8 @@ fi
 # compares scenarios the same way as benchmarks. Units ending /s, and
 # throughput-factor, are better higher; everything else is better lower.
 
-# dur_ms, kv, us_figures and scenario_line: see speedlines.sh.
+# dur_ms, kv, figures, us_figures, scenario_line, finest_units and
+# tolerant_counts: see speedlines.sh.
 . "$REPO/developers/speedlines.sh"
 
 scenario_args() {
@@ -241,31 +242,6 @@ scenario_args() {
     archive-ceiling) echo "${SPEED_AC_ARGS:-}" ;;
     archive-capacity) echo "${SPEED_ACAP_ARGS:-}" ;;
   esac
-}
-
-# finest_units <base file> <head file> drops, from both files, each scenario's
-# whole-ms figure whose us figure both files have, so benchstat compares the two
-# trees in the finest unit both print. Whole ms cannot show a sub-ms slowdown,
-# and turns a 1 to 2ms step into +100%, on a store whose archives take 1 to
-# 2ms; a tree that prints whole ms only (a base from before customdb 2g.8) is
-# still compared in whole ms, and its us-only figures are not compared.
-finest_units() {
-  local both f
-  both=$(awk '/^BenchmarkScenario/ { for (i = 4; i <= NF; i += 2) if ($i ~ /-us$/) print FILENAME, $1, $i }' \
-    "$1" "$2" | sort -u | awk '{ n[$2 " " $3]++ } END { for (k in n) if (n[k] == 2) print k }')
-  [ -n "$both" ] || return 0
-  for f in "$1" "$2"; do
-    awk -v both="$both" 'BEGIN {
-        n = split(both, l, "\n")
-        for (i = 1; i <= n; i++) { split(l[i], p, " "); u = p[2]; sub(/-us$/, "-ms", u); drop[p[1] " " u] = 1 }
-      }
-      /^BenchmarkScenario/ {
-        out = $1 " " $2
-        for (i = 3; i < NF; i += 2) if (!(($1 " " $(i + 1)) in drop)) out = out " " $i " " $(i + 1)
-        print out; next
-      }
-      { print }' "$f" >"$f.tmp" && mv "$f.tmp" "$f"
-  done
 }
 
 [ -n "${SPEED_BIG_DB:-}" ] && export WRDEV_PRISTINE_DB="$SPEED_BIG_DB"
@@ -308,22 +284,6 @@ for l in "${LABELS[@]}"; do
   cat "$RUN/$l.bench" "$RUN/$l.scenarios" 2>/dev/null >"$RUN/$l.txt" || true
 done
 [ -n "$BASE_DIR" ] && finest_units "$RUN/base.txt" "$RUN/head.txt"
-
-# tolerant_counts <bench file> prints it with each count of reserves over a
-# threshold replaced by the count over 1.1 times it (the harness's
-# reserves-over-<T>ms-tol/op), under the plain name: the window-aware rule
-# compares head's counts over 1.1T with base's over T (developers/speedjudge).
-tolerant_counts() {
-  awk '/^Benchmark/ {
-    out = $1 " " $2
-    for (i = 3; i < NF; i += 2) {
-      u = $(i + 1)
-      if (u ~ /^reserves-over-[0-9.]+ms\/op$/) continue
-      if (u ~ /^reserves-over-[0-9.]+ms-tol\/op$/) sub(/-tol\/op$/, "/op", u)
-      out = out " " $i " " u
-    }
-    print out; next } { print }' "$1"
-}
 
 echo
 echo "================ benchstat ================"

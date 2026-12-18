@@ -331,6 +331,26 @@ func TestStoreDowngradedWrRefusesStoreDirectory(t *testing.T) {
 	})
 }
 
+// TestDBUpgradeFinishCompletesPhase proves finishing a successful upgrade
+// completes its last phase, logging that.
+func TestDBUpgradeFinishCompletesPhase(t *testing.T) {
+	ctx := context.Background()
+
+	Convey("Given an upgrade whose last phase was not completed, finishing it logs the step complete", t, func() {
+		r := newDBUpgradeReporter(ctx, filepath.Join(t.TempDir(), "db"))
+
+		var warned []string
+
+		r.warn = func(msg string, _ ...any) { warned = append(warned, msg) }
+		r.info = func(string, ...any) {}
+
+		r.startPhase("converting", "jobs")
+		r.finish(nil)
+
+		So(strings.Join(warned, "|"), ShouldContainSubstring, "database upgrade step complete")
+	})
+}
+
 // shouldBeRunStateRunning passes if actual, a *Job, holds runningRunState's run
 // state.
 func shouldBeRunStateRunning(actual any, _ ...any) string {

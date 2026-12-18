@@ -299,6 +299,92 @@ func TestRunningDependentRerun(t *testing.T) {
 	})
 }
 
+// TestRunningDependentRerunStaleOwner proves a job sent back to run again
+// after its successful run was archived no longer names the runner of that run
+// as its owner, else a re-send of that runner's archive (its first answer lost
+// to a timeout, say) is accepted again and the job is archived complete
+// without the re-run its new dep group member asks for.
+func TestRunningDependentRerunStaleOwner(t *testing.T) {
+	if runnermode || servermode {
+		return
+	}
+
+	ctx := context.Background()
+
+	Convey("Given a running job whose dep group gains a member that completes first, then the job", t, func() {
+		d, jq, waiter := rdrRunningWaiter(ctx)
+
+		defer d.stop(ctx)
+		defer disconnect(jq)
+
+		second := dgaMemberJob(d, rdrGroup, rdrSecondName)
+		dgrAddJobs(jq, []*Job{second})
+		dgaExecuteReserved(ctx, d, jq, second.Key())
+		So(dgaItemState(d.server, waiter.Key()), ShouldEqual, queue.ItemStateRun)
+
+		end := &JobEndState{Exited: true, Exitcode: 0, EndTime: time.Now()}
+		So(jq.Archive(waiter, end), ShouldBeNil)
+		rdrSoCompleteRecorded(d, waiter.Key())
+		So(dgaItemState(d.server, waiter.Key()), ShouldEqual, queue.ItemStateReady)
+
+		Convey("a re-send of its runner's archive leaves it to run again", func() {
+			_ = jq.Archive(waiter, end) //nolint:errcheck
+
+			So(dgaItemState(d.server, waiter.Key()), ShouldEqual, queue.ItemStateReady)
+
+			rdrExecuteAsRunner(ctx, d, jq, waiter.Key())
+		})
+
+		Convey("an archive from its old runner with another end state leaves it to run again", func() {
+			_ = jq.Archive(waiter, &JobEndState{Exited: true, Exitcode: 0, EndTime: time.Now()}) //nolint:errcheck
+
+			So(dgaItemState(d.server, waiter.Key()), ShouldEqual, queue.ItemStateReady)
+
+			rdrExecuteAsRunner(ctx, d, jq, waiter.Key())
+		})
+	})
+
+	Convey("Given a dependent whose run completes after an add to its dep group read it, so the add brings it "+
+		"back from history to run again after the new member", t, func() {
+		d, jq, waiter := rdrRunningWaiter(ctx)
+
+		defer d.stop(ctx)
+		defer disconnect(jq)
+
+		defer func() { dependentsReadHook = nil }()
+
+		runner := rdrReconnect(d, jq)
+		defer disconnect(runner)
+
+		end := &JobEndState{Exited: true, Exitcode: 0, EndTime: time.Now()}
+
+		var archiveErr error
+
+		dependentsReadHook = func() {
+			dependentsReadHook = nil
+			archiveErr = runner.Archive(waiter, end)
+		}
+
+		second := dgaMemberJob(d, rdrGroup, rdrSecondName)
+		_, _, erra := jq.Add([]*Job{second}, envVars, true)
+		So(erra, ShouldBeNil)
+		So(archiveErr, ShouldBeNil)
+		rdrSoCompleteRecorded(d, waiter.Key())
+		So(dgaItemState(d.server, waiter.Key()), ShouldEqual, queue.ItemStateDependent)
+
+		dgaExecuteReserved(ctx, d, jq, second.Key())
+		So(dgaItemState(d.server, waiter.Key()), ShouldEqual, queue.ItemStateReady)
+
+		Convey("a re-send of its runner's archive, with the same end state, leaves it to run again", func() {
+			_ = runner.Archive(waiter, end) //nolint:errcheck
+
+			So(dgaItemState(d.server, waiter.Key()), ShouldEqual, queue.ItemStateReady)
+
+			rdrExecuteAsRunner(ctx, d, jq, waiter.Key())
+		})
+	})
+}
+
 // TestRunningDependentRerunRaces proves a running job whose run ends while an
 // add to its dep group is under way is still re-run, even if the manager then
 // crashes before its in-memory handling of that has finished.

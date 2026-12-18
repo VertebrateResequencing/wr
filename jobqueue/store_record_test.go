@@ -220,6 +220,80 @@ func TestStoreRecordReplayLimitGroups(t *testing.T) {
 	})
 }
 
+// TestStoreReplayEmptyClosedRecording proves a recording closed before any
+// call, holding only recordingEndFrame, replays as a whole recording of no
+// calls, not as one damaged.
+func TestStoreReplayEmptyClosedRecording(t *testing.T) {
+	ctx := context.Background()
+
+	Convey("A recording closed before any call replays as no calls, without error", t, func() {
+		path := filepath.Join(t.TempDir(), "rec")
+		rs, err := newRecordingStore(ctx, openStoreIn(ctx, t.TempDir()), path)
+		So(err, ShouldBeNil)
+		So(rs.close(ctx), ShouldBeNil)
+
+		replayTo, _ := openTestStore(t, ctx)
+
+		stats, err := replayRecording(ctx, path, replayTo)
+		So(err, ShouldBeNil)
+		So(stats.calls, ShouldEqual, 0)
+	})
+}
+
+// TestReplayOverlapsWriteStartedJustBeforeEnd proves a write that started
+// inside a call, at the sequence number just before the call's End,
+// overlapped it, so the call's answer is not compared.
+func TestReplayOverlapsWriteStartedJustBeforeEnd(t *testing.T) {
+	Convey("A read at [1, 4] overlaps a write that started at 3, just before the read's End", t, func() {
+		w := writeSpans{starts: []uint64{3}, maxEnds: []uint64{5}}
+
+		So(w.overlaps(&recordedCall{Start: 1, End: 4}), ShouldBeTrue)
+		So(w.overlaps(&recordedCall{Start: 6, End: 7}), ShouldBeFalse)
+	})
+}
+
+// TestLearnedReplayStampZeroAtMostAny proves a recorded reqStatChanges of 0,
+// the stamp of a cache that has loaded nothing, is at most any stamp the
+// replayed store gives.
+func TestLearnedReplayStampZeroAtMostAny(t *testing.T) {
+	Convey("A recorded change stamp of 0 is at most a replayed stamp of 0, and of 3", t, func() {
+		So(newLearnedReplay().stampAtMost(storeDigest(uint32(0)), 0), ShouldBeTrue)
+		So(newLearnedReplay().stampAtMost(storeDigest(uint32(0)), 3), ShouldBeTrue)
+		So(newLearnedReplay().stampAtMost(storeDigest(uint32(4)), 3), ShouldBeFalse)
+	})
+}
+
+// scanRecordedCalls returns the calls of the recording at path, in order, as
+// far as recording.scan gives them, and its error.
+func scanRecordedCalls(path string) ([]recordedCall, error) {
+	file, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+
+	defer file.Close()
+
+	info, err := file.Stat()
+	if err != nil {
+		return nil, err
+	}
+
+	var calls []recordedCall
+
+	err = recording{file: file, path: path, size: info.Size()}.scan(func(rec []byte) error {
+		var call recordedCall
+		if errd := decodeRecorded(rec, &call); errd != nil {
+			return errd
+		}
+
+		calls = append(calls, call)
+
+		return nil
+	})
+
+	return calls, err
+}
+
 // recordingFrameStarts returns the offsets of the frames of the recording at
 // path, in order.
 func recordingFrameStarts(t *testing.T, path string) []int {
@@ -433,26 +507,7 @@ func asPhase0Within(t *testing.T, path string) (string, int) {
 func recordedCalls(t *testing.T, path string) []recordedCall {
 	t.Helper()
 
-	file, err := os.Open(path)
-	So(err, ShouldBeNil)
-
-	defer file.Close()
-
-	info, err := file.Stat()
-	So(err, ShouldBeNil)
-
-	var calls []recordedCall
-
-	err = recording{file: file, path: path, size: info.Size()}.scan(func(rec []byte) error {
-		var call recordedCall
-		if errd := decodeRecorded(rec, &call); errd != nil {
-			return errd
-		}
-
-		calls = append(calls, call)
-
-		return nil
-	})
+	calls, err := scanRecordedCalls(path)
 	So(err, ShouldBeNil)
 
 	return calls
@@ -867,21 +922,63 @@ func TestStoreRecordWriteFailure(t *testing.T) {
 		})
 
 		Convey("once the next call has stopped the recording, a later call records nothing, even when the "+
-			"file would take its write", func() {
-			_, err = rs.retrieveRepGroups()
-			So(err, ShouldBeNil)
+			"file would take its write, and close ends the recording as failed, so its replay says so",
+			func() {
+				_, err = rs.retrieveRepGroups()
+				So(err, ShouldBeNil)
 
-			So(rs.file.Close(), ShouldBeNil)
+				So(rs.file.Close(), ShouldBeNil)
 
-			rs.file, err = os.OpenFile(path, os.O_WRONLY|os.O_APPEND, 0)
-			So(err, ShouldBeNil)
+				rs.file, err = os.OpenFile(path, os.O_WRONLY|os.O_APPEND, 0)
+				So(err, ShouldBeNil)
 
-			_, err = rs.retrieveRepGroups()
-			So(err, ShouldBeNil)
+				_, err = rs.retrieveRepGroups()
+				So(err, ShouldBeNil)
 
-			So(rs.close(ctx), ShouldBeNil)
-			So(recordedMethods(t, path), ShouldResemble, []string{recordRepGroupsMethod})
-		})
+				So(rs.close(ctx), ShouldBeNil)
+
+				calls, errs := scanRecordedCalls(path)
+				So(errs, ShouldWrap, errRecordingFailed)
+				So(calls, ShouldHaveLength, 1)
+				So(calls[0].Method, ShouldEqual, recordRepGroupsMethod)
+
+				replayTo, _ := openTestStore(t, ctx)
+
+				stats, errr := replayRecording(ctx, path, replayTo)
+				So(errr, ShouldWrap, errRecordingFailed)
+				So(errr.Error(), ShouldContainSubstring, path)
+				So(stats.calls, ShouldEqual, 0)
+			})
+	})
+
+	Convey("Given a recording store that has recorded a call, then failed as a call too big for a wal frame "+
+		"fails it", t, func() {
+		path := filepath.Join(t.TempDir(), "toobig.rec")
+
+		rs, err := newRecordingStore(ctx, openStoreIn(ctx, t.TempDir()), path)
+		So(err, ShouldBeNil)
+
+		_, err = rs.retrieveRepGroups()
+		So(err, ShouldBeNil)
+
+		// a call over wal.MaxFrameLen, 1GiB, is too big to make in a test.
+		rs.mu.Lock()
+		rs.failLocked(fmt.Errorf("%w: a call", errRecordedCallTooBig))
+		rs.mu.Unlock()
+
+		_, err = rs.retrieveRepGroups()
+		So(err, ShouldBeNil)
+		So(rs.close(ctx), ShouldBeNil)
+
+		Convey("its replay fails, saying the recording failed, rather than replay it as one a crash cut short",
+			func() {
+				replayTo, _ := openTestStore(t, ctx)
+
+				stats, errr := replayRecording(ctx, path, replayTo)
+				So(errr, ShouldWrap, errRecordingFailed)
+				So(errr.Error(), ShouldContainSubstring, path)
+				So(stats.calls, ShouldEqual, 0)
+			})
 	})
 
 	Convey("Given a recording store with a call in flight when it closes", t, func() {
@@ -946,6 +1043,33 @@ func replayedFoldErrors(t *testing.T, ctx context.Context, path string, failAt i
 func foldedRunToCompletion(s, inner store, job *Job, i int) {
 	recordRunToCompletion(s, job, i)
 	So(inspectorOf(inner).flush(), ShouldBeNil)
+}
+
+// flipDepGroups is a depGroupState whose dep groups have members only when
+// first asked.
+type flipDepGroups struct{ asked int }
+
+func (g *flipDepGroups) hasMembers(string) bool {
+	g.asked++
+
+	return g.asked == 1
+}
+
+func (g *flipDepGroups) liveCommandVariants(string) []string { return nil }
+
+// TestRecordingDepGroupsFirstAnswer proves a question asked twice of a
+// changing depGroupState is recorded with its first answer.
+func TestRecordingDepGroupsFirstAnswer(t *testing.T) {
+	Convey("A recordingDepGroups asked twice notes the first answer", t, func() {
+		g := &recordingDepGroups{groups: &flipDepGroups{}, members: make(map[string]bool),
+			variants: make(map[string][]string)}
+
+		So(g.hasMembers("dg"), ShouldBeTrue)
+		So(g.hasMembers("dg"), ShouldBeFalse)
+
+		members, _ := g.answers()
+		So(members["dg"], ShouldBeTrue)
+	})
 }
 
 // TestStoreReplay replays the recording named by WR_STORE_REPLAY against a
@@ -1160,23 +1284,32 @@ func TestStoreRecordReplay(t *testing.T) {
 			So(recording, ShouldBeFalse)
 		})
 
-	Convey(fmt.Sprintf("Given %s naming a file that exists, a log store does not open", storeRecordEnv), t, func() {
+	Convey(fmt.Sprintf("Given %s naming a file that exists, a log store does not open, and is closed so "+
+		"that an open without it can take its lock", storeRecordEnv), t, func() {
 		path := filepath.Join(t.TempDir(), "exists.rec")
 		So(os.WriteFile(path, []byte("kept"), recordFileMode), ShouldBeNil)
 
 		t.Setenv(storeRecordEnv, path)
 
 		dir := t.TempDir()
-		_, _, err := openStore(ctx, storeConfig{
+		cfg := storeConfig{
 			dbFile:     filepath.Join(dir, "queue.db"),
 			dbBkFile:   filepath.Join(dir, testStoreBackupFile),
 			deployment: "development",
-		})
+		}
+		_, _, err := openStore(ctx, cfg)
 		So(err, ShouldNotBeNil)
 
 		content, err := os.ReadFile(path)
 		So(err, ShouldBeNil)
 		So(string(content), ShouldEqual, "kept")
+
+		shortenDBOpenTimeout()
+		t.Setenv(storeRecordEnv, "")
+
+		s, _, err := openStore(ctx, cfg)
+		So(err, ShouldBeNil)
+		So(s.close(ctx), ShouldBeNil)
 	})
 }
 

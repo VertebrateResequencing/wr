@@ -62,6 +62,13 @@ const (
 // than by the torn last frame a crash may leave (see recording.scan).
 var errRecordingDamaged = errors.New("store recording is damaged")
 
+// errRecordingFailed is the error of a replay of a recording that failed while
+// it was made, which a recordingStore's close ends with recordingFailedFrame:
+// it misses every call from the one whose recording failed on, so its replay
+// fails before replaying any call (see recording.scan).
+var errRecordingFailed = errors.New("store recording failed while it was made (its manager logged why), " +
+	"so it misses the calls from then on")
+
 // skippedReplays are the removed methods whose recorded calls have nothing
 // left to replay: logReserveNotDurable and setBatchTuning, removed in Phase 1,
 // and the change-ahead handle calls, removed with the change-ahead seam once
@@ -341,6 +348,16 @@ var storeReplays = map[string]replayFunc{
 	}),
 }
 
+// recordingEnding is how a recording ends: with recordingEndFrame,
+// recordingFailedFrame, or neither.
+type recordingEnding int
+
+const (
+	recordingUnended recordingEnding = iota
+	recordingEndedWhole
+	recordingEndedFailed
+)
+
 // replayedLimit is the GroupData recordedLimit recorded as limit for the named
 // group.
 func replayedLimit(name string, limit int64) *limiter.GroupData {
@@ -372,11 +389,12 @@ type replayStats struct {
 // differs from the recorded one, unless the call overlapped a write call in
 // the recording, which may legitimately have changed its answer. A recording
 // close ended must be whole; one it did not, as a crash leaves, may end in a
-// torn last frame, which ends it without error. Other damage fails the replay,
-// before any call is replayed, with errRecordingDamaged naming path and the
-// offset of the damage (see recording.scan). Handles are passed as the ones s
-// returned for the calls that returned them; ctx is passed to every call that
-// takes one.
+// torn last frame, which ends it without error. A recording close ended as
+// failed fails the replay, before any call is replayed, with
+// errRecordingFailed naming path; other damage does too, with
+// errRecordingDamaged naming path and the offset of the damage (see
+// recording.scan). Handles are passed as the ones s returned for the calls
+// that returned them; ctx is passed to every call that takes one.
 func replayRecording(ctx context.Context, path string, s store) (replayStats, error) {
 	return newReplayer(ctx, s).replayFile(path)
 }
@@ -452,54 +470,67 @@ type recording struct {
 // scan calls fn with each recorded call's encoding in the recording, in order,
 // until fn returns an error, which it returns. A recording a recordingStore
 // closed ends with recordingEndFrame, which is not a call, and must scan
-// exactly to it. One without it, as a crash or a recording made before close
-// ended one leaves, may end in a torn last frame (see wal.TornTail), which ends
-// it without error. Any other damage, which wal.Scan takes for the end of the
-// log, and a recordingEnd anywhere but the file's end, fail it with
-// errRecordingDamaged naming the recording and the offset of the damage, so
-// that a damaged recording is never replayed as a whole one.
+// exactly to it; or, if the recording failed, with recordingFailedFrame, so
+// scans exactly to that and then fails with errRecordingFailed. One with
+// neither, as a crash, a recording made before close ended one, or a failed
+// recording whose file took no more writes leaves, may end in a torn last
+// frame (see wal.TornTail), which ends it without error. Any other damage,
+// which wal.Scan takes for the end of the log, and either end record anywhere
+// but the file's end, fail it with errRecordingDamaged naming the recording
+// and the offset of the damage, so that a damaged recording is never replayed
+// as a whole one.
 func (r recording) scan(fn func(rec []byte) error) error {
-	callsEnd, ended, err := r.callsEnd()
+	callsEnd, ending, err := r.callsEnd()
 	if err != nil {
 		return err
 	}
 
 	end, err := wal.Scan(io.NewSectionReader(r.file, 0, callsEnd), func(ref wal.Ref, rec []byte) error {
-		if bytes.Equal(rec, recordingEnd) {
+		if bytes.Equal(rec, recordingEnd) || bytes.Equal(rec, recordingFailed) {
 			return r.damagedAt(int64(ref.Off)) //nolint:gosec // an offset in a file of int64 size
 		}
 
 		return fn(rec)
 	})
-	if err != nil || end == callsEnd {
+	if err != nil {
 		return err
 	}
 
-	if ended {
+	return r.scanEnded(end, callsEnd, ending)
+}
+
+// scanEnded returns scan's error for a scan of a recording that ends as
+// ending, its recorded calls at callsEnd, that stopped at end.
+func (r recording) scanEnded(end, callsEnd int64, ending recordingEnding) error {
+	switch {
+	case end == callsEnd && ending == recordingEndedFailed:
+		return fmt.Errorf("%w: %s", errRecordingFailed, r.path)
+	case end == callsEnd:
+		return nil
+	case ending != recordingUnended:
 		return r.damagedAt(end)
 	}
 
 	return r.damagedUnlessTorn(end)
 }
 
-// callsEnd returns the offset its recorded calls end at, and whether that is
-// because the recording ends with recordingEndFrame, which follows them.
-func (r recording) callsEnd() (int64, bool, error) {
-	n := int64(len(recordingEndFrame))
-	if r.size < n {
-		return r.size, false, nil
+// callsEnd returns the offset its recorded calls end at, and how the
+// recording ends: with recordingEndFrame or recordingFailedFrame following
+// them, or neither.
+func (r recording) callsEnd() (int64, recordingEnding, error) {
+	tail := make([]byte, min(r.size, int64(max(len(recordingEndFrame), len(recordingFailedFrame)))))
+	if _, err := r.file.ReadAt(tail, r.size-int64(len(tail))); err != nil {
+		return 0, recordingUnended, fmt.Errorf("could not read the end of store recording %s: %w", r.path, err)
 	}
 
-	tail := make([]byte, n)
-	if _, err := r.file.ReadAt(tail, r.size-n); err != nil {
-		return 0, false, fmt.Errorf("could not read the end of store recording %s: %w", r.path, err)
+	switch {
+	case bytes.HasSuffix(tail, recordingEndFrame):
+		return r.size - int64(len(recordingEndFrame)), recordingEndedWhole, nil
+	case bytes.HasSuffix(tail, recordingFailedFrame):
+		return r.size - int64(len(recordingFailedFrame)), recordingEndedFailed, nil
 	}
 
-	if bytes.Equal(tail, recordingEndFrame) {
-		return r.size - n, true, nil
-	}
-
-	return r.size, false, nil
+	return r.size, recordingUnended, nil
 }
 
 // damagedUnlessTorn returns nil if the bytes from end, where a scan of the

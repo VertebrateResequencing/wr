@@ -16050,3 +16050,179 @@ times with fresh caches on farm22-hgi01 (run2, x1.lint2.log, x1.lint3.log),
 vet PASS for the 5 tag sets (x1.vet.*.log), the developers tests (bsubpack,
 dbstart, prodsim, speedjudge; x1.devtests.log) and
 developers/soak/testdata/soakgate/run.sh PASS (40 cases).
+
+## Spec-free pass 11, 2026-12-18
+
+Source: spec-free PR review pass 11. Reviewer evidence:
+/nfs/hgi/wr/sb10-bigdb/customdb/s11a14/, s11a56/, s11a78/ and s11a9/
+(mutant lists, out/, red/). Fix evidence: /nfs/users/nfs_s/sb10/s11fix/
+(mut/muts.py, mut/run.sh, mut/drive1.sh; mut/diffs/<mutant>.diff holds each
+mutant's diff; mut/m1/sum and mut/m2/sum, with one log per run, give each
+mutant's failing test and its output). Every mutant run was in a
+`git ls-files -co` copy of the working tree in farm22-hgi01's /tmp, and every
+adopted test passed there unmutated first (the PRISTINE lines of the sums).
+m1 ran before lint's fixes and cleanorder, m2 on the final tree.
+
+- [x] S03: store_seal.go appendCompletions' `c.seq <= maxSeq` was untested:
+  TestHistorySegmentMembership's same-seq case keeps its folder paused, so
+  the fold that would copy the log's completion never ran.
+  - Fixed (test only): jobqueue/store_history_test.go,
+    TestHistorySegmentMembership's same-seq case gains "and once the log is
+    folded" (the reviewer's red): after foldNow history still gives the
+    segment's completion. It fails under S03 (04_S03.log).
+- [x] Flake: jobqueue/store_log_guard_test.go
+  TestLogStoreRerunGuardHeldBatches' second case released the held batch
+  before the guarded add had read its dependents, so under load the add
+  read d already complete and line 235 (wasPutBack(d)) failed.
+  - Fixed (test only): the case waits, through dependentsReadHook, for the
+    add to read its dependents before it releases the batch, which is the
+    order the case is about. A/B under the same load on farm22-hgi01 (two
+    loops of the store tests beside it, load up to 9.5): the test as
+    7a3105db has it failed 8 of 400 runs, all at line 235; the fixed test
+    passed 400 of 400 (flakeab.sum, flakeab.old.log, flakeab.new.log), and
+    400 of 400 again alone under the same load (flake.sum, flake.log).
+- [x] L05: store_log.go newDepGroups' `seen[dg] = true` was untested.
+  - Fixed (test only): jobqueue/store_reverse_deps_test.go,
+    TestLogStoreDependentsScanReadsEachDepGroupOnce (the reviewer's red): a
+    dependents scan reads each dep group once. It fails under L05
+    (05_L05.log).
+- [x] L06: store_log.go movedKeys' `k != olds[i]` was untested.
+  - Fixed (test only): jobqueue/store_log_test.go, TestLogModifyMovedKeys
+    (the reviewer's red). It fails under L06 (06_L06.log).
+- [x] L10, and smell: store_add.go liveDependents.wasPutBack's
+  `|| d.guard.keptLive(key)` was untested, and Server.createJobs set
+  stored.dependents.guard after the store returned.
+  - Fixed: logStore.storeNewJobsGuarded sets its dependents' guard itself;
+    server.go no longer does. The recording store passes the result through
+    and storeDigest leaves the guard out, so recordings are unchanged.
+    TestLogStoreRerunGuardHeldBatches' first case now also asserts that the
+    add's dependents report d put back. It fails under L10 (07_L10.log) and
+    with the store's new line removed (GUARDSET, 08_GUARDSET.log).
+- [x] E03: store_history_counts_encoding.go countsWellFormed's rglookup rep
+  group bound was untested.
+  - Fixed (test only): jobqueue/store_segment_test.go, TestHistFooterParse:
+    a footer whose rglookup names its last rep group parses, and one naming
+    a rep group it lacks is malformed. It fails under E03 (09_E03.log).
+- [x] P11, P38, P40, P46, P48, P52, P56, P57, P61, P62: untested lines in
+  backup, compaction, backlog, stats, record and replay.
+  - Fixed (test only), the reviewer's reds: backup_copy_writer_test.go
+    TestBackupCopyWriterChunking gains "Each pace is given only the bytes
+    written since the last" (P11); store_backup_identity_test.go
+    TestBackupStoreFilesReadsQuotedLength (P38) and TestBackupMarkLength
+    (P40); store_compact_test.go TestStoreCompactMakesOneCheckpoint (P46,
+    its close kept slow for two and a half checkpointPoll ticks);
+    store_checkpoint_backlog_test.go TestBacklogHeaderTrailingBytes (P48);
+    store_stats_test.go TestLogWriterReportRecordsPerInterval (P52);
+    store_record_test.go TestRecordingDepGroupsFirstAnswer (P56),
+    TestStoreReplayEmptyClosedRecording (P57),
+    TestReplayOverlapsWriteStartedJustBeforeEnd (P61) and
+    TestLearnedReplayStampZeroAtMostAny (P62). Each fails under its mutant
+    (10_P11.log to 19_P62.log). P57's line was rewritten by the item below,
+    so its mutant is the same off-by-one there: the tail read one byte
+    short of a recording holding only its end frame.
+- [x] Stale doc and a silent gap: store_replay.go recording.scan's doc
+  predated 7a3105db, after which close wrote no end frame for a failed
+  recording, so one stopped by errRecordedCallTooBig replayed as if a crash
+  had cut it short, silently missing its later calls.
+  - Fixed: store_record.go close ends a failed recording with
+    recordingFailedFrame (a constant Binc string, never a call) in place of
+    recordingEndFrame. It does not return a failure to write it, as a
+    recording that failed for its file's writes is likely to fail that too;
+    such a recording still looks cut short, as the doc says. recording.scan
+    (store_replay.go) reads either end frame (callsEnd now reports a
+    recordingEnding) and, once it has scanned to the failed one, fails with
+    the new errRecordingFailed naming the recording; replayRecording
+    therefore fails before replaying any call, as for other damage. Either
+    end record anywhere but the end is damage. The docs of scan, callsEnd,
+    replayRecording, recordingStore and close say so.
+  - Tests: jobqueue/store_record_test.go TestStoreRecordWriteFailure's
+    writable-again case now expects its one recorded call and
+    errRecordingFailed from a scan and from replayRecording; a new "Given a
+    recording store that has recorded a call, then failed as a call too big
+    for a wal frame fails it" (failLocked with errRecordedCallTooBig, as a
+    call over wal.MaxFrameLen, 1GiB, is too big to make in a test) replays
+    failing with errRecordingFailed naming the recording. Both fail without
+    close's marker write (RECFAILW) and without scan's failed case
+    (RECFAILR) (20_RECFAILW.log, 21_RECFAILR.log).
+- [x] RD3 and RD2 (pre-existing, a lost re-run): running_dependent.go
+  archivedNotQueued's and endArchive's `ReservedBy = uuid.UUID{}` were
+  untested.
+  - Fixed (test only): jobqueue/running_dependent_rerun_test.go,
+    TestRunningDependentRerunStaleOwner (the reviewer's
+    TestS11StaleOwnerAfterMarkedArchive and TestS11StaleOwnerAfterResurrect
+    as two Givens): an old runner's archive, the same or another end state,
+    of a job sent back to run again leaves it to run again. RD2 fails at the
+    another-end-state branch, RD3 at the resurrected job's re-send
+    (22_RD2.log, 23_RD3.log).
+- [x] W08b, T11, PR2, RS5, RS9, U10, U11: untested lines.
+  - Fixed (test only), the reviewer's reds: store_reserve_test.go
+    TestBuryKilledAbandonedOfAnotherRun (W08b); store_record_test.go
+    TestStoreRecordReplay's "Given WR_STORE_RECORD naming a file that
+    exists" case now also opens the store without it, which must take the
+    lock (shortenDBOpenTimeout) (T11); store_convert_test.go
+    TestDBUpgradeFinishCompletesPhase (PR2); reqstat_samples_test.go
+    TestExitSecsRoundUp (RS5, RS9); internal/utils_test.go TestDotDotPaths
+    gains a name holding ".." (U10) and an unresolvable path ending in ".."
+    under t.TempDir (U11). Each fails under its mutant (24_W08b.log to
+    30_U11.log).
+- [x] SL6, SL7, SL8, SL9, SL11, SL14, and the gaps of two passes running:
+  developers/speedlines.sh lines had no assertion.
+  - Fixed: developers/speedjudge/speedlines_test.go now asserts every
+    function and every line speedlines.sh prints: TestSpeedLinesKv (whole
+    key, first of two, leading digits, missing, "-" and "-1"),
+    TestSpeedLinesFigures, TestSpeedLinesUsFigures, TestSpeedLinesDurMs, and
+    TestSpeedLinesEveryScenario (the reviewer's red, extended): each
+    scenario's full line, with and without us figures; report-storm's
+    passed, failed-and-repeated and unreadable-max output; the last of two
+    summaries; no summary (crashed, or no such scenario); report-storm with
+    no verdict or no wall time; and each figure of each line missing or
+    "-". TestSpeedLinesReportStorm and TestSpeedLinesMissingFigures, from
+    passes 9 and 10, are folded into it with their cases. Each of the 6
+    reviewer's mutants, adapted to the new code, and 12 more (FIGGUARD,
+    KVANCHOR, KVFIRST, RSHEAD, SUMLAST, FUOTHER, FUSCEN, TCPLAIN, TCOTHER
+    and SP3 to SP5 below) fails (31_SL6.log to 48_TCOTHER.log).
+- [x] Partial lines: a summary lacking one of a line's figures gave a
+  benchmark line with a gap where benchstat wants a number.
+  - Fixed: speedlines.sh gains figures, us_figures' strict twin, which fails
+    and prints nothing if the summary lacks any figure, so scenario_line
+    reports that scenario not measured. Every scenario but report-storm
+    (which has its own guards) builds its line with it.
+- [x] SP3, SP4, SP5: speed.sh's finest_units and tolerant_counts had no
+  tests.
+  - Fixed: both moved, unchanged, from developers/speed.sh into
+    developers/speedlines.sh, which speed.sh sources.
+    TestSpeedLinesFinestUnits (us in both, a dropped first figure, us in one
+    file only, us of different scenarios, no us, other lines untouched) and
+    TestSpeedLinesTolerantCounts (-tol renamed, decimal thresholds, a plain
+    count with no -tol dropped, other figures and lines untouched) source
+    speedlines.sh, with no sed extraction. Each of SP3 to SP5 fails
+    (42_SP3.log to 44_SP5.log).
+- [x] Dep-granularity guard: scenario_line checked only peakRssMb, so a run
+  whose recovery never finished (wrdev.sh's recoverySec=- addSec=-) gave a
+  line with gaps.
+  - Fixed: dep-granularity-check builds its line with figures, so any
+    missing, "-" or "-1" figure makes it not measured.
+    TestSpeedLinesEveryScenario's "dep-granularity-check of a run whose
+    recovery never finished, as wrdev.sh prints it" and its per-figure cases
+    assert it (FIGGUARD, 37_FIGGUARD.log).
+- [x] BX1, BX2, BX3, BX4, BX8, BX9, Q15: bsubpack and prodsim test gaps.
+  - Fixed (test only), the reviewer's reds:
+    developers/soak/bsubpack/config_test.go TestRealCommand (BX2, and BX1:
+    bsubpack's own link first on PATH is skipped) and TestSettings gains
+    spaced conf values (BX3) and a pack memory of 0 (BX4); daemon_test.go
+    TestDaemonNeedsToken (BX8); store_test.go TestWriteAtomicReplaces (BX9);
+    developers/prodsim/soak_test.go TestPortalWaitEndsWithSoak (Q15). Each
+    fails under its mutant (49_BX1.log to 55_Q15.log).
+- [x] Doc: developers/README.md said speedjudge's tests check the
+  speedlines.sh functions, which held for scenario_line only.
+  - Fixed: with the tests above it holds for every one, and the sentence
+    now names what the file holds: the scenario-line functions and those
+    preparing the benchmark files speed.sh hands benchstat.
+
+Gates for the section above, on the final tree, all remote (logs
+/nfs/users/nfs_s/sb10/s11fix/): test PASS on farm22-hgi01 (run1, 1593
+passed), race PASS on farm22-ibackup01 (run1, 1593 passed), lint 0 issues 3
+times with fresh caches on farm22-hgi01 (run1, x1.lint2.log, x1.lint3.log),
+vet PASS for the 5 tag sets (x1.vet.*.log), the developers tests (bsubpack,
+dbstart, prodsim, speedjudge; x1.devtests.log) and
+developers/soak/testdata/soakgate/run.sh PASS (40 cases).

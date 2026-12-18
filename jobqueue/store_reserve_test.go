@@ -1764,6 +1764,44 @@ func TestStoreReserveWriteFailures(t *testing.T) {
 	})
 }
 
+// TestBuryKilledAbandonedOfAnotherRun proves a bury of a killed job's abandoned
+// reservation, whose run is no longer the job's, buries nothing and says so.
+func TestBuryKilledAbandonedOfAnotherRun(t *testing.T) {
+	if runnermode || servermode {
+		return
+	}
+
+	ctx := context.Background()
+
+	Convey("Given a reserved job, a killed-abandon bury of another run reports an error", t, func() {
+		d := dgrStartServer(ctx)
+		jq := d.connect()
+
+		defer d.stop(ctx)
+		defer disconnect(jq)
+
+		job := dgaMemberJob(d, rdrGroup, rdrFirstName)
+		dgrAddJobs(jq, []*Job{job})
+
+		reserved, err := jq.Reserve(dgrReserveWait)
+		So(err, ShouldBeNil)
+		So(reserved, ShouldNotBeNil)
+
+		item, err := d.server.q.Get(reserved.Key())
+		So(err, ShouldBeNil)
+
+		serverJob, ok := item.Data().(*Job)
+		So(ok, ShouldBeTrue)
+
+		serverJob.RLock()
+		other := serverJob.runID + 1
+		serverJob.RUnlock()
+
+		So(d.server.buryKilledAbandoned(ctx, serverJob, reserved.Key(), other), ShouldNotBeNil)
+		So(dgaItemState(d.server, reserved.Key()), ShouldEqual, queue.ItemStateRun)
+	})
+}
+
 // lastAttempt is what wr status shows of a job's last attempt.
 type lastAttempt struct {
 	Exited               bool

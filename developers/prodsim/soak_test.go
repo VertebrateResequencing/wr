@@ -79,6 +79,27 @@ func TestPortalMaxIncompleteDefault(t *testing.T) {
 	})
 }
 
+// TestPortalWaitEndsWithSoak proves a soak that ends while the portal is
+// paused over the cap ends the portal, rather than letting it submit another
+// burst.
+func TestPortalWaitEndsWithSoak(t *testing.T) {
+	Convey("portalWaitUnderMax, paused over the cap when the soak ends, says to stop", t, func() {
+		ev, err := newTSV(filepath.Join(t.TempDir(), "events.tsv"), "t\tactor\tevent")
+		So(err, ShouldBeNil)
+
+		defer ev.close()
+
+		s := &sim{events: ev, start: time.Now()}
+		s.cfg.soak.portalMaxIncomplete = 1
+		s.cfg.soak.portalGap = time.Second
+
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+
+		So(s.portalWaitUnderMax(ctx, func(context.Context) (int, error) { return 5, nil }), ShouldBeFalse)
+	})
+}
+
 func TestIncompleteTotalLeavesOutComplete(t *testing.T) {
 	Convey("The dynamic portal's count of incomplete jobs leaves out complete ones, which pile up all soak", t,
 		func() {

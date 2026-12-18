@@ -27,6 +27,7 @@ package jobqueue
 
 import (
 	"testing"
+	"time"
 
 	. "github.com/smartystreets/goconvey/convey"
 )
@@ -38,5 +39,31 @@ func TestRoundRecommendation(t *testing.T) {
 
 	Convey("A recommendation exactly one rounding step below the max is kept", t, func() {
 		So(roundRecommendation(100, 200, 100), ShouldEqual, 100)
+	})
+}
+
+// TestExitSecsRoundUp proves a run's seconds, as a learned-time sample, are
+// rounded up, so a run killed for time teaches at least its time.
+func TestExitSecsRoundUp(t *testing.T) {
+	Convey("Given a run of 1.5s killed for time", t, func() {
+		start := time.Now()
+		job := &Job{ReqGroup: "g", StartTime: start, EndTime: start.Add(1500 * time.Millisecond),
+			FailReason: FailReasonTime, Exited: true}
+
+		Convey("its exit data has 2 seconds, so it teaches at least its time", func() {
+			So(newJobExitData(job, nil, nil, false).secs, ShouldEqual, 2)
+		})
+
+		Convey("its stat samples have 2 seconds", func() {
+			var secs []int
+
+			for _, sample := range jobStatSamples(job) {
+				if sample.kind == histSampleSecs {
+					secs = append(secs, sample.value)
+				}
+			}
+
+			So(secs, ShouldResemble, []int{2})
+		})
 	})
 }

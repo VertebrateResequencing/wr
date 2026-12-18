@@ -26,7 +26,8 @@ binary. Everything it creates lives under `$WRDEV_ROOT` (default
 hot paths and runs the local speed scenarios for this tree and a baseline, then
 compares them with benchstat, and `speedjudge/` judges benchstat's CSV for
 regressions. `speedlines.sh` holds the functions it sources to turn each
-scenario's output into a benchmark line, which `speedjudge/`'s tests check. See
+scenario's output into a benchmark line and to prepare the benchmark files it
+hands benchstat; `speedjudge/`'s tests check every one of them. See
 [`../DEVELOPERS.md`](../DEVELOPERS.md) §5 for when it is required, and the
 script's header for its knobs.
 

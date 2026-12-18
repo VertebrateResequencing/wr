@@ -7202,8 +7202,6 @@ func (s *Server) createJobs(
 
 	s.waitStats.add.observe(time.Since(storing))
 
-	stored.dependents.guard = guard
-
 	jobsToQueue, jobsToUpdate, dups := stored.jobsToQueue, stored.dependents.jobs, stored.alreadyAdded
 	if err != nil {
 		return added, dups, warnings, ErrDBError, err

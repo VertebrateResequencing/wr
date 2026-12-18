@@ -99,7 +99,8 @@ func TestLogStoreRerunGuardHeldBatches(t *testing.T) {
 
 		So(receiveArchived(archived, logGuardHoldWait).err, ShouldEqual, errOutageTestPending)
 
-		Convey("d's archive waits for the add, then keeps d live, also after reopen", func() {
+		Convey("d's archive waits for the add, then keeps d live, which the add's dependents report as put back, "+
+			"also after reopen", func() {
 			hold.Release(nil)
 
 			stored := receiveStored(added)
@@ -110,6 +111,7 @@ func TestLogStoreRerunGuardHeldBatches(t *testing.T) {
 			So(a.err, ShouldBeNil)
 			So(a.outcome, ShouldEqual, archiveRemovedLive)
 			So(guard.keptLive(d.Key()), ShouldBeTrue)
+			So(stored.stored.dependents.wasPutBack(d.Key()), ShouldBeTrue)
 
 			eachReopen(ctx, &s, func(st *logStore) {
 				soLive(st, d.Key(), true)
@@ -219,11 +221,28 @@ func TestLogStoreRerunGuardHeldBatches(t *testing.T) {
 			Reset(func() { s.releaseRerunGuard(guard) })
 
 			added := make(chan storedResult, 1)
+			readDependents := make(chan struct{})
+
+			dependentsReadHook = func() {
+				dependentsReadHook = nil
+
+				close(readDependents)
+			}
+
+			Reset(func() { dependentsReadHook = nil })
 
 			go func() {
 				stored, err := s.storeNewJobsGuarded(ctx, []*Job{m}, false, guard)
 				added <- storedResult{stored, err}
 			}()
+
+			// The add must read d while d's archive is still held, else it
+			// reads d already complete, which is not what this case is about.
+			select {
+			case <-readDependents:
+			case <-time.After(logSyncHoldWait):
+				So("the add did not read its dependents", ShouldBeEmpty)
+			}
 
 			hold.Release(nil)
 

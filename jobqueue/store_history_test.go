@@ -1182,6 +1182,16 @@ func TestHistorySegmentMembership(t *testing.T) {
 			So(errk, ShouldBeNil)
 			So(byKeys, ShouldHaveLength, 1)
 			So(byKeys[0].EndTime.Equal(segEnd), ShouldBeTrue)
+
+			Convey("and once the log is folded, as the fold skips a completion of history's highest seq that a "+
+				"segment holds rather than fold it into a newer segment that would outrank it", func() {
+				So(result.s.foldNow(), ShouldBeNil)
+
+				byKeys, errk = result.s.retrieveCompleteJobsByKeys([]string{job.Key()})
+				So(errk, ShouldBeNil)
+				So(byKeys, ShouldHaveLength, 1)
+				So(byKeys[0].EndTime.Equal(segEnd), ShouldBeTrue)
+			})
 		})
 
 		Convey("archived, whose earlier completion a segment holds beside a later completion of another key, an "+

@@ -32,6 +32,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -66,6 +67,19 @@ const (
 		"echo $BSUBPACK_PACK > %[1]s/$LSB_JOBID.$LSB_JOBINDEX.pack; echo $$ > %[1]s/$LSB_JOBID.$LSB_JOBINDEX.pid; " +
 		"exec sleep 60"
 )
+
+func TestDaemonNeedsToken(t *testing.T) {
+	Convey("A request to the daemon without its token is refused", t, func() {
+		d := newDaemon(&settings{dir: t.TempDir()}, nil, slog.New(slog.DiscardHandler))
+		d.token = "secret"
+
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequestWithContext(context.Background(), http.MethodPost, "/status",
+			strings.NewReader("{}"))
+		d.mux().ServeHTTP(rec, req)
+		So(rec.Code, ShouldEqual, http.StatusForbidden)
+	})
+}
 
 // testLauncher runs packs as in-process agents, and lets a test say a pack
 // ended as LSF would.

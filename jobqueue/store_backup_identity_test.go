@@ -70,6 +70,31 @@ const identityTestSealBatch = 5
 // store's.
 const identityTestHugeBytes = 16 << 20
 
+// TestBackupStoreFilesReadsQuotedLength proves a backup's VERSION of exactly
+// storeVersionQuoted bytes is read, as only a longer one is left unread.
+func TestBackupStoreFilesReadsQuotedLength(t *testing.T) {
+	Convey("backupStoreFiles reads a backup's VERSION of exactly storeVersionQuoted bytes", t, func() {
+		content := []byte("wr-store " + strings.Repeat("0", storeVersionQuoted-len("wr-store ")-2) + "1\n")
+		So(content, ShouldHaveLength, storeVersionQuoted)
+		So(isStoreVersion(content), ShouldBeTrue)
+
+		files, err := backupStoreFiles([]backupEntry{{name: storeVersionFile, size: int64(len(content))}}, false,
+			func(string) ([]byte, error) { return content, nil })
+		So(err, ShouldBeNil)
+		So(files[storeVersionFile], ShouldResemble, content)
+	})
+}
+
+// TestBackupMarkLength proves only a backup-mark of backupMarkChars base32
+// characters and a newline is one a tick puts.
+func TestBackupMarkLength(t *testing.T) {
+	Convey("Only a backup-mark of backupMarkChars base32 characters and a newline is a tick's mark", t, func() {
+		So(isBackupMark([]byte(strings.Repeat("A", backupMarkChars)+"\n")), ShouldBeTrue)
+		So(isBackupMark([]byte(strings.Repeat("A", backupMarkChars-1)+"\n")), ShouldBeFalse)
+		So(isBackupMark([]byte(strings.Repeat("A", backupMarkChars+1)+"\n")), ShouldBeFalse)
+	})
+}
+
 // unreadableDownloadTarget is a backupTarget whose downloads succeed but leave
 // a file that cannot be read.
 type unreadableDownloadTarget struct {

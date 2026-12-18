@@ -47,6 +47,10 @@ const (
 	// as dropped by a modify not yet folded, as a big modify leaves them until
 	// the folder folds it.
 	unlookedCostKeys = 20000
+
+	// depScanRoot is the dep group TestLogStoreDependentsScanReadsEachDepGroupOnce
+	// scans from.
+	depScanRoot = "root"
 )
 
 // TestLogStoreAddCostWithUnlooked proves that an add's dependent scan costs no
@@ -250,4 +254,41 @@ func BenchmarkLogStoreAddWithUnlooked(b *testing.B) {
 			}
 		})
 	}
+}
+
+// TestLogStoreDependentsScanReadsEachDepGroupOnce proves a dependents scan
+// reads a dep group once however many of the dependents it finds are in it:
+// the scan's result would be the same, but each repeat is a read of the
+// reverse dep group index and history's postings.
+func TestLogStoreDependentsScanReadsEachDepGroupOnce(t *testing.T) {
+	ctx := context.Background()
+
+	Convey("Given jobs x and y in dep group a, both depending on root, and z depending on a", t, func() {
+		s, _ := openTestLogStore(t, ctx)
+
+		x := testDBJob("echo depscan x", "depscan")
+		x.Dependencies = Dependencies{NewDepGroupDependency(depScanRoot)}
+		x.DepGroups = []string{"a"}
+		y := testDBJob("echo depscan y", "depscan")
+		y.Dependencies = Dependencies{NewDepGroupDependency(depScanRoot)}
+		y.DepGroups = []string{"a"}
+		z := testDBJob("echo depscan z", "depscan")
+		z.Dependencies = Dependencies{NewDepGroupDependency("a")}
+
+		_, err := s.storeNewJobsGuarded(ctx, []*Job{x, y, z}, false, nil)
+		So(err, ShouldBeNil)
+
+		reads := 0
+		hook := func() { reads++ }
+		logReverseDepsReadHook.Store(&hook)
+
+		Reset(func() { logReverseDepsReadHook.Store(nil) })
+
+		Convey("a dependents scan from root finds all three, reading root and a once each", func() {
+			_, live, errd := s.dependentJobs(map[string]bool{depScanRoot: true}, nil)
+			So(errd, ShouldBeNil)
+			So(live, ShouldHaveLength, 3)
+			So(reads, ShouldEqual, 2)
+		})
+	})
 }

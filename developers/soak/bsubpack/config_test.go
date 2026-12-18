@@ -75,4 +75,43 @@ func TestSettings(t *testing.T) {
 		_, err = settingsOf("BSUBPACK_AGENT_IDLE=0s\n")
 		So(err, ShouldWrap, errBadSetting)
 	})
+
+	Convey("A conf line with spaces around = gives the trimmed value", t, func() {
+		s, err := settingsOf("BSUBPACK_SLOTS = 4\nBSUBPACK_QUEUE = long\n")
+		So(err, ShouldBeNil)
+		So(s.slots, ShouldEqual, 4)
+		So(s.queue, ShouldEqual, "long")
+	})
+
+	Convey("A pack memory of 0 means slots x slot memory, not a bad setting", t, func() {
+		s, err := settingsOf("BSUBPACK_PACK_MEM=0\nBSUBPACK_SLOTS=2\nBSUBPACK_SLOT_MEM=10\n")
+		So(err, ShouldBeNil)
+		So(s.packMemMB, ShouldEqual, 20)
+	})
+}
+
+func TestRealCommand(t *testing.T) {
+	Convey("realCommand uses BSUBPACK_REAL_BIN's dir when it is set", t, func() {
+		dir := t.TempDir()
+		path, err := (&settings{realBin: dir}).realCommand(cmdBjobs)
+		So(err, ShouldBeNil)
+		So(path, ShouldEqual, filepath.Join(dir, cmdBjobs))
+	})
+
+	Convey("Given bsubpack's own bsub link first on PATH, as the README says to run it, and a real bsub "+
+		"after it", t, func() {
+		self, err := selfExe()
+		So(err, ShouldBeNil)
+
+		links, realDir := t.TempDir(), t.TempDir()
+		So(os.Link(self, filepath.Join(links, cmdBsub)), ShouldBeNil)
+		So(os.WriteFile(filepath.Join(realDir, cmdBsub), []byte("#!/bin/sh\n"), 0o700), ShouldBeNil) //nolint:gosec
+		t.Setenv("PATH", links+string(os.PathListSeparator)+realDir)
+
+		Convey("realCommand finds the real one, never its own link", func() {
+			path, err := (&settings{}).realCommand(cmdBsub)
+			So(err, ShouldBeNil)
+			So(path, ShouldEqual, filepath.Join(realDir, cmdBsub))
+		})
+	})
 }

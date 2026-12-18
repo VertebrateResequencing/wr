@@ -2720,6 +2720,12 @@ func TestHistFooterParse(t *testing.T) {
 		got, err = parseHistFooter((&histFooter{}).encode())
 		So(err, ShouldBeNil)
 		So(got.keys, ShouldBeEmpty)
+
+		f.lookupKeys = []histLookupKey{{key: logKey{1}, rg: 1}} // the last of its 2 rep groups
+
+		got, err = parseHistFooter(f.encode())
+		So(err, ShouldBeNil)
+		So(got.lookupKeys, ShouldResemble, f.lookupKeys)
 	})
 
 	Convey("A footer is refused as malformed", t, func() {
@@ -2740,6 +2746,9 @@ func TestHistFooterParse(t *testing.T) {
 			"with a sample of no kind":         func(f *histFooter) { f.samples[2].kind = histSampleKinds },
 			"with drops out of order":          func(f *histFooter) { f.drops[0], f.drops[1] = f.drops[1], f.drops[0] },
 			"with a drop twice":                func(f *histFooter) { f.drops[1] = f.drops[0] },
+			"with an rglookup by key of a rep group it lacks": func(f *histFooter) {
+				f.lookupKeys = []histLookupKey{{key: logKey{1}, rg: 2}} // it has 2 rep groups
+			},
 		}
 
 		for name, change := range malformed {

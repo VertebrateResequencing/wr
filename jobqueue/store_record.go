@@ -78,6 +78,16 @@ var recordingEnd = encodeRecorded("wr store recording end") //nolint:gochecknogl
 // recordingEndFrame is recordingEnd as the frame that ends a recording.
 var recordingEndFrame = wal.AppendFrame(nil, recordingEnd) //nolint:gochecknoglobals // a constant frame
 
+// recordingFailed is the record of the frame, recordingFailedFrame, that a
+// recordingStore's close ends a failed recording with in place of
+// recordingEndFrame, so that its replay says it is incomplete rather than
+// take it for one a crash cut short. Like recordingEnd, it is not a call.
+var recordingFailed = encodeRecorded("wr store recording failed") //nolint:gochecknoglobals // a constant record
+
+// recordingFailedFrame is recordingFailed as the frame that ends a failed
+// recording.
+var recordingFailedFrame = wal.AppendFrame(nil, recordingFailed) //nolint:gochecknoglobals // a constant frame
+
 // recordHandle encodes recorded arguments and, being canonical (maps sorted by
 // key), the results storeDigest hashes.
 var recordHandle = newRecordHandle() //nolint:gochecknoglobals // a shared, read-only codec handle
@@ -301,8 +311,9 @@ func (q *recordingJobsQuery) answers() (map[string]recGroupAnswer, map[string]in
 // expectJobExitUpdate's func) is recorded by the Start of that call, so that a
 // replay can pass the handle its own store returned.
 //
-// close is not recorded: it ends the recording, with recordingEndFrame, and the
-// store a recording is replayed against belongs to the replay's caller.
+// close is not recorded: it ends the recording, with recordingEndFrame (or
+// recordingFailedFrame, if the recording failed), and the store a recording
+// is replayed against belongs to the replay's caller.
 type recordingStore struct {
 	s   store
 	ctx context.Context //nolint:containedctx // only for logging a recording failure
@@ -395,10 +406,12 @@ func (r *recordingStore) failLocked(err error) {
 }
 
 // close closes the wrapped store, then the recording, ending it with
-// recordingEndFrame so that a replay can tell it whole, unless the recording
-// failed, which leaves it incomplete and unended. It does not return a
-// failure failLocked has logged already, so a store whose recording failed
-// earlier still closes cleanly.
+// recordingEndFrame so that a replay can tell it whole, or, if the recording
+// failed, with recordingFailedFrame so that a replay says it is incomplete. It
+// does not return a failure failLocked has logged already, nor a failure to
+// write recordingFailedFrame, which a recording that failed for its file's
+// writes is likely to have, so a store whose recording failed earlier still
+// closes cleanly.
 func (r *recordingStore) close(ctx context.Context) error {
 	err := r.s.close(ctx)
 
@@ -414,6 +427,8 @@ func (r *recordingStore) close(ctx context.Context) error {
 	var errw error
 	if r.err == nil {
 		_, errw = r.file.Write(recordingEndFrame)
+	} else {
+		_, _ = r.file.Write(recordingFailedFrame) //nolint:errcheck // see above
 	}
 
 	return errors.Join(err, errw, r.file.Close())

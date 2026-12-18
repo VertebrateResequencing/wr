@@ -2604,11 +2604,13 @@ func (s *logStore) settleArchive(k logKey, settled chan struct{}) {
 // archived jobs depending on a dep group the add joins are put back live, as
 // are those guard saw archived after the add read them live. It returns once
 // the block is durable, and any further block of put-backs it deferred (see
-// putBackDeferred).
+// putBackDeferred). Its dependents carry guard, so they report as put back
+// those guard kept live too.
 func (s *logStore) storeNewJobsGuarded(_ context.Context, jobs []*Job, ignoreAdded bool,
 	guard *rerunGuard,
 ) (storedNewJobs, error) {
 	stored, err := s.addNewJobs(jobs, ignoreAdded, guard)
+	stored.dependents.guard = guard
 
 	return stored, s.underName(err)
 }

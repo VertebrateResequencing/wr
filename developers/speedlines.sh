@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 #
 # speedlines.sh - the functions speed.sh sources to turn each scenario's
-# wrdev.sh output into a benchmark-format line. It runs nothing itself; it is a
-# file of its own so developers/speedjudge's tests can source and test them.
+# wrdev.sh output into a benchmark-format line, and to prepare the benchmark
+# files it hands benchstat. It runs nothing itself; it is a file of its own so
+# developers/speedjudge's tests can source and test them.
 
 # dur_ms <go duration> prints it in ms (eg. 35ms, 1.2s, 800µs, <=50ms, and
 # those of a minute or more, 1m5.2s or 1h2m3s), failing on anything else.
@@ -21,6 +22,22 @@ dur_ms() {
 }
 kv() { printf '%s\n' "$1" | grep -aoE "(^| )$2=[0-9.]+" | head -1 | cut -d= -f2; }
 
+# figures <summary> <key> <unit> ... prints " <value> <unit>" for each
+# key=value the summary holds, or fails, printing nothing, if it lacks any: a
+# figure the scenario did not measure (wrdev.sh prints - or -1 for one) makes
+# the line not measured, never one with a gap where benchstat wants a number.
+figures() {
+  local sum="$1" out="" v
+  shift
+  while [ "$#" -ge 2 ]; do
+    v=$(kv "$sum" "$1")
+    [ -n "$v" ] || return 1
+    out="$out $v $2"
+    shift 2
+  done
+  printf '%s' "$out"
+}
+
 # us_figures <summary> <key> <unit> ... prints " <value> <unit>" for each
 # key=value the summary holds, and nothing for one it does not (a tree that
 # reports that latency in whole ms only).
@@ -35,11 +52,13 @@ us_figures() {
 }
 
 # scenario_line <scenario> <output file> prints one benchmark line, or nothing
-# when the output holds no measurement (eg. a tree too old to have the scenario).
+# when the output holds no measurement (eg. a tree too old to have the
+# scenario, or a run that crashed) or lacks one of the line's figures (see
+# figures).
 # The big-DB scenarios' latencies come in whole ms, as every tree prints them,
 # and in us where the tree prints that too (see finest_units).
 scenario_line() {
-  local s="$1" f="$2" sum
+  local s="$1" f="$2" sum figs
   case "$s" in
     report-storm)
       local secs jobs max
@@ -55,27 +74,69 @@ scenario_line() {
         "$(awk -v j="$jobs" -v s="$secs" 'BEGIN{printf "%.1f", j/s}')" "$max" "$secs" ;;
     dep-granularity-check)
       sum=$(grep -aoE 'DEPGRAN-SUMMARY .*' "$f" | tail -1); [ -n "$sum" ] || return 0
-      [ -n "$(kv "$sum" peakRssMb)" ] || return 0
-      printf 'BenchmarkScenarioDepGranularity 1 %s peak-rss-MB %s recovery-sec %s add-sec\n' \
-        "$(kv "$sum" peakRssMb)" "$(kv "$sum" recoverySec)" "$(kv "$sum" addSec)" ;;
+      figs=$(figures "$sum" peakRssMb peak-rss-MB recoverySec recovery-sec addSec add-sec) || return 0
+      printf 'BenchmarkScenarioDepGranularity 1%s\n' "$figs" ;;
     add-storm)
       sum=$(grep -aoE 'ADDSTORM-SUMMARY .*' "$f" | tail -1); [ -n "$sum" ] || return 0
-      printf 'BenchmarkScenarioAddStorm 1 %s adds/s %s p50-ms %s p99-ms %s max-ms%s\n' \
-        "$(kv "$sum" highRate)" "$(kv "$sum" highP50Ms)" "$(kv "$sum" highP99Ms)" "$(kv "$sum" highMaxMs)" \
+      figs=$(figures "$sum" highRate adds/s highP50Ms p50-ms highP99Ms p99-ms highMaxMs max-ms) || return 0
+      printf 'BenchmarkScenarioAddStorm 1%s%s\n' "$figs" \
         "$(us_figures "$sum" highMeanUs mean-us highP50Us p50-us highP99Us p99-us highMaxUs max-us)" ;;
     archive-rate)
       sum=$(grep -aoE 'ARCHRATE-SUMMARY .*' "$f" | tail -1); [ -n "$sum" ] || return 0
-      printf 'BenchmarkScenarioArchiveRate 1 %s archives/s %s mean-ms %s p99-ms %s max-ms%s\n' \
-        "$(kv "$sum" rate)" "$(kv "$sum" meanMs)" "$(kv "$sum" p99Ms)" "$(kv "$sum" maxMs)" \
+      figs=$(figures "$sum" rate archives/s meanMs mean-ms p99Ms p99-ms maxMs max-ms) || return 0
+      printf 'BenchmarkScenarioArchiveRate 1%s%s\n' "$figs" \
         "$(us_figures "$sum" meanUs mean-us p50Us p50-us p99Us p99-us maxUs max-us)" ;;
     archive-ceiling)
       sum=$(grep -aoE 'ARCHCEIL-SUMMARY .*' "$f" | tail -1); [ -n "$sum" ] || return 0
-      printf 'BenchmarkScenarioArchiveCeiling 1 %s archives/s %s throughput-factor %s p99-ms %s max-ms%s\n' \
-        "$(kv "$sum" highRate)" "$(kv "$sum" throughputFactor)" "$(kv "$sum" highP99Ms)" "$(kv "$sum" highMaxMs)" \
+      figs=$(figures "$sum" highRate archives/s throughputFactor throughput-factor highP99Ms p99-ms \
+        highMaxMs max-ms) || return 0
+      printf 'BenchmarkScenarioArchiveCeiling 1%s%s\n' "$figs" \
         "$(us_figures "$sum" highMeanUs mean-us highP50Us p50-us highP99Us p99-us highMaxUs max-us)" ;;
     archive-capacity)
       # Only the rate: its latencies are of a store run past what it can keep up with.
       sum=$(grep -aoE 'ARCHCEIL-SUMMARY .*' "$f" | tail -1); [ -n "$sum" ] || return 0
-      printf 'BenchmarkScenarioArchiveCapacity 1 %s archives/s\n' "$(kv "$sum" highRate)" ;;
+      figs=$(figures "$sum" highRate archives/s) || return 0
+      printf 'BenchmarkScenarioArchiveCapacity 1%s\n' "$figs" ;;
   esac
+}
+
+# finest_units <base file> <head file> drops, from both files, each scenario's
+# whole-ms figure whose us figure both files have, so benchstat compares the two
+# trees in the finest unit both print. Whole ms cannot show a sub-ms slowdown,
+# and turns a 1 to 2ms step into +100%, on a store whose archives take 1 to
+# 2ms; a tree that prints whole ms only (a base from before customdb 2g.8) is
+# still compared in whole ms, and its us-only figures are not compared.
+finest_units() {
+  local both f
+  both=$(awk '/^BenchmarkScenario/ { for (i = 4; i <= NF; i += 2) if ($i ~ /-us$/) print FILENAME, $1, $i }' \
+    "$1" "$2" | sort -u | awk '{ n[$2 " " $3]++ } END { for (k in n) if (n[k] == 2) print k }')
+  [ -n "$both" ] || return 0
+  for f in "$1" "$2"; do
+    awk -v both="$both" 'BEGIN {
+        n = split(both, l, "\n")
+        for (i = 1; i <= n; i++) { split(l[i], p, " "); u = p[2]; sub(/-us$/, "-ms", u); drop[p[1] " " u] = 1 }
+      }
+      /^BenchmarkScenario/ {
+        out = $1 " " $2
+        for (i = 3; i < NF; i += 2) if (!(($1 " " $(i + 1)) in drop)) out = out " " $i " " $(i + 1)
+        print out; next
+      }
+      { print }' "$f" >"$f.tmp" && mv "$f.tmp" "$f"
+  done
+}
+
+# tolerant_counts <bench file> prints it with each count of reserves over a
+# threshold replaced by the count over 1.1 times it (the harness's
+# reserves-over-<T>ms-tol/op), under the plain name: the window-aware rule
+# compares head's counts over 1.1T with base's over T (developers/speedjudge).
+tolerant_counts() {
+  awk '/^Benchmark/ {
+    out = $1 " " $2
+    for (i = 3; i < NF; i += 2) {
+      u = $(i + 1)
+      if (u ~ /^reserves-over-[0-9.]+ms\/op$/) continue
+      if (u ~ /^reserves-over-[0-9.]+ms-tol\/op$/) sub(/-tol\/op$/, "/op", u)
+      out = out " " $i " " u
+    }
+    print out; next } { print }' "$1"
 }

@@ -77,5 +77,15 @@ func TestBackupCopyWriterChunking(t *testing.T) {
 			So(errr, ShouldBeNil)
 			So(got, ShouldResemble, p)
 		})
+
+		Convey("Each pace is given only the bytes written since the last, the last pace waiting on the one "+
+			"interval before it", func() {
+			_, errw := w.Write(bytes.Repeat([]byte("p"), syncEvery*intervals))
+			So(errw, ShouldBeNil)
+
+			So(w.syncedOffset, ShouldEqual, syncEvery*intervals)
+			So(w.prevOffset, ShouldEqual, syncEvery*(intervals-1))
+			So(w.prevLength, ShouldEqual, syncEvery)
+		})
 	})
 }

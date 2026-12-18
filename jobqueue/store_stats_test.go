@@ -30,6 +30,7 @@ import (
 	"os"
 	"slices"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -178,6 +179,25 @@ func TestLogWriterReportBatchWithoutSync(t *testing.T) {
 		So(func() {
 			r.report(context.Background(), time.Minute, wal.WriterStats{Batches: 1, Syncs: 1}, 0)
 		}, ShouldNotPanic)
+	})
+}
+
+// TestLogWriterReportRecordsPerInterval proves each "db writer" line counts the
+// records of its own interval, not all the writer has written.
+func TestLogWriterReportRecordsPerInterval(t *testing.T) {
+	Convey("The second db writer line of a log writer counts only its interval's records", t, func() {
+		capture := captureLogsAtLevel("warn")
+		r := &logWriterReport{}
+		ctx := context.Background()
+
+		r.report(ctx, time.Minute, wal.WriterStats{Batches: 1, Syncs: 1, Records: 10, Bytes: 100}, 0)
+		r.report(ctx, time.Minute, wal.WriterStats{Batches: 2, Syncs: 2, Records: 13, Bytes: 130}, 0)
+
+		out := capture.String()
+		So(strings.Count(out, dbWriterStatsLogMsg), ShouldEqual, 2)
+		So(out, ShouldContainSubstring, "records=10")
+		So(out, ShouldContainSubstring, "records=3 ")
+		So(out, ShouldNotContainSubstring, "records=13")
 	})
 }
 

@@ -236,6 +236,17 @@ func TestDotDotPaths(t *testing.T) {
 			So(SidecarBase(""), ShouldEqual, "")
 		})
 	})
+
+	Convey("A name holding \"..\" has no \"..\" element, and its directory is as filepath.Dir gives it", t, func() {
+		So(HoldsDotDot("/x/a..b"), ShouldBeFalse)
+		So(DirOf("/x/a..b"), ShouldEqual, "/x")
+		So(DirOf("a..b"), ShouldEqual, ".")
+	})
+
+	Convey("SidecarBase of a path ending in \"..\" that cannot be resolved is that path", t, func() {
+		missing := filepath.Join(t.TempDir(), "missing", "a")
+		So(SidecarBase(missing+"/.."), ShouldEqual, missing+"/..")
+	})
 }
 
 // soSameFile asserts that path and want name the same existing file.

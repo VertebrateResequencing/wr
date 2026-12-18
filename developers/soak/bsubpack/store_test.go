@@ -26,7 +26,10 @@
 package main
 
 import (
+	"io"
 	"log/slog"
+	"os"
+	"path/filepath"
 	"testing"
 
 	. "github.com/smartystreets/goconvey/convey"
@@ -46,5 +49,27 @@ func TestPruneArraysAndEnvs(t *testing.T) {
 
 		So(d.st.Envs, ShouldContainKey, "live")
 		So(d.st.Envs, ShouldNotContainKey, "gone")
+	})
+}
+
+func TestWriteAtomicReplaces(t *testing.T) {
+	Convey("writeAtomic replaces the file whole: a reader of the old file still reads its old content", t, func() {
+		path := filepath.Join(t.TempDir(), "state.json")
+		So(os.WriteFile(path, []byte("old"), 0o600), ShouldBeNil)
+
+		f, err := os.Open(path)
+		So(err, ShouldBeNil)
+
+		defer f.Close()
+
+		So(writeAtomic(path, []byte("new!")), ShouldBeNil)
+
+		got, err := io.ReadAll(f)
+		So(err, ShouldBeNil)
+		So(string(got), ShouldEqual, "old")
+
+		now, err := os.ReadFile(path)
+		So(err, ShouldBeNil)
+		So(string(now), ShouldEqual, "new!")
 	})
 }
