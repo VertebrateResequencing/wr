@@ -81,6 +81,64 @@ func TestDaemonNeedsToken(t *testing.T) {
 	})
 }
 
+func TestLockDir(t *testing.T) {
+	Convey("Given a work dir whose daemon lock is held", t, func() {
+		dir := t.TempDir()
+		unlock, err := lockDir(dir)
+		So(err, ShouldBeNil)
+
+		Reset(unlock)
+
+		Convey("a second daemon's lockDir returns errLocked at once, so it exits rather than waiting", func() {
+			done := make(chan error, 1)
+
+			go func() {
+				_, errl := lockDir(dir)
+				done <- errl
+			}()
+
+			select {
+			case errl := <-done:
+				So(errl, ShouldWrap, errLocked)
+			case <-time.After(testWait):
+				So("lockDir waited for the held lock", ShouldBeBlank)
+			}
+		})
+	})
+}
+
+func TestComparePackIDs(t *testing.T) {
+	Convey("comparePackIDs orders by array id, then by index numerically", t, func() {
+		So(comparePackIDs("5[2]", "5[10]"), ShouldBeLessThan, 0)
+		So(comparePackIDs("5[10]", "5[2]"), ShouldBeGreaterThan, 0)
+		So(comparePackIDs("5[10]", "6[2]"), ShouldBeLessThan, 0)
+		So(comparePackIDs("5[2]", "5[2]"), ShouldEqual, 0)
+	})
+}
+
+func TestWaitOffPacksHonoursLimit(t *testing.T) {
+	Convey("waitOffPacks returns after its limit with an element still on a pack whose agent never reports",
+		t, func() {
+			d := newDaemon(&settings{}, nil, slog.New(slog.DiscardHandler))
+			e := &element{ID: firstFakeID, State: stateRun, Pack: "1[1]"}
+			d.st.Elements[e.key()] = e
+
+			done := make(chan struct{})
+
+			go func() {
+				d.waitOffPacks(context.Background(), testPoll)
+				close(done)
+			}()
+
+			select {
+			case <-done:
+				So(d.onPackCount(), ShouldEqual, 1)
+			case <-time.After(testWait):
+				So("waitOffPacks waited past its limit", ShouldBeBlank)
+			}
+		})
+}
+
 // testLauncher runs packs as in-process agents, and lets a test say a pack
 // ended as LSF would.
 type testLauncher struct {

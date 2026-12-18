@@ -2957,6 +2957,87 @@ func TestStoreConvertSourceFault(t *testing.T) {
 	})
 }
 
+// TestServeReportsPostUpgradeWhilePreparingListener proves that a Serve whose
+// store open converted a bbolt database reports the post-upgrade startup
+// phase, as `wr manager status` shows it, from its first report: it holds
+// Serve at prepareListener, the first to read the CA file, by making that file
+// a FIFO with no writer, reads the sidecar there, then lets Serve read the CA
+// as empty, which fails it.
+func TestServeReportsPostUpgradeWhilePreparingListener(t *testing.T) {
+	if runnermode || servermode {
+		return
+	}
+
+	Convey("Serve after converting a bbolt DB reports the post-upgrade phase while it prepares to listen", t, func() {
+		ctx := context.Background()
+		_, serverConfig, _, _, _ := jobqueueTestInit(true)
+		serverConfig.dontWipeDevDB = true
+
+		writeConvertFixture(serverConfig.DBFile)
+
+		serverConfig.CAFile = filepath.Join(t.TempDir(), "ca.pem")
+		So(syscall.Mkfifo(serverConfig.CAFile, ownerReadWrite), ShouldBeNil)
+
+		serveResult := make(chan serveStartupResult, 1)
+
+		go func() {
+			server, _, token, err := Serve(ctx, serverConfig)
+			serveResult <- serveStartupResult{server: server, token: token, err: err}
+		}()
+
+		// Serve converts the fixture and opens the store, bounded by
+		// managerDBOpenTimeout, before it reports either phase
+		var status internal.DBUpgradeStatus
+
+		phases := []string{internal.DBUpgradePostStartupState, internal.DBStartupPrepareState}
+		deadline := time.Now().Add(managerDBOpenTimeout + dgbDeadlineSlack)
+
+		for status.State == "" && time.Now().Before(deadline) {
+			read, _, err := internal.ReadDBUpgradeStatus(serverConfig.DBFile)
+			if err == nil && slices.Contains(phases, read.State) {
+				status = read
+			}
+
+			time.Sleep(10 * time.Millisecond)
+		}
+
+		So(releaseFIFOReaderEmpty(serverConfig.CAFile, dgbDeadlineSlack), ShouldBeTrue)
+
+		select {
+		case result := <-serveResult:
+			if result.server != nil {
+				result.server.Stop(ctx, true)
+			}
+
+			So(result.err, ShouldNotBeNil)
+		case <-time.After(recoveryWaitTimeout):
+			So("Serve did not return after reading an empty CA file", ShouldBeBlank)
+		}
+
+		So(status.State, ShouldEqual, internal.DBUpgradePostStartupState)
+	})
+}
+
+// releaseFIFOReaderEmpty opens the FIFO at path for writing and closes it,
+// so a reader blocked opening it reads it as empty, trying until within
+// before a reader has it open. It reports whether one did.
+func releaseFIFOReaderEmpty(path string, within time.Duration) bool {
+	deadline := time.Now().Add(within)
+
+	for {
+		fd, err := syscall.Open(path, syscall.O_WRONLY|syscall.O_NONBLOCK, 0)
+		if err == nil {
+			return syscall.Close(fd) == nil
+		}
+
+		if time.Now().After(deadline) {
+			return false
+		}
+
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
 // addConvertFaultBackup puts a store backup at dbFile + ".bk".
 func addConvertFaultBackup(ctx context.Context, dbFile string) {
 	other := filepath.Join(filepath.Dir(dbFile), "backup-src", convertDBName)

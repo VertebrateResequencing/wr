@@ -231,6 +231,12 @@ func TestDaemonStopWaitAllowsForTheFinalBackup(t *testing.T) {
 		So(f.Close(), ShouldBeNil)
 
 		So(daemonStopWait(), ShouldEqual, daemonStopGiveup+30*time.Second)
+
+		Convey("and one more second for a database smaller than a second's backup", func() {
+			So(os.Truncate(config.ManagerDBFile, 10<<20), ShouldBeNil)
+
+			So(daemonStopWait(), ShouldEqual, daemonStopGiveup+time.Second)
+		})
 	})
 
 	Convey("wr manager stop waits for the final backup of a store directory by the size of its files", t, func() {

@@ -28,11 +28,13 @@ package jobqueue
 // Tests of the log store's checkpoints (spec C6).
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"math/rand/v2"
 	"os"
@@ -292,6 +294,30 @@ func TestLogStoreCheckpointWaitsForAppends(t *testing.T) {
 // completion, still in the merge's overlay rather than a segment, is of the
 // seq after its latest record, but not one whose latest record is as late as
 // the completion, as a rerun's spec record after it makes it.
+func TestCheckpointWriterBlockBound(t *testing.T) {
+	Convey("Given a checkpoint writer whose block holds a record", t, func() {
+		w := &checkpointWriter{w: bufio.NewWriter(io.Discard), codec: wal.CodecZstd}
+		head := make([]byte, 10)
+
+		_, err := w.addPair(head, make([]byte, 1000))
+		So(err, ShouldBeNil)
+
+		Convey("a record that fits only without its frame header starts a new block", func() {
+			_, err = w.add(make([]byte, checkpointBlockBytes-len(w.frames)))
+			So(err, ShouldBeNil)
+			So(len(w.frames), ShouldBeLessThanOrEqualTo, checkpointBlockBytes)
+			So(w.offsets, ShouldHaveLength, 1)
+		})
+
+		Convey("a pair that fits only without its frame headers starts a new block", func() {
+			_, err = w.addPair(head, make([]byte, checkpointBlockBytes-len(w.frames)-len(head)))
+			So(err, ShouldBeNil)
+			So(len(w.frames), ShouldBeLessThanOrEqualTo, checkpointBlockBytes)
+			So(w.offsets, ShouldHaveLength, 1)
+		})
+	})
+}
+
 func TestCheckpointMergeDropsFoldedLive(t *testing.T) {
 	if runnermode || servermode {
 		return

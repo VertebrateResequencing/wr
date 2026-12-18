@@ -30,7 +30,9 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
+	"time"
 
 	. "github.com/smartystreets/goconvey/convey"
 )
@@ -49,6 +51,76 @@ func TestPruneArraysAndEnvs(t *testing.T) {
 
 		So(d.st.Envs, ShouldContainKey, "live")
 		So(d.st.Envs, ShouldNotContainKey, "gone")
+	})
+}
+
+func TestPrune(t *testing.T) {
+	Convey("Given a daemon that keeps finished elements an hour and exits after a minute idle", t, func() {
+		d := newDaemon(&settings{keepFinished: time.Hour, daemonIdle: time.Minute}, nil,
+			slog.New(slog.DiscardHandler))
+		now := time.Now()
+		shut := false
+		d.shutdown = func() { shut = true }
+
+		Convey("prune keeps an element that finished under an hour ago, and drops one that finished over "+
+			"an hour ago", func() {
+			recent := &element{ID: firstFakeID, State: stateDone, End: now.Add(-time.Minute)}
+			old := &element{ID: firstFakeID + 1, State: stateDone, End: now.Add(-2 * time.Hour)}
+			d.st.Elements[recent.key()] = recent
+			d.st.Elements[old.key()] = old
+
+			d.prune(now)
+
+			So(d.st.Elements, ShouldContainKey, recent.key())
+			So(d.st.Elements, ShouldNotContainKey, old.key())
+		})
+
+		Convey("idle for an hour", func() {
+			d.idleSince = now.Add(-time.Hour)
+
+			Convey("prune does not exit while its only live thing is a queued pack", func() {
+				d.st.Packs["1[1]"] = &pack{ID: "1[1]", State: packQueued}
+
+				d.prune(now)
+
+				So(shut, ShouldBeFalse)
+			})
+
+			Convey("prune exits with nothing live", func() {
+				d.prune(now)
+
+				So(shut, ShouldBeTrue)
+			})
+		})
+	})
+}
+
+func TestLoadQueuesPendingInOrder(t *testing.T) {
+	Convey("A restarted daemon queues its saved pending elements in submission order", t, func() {
+		set := &settings{dir: t.TempDir()}
+		d := newDaemon(set, nil, slog.New(slog.DiscardHandler))
+
+		const pending = 20
+
+		var order uint64 = 100
+
+		want := make([]string, 0, pending)
+
+		for i := range int64(pending) {
+			e := &element{ID: firstFakeID + i, State: statePend, Order: order}
+			d.st.Elements[e.key()] = e
+			want = append(want, e.key())
+			order--
+		}
+
+		slices.Reverse(want)
+
+		d.dirty = true
+		So(d.save(), ShouldBeNil)
+
+		restarted := newDaemon(set, nil, slog.New(slog.DiscardHandler))
+		So(restarted.load(), ShouldBeNil)
+		So(restarted.pendQ, ShouldResemble, want)
 	})
 }
 

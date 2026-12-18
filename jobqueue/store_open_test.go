@@ -378,6 +378,16 @@ func TestNamedUnder(t *testing.T) {
 	})
 }
 
+func TestPathUnder(t *testing.T) {
+	Convey("pathUnder appends rel to name, keeping a \"..\" in name, and gives name for \".\" and rel under "+
+		"no name", t, func() {
+		So(pathUnder("/a/b/../c", "x"), ShouldEqual, "/a/b/../c/x")
+		So(pathUnder("/a/c/", "x"), ShouldEqual, "/a/c/x")
+		So(pathUnder("/a/c", "."), ShouldEqual, "/a/c")
+		So(pathUnder("", "x"), ShouldEqual, "x")
+	})
+}
+
 // damageHistTrailer flips a byte of the magic of the trailer of the sealed
 // history segment at path, returning a func that flips it back.
 func damageHistTrailer(path string) func() {

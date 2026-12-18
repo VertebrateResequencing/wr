@@ -1625,6 +1625,53 @@ func TestHistorySegmentLookups(t *testing.T) {
 	})
 }
 
+func TestHistoryRecentFromNewestCompletionAtSameSlot(t *testing.T) {
+	if runnermode || servermode {
+		return
+	}
+
+	ctx := context.Background()
+
+	Convey("Given a job completed late in sealed segment 1 and again, ending earlier, in sealed segment 2, "+
+		"each its segment's first record", t, func() {
+		pauseLogFolder()
+
+		cfg, _ := logStoreOpenConfig(t)
+		s, err := openLogStoreLocked(ctx, cfg)
+		So(err, ShouldBeNil)
+		So(s.close(ctx), ShouldBeNil)
+
+		job := testDBJob("echo recent same slot", "recentSameSlot")
+		late, early := segTestEnd.Add(time.Hour), segTestEnd
+
+		writeSegmentOps(cfg.dbFile, 1, func(w *histSegmentWriter) {
+			So(w.addCompletion(&historyFolded{key: segKeyOf(job), seq: 5,
+				job: testDBArchivedJob(job.Cmd, "recentSameSlot", late)}), ShouldBeNil)
+		})
+		writeSegmentOps(cfg.dbFile, 2, func(w *histSegmentWriter) {
+			So(w.addCompletion(&historyFolded{key: segKeyOf(job), seq: 10,
+				job: testDBArchivedJob(job.Cmd, "recentSameSlot", early)}), ShouldBeNil)
+		})
+
+		result := openLogStoreBounded(ctx, cfg)
+		So(result.err, ShouldBeNil)
+
+		Convey("its newest completion is the later segment's", func() {
+			byKeys, errk := result.s.retrieveCompleteJobsByKeys([]string{job.Key()})
+			So(errk, ShouldBeNil)
+			So(byKeys, ShouldHaveLength, 1)
+			So(byKeys[0].EndTime, ShouldEqual, early)
+		})
+
+		Convey("it is not recent since a time after that completion ended, though the older one ended "+
+			"after it", func() {
+			recent, errr := result.s.retrieveCompleteJobsRecent(early.Add(time.Minute))
+			So(errr, ShouldBeNil)
+			So(recent, ShouldBeEmpty)
+		})
+	})
+}
+
 func TestHistorySegmentRerun(t *testing.T) {
 	if runnermode || servermode {
 		return

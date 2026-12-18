@@ -411,21 +411,30 @@ func TestLogStoreFoldDamagedBacklog(t *testing.T) {
 	})
 }
 
-// TestBacklogHeaderTrailingBytes proves a backlog header without a spec is
-// parsed whole, and refused as malformed with bytes after its flags that no
-// spec flag accounts for, as no checkpoint writes one.
+// TestBacklogHeaderTrailingBytes proves a backlog header, with a spec or
+// without, is parsed whole, and refused as malformed with bytes after what its
+// flags account for (its flags, or its spec's rep group), as no checkpoint
+// writes one.
 func TestBacklogHeaderTrailingBytes(t *testing.T) {
-	Convey("A backlog header without a spec is parsed whole, and refused with a byte after it", t, func() {
-		h := backlogHeader{pos: wal.Ref{File: 3, Off: 77, Idx: 2}, flags: backlogApplied}
-		body := appendBacklogRecord(nil, &h)[logRecordHeader:]
+	for _, c := range []struct {
+		desc string
+		h    backlogHeader
+	}{
+		{"without a spec", backlogHeader{pos: wal.Ref{File: 3, Off: 77, Idx: 2}, flags: backlogApplied}},
+		{"with a spec", backlogHeader{pos: wal.Ref{File: 3, Off: 77, Idx: 2}, flags: backlogHasSpec,
+			spec: wal.Ref{File: 4, Off: 9, Idx: 1}, repGroup: "rg"}},
+	} {
+		Convey("A backlog header "+c.desc+" is parsed whole, and refused with a byte after it", t, func() {
+			body := appendBacklogRecord(nil, &c.h)[logRecordHeader:]
 
-		got, err := parseBacklogHeader(body)
-		So(err, ShouldBeNil)
-		So(got, ShouldResemble, h)
+			got, err := parseBacklogHeader(body)
+			So(err, ShouldBeNil)
+			So(got, ShouldResemble, c.h)
 
-		_, err = parseBacklogHeader(append(body, 0))
-		So(err, ShouldEqual, errBacklogMalformed)
-	})
+			_, err = parseBacklogHeader(append(body, 0))
+			So(err, ShouldEqual, errBacklogMalformed)
+		})
+	}
 }
 
 func TestLogStoreCheckpointBacklogEmptyOnceFolded(t *testing.T) {

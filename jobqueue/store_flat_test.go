@@ -223,6 +223,10 @@ func TestFlatCodec(t *testing.T) {
 			rs := newLogRunState(job)
 			want := fullFlatJob()
 
+			job.Requirements.RAM++
+			job.Requirements.Other["added"] = "1"
+			job.RequirementsOrig.RAM++
+			job.RequirementsOrig.Other["added"] = "1"
 			job.ModifiedReqs.RAM++
 			job.ModifiedReqs.Other["added"] = "1"
 			job.FailedRunReqs.RAM++
@@ -232,6 +236,13 @@ func TestFlatCodec(t *testing.T) {
 			So(rs.ModifiedReqs, ShouldResemble, want.ModifiedReqs)
 			So(rs.FailedRunReqs, ShouldResemble, want.FailedRunReqs)
 			So(rs.WaitingForDepGroups, ShouldResemble, want.WaitingForDepGroups)
+			So(rs.Requirements, ShouldResemble, want.Requirements)
+			So(rs.RequirementsOrig, ShouldResemble, want.RequirementsOrig)
+
+			var decoded logRunState
+			So(decodeFlatRunState(appendFlatRunState(nil, &rs), &decoded), ShouldBeNil)
+			So(decoded.Requirements, ShouldResemble, want.Requirements)
+			So(decoded.RequirementsOrig, ShouldResemble, want.RequirementsOrig)
 		})
 
 		Convey("a spec decoded after a run state leaves the run state's fields alone", func() {

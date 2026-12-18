@@ -333,6 +333,30 @@ func TestSpeedLinesFinestUnits(t *testing.T) {
 			So(gotHead, ShouldEqual, archRateLine+"\n"+ceil)
 		})
 
+		Convey("over speed.sh's repeated scenario rounds, finest_units drops whole-ms figures from every round's "+
+			"line when both files give them in us", func() {
+			gotBase, gotHead := finest(withUs+"\n"+withUs+"\n", withUs+"\n"+withUs+"\n")
+			So(gotBase, ShouldEqual, finer+"\n"+finer)
+			So(gotHead, ShouldEqual, gotBase)
+		})
+
+		Convey("over speed.sh's repeated scenario rounds, finest_units keeps whole-ms figures when only head "+
+			"gives them in us, however many rounds repeat them", func() {
+			gotBase, gotHead := finest(archRateLine+"\n"+archRateLine+"\n", withUs+"\n"+withUs+"\n")
+			So(gotBase, ShouldEqual, archRateLine+"\n"+archRateLine)
+			So(gotHead, ShouldEqual, withUs+"\n"+withUs)
+		})
+
+		Convey("finest_units keeps the whole-ms figures of a scenario only one file has, while dropping those "+
+			"of a scenario both give in us", func() {
+			ceil := archCeilLine + " 7100 p99-us"
+			ceilFiner := "BenchmarkScenarioArchiveCeiling 1 30.00 archives/s 3.00 throughput-factor 9 max-ms " +
+				"7100 p99-us"
+			gotBase, gotHead := finest(ceil+"\n", ceil+"\n"+withUs+"\n")
+			So(gotBase, ShouldEqual, ceilFiner)
+			So(gotHead, ShouldEqual, ceilFiner+"\n"+withUs)
+		})
+
 		Convey("finest_units leaves files with no us figures as they were", func() {
 			gotBase, gotHead := finest(header+"\n"+archRateLine+"\n", archRateLine+"\n")
 			So(gotBase, ShouldEqual, header+"\n"+archRateLine)
@@ -363,6 +387,12 @@ func TestSpeedLinesTolerantCounts(t *testing.T) {
 		Convey("tolerant_counts drops a plain count with no -tol count beside it", func() {
 			So(tolerant("BenchmarkX-8 6 100 sec/op 3 reserves-over-2ms/op\n"), ShouldEqual,
 				"BenchmarkX-8 6 100 sec/op")
+		})
+
+		Convey("tolerant_counts converts every line of a benchmark run more than once", func() {
+			line := "BenchmarkX-8 6 100 sec/op 3 reserves-over-2ms/op 2 reserves-over-2ms-tol/op"
+			want := "BenchmarkX-8 6 100 sec/op 2 reserves-over-2ms/op"
+			So(tolerant(line+"\n"+line+"\n"), ShouldEqual, want+"\n"+want)
 		})
 
 		Convey("tolerant_counts leaves other figures and lines as they were", func() {

@@ -16226,3 +16226,129 @@ times with fresh caches on farm22-hgi01 (run1, x1.lint2.log, x1.lint3.log),
 vet PASS for the 5 tag sets (x1.vet.*.log), the developers tests (bsubpack,
 dbstart, prodsim, speedjudge; x1.devtests.log) and
 developers/soak/testdata/soakgate/run.sh PASS (40 cases).
+
+## Spec-free pass 12, 2026-12-18
+
+Source: spec-free PR review pass 12. Reviewer evidence:
+/nfs/hgi/wr/sb10-bigdb/customdb/s12a14/, s12a56/, s12a78/ and s12a9/
+(mutant lists, out/, red/). Fix evidence: /nfs/users/nfs_s/sb10/s12fix/
+(mut/muts.py, mut/run.sh, mut/drive1.sh; mut/diffs/<mutant>.diff holds each
+mutant's diff; mut/m1/sum and mut/m2/sum, with one log per run, give each
+mutant's failing test and its output). Every mutant run was in a
+`git ls-files -co` copy of the working tree in farm22-hgi01's /tmp, and every
+adopted test passed there unmutated first (the PRISTINE lines of the sums).
+m1 ran before lint's fixes, m2 on the final tree. Every item is test only:
+each reviewer's red is adopted under a name of its own, and no production
+code changed.
+
+- [x] H02: store_history.go sameHistRecord's `a.seg == b.seg` was untested.
+  - Fixed (test only): jobqueue/store_history_test.go,
+    TestHistoryRecentFromNewestCompletionAtSameSlot (the reviewer's red): a
+    key completed late in sealed segment 1 and again, ending earlier, at the
+    same block and index of sealed segment 2 has the later segment's
+    completion as its newest, and is not recent since a time after it ended.
+    It fails under H02 (04_H02.log).
+- [x] T03: store_runstate.go newLogRunState's
+  `cloneRequirements(j.Requirements)` was untested.
+  - Fixed (test only): jobqueue/store_flat_test.go, TestFlatCodec's "a run
+    state snapshot does not change when its Job's Requirements or dep groups
+    do" now also changes the Job's Requirements and RequirementsOrig in place
+    (RAM and Other) and asserts the snapshot's, and those of the state
+    encoded from it after, are unchanged. The reviewer's byte comparison of
+    two encodings is left out, as Requirements.Other is a map Binc encodes
+    in no fixed order (m1's PRISTINE jobqueue line failed on it); the state
+    is decoded and its Requirements compared instead. It fails under T03 and
+    under T03b, the same for RequirementsOrig (05_T03.log, 06_T03b.log).
+- [x] Q09: store_fsutil.go pathUnder's empty-name case was untested.
+  - Fixed (test only): jobqueue/store_open_test.go, TestPathUnder: a ".."
+    in name is kept, a trailing separator is not doubled, "." gives name, and
+    no name gives rel. It fails under Q09 (07_Q09.log).
+- [x] Q35: store_backlog.go addPair's `2*wal.FrameHeader` was untested.
+  - Fixed (test only): jobqueue/store_checkpoint_test.go,
+    TestCheckpointWriterBlockBound (the reviewer's red, extended): a pair, or
+    a single record (add's `wal.FrameHeader`, Q35add), that fits only without
+    its frame headers starts a new block. It fails under Q35 and Q35add
+    (08_Q35.log, 09_Q35add.log).
+- [x] Q37: store_backlog.go parseBacklogHeader's trailing-bytes check after
+  a spec was untested.
+  - Fixed (test only): jobqueue/store_checkpoint_backlog_test.go,
+    TestBacklogHeaderTrailingBytes now runs its case for a header with a
+    spec and rep group too. It fails under Q37 (10_Q37.log).
+- [x] Q38: store_record.go recordingJobsQuery.limit's first-answer guard
+  was untested.
+  - Fixed (test only): jobqueue/store_record_test.go,
+    TestRecordingJobsQueryFirstLimit (the reviewer's red). It fails under Q38
+    (11_Q38.log).
+- [x] Q39, Q41, Q42: store_replay.go's failed end frame mid-file, and damage
+  or a torn frame before a failed recording's end, were untested.
+  - Fixed (test only): jobqueue/store_record_test.go,
+    TestStoreReplayDamagedRecording gains three cases on its closed
+    recording (the reviewer's reds, rewritten as edits of that recording): a
+    failed end between its first and middle calls, bytes that are no frame
+    before a failed end, and a frame cut short of its declared length before
+    a failed end. Each replay fails as damaged at that offset having
+    replayed nothing. They fail under Q39, Q41 and Q42 (12_Q39.log,
+    13_Q41.log, 14_Q42.log).
+- [x] Q43b: store_record_digest.go canonicalResult's handle case was
+  untested.
+  - Fixed (test only): jobqueue/store_record_test.go,
+    TestStoreDigestOfHandles: a nil rerunGuard or func digests apart from a
+    non-nil one, and two non-nil ones alike. It fails under Q43b
+    (15_Q43b.log).
+- [x] S06: server.go Serve's `db.upgradedOnOpen()` for the first startup
+  phase was untested.
+  - Fixed (test only): jobqueue/store_convert_test.go,
+    TestServeReportsPostUpgradeWhilePreparingListener (the reviewer's red,
+    made simpler and bounded): Serve after converting a bbolt DB is held at
+    prepareListener by a CA file that is a FIFO with no writer, the sidecar
+    there must report the post-upgrade phase, then the FIFO is opened for
+    writing and closed so Serve reads an empty CA and fails, with no
+    timed writes. Each wait is bounded: the sidecar poll by
+    managerDBOpenTimeout plus slack, the release and Serve's return by
+    existing test bounds. It fails under S06 (16_S06.log).
+- [x] J03: job.go reportAppliedFor's `j.State == JobStateBuried` was
+  untested.
+  - Fixed (test only): jobqueue/release_resend_applied_test.go,
+    TestReleaseResendAppliedOlderBuryKicked (the reviewer's red): a job
+    buried by its runner with no ReleasedBy has its bury applied while
+    buried, and not once kicked, though its item still reads as buried. It
+    fails under J03 (17_J03.log).
+- [x] F10, and the inputs speed.sh gives: developers/speedlines.sh
+  finest_units' `sort -u` was untested, and repeated rounds and a scenario
+  only one file has were not pinned.
+  - Fixed (test only): developers/speedjudge/speedlines_test.go,
+    TestSpeedLinesFinestUnits gains three cases. Over two scenario rounds
+    (SPEED_SCENARIO_COUNT=2), whole-ms figures are dropped from every
+    round's line when both files give them in us, and kept when only head
+    does (the reviewer's red). A scenario only one file has keeps its ms
+    figures while one both give in us loses them. Base lacking us figures
+    and us in one file only were already pinned. TestSpeedLinesTolerantCounts
+    gains every line of a benchmark run more than once. Reviewed both
+    functions for the other inputs speed.sh builds (go test -bench header
+    and repeated lines, scenario lines, not-measured scenarios that leave a
+    file without a scenario's line): each holds and is pinned. It fails under
+    F10 (18_F10.log).
+- [x] BP1b, BP2, BP3b, BS1, BS2, BS3: bsubpack lines with no assertion.
+  - Fixed (test only), the reviewer's reds:
+    developers/soak/bsubpack/daemon_test.go TestComparePackIDs (BP1b),
+    TestLockDir (BP2, a second lockDir returns errLocked at once) and
+    TestWaitOffPacksHonoursLimit (BP3b); store_test.go
+    TestLoadQueuesPendingInOrder (BS1, comparing the whole queue) and
+    TestPrune (BS2, kept under keepFinished and dropped past it; BS3, a
+    queued pack keeps the daemon from exiting, and with nothing live it
+    exits). Each fails under its mutant (19_BP1b.log to 24_BS3.log).
+- [x] RT1: cmd/root.go daemonStopWait's `size > 0` was untested for a
+  database smaller than a second's backup.
+  - Fixed (test only): cmd/manager_stop_shutdown_test.go,
+    TestDaemonStopWaitAllowsForTheFinalBackup's first case gains "and one
+    more second for a database smaller than a second's backup" (10MiB). It
+    fails under RT1 (25_RT1.log).
+
+Gates for the section above, on the final tree, all remote (logs
+/nfs/users/nfs_s/sb10/s12fix/): test PASS on farm22-hgi01 (run2, 1605
+passed), race PASS on farm22-ibackup01 (run2, 1605 passed), lint 0 issues 3
+times with fresh caches on farm22-hgi01 (run2, x1.lint2.log, x1.lint3.log),
+vet PASS for the 5 tag sets (x1.vet.*.log), the developers tests (bsubpack,
+dbstart, prodsim, speedjudge; x1.devtests.log) and
+developers/soak/testdata/soakgate/run.sh PASS (40 cases). run1 was stopped
+part way: its lint found a wsl_v5 issue, fixed before run2.

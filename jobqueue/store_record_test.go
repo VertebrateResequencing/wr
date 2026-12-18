@@ -263,6 +263,36 @@ func TestLearnedReplayStampZeroAtMostAny(t *testing.T) {
 	})
 }
 
+func TestRecordingJobsQueryFirstLimit(t *testing.T) {
+	Convey("A recordingJobsQuery asked a group's limit twice notes the first answer", t, func() {
+		asked := 0
+		q := &recordingJobsQuery{
+			query: completeJobsQuery{limit: func(string) int {
+				asked++
+
+				return asked
+			}},
+			groups: make(map[string]recGroupAnswer),
+			limits: make(map[string]int),
+		}
+
+		So(q.limit("g"), ShouldEqual, 1)
+		So(q.limit("g"), ShouldEqual, 2)
+
+		_, limits := q.answers()
+		So(limits["g"], ShouldEqual, 1)
+	})
+}
+
+func TestStoreDigestOfHandles(t *testing.T) {
+	Convey("A rerunGuard or func digests as whether one was returned, not which", t, func() {
+		So(storeDigest((*rerunGuard)(nil)), ShouldNotEqual, storeDigest(&rerunGuard{}))
+		So(storeDigest(&rerunGuard{}), ShouldEqual, storeDigest(&rerunGuard{}))
+		So(storeDigest((func())(nil)), ShouldNotEqual, storeDigest(func() {}))
+		So(storeDigest(func() {}), ShouldEqual, storeDigest(func() {}))
+	})
+}
+
 // scanRecordedCalls returns the calls of the recording at path, in order, as
 // far as recording.scan gives them, and its error.
 func scanRecordedCalls(path string) ([]recordedCall, error) {
@@ -814,6 +844,41 @@ func TestStoreReplayDamagedRecording(t *testing.T) {
 			})
 
 			soEnded()
+
+			stats, err := replayed()
+			soDamagedAt(stats, err, starts[3])
+		})
+
+		Convey("with a failed recording's end between its first and middle calls, the replay fails naming "+
+			"the offset of that end", func() {
+			rewrite(func(log []byte) []byte {
+				return slices.Concat(log[:starts[1]], recordingFailedFrame, log[starts[1]:])
+			})
+
+			stats, err := replayed()
+			soDamagedAt(stats, err, starts[1])
+		})
+
+		// ended as failed, so as close ends a recording that failed: damage
+		// before that end is damage, not the failure
+		Convey("ended as a failed recording, with bytes that are no frame before that end, the replay fails "+
+			"naming their offset", func() {
+			rewrite(func(log []byte) []byte {
+				return slices.Concat(log[:starts[3]], []byte{0xde, 0xad, 0xbe, 0xef, 1, 2, 3, 4, 5, 6, 7, 8},
+					recordingFailedFrame)
+			})
+
+			stats, err := replayed()
+			soDamagedAt(stats, err, starts[3])
+		})
+
+		Convey("ended as a failed recording, with a frame cut short of the length its header declares "+
+			"before that end, the replay fails naming that frame's offset", func() {
+			rewrite(func(log []byte) []byte {
+				whole := wal.AppendFrame(nil, make([]byte, 200))
+
+				return slices.Concat(log[:starts[3]], whole[:wal.FrameHeader+10], recordingFailedFrame)
+			})
 
 			stats, err := replayed()
 			soDamagedAt(stats, err, starts[3])

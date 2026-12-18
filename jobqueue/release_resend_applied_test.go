@@ -562,6 +562,26 @@ func TestReleaseResendAppliedOlderBury(t *testing.T) {
 	})
 }
 
+// TestReleaseResendAppliedOlderBuryKicked proves that the older-bury rule
+// holds only while the job itself is buried, not merely while its item was
+// read as in the bury sub-queue: a kick that took the job out of bury after
+// that read leaves its runner's bury refused.
+func TestReleaseResendAppliedOlderBuryKicked(t *testing.T) {
+	Convey("A job buried by its runner under a manager that kept no ReleasedBy, whose item reads as "+
+		"buried", t, func() {
+		reporter := uuid.Must(uuid.NewV4())
+		job := &Job{State: JobStateBuried, ReservedBy: reporter, FailReason: FailReasonExit}
+
+		So(job.reportAppliedFor(reporter, queue.ItemStateBury), ShouldBeTrue)
+
+		Convey("but that has since been kicked, has not had its runner's bury applied", func() {
+			job.State = JobStateReady
+
+			So(job.reportAppliedFor(reporter, queue.ItemStateBury), ShouldBeFalse)
+		})
+	})
+}
+
 // TestReleaseResendAppliedNotFromAdd proves that a client cannot add a job
 // naming runners whose reports it applied: a release from one it named is
 // refused.
