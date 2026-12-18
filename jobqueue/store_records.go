@@ -434,6 +434,9 @@ func (r *logRecord) parseRGLookup(body []byte) error {
 // is not now; and the reducer notes each change to liveHist at once, so
 // pending holds whether k is in it.
 func (st *logState) notePendingDropped(k logKey) {
+	// notePending's gate: pending is kept only once liveHistReady. Folds
+	// start only after recovery sets it, so this never returns today; it
+	// keeps a fold started sooner from noting keys pending does not track.
 	if !st.liveHistReady {
 		return
 	}

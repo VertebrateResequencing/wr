@@ -30,6 +30,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"strconv"
 	"testing"
 	"time"
 
@@ -42,6 +43,41 @@ const (
 	stubOutage   = `echo "LSF is down. Please wait..." >&2; exit 255`
 	stubHangWait = time.Second
 )
+
+func TestSubmittedPackIDsMatchAgents(t *testing.T) {
+	Convey("A real-LSF submit of 3 packs, against a bsub that prints LSF's reply, gives each pack the "+
+		"id[index] LSF gives it, indexed from 1", t, func() {
+		dir := t.TempDir()
+		bsub := filepath.Join(dir, "bsub")
+		reply := "#!/bin/sh\necho 'Job <4242> is submitted to queue <normal>.'\n"
+		So(os.WriteFile(bsub, []byte(reply), 0o700), ShouldBeNil) //nolint:gosec // a test stub
+
+		l := &lsfLauncher{set: &settings{dir: dir, packMemMB: 100, packCores: 1}, bsub: bsub, self: "/x/bsubpack",
+			tag: "t"}
+
+		ids, err := l.submit(context.Background(), 3, "normal")
+		So(err, ShouldBeNil)
+		So(ids, ShouldResemble, []string{"4242[1]", "4242[2]", "4242[3]"})
+
+		Convey("and each pack's agent, given LSF's LSB_JOBID and LSB_JOBINDEX, reports that same id, so the "+
+			"daemon sees its packs start", func() {
+			for i, id := range ids {
+				t.Setenv("LSB_JOBID", "4242")
+				t.Setenv("LSB_JOBINDEX", strconv.Itoa(i+1))
+				So(lsfJobID(), ShouldEqual, id)
+			}
+		})
+
+		Convey("and an agent outside an array (LSB_JOBINDEX 0 or unset) reports the bare id", func() {
+			t.Setenv("LSB_JOBID", "4243")
+			t.Setenv("LSB_JOBINDEX", "0")
+			So(lsfJobID(), ShouldEqual, "4243")
+
+			t.Setenv("LSB_JOBINDEX", "")
+			So(lsfJobID(), ShouldEqual, "4243")
+		})
+	})
+}
 
 func TestPollPacks(t *testing.T) {
 	Convey("Given a daemon with a pack running an element, polling LSF through a stub bjobs", t, func() {

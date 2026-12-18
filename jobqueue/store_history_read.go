@@ -653,6 +653,9 @@ func (r *historyRead) job(k logKey) (*Job, error) {
 		return r.overlayJob(h)
 	}
 
+	// Unreached today: callers read segment entries in batches (see
+	// segJobs) and ask this only of keys in the overlay or with no segRef.
+	// It keeps job right for any key.
 	if ref, ok := r.segRef(k); ok {
 		return r.segJob(ref)
 	}
@@ -698,6 +701,9 @@ func (r *historyRead) archivedJob(k logKey) (*Job, error) {
 		return nil, nil //nolint:nilnil // as above
 	}
 
+	// Reached only for a key archivedJobsByKey's batch read gave no job for,
+	// as overlayRecent asks only of overlay keys. It keeps archivedJob right
+	// for any key.
 	return r.segJob(ref)
 }
 

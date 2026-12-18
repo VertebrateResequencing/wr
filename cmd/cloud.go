@@ -597,27 +597,14 @@ the manager has started locally on the copy.`,
 						"non-existent; are you using the same credentials you deployed this manager with?")
 				}
 
-				var syncMsg string
-
-				if internal.IsRemote(config.ManagerDBBkFile) {
-					syncMsg = moveLocalDBAsideForS3()
-				} else {
-					// copy the remote database locally, so if the manager is
-					// started locally we have the history of what was run in
-					// the cloud. The gap between backing up and shutting down
-					// is "fine"; though some db writes may occur, the user
-					// obviously doesn't care about them. On recovery we won't
-					// break any pipelines.
-					if errf := syncLocalDB(config.ManagerDBFile, jq.BackupDB); errf != nil {
-						msg := "there was an error trying to sync the remote database: " + errf.Error()
-						if forceTearDown {
-							warn("%s", msg+noManagerForcedMsg)
-						} else {
-							die("%s", msg)
-						}
+				syncMsg, errf := teardownLocalDB(jq.BackupDB)
+				if errf != nil {
+					msg := "there was an error trying to sync the remote database: " + errf.Error()
+					if forceTearDown {
+						warn("%s", msg+noManagerForcedMsg)
+					} else {
+						die("%s", msg)
 					}
-
-					syncMsg = " and local database updated"
 				}
 
 				ok := jq.ShutdownServer()
@@ -1693,6 +1680,26 @@ func handleManagerFailureDebug(reason string, server *cloud.Server, keyPath, mCm
 	// now teardown and die, once the user confirms
 	warn("Once you're done debugging, hit return to teardown")
 	waitForManagerFailureDebugInput()
+}
+
+// teardownLocalDB is cloud teardown's step for the local database, before it
+// shuts the remote manager down. With an S3 ManagerDBBkFile it moves the local
+// database aside (see moveLocalDBAsideForS3), so that a local manager start
+// restores the cloud's history from S3. Otherwise it copies the remote
+// database, through backup (the client's BackupDB), to the local
+// ManagerDBFile (see syncLocalDB), so that a local manager start has the
+// history of what was run in the cloud. The gap between backing up and
+// shutting down is "fine"; though some db writes may occur, the user
+// obviously doesn't care about them. On recovery we won't break any
+// pipelines. It returns the message to add to the teardown's and the sync's
+// error; the message is the same whether or not the sync failed, as a forced
+// teardown carries on past a failed sync.
+func teardownLocalDB(backup func(path string) error) (string, error) {
+	if internal.IsRemote(config.ManagerDBBkFile) {
+		return moveLocalDBAsideForS3(), nil
+	}
+
+	return " and local database updated", syncLocalDB(config.ManagerDBFile, backup)
 }
 
 // moveLocalDBAsideForS3 moves the local database aside, at

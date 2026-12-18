@@ -73,6 +73,10 @@ MODE="${1:-quick}"
 case "$MODE" in (quick|full) ;; (*) echo "usage: $0 [quick|full]" >&2; exit 2 ;; esac
 
 REPO="$(git -C "$(dirname "${BASH_SOURCE[0]}")" rev-parse --show-toplevel)"
+# layout_count, round_layout, bench_binary, dur_ms, kv, figures, us_figures,
+# scenario_line, finest_units, tolerant_counts, judge_run and judge_problems:
+# see speedlines.sh.
+. "$REPO/developers/speedlines.sh"
 WRDEV="$REPO/developers/wrdev.sh"
 SPEED_DIR="${SPEED_DIR:-${TMPDIR:-/tmp}/wr-speed-$(id -un)}"
 SPEED_COUNT="${SPEED_COUNT:-12}"
@@ -191,8 +195,7 @@ for l in "${LABELS[@]}"; do echo "  $l: $(desc_of "$l") ($(dir_of "$l"))"; done
 # layouts (layout k adds k empty Test functions through a build overlay; the
 # tree is not written to), round i runs both trees in layout (i-1) mod
 # LAYOUTS, and benchstat pools the rounds.
-LAYOUTS=$SPEED_LAYOUTS
-[ "$SPEED_COUNT" -gt 0 ] && [ "$SPEED_COUNT" -lt "$LAYOUTS" ] && LAYOUTS=$SPEED_COUNT
+LAYOUTS=$(layout_count "$SPEED_COUNT" "$SPEED_LAYOUTS")
 for l in "${LABELS[@]}"; do
   : >"$RUN/$l.build.log"
   for p in "${BENCH_PKGS[@]}"; do
@@ -200,7 +203,7 @@ for l in "${LABELS[@]}"; do
       overlay=$("$REPO/developers/speedlayout.sh" "$(dir_of "$l")" "$p" "$k" "$RUN/layouts-$l" 2>>"$RUN/$l.build.log") \
         || die "could not make $l's $p layout $k; see $RUN/$l.build.log"
       ( cd "$(dir_of "$l")" && CGO_ENABLED=0 go test -c -tags netgo ${overlay:+-overlay "$overlay"} \
-          -o "$RUN/$l.$p.L$k.test" "./$p/" ) \
+          -o "$(bench_binary "$RUN" "$l" "$p" "$k")" "./$p/" ) \
         >>"$RUN/$l.build.log" 2>&1 || die "could not build $l's $p benchmarks (layout $k); see $RUN/$l.build.log"
     done
   done
@@ -208,14 +211,15 @@ done
 
 if [ "$SPEED_COUNT" -gt 0 ]; then
   for round in $(seq 1 "$SPEED_COUNT"); do
-    k=$(( (round - 1) % LAYOUTS ))
+    k=$(round_layout "$round" "$LAYOUTS")
     for l in "${LABELS[@]}"; do
       echo "benchmarks: round $round/$SPEED_COUNT (layout $k), $l"
       for p in "${BENCH_PKGS[@]}"; do
-        [ -x "$RUN/$l.$p.L$k.test" ] || continue
+        bin=$(bench_binary "$RUN" "$l" "$p" "$k")
+        [ -x "$bin" ] || continue
         re="${BENCH_RE[$p]}"; [ -n "$SPEED_BENCH" ] && re="$SPEED_BENCH"
         # Benchmarks log to stderr, which would otherwise split result lines.
-        ( cd "$(dir_of "$l")/$p" && "$RUN/$l.$p.L$k.test" -test.run '^$' -test.bench "$re" \
+        ( cd "$(dir_of "$l")/$p" && "$bin" -test.run '^$' -test.bench "$re" \
             -test.benchmem -test.benchtime "$SPEED_BENCHTIME" -test.count 1 ) \
           >>"$RUN/$l.bench" 2>>"$RUN/$l.bench.stderr" \
           || die "$l's $p benchmarks failed; see $RUN/$l.bench and $RUN/$l.bench.stderr"
@@ -228,10 +232,6 @@ fi
 # Each scenario's wrdev.sh run is turned into benchmark-format lines so benchstat
 # compares scenarios the same way as benchmarks. Units ending /s, and
 # throughput-factor, are better higher; everything else is better lower.
-
-# dur_ms, kv, figures, us_figures, scenario_line, finest_units and
-# tolerant_counts: see speedlines.sh.
-. "$REPO/developers/speedlines.sh"
 
 scenario_args() {
   case "$1" in
@@ -292,9 +292,8 @@ if [ -n "$BASE_DIR" ]; then
   ( cd "$RUN" && "$BENCHSTAT" -format csv base=base.txt head=head.txt ) >"$RUN/benchstat.csv" 2>/dev/null
   tolerant_counts "$RUN/head.txt" >"$RUN/head-tol.txt"
   ( cd "$RUN" && "$BENCHSTAT" -format csv base=base.txt head=head-tol.txt ) >"$RUN/benchstat-tol.csv" 2>/dev/null
-  "$RUN/speedjudge" -threshold "$SPEED_THRESHOLD" -alpha "$SPEED_ALPHA" "$RUN/benchstat.csv" "$RUN/benchstat-tol.csv" \
-    >"$RUN/judgement.txt" || die "could not judge $RUN/benchstat.csv and $RUN/benchstat-tol.csv"
-  grep -E '^(REGRESSION|MISSING) ' "$RUN/judgement.txt" >"$RUN/regressions.txt" || true
+  judge_run "$RUN/speedjudge" "$SPEED_THRESHOLD" "$SPEED_ALPHA" "$RUN" \
+    || die "could not judge $RUN/benchstat.csv and $RUN/benchstat-tol.csv"
   while read -r r; do FAILED+=("$r"); done <"$RUN/regressions.txt"
 else
   ( cd "$RUN" && "$BENCHSTAT" head.txt ) | tee "$RUN/benchstat.txt"

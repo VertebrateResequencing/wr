@@ -2170,6 +2170,21 @@ func TestLogStoreIncrementalBackupOfConverted(t *testing.T) {
 				})
 			})
 
+			Convey("with a db_bk.bolt-pre-dev of another size already there, as an older wr writing db_bk again "+
+				"after a crash between the copy and the delete leaves, the tick fails naming it from the "+
+				"listings alone and changes neither object", func() {
+				data, err := os.ReadFile(boltFile)
+				So(err, ShouldBeNil)
+
+				fake.putData(preKey, append(data, make([]byte, 4096)...))
+
+				err = s.backupTick()
+				So(err, ShouldWrap, errBoltPreExists)
+				So(err.Error(), ShouldContainSubstring, preKey)
+				So(fake.keys(), ShouldResemble, []string{storeWipeS3ProdKey, preKey})
+				So(fake.downloaded(), ShouldBeEmpty)
+			})
+
 			Convey("with the upload of db_bk.bolt-pre-dev failing, the tick fails with that error and leaves "+
 				"the bbolt object at db_bk", func() {
 				fake.failUploading(errIncTestNoSpace, preKey)

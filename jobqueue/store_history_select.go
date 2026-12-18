@@ -541,17 +541,11 @@ func (c *histCountKey) classIf(classes bool) histClass {
 // isDeltaKey reports whether k is a key whose answer for r's rep group can
 // differ from what r's segments have folded, other than for being live: one
 // r's overlay copy holds an entry of, or looked up under r's rep group or
-// dropped by a modify that history has yet to fold.
+// dropped by a modify that history has yet to fold, as r's count read it. r
+// is a counting view, as a selection runs only after classCounts, which reads
+// r.counting.
 func (r *historyRead) isDeltaKey(k logKey) bool {
-	if r.counting != nil {
-		return r.counting.isDelta(k)
-	}
-
-	_, overlaid := r.overlay[k]
-	_, looked := r.lookups[k]
-	_, unlooked := r.unlooked[k]
-
-	return overlaid || looked || unlooked
+	return r.counting.isDelta(k)
 }
 
 // histCountKey is what a count needs of a key it corrects for (see

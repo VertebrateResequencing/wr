@@ -1,9 +1,27 @@
 #!/usr/bin/env bash
 #
-# speedlines.sh - the functions speed.sh sources to turn each scenario's
-# wrdev.sh output into a benchmark-format line, and to prepare the benchmark
-# files it hands benchstat. It runs nothing itself; it is a file of its own so
+# speedlines.sh - the functions speed.sh sources to pick each benchmark
+# round's code layout, to turn each scenario's wrdev.sh output into a
+# benchmark-format line, to prepare the benchmark files it hands benchstat and
+# to read the judge's verdict; and the number helpers wrdev.sh sources for its
+# scenarios' own verdicts. It runs nothing itself; it is a file of its own so
 # developers/speedjudge's tests can source and test them.
+
+# layout_count <rounds> <layouts> prints how many code layouts speed.sh builds
+# each package's benchmarks in: <layouts>, but no more than <rounds> when
+# there are any, so that every layout built is run.
+layout_count() {
+  if [ "$1" -gt 0 ] && [ "$1" -lt "$2" ]; then echo "$1"; else echo "$2"; fi
+}
+
+# round_layout <round> <layouts> prints the layout benchmark round <round>
+# (from 1) runs both trees in: rounds cycle through the layouts, so base and
+# head are always compared in the same one.
+round_layout() { echo $(( ($1 - 1) % $2 )); }
+
+# bench_binary <run dir> <label> <package> <layout> prints the path of the
+# test binary of <label>'s tree's <package> built in <layout>.
+bench_binary() { printf '%s/%s.%s.L%s.test\n' "$1" "$2" "$3" "$4"; }
 
 # dur_ms <go duration> prints it in ms (eg. 35ms, 1.2s, 800µs, <=50ms, and
 # those of a minute or more, 1m5.2s or 1h2m3s), failing on anything else.
@@ -139,4 +157,32 @@ tolerant_counts() {
       out = out " " $i " " u
     }
     print out; next } { print }' "$1"
+}
+
+# judge_run <speedjudge> <threshold> <alpha> <run dir> writes speedjudge's
+# judgement of <run dir>'s benchstat.csv, with its benchstat-tol.csv as the
+# tolerant CSV, to judgement.txt, and the lines of it that fail the gate (see
+# judge_problems) to regressions.txt. It fails if speedjudge does.
+judge_run() {
+  "$1" -threshold "$2" -alpha "$3" "$4/benchstat.csv" "$4/benchstat-tol.csv" >"$4/judgement.txt" || return 1
+  judge_problems "$4/judgement.txt" >"$4/regressions.txt"
+}
+
+# judge_problems <judgement> prints the judgement's REGRESSION and MISSING
+# lines, each a problem that fails the gate, and nothing for one with none
+# (its ACCEPTED, WINDOW and NOTE lines do not fail it).
+judge_problems() { grep -E '^(REGRESSION|MISSING) ' "$1" || true; }
+
+# ac_float <line> <key> prints a `key=<float>` value from a summary line,
+# printing nothing when the key is absent (so the caller FAILs NOT MEASURED
+# rather than treating it as zero).
+ac_float() {
+  printf '%s\n' "$1" | grep -aoE "$2=[0-9]+\.[0-9]+" | tail -1 | cut -d= -f2
+}
+
+# ac_gt <a> <b> prints 1 when float a is >= float b, else 0; an empty one
+# counts as 0. Used because the shell's own [ ] cannot compare the fractional
+# rates and factors wrdev.sh's gates are built on.
+ac_gt() {
+  awk -v a="${1:-0}" -v b="${2:-0}" 'BEGIN{print (a+0 >= b+0) ? 1 : 0}'
 }

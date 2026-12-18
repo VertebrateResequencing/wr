@@ -404,6 +404,48 @@ func (r *historyRead) segRefsElseJobs(keys []logKey, fn func(k logKey, job *Job)
 	return refs, nil
 }
 
+// revDepPosting returns the keys of the reverse dep group postings under
+// depGroup in x's segment n, sorted.
+func (x *histIndex) revDepPosting(n uint32, depGroup string) ([]logKey, error) {
+	footer, err := x.section(n, histSectionRevDeps)
+	if err != nil {
+		return nil, err
+	}
+
+	i, found := slices.BinarySearchFunc(footer.revDeps, depGroup, func(p histPosting, name string) int {
+		return strings.Compare(p.name, name)
+	})
+	if !found {
+		// Unreachable through reverseDeps, which asks only of the segments
+		// x.revDeps lists for depGroup, built from those segments' footers;
+		// without this check footer.revDeps[i] would be another group's
+		// keys.
+		return nil, nil
+	}
+
+	return footer.revDeps[i].keys, nil
+}
+
+// validRevDepPostings calls fn with each key of the reverse dep group
+// postings under depGroup of each of x's segments numbered, that no modify has
+// dropped since.
+func (x *histIndex) validRevDepPostings(numbered []uint32, depGroup string, fn func(k logKey)) error {
+	for _, n := range numbered {
+		keys, err := x.revDepPosting(n, depGroup)
+		if err != nil {
+			return err
+		}
+
+		for _, k := range keys {
+			if !x.droppedSince(k, n) {
+				fn(k)
+			}
+		}
+	}
+
+	return nil
+}
+
 // jobs returns the history entry's job of each of keys that has one, by key,
 // reading each segment block once (see histIndex.eachRecord) and each overlay
 // frame once (see overlayRecord), counting each it decodes in
@@ -966,6 +1008,10 @@ func (x *histIndex) repGroupPosting(n uint32, repGroup string) ([]logKey, error)
 
 	off, ok := seg.postings[repGroup]
 	if !ok {
+		// Unreachable through its callers, which ask only of the segments
+		// x.repGroups lists for repGroup, built from those segments'
+		// postings; without this check it would read a posting at offset 0,
+		// where there is none.
 		return nil, nil
 	}
 
@@ -1002,60 +1048,19 @@ func (x *histIndex) segment(n uint32) (*histSegment, bool) {
 	return x.segs[i], true
 }
 
-// posting returns the keys under name in section, a postings section, of x's
-// segment n, sorted.
-func (x *histIndex) posting(n uint32, section histSection, name string) ([]logKey, error) {
-	if section == histSectionRepGroups {
-		return x.repGroupPosting(n, name)
-	}
-
-	footer, err := x.section(n, section)
-	if err != nil {
-		return nil, err
-	}
-
-	i, found := slices.BinarySearchFunc(footer.revDeps, name, func(p histPosting, name string) int {
-		return strings.Compare(p.name, name)
-	})
-	if !found {
-		return nil, nil
-	}
-
-	return footer.revDeps[i].keys, nil
-}
-
 // reverseDeps calls fn with the key of each reverse dep group posting under
 // depGroup in x's segments that no modify has dropped since, as bbolt's
 // reverseDepgroupToKey would have held it: valid as an rglookup is (spec D2),
 // whichever segment holds its key's record. A key with postings in more than
 // one segment is given more than once.
 func (x *histIndex) reverseDeps(depGroup string, fn func(k logKey)) error {
-	if err := x.validPostings(x.revDeps[depGroup], histSectionRevDeps, depGroup, fn); err != nil {
+	if err := x.validRevDepPostings(x.revDeps[depGroup], depGroup, fn); err != nil {
 		return err
 	}
 
 	if x.open != nil {
 		for _, k := range x.open.reverseDeps(depGroup) {
 			fn(k)
-		}
-	}
-
-	return nil
-}
-
-// validPostings calls fn with each key under name in section of each of x's
-// segments numbered, that no modify has dropped since.
-func (x *histIndex) validPostings(numbered []uint32, section histSection, name string, fn func(k logKey)) error {
-	for _, n := range numbered {
-		keys, err := x.posting(n, section, name)
-		if err != nil {
-			return err
-		}
-
-		for _, k := range keys {
-			if !x.droppedSince(k, n) {
-				fn(k)
-			}
 		}
 	}
 

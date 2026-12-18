@@ -147,6 +147,9 @@ func (st *logState) specOf(c *foldComplete) (wal.Ref, bool) {
 	case e != nil:
 		return e.spec, true
 	case h != nil:
+		// As above, unreachable: a complete of a key not live has its spec
+		// in its chunk. Kept, as is the default, so that a store a bug or
+		// damage has left otherwise folds what it can.
 		return h.spec, true
 	default:
 		return wal.Ref{}, false
@@ -385,6 +388,9 @@ func (r *foldRead) fold(to historyPos) (*historyFold, error) {
 	for i, c := range r.completes {
 		ref, ok := specRefs[i]
 		if !ok {
+			// Unreachable (see logState.specOf): a complete with no spec
+			// to pair it with is left unfolded rather than folded as a job
+			// with none.
 			continue
 		}
 

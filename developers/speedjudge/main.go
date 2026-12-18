@@ -59,23 +59,42 @@ const (
 var errNothingCompared = errors.New("no figure is compared on both trees")
 
 func main() {
-	threshold := flag.Float64("threshold", defaultThreshold, "percent worsening that fails the gate")
-	alpha := flag.Float64("alpha", defaultAlpha, "significance a worsening needs to fail the gate")
-
-	flag.Parse()
-
-	if flag.NArg() != 2 { //nolint:mnd
-		fmt.Fprintln(os.Stderr, "usage: speedjudge [-threshold pct] [-alpha p] benchstat.csv benchstat-tol.csv")
-		os.Exit(exitUsage)
-	}
-
-	if err := judgeFiles(flag.Arg(0), flag.Arg(1), *threshold, *alpha); err != nil {
-		fmt.Fprintln(os.Stderr, "speedjudge:", err)
-		os.Exit(1)
-	}
+	os.Exit(speedjudge(os.Args[1:], os.Stdout, os.Stderr))
 }
 
-func judgeFiles(path, tolerantPath string, threshold, alpha float64) error {
+// speedjudge is the command given args, writing its judgement to stdout and
+// any problem to stderr, returning its exit code.
+func speedjudge(args []string, stdout, stderr io.Writer) int {
+	flags := flag.NewFlagSet("speedjudge", flag.ContinueOnError)
+	flags.SetOutput(stderr)
+
+	threshold := flags.Float64("threshold", defaultThreshold, "percent worsening that fails the gate")
+	alpha := flags.Float64("alpha", defaultAlpha, "significance a worsening needs to fail the gate")
+
+	if err := flags.Parse(args); errors.Is(err, flag.ErrHelp) {
+		return 0
+	} else if err != nil {
+		return exitUsage
+	}
+
+	if flags.NArg() != 2 { //nolint:mnd
+		fmt.Fprintln(stderr, "usage: speedjudge [-threshold pct] [-alpha p] benchstat.csv benchstat-tol.csv")
+
+		return exitUsage
+	}
+
+	if err := judgeFiles(flags.Arg(0), flags.Arg(1), stdout, *threshold, *alpha); err != nil {
+		fmt.Fprintln(stderr, "speedjudge:", err)
+
+		return 1
+	}
+
+	return 0
+}
+
+// judgeFiles is run of the benchstat CSV at path and the tolerant one at
+// tolerantPath.
+func judgeFiles(path, tolerantPath string, w io.Writer, threshold, alpha float64) error {
 	f, err := os.Open(path)
 	if err != nil {
 		return err
@@ -90,7 +109,7 @@ func judgeFiles(path, tolerantPath string, threshold, alpha float64) error {
 
 	defer tf.Close()
 
-	return run(f, tf, os.Stdout, threshold, alpha)
+	return run(f, tf, w, threshold, alpha)
 }
 
 // run judges the benchstat CSV read from r, and the tolerant one read from

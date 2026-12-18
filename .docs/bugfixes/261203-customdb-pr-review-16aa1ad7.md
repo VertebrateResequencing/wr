@@ -16352,3 +16352,102 @@ vet PASS for the 5 tag sets (x1.vet.*.log), the developers tests (bsubpack,
 dbstart, prodsim, speedjudge; x1.devtests.log) and
 developers/soak/testdata/soakgate/run.sh PASS (40 cases). run1 was stopped
 part way: its lint found a wsl_v5 issue, fixed before run2.
+
+## Coverage sweep 1, 2026-12-18
+
+Source: coverage sweep 1 of 8411762f against develop,
+/nfs/hgi/wr/sb10-bigdb/customdb/sweep1/triage.md (reds in red/, mutants in
+red/mutants.py). Fix evidence: /nfs/users/nfs_s/sb10/sw1fix/mut/ (muts.py,
+run.sh; diffs/<mutant>.diff holds each mutant's diff; m1/sum and m2/sum,
+with one log per run, give each mutant's failing test). Every mutant run was
+in a `git ls-files -co` copy of the working tree in farm22-hgi01's /tmp, and
+every adopted test passed there unmutated first (the PRISTINE lines of the
+sums). m1 ran before lint's fixes, m2 on the final tree.
+
+- [x] R1: store_backup.go s3Target.finishMoveAside's refusal of a
+  db_bk.bolt-pre of another size than db_bk was untested.
+  - Fixed (test only): jobqueue/store_backup_tick_test.go,
+    TestLogStoreIncrementalBackupOfConverted gains the reviewer's red as "with
+    a db_bk.bolt-pre-dev of another size already there": the tick fails
+    naming it, changes neither object and downloads neither. It fails under
+    R1a (`return nil`) and R1b (the size test dropped).
+- [x] R2: bsubpack's lsfLauncher.submit and lsfJobID were not tested to agree
+  on a pack's id.
+  - Fixed (test only): developers/soak/bsubpack/lsf_test.go,
+    TestSubmittedPackIDsMatchAgents (the reviewer's red): a submit against a
+    stub bsub gives id[1] to id[3], and an agent given LSF's LSB_JOBID and
+    LSB_JOBINDEX reports the same id, or the bare id outside an array. It
+    fails under R2a, R2b and R2c.
+- [x] R3: speedjudge's file roles and main's flag wiring were untested.
+  - Fixed: developers/speedjudge/main.go's main now only calls
+    speedjudge(args, stdout, stderr), which parses its own flag set and
+    returns the exit code (0 for -h, as before), and judgeFiles takes the
+    writer. developers/speedjudge/main_test.go,
+    TestCommandJudgesItsFilesInTheirRoles: the two CSVs reach run in their
+    roles, -threshold and -alpha each change the judgement as run's own
+    arguments do, one or three files and an unknown flag exit 2, and an
+    unreadable file exits 1 naming it. It fails under R3 (run's readers
+    swapped), R3args (the two arguments swapped), R3flags (threshold and
+    alpha swapped), R3narg and R3exit.
+- [x] cmd/cloud.go teardown's choice between moveLocalDBAsideForS3 and
+  syncLocalDB(config.ManagerDBFile, jq.BackupDB) was untested.
+  - Fixed: the step is now teardownLocalDB(backup), which returns the
+    message and the sync's error; the cobra Run closure warns or dies on the
+    error as before, and the message is unchanged in every case, including
+    the forced teardown past a failed sync. cmd/cloud_test.go,
+    TestCloudTeardownLocalDBStep, with a fake backup and no cloud provider:
+    a local backup location syncs through backup to ManagerDBFile + ".sync"
+    and into place, a failing backup returns its error leaving the store in
+    place, and an S3 location backs nothing up and moves the store aside. It
+    fails under C1branch, C1arg (ManagerDBBkFile synced to), C1err and C1msg.
+- [x] speed.sh's layout cycling and judge wiring were untested.
+  - Fixed: developers/speedlines.sh gains layout_count, round_layout and
+    bench_binary (the round to layout map and each layout's test binary) and
+    judge_run and judge_problems (speedjudge on benchstat.csv with
+    benchstat-tol.csv as the tolerant CSV, and the REGRESSION and MISSING
+    lines that fail the verdict). speed.sh sources speedlines.sh straight
+    after setting REPO, before any of them is used, and calls them in place
+    of the inline code. wrdev.sh's ac_float and ac_gt moved to
+    speedlines.sh too, which wrdev.sh sources from its own directory, as its
+    REPO can be an older checkout without them. developers/speedjudge/
+    speedlines_test.go, TestSpeedLinesLayouts, TestSpeedLinesJudgeVerdict
+    (with a stand-in speedjudge recording its arguments: a REGRESSION or
+    MISSING line fails, ACCEPTED, WINDOW and NOTE lines or none pass, a judge
+    that fails fails judge_run) and TestSpeedLinesAcFloatAndAcGt. They fail
+    under S1round, S1count, S1bin, S2missing, S2tol, S2fail, S2anchor, S3gt
+    and S3last. speed.sh was read end to end after the change and not run.
+- [x] The 16 DEAD blocks were re-verified unreachable.
+  - Removed (2): store_history_select.go isDeltaKey's non-counting fallback
+    (a selection runs only after classCounts, which reads r.counting), and
+    store_history.go posting's rep group case (validPostings was only called
+    for reverse deps; now revDepPosting and validRevDepPostings). No supported
+    behaviour changed, so no new test; the existing history tests and gates
+    cover both paths.
+  - Kept with a comment saying why (11): judge.go tailCriteria's panic on a
+    bad constant entry; store_fold.go specOf's overlay and no-spec cases and
+    fold's skip of a complete with no spec (a store a bug or damage left);
+    store_history.go repGroupPosting's and revDepPosting's not-found returns
+    (without them a lookup reads offset 0 or another group's keys);
+    store_history_attrs.go addAttrRun's sort (a segment written in another
+    order); store_history_read.go job's and archivedJob's segment fallbacks
+    and so store_history.go segJob, which only they call (keep both right
+    for any key); store_records.go notePendingDropped's
+    readiness gate; store_symlink.go reachedPath's bare-name case.
+  - Kept as they were (3): store_backlog.go refsOf's and
+    store_history_read.go indexOverlay's iterator early stops (the range
+    over func protocol requires them), and store_backup_tick.go
+    replaceTornParts' unknown-end check, already commented.
+- [x] soakgate's 40-case harness was not in make test or CI.
+  - Fixed: developers/soak/soakgate_test.go, TestSoakgateCases, a test-only
+    package beside the scripts, runs testdata/soakgate/run.sh (about 2s) and
+    requires "PASS: <n> soakgate cases" for its n case directories. It fails
+    under SG1 (soakgate.py's TOTAL reading one digit).
+
+Gates for the section above, on the final tree, all remote (logs
+/nfs/users/nfs_s/sb10/sw1fix/): test PASS on farm22-hgi01 (run2, 1612
+passed), race PASS on farm22-ibackup01 (run2, 1612 passed), lint 0 issues 3
+times with fresh caches on farm22-hgi01 (run2, lint2.log, lint3.log), vet
+PASS for the 5 tag sets (vet.*.log), the developers tests (bsubpack,
+dbstart, prodsim, speedjudge, soak; devtests.log) and
+developers/soak/testdata/soakgate/run.sh PASS (40 cases; soakgate.log).
+run1 passed test and race; its lint found 5 issues, fixed before run2.

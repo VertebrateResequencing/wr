@@ -51,6 +51,10 @@ REPO="${WRDEV_REPO:-$(git -C "$(dirname "${BASH_SOURCE[0]}")" rev-parse --show-t
 
 die() { echo "wrdev: $*" >&2; exit 1; }
 
+# ac_float and ac_gt: see speedlines.sh, beside this script rather than in
+# REPO, which can be an older checkout without them.
+. "$(dirname "${BASH_SOURCE[0]}")/speedlines.sh" || die "could not source speedlines.sh"
+
 # job_token_ok <token> succeeds only for a non-empty token of ASCII letters and digits: the only
 # characters wr keeps of WR_JOBNAME_TOKEN (jobNameToken in jobqueue/scheduler/scheduler.go), so
 # wr<initial><token>_ is exactly the prefix of that manager's jobs, and no glob character can
@@ -700,18 +704,6 @@ cmd_archive_ceiling() {  # archive-ceiling [lowArchivers] [highArchivers] [secon
   echo "## CLEANUP"
   bigdb_cleanup "$work/archceil_work_db"
   return "$verdict"
-}
-
-# ac_float extracts a `key=<float>` value from a summary line, printing nothing when the key
-# is absent (so the caller FAILs NOT MEASURED rather than treating it as zero).
-ac_float() {  # <line> <key>
-  printf '%s\n' "$1" | grep -aoE "$2=[0-9]+\.[0-9]+" | tail -1 | cut -d= -f2
-}
-
-# ac_gt prints 1 when the first float argument is >= the second, else 0. Used because the shell's
-# own [ ] cannot compare the fractional rates and factors these gates are built on.
-ac_gt() {  # <a> <b>
-  awk -v a="${1:-0}" -v b="${2:-0}" 'BEGIN{print (a+0 >= b+0) ? 1 : 0}'
 }
 
 cmd_archive_capacity() {  # archive-capacity [lowArchivers] [highArchivers] [seconds] [thinkMs] - ARCHIVE CAPACITY

@@ -1331,6 +1331,63 @@ func TestCloudTeardownSetsLocalDBAside(t *testing.T) {
 	})
 }
 
+func TestCloudTeardownLocalDBStep(t *testing.T) {
+	oldConfig := config
+
+	t.Cleanup(func() { config = oldConfig })
+
+	Convey("Given a local store directory db and a teardown's backup of the remote database", t, func() {
+		dir := t.TempDir()
+		dbFile := filepath.Join(dir, "db")
+
+		So(os.Mkdir(dbFile, ownerReadWriteExecute), ShouldBeNil)
+		So(os.WriteFile(filepath.Join(dbFile, cloudTestStoreMarker), []byte("store"), ownerReadWrite), ShouldBeNil)
+
+		var backedUp []string
+
+		backup := func(path string) error {
+			backedUp = append(backedUp, path)
+
+			return writingCloudTestBackup(path)
+		}
+
+		Convey("with a local backup location, the step copies the remote database through backup to db, "+
+			"setting the store directory aside, and says the local database was updated", func() {
+			config = &internal.Config{ManagerDBFile: dbFile, ManagerDBBkFile: filepath.Join(dir, "db_bk")}
+
+			msg, err := teardownLocalDB(backup)
+			So(err, ShouldBeNil)
+			So(msg, ShouldEqual, " and local database updated")
+			So(backedUp, ShouldResemble, []string{dbFile + jobqueue.SyncedDBSuffix})
+			soFileHolds(dbFile, cloudTestBackupPayload)
+			soStoreDirAt(dbFile + ".old")
+		})
+
+		Convey("with a local backup location and a backup that fails, the step returns its error, leaving "+
+			"db the store directory", func() {
+			config = &internal.Config{ManagerDBFile: dbFile, ManagerDBBkFile: filepath.Join(dir, "db_bk")}
+
+			msg, err := teardownLocalDB(failingCloudTestBackup)
+			So(err, ShouldWrap, errCloudTestBackup)
+			So(msg, ShouldEqual, " and local database updated")
+			soStoreDirAt(dbFile)
+			soDirHoldsOnly(dir, "db")
+		})
+
+		Convey("with an S3 backup location, the step backs nothing up and moves db aside, so a local start "+
+			"restores from S3, and says so", func() {
+			config = &internal.Config{ManagerDBFile: dbFile, ManagerDBBkFile: cloudTestS3BackupLocation}
+
+			msg, err := teardownLocalDB(backup)
+			So(err, ShouldBeNil)
+			So(msg, ShouldEqual, "; the local database will be updated from S3 if manager started locally")
+			So(backedUp, ShouldBeEmpty)
+			soStoreDirAt(dbFile + ".old")
+			soDirHoldsOnly(dir, "db.old")
+		})
+	})
+}
+
 func TestCloudTeardownSyncsLocalDB(t *testing.T) {
 	Convey("Given a local store directory db holding a file and a stale db.old", t, func() {
 		dir := t.TempDir()

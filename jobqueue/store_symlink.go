@@ -226,6 +226,10 @@ func reachedPath(path string) (string, error) {
 		path = trimmed
 	}
 
+	// Every caller's path holds a separator today (an absolute one, a link's
+	// directory joined to its target, or a relative backup path holding
+	// ".."); a bare name is taken in the working directory, as the kernel
+	// would, rather than split at no separator.
 	if !strings.ContainsRune(path, filepath.Separator) {
 		path = "." + string(filepath.Separator) + path
 	}

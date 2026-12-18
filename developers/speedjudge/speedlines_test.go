@@ -402,6 +402,140 @@ func TestSpeedLinesTolerantCounts(t *testing.T) {
 	})
 }
 
+func TestSpeedLinesLayouts(t *testing.T) {
+	Convey("layout_count builds the layouts asked for, but no more than there are rounds to run them", t, func() {
+		for _, c := range []struct{ rounds, layouts, want string }{
+			{"12", "6", "6"}, {"4", "6", "4"}, {"6", "6", "6"}, {"1", "6", "1"}, {"0", "6", "6"}, {"3", "1", "1"},
+		} {
+			got, err := runSpeedLines(`layout_count "$1" "$2"`, c.rounds, c.layouts)
+			So(err, ShouldBeNil)
+			So(c.rounds+" rounds, "+c.layouts+" layouts: "+got, ShouldEqual,
+				c.rounds+" rounds, "+c.layouts+" layouts: "+c.want)
+		}
+	})
+
+	Convey("round_layout cycles rounds, from 1, through the layouts from 0, so that over speed.sh's rounds "+
+		"every layout built runs, each as often as any other within one round", t, func() {
+		for _, c := range []struct{ rounds, layouts, want string }{
+			{"12", "6", "0 1 2 3 4 5 0 1 2 3 4 5"},
+			{"7", "3", "0 1 2 0 1 2 0"},
+			{"4", "4", "0 1 2 3"},
+			{"3", "1", "0 0 0"},
+		} {
+			got, err := runSpeedLines(`L=$(layout_count "$1" "$2"); for r in $(seq 1 "$1"); do `+
+				`printf '%s ' "$(round_layout "$r" "$L")"; done`, c.rounds, c.layouts)
+			So(err, ShouldBeNil)
+			So(c.rounds+"x"+c.layouts+": "+got, ShouldEqual, c.rounds+"x"+c.layouts+": "+c.want)
+		}
+	})
+
+	Convey("bench_binary names one test binary per tree, package and layout, the one built in that layout "+
+		"being the one each round in it runs", t, func() {
+		got, err := runSpeedLines(`bench_binary "$1" base jobqueue 3; bench_binary "$1" head jobqueue 3; `+
+			`bench_binary "$1" base queue 3; bench_binary "$1" base jobqueue 0`, "/run")
+		So(err, ShouldBeNil)
+		So(got, ShouldEqual, "/run/base.jobqueue.L3.test\n/run/head.jobqueue.L3.test\n"+
+			"/run/base.queue.L3.test\n/run/base.jobqueue.L0.test")
+	})
+}
+
+func TestSpeedLinesJudgeVerdict(t *testing.T) {
+	Convey("Given a run dir and a stand-in speedjudge that records its arguments and prints a judgement", t,
+		func() {
+			run := t.TempDir()
+			bin := t.TempDir()
+			judge := filepath.Join(bin, "speedjudge")
+			argsFile := filepath.Join(bin, "args")
+			outFile := filepath.Join(bin, "out")
+			writeFile(t, judge, "#!/bin/sh\nprintf '%s\\n' \"$@\" >"+argsFile+"\ncat "+outFile+"\nexit ${JUDGE_EXIT:-0}\n")
+			So(os.Chmod(judge, 0o700), ShouldBeNil)
+
+			judgeRun := func(judgement string) (string, error) {
+				writeFile(t, outFile, judgement)
+
+				return runSpeedLines(`judge_run "$1" 10 0.05 "$2" && cat "$2/regressions.txt"`, judge, run)
+			}
+
+			const (
+				regression = "REGRESSION BenchmarkX: sec/op +20% (p=0.002)"
+				missing    = "MISSING BenchmarkY: sec/op"
+				accepted   = "ACCEPTED BenchmarkZ: sec/op +12%, within its own limit"
+				window     = "WINDOW BenchmarkW: passes"
+				note       = "NOTE BenchmarkV: retired"
+			)
+
+			Convey("judge_run judges benchstat.csv with benchstat-tol.csv as the tolerant CSV, at the "+
+				"threshold and alpha given, keeping its judgement in judgement.txt", func() {
+				judgement := accepted + "\n" + window + "\n"
+				_, err := judgeRun(judgement)
+				So(err, ShouldBeNil)
+				So(readTrimmed(t, argsFile), ShouldEqual, strings.Join([]string{"-threshold", "10", "-alpha",
+					"0.05", filepath.Join(run, "benchstat.csv"), filepath.Join(run, "benchstat-tol.csv")}, "\n"))
+				So(readTrimmed(t, filepath.Join(run, "judgement.txt")), ShouldEqual, strings.TrimSpace(judgement))
+			})
+
+			Convey("each REGRESSION and MISSING line of the judgement is a problem that fails the verdict, "+
+				"and no other line is", func() {
+				got, err := judgeRun(note + "\n" + regression + "\n" + accepted + "\n" + missing + "\n" + window + "\n")
+				So(err, ShouldBeNil)
+				So(got, ShouldEqual, regression+"\n"+missing)
+
+				got, err = judgeRun(missing + "\n")
+				So(err, ShouldBeNil)
+				So(got, ShouldEqual, missing)
+			})
+
+			Convey("a judgement with only ACCEPTED, WINDOW and NOTE lines, or none, passes", func() {
+				for _, judgement := range []string{accepted + "\n" + window + "\n" + note + "\n", ""} {
+					got, err := judgeRun(judgement)
+					So(err, ShouldBeNil)
+					So(got, ShouldBeEmpty)
+				}
+			})
+
+			Convey("a line that only mentions a regression, not at its start, is not a problem", func() {
+				got, err := judgeRun(note + ": no REGRESSION here\n" + "REGRESSIONS 2\n")
+				So(err, ShouldBeNil)
+				So(got, ShouldBeEmpty)
+			})
+
+			Convey("judge_run fails when speedjudge does, as speed.sh then dies rather than passing", func() {
+				t.Setenv("JUDGE_EXIT", "1")
+
+				_, err := judgeRun(accepted + "\n")
+				So(err, ShouldNotBeNil)
+			})
+		})
+}
+
+func TestSpeedLinesAcFloatAndAcGt(t *testing.T) {
+	Convey("ac_float gives the last key=<float> of a summary, and nothing for a key without one", t, func() {
+		acFloat := func(sum, key string) string {
+			got, err := runSpeedLines(`ac_float "$1" "$2"`, sum, key)
+			So(err, ShouldBeNil)
+
+			return got
+		}
+
+		So(acFloat("lowRate=1.50 highRate=30.25", "highRate"), ShouldEqual, "30.25")
+		So(acFloat("highRate=1.00 highRate=2.00", "highRate"), ShouldEqual, "2.00")
+		So(acFloat("highRate=30", "highRate"), ShouldBeEmpty)
+		So(acFloat("highRate=-", "highRate"), ShouldBeEmpty)
+		So(acFloat("lowRate=1.50", "highRate"), ShouldBeEmpty)
+	})
+
+	Convey("ac_gt gives 1 when a >= b as numbers, else 0, an empty one counting as 0", t, func() {
+		for _, c := range []struct{ a, b, want string }{
+			{"7.75", "7.5", "1"}, {"7.5", "7.75", "0"}, {"3.0", "3", "1"}, {"10", "9.5", "1"},
+			{"0.5", "0", "1"}, {"", "0", "1"}, {"", "0.1", "0"}, {"1", "", "1"},
+		} {
+			got, err := runSpeedLines(`ac_gt "$1" "$2"`, c.a, c.b)
+			So(err, ShouldBeNil)
+			So(c.a+" >= "+c.b+": "+got, ShouldEqual, c.a+" >= "+c.b+": "+c.want)
+		}
+	})
+}
+
 // runSpeedLines runs script in bash with speedlines.sh sourced and args as $1
 // on, returning what it printed, or an error holding its stderr.
 func runSpeedLines(script string, args ...string) (string, error) {

@@ -115,6 +115,9 @@ func (b *histFooterBuilder) addAttrRun(repGroup string, attrs []histBuiltAttr) {
 		return
 	}
 
+	// Both callers' runs are sorted already, derive's by its sort and a
+	// compaction's in a sealed segment's footer order; the check keeps a
+	// segment written in another order from breaking the merge of runs.
 	if !slices.IsSortedFunc(attrs, func(x, y histBuiltAttr) int { return compareBuiltAttrs(&x, &y) }) {
 		slices.SortFunc(attrs, func(x, y histBuiltAttr) int { return compareBuiltAttrs(&x, &y) })
 	}

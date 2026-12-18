@@ -180,6 +180,8 @@ func tailCriteria() []criterion {
 	for i, ms := range tailThresholds {
 		t, err := strconv.ParseFloat(ms, 64)
 		if err != nil {
+			// tailThresholds is a constant table, so this is a bad entry
+			// added to it, which every test that judges then fails on.
 			panic(err)
 		}
 
